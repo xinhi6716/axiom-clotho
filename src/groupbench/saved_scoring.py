@@ -342,6 +342,21 @@ def _check_query_support_missingness(manifest, query, normalized=None):
         if not int(required[flag].sum()) <= count <= int(eligible[flag].sum()):
             raise SavedScoringError(f"Saved {flag} support union is impossible for the retained query.")
 
+    if normalized is not None:
+        # Numerical range row identities are now exact. Categorical flags
+        # are known only on rows required by their component counts. Place
+        # remaining unseen rows optimistically inside/outside the known
+        # union to bound its possible cardinality without training values.
+        known = rows_with_missing | rows_with_unsupported | required[range_flag] | required[unseen_flag]
+        present = int(known.sum())
+        unseen = support["row_flag_counts"][unseen_flag]
+        cat_eligible = eligible[unseen_flag]
+        lower = present + max(0, unseen - int((cat_eligible & known).sum()))
+        upper = present + min(unseen - int(required[unseen_flag].sum()),
+                              int((cat_eligible & ~known).sum()))
+        if not lower <= support["rows_with_any_flag"] <= upper:
+            raise SavedScoringError("Saved overall support union is impossible for the retained query.")
+
 
 def compare_saved_predictions(run_a, run_b, query_csv, outcomes_csv, contract):
     """Descriptively compare two saved bundles linked to identical query bytes.

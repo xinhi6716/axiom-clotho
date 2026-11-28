@@ -189,6 +189,49 @@ class SavedPredictionComparisonTests(unittest.TestCase):
             for count in range(sum(weights) + 1):
                 self.assertEqual(scoring._whole_category_count_possible(weights, count), count in possible)
 
+    def test_normalized_query_rejects_impossible_any_flag_overlap(self):
+        import pandas as pd
+        from groupbench import fit_predict, validate_prediction_bundle_schema
+
+        training = pd.DataFrame({"x": [2., 3., 4., 5., 6., 7.], "z": [2., 3., 4., 5., 6., 7.],
+                                 "g": "A A B B C C".split(), "response": range(6)})
+        for body, count in (("1,,99\n3,3,99\n4,4,99\n", 1),
+                            ("1,3,99\n3,,99\n4,4,99\n", 2)):
+            with self.subTest(count=count):
+                self.query.write_text("x,z,response\n" + body)
+                incoming, query_digest = cli._read_csv_with_hash(self.query)
+                result = fit_predict(training, incoming[["x", "z"]], target="response", group="g",
+                                     baselines=("dummy",), inner_splits=2, prediction_source_sha256=query_digest)
+                result.write(self.b, overwrite=True)
+                self.build(self.a, (0, 0, 0))
+                self.assertEqual(self.score()["n_rows"], 3)
+                self.assertEqual(result.manifest["input_support"]["rows_with_any_flag"], count)
+                amend(self.b, lambda m: m["input_support"].update(rows_with_any_flag=3-count))
+                validate_prediction_bundle_schema(self.b)
+                before = snapshot(self.root)
+                with self.assertRaisesRegex(scoring.SavedScoringError, "overall support union"):
+                    self.score()
+                self.assertEqual(before, snapshot(self.root))
+                amend(self.b, lambda m: m.pop("new_features_sha256"))
+                self.assertEqual(self.score()["n_rows"], 3)
+
+    def test_normalized_query_accepts_both_feasible_category_overlap_counts(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        self.query.write_text("x,z,response\nu,1,99\nv,3,99\nw,4,99\n")
+        incoming, query_digest = cli._read_csv_with_hash(self.query)
+        self.build(self.a, (0, 0, 0))
+        for vocabulary, count in ((["v", "w"], 1), (["u", "w"], 2)):
+            with self.subTest(count=count):
+                frame = pd.DataFrame({"x": vocabulary * 3, "z": range(2, 8),
+                                      "g": "A A B B C C".split(), "response": range(6)})
+                result = fit_predict(frame, incoming[["x", "z"]], target="response", group="g",
+                                     baselines=("dummy",), inner_splits=2, prediction_source_sha256=query_digest)
+                result.write(self.b, overwrite=True)
+                self.assertEqual(result.manifest["input_support"]["rows_with_any_flag"], count)
+                self.assertEqual(self.score()["n_rows"], 3)
+
     def test_method_labels_have_distinct_unicode_scalar_identity(self):
         bad = dict(self.contract, method_a='\ud83d\ude00', method_b='\U0001f600')
         with self.assertRaisesRegex(scoring.SavedScoringError, 'Unicode scalar'):
