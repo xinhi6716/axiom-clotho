@@ -240,6 +240,9 @@ pub fn nested_grouped_regression(
             Vec::new()
         };
         let mut train_y = Vec::new();
+        // A complete inner plan overwrites every position exactly once.
+        // An aborted candidate never scores, so stale scratch is unobservable.
+        let mut inner_predictions = vec![0.0; outer_y.len()];
         for (candidate_index, candidate) in candidates.iter().enumerate() {
             let mut score = InnerCandidateScore {
                 candidate_index,
@@ -247,7 +250,6 @@ pub fn nested_grouped_regression(
                 failure: None,
                 fit_count: 0,
             };
-            let mut inner_predictions = vec![0.0; outer_y.len()];
             for (inner_fold_index, inner) in inner_folds.iter().enumerate() {
                 train_y.clear();
                 train_y.extend(inner.train_indices.iter().map(|&row| outer_y[row]));
@@ -256,19 +258,19 @@ pub fn nested_grouped_regression(
                 let predictions = if matches!(candidate, RegressionCandidate::Mean) {
                     // This baseline consumes targets only. Global input validation
                     // and nonempty planned folds already establish its feature contract.
-                    predict_mean(&train_y, inner.test_indices.len())
+                    write_mean_predictions(&train_y, &inner.test_indices, &mut inner_predictions)
                 } else {
                     let (train_x, test_x) = row_workspace.split_at_mut(inner.train_indices.len());
                     refill_feature_rows(train_x, x, inner.train_indices.iter().map(|&i| outer.train_indices[i]));
                     refill_feature_rows(test_x, x, inner.test_indices.iter().map(|&i| outer.train_indices[i]));
-                    fit_feature_predict(*candidate, train_x, &train_y, test_x)
-                };
-                match predictions {
-                    Ok(predictions) => {
+                    fit_feature_predict(*candidate, train_x, &train_y, test_x).map(|predictions| {
                         for (&row, prediction) in inner.test_indices.iter().zip(predictions) {
                             inner_predictions[row] = prediction;
                         }
-                    }
+                    })
+                };
+                match predictions {
+                    Ok(()) => {}
                     Err((stage, error)) => {
                         score.failure = Some(CandidateFailure {
                             inner_fold_index: Some(inner_fold_index),
@@ -313,14 +315,18 @@ pub fn nested_grouped_regression(
         };
         fit_count += 1;
         let chosen = candidates[selected_candidate_index];
-        let predictions = if matches!(chosen, RegressionCandidate::Mean) {
-            predict_mean(&outer_y, outer.test_indices.len())
+        if matches!(chosen, RegressionCandidate::Mean) {
+            write_mean_predictions(&outer_y, &outer.test_indices, &mut out_of_fold_predictions)
         } else {
             row_workspace.resize_with(x.len(), Vec::new);
             let (train_x, test_x) = row_workspace.split_at_mut(outer.train_indices.len());
             refill_feature_rows(train_x, x, outer.train_indices.iter().copied());
             refill_feature_rows(test_x, x, outer.test_indices.iter().copied());
-            fit_feature_predict(chosen, train_x, &outer_y, test_x)
+            fit_feature_predict(chosen, train_x, &outer_y, test_x).map(|predictions| {
+                for (&row, prediction) in outer.test_indices.iter().zip(predictions) {
+                    out_of_fold_predictions[row] = prediction;
+                }
+            })
         }
         .map_err(|(stage, error)| SelectionError::OuterFailure {
             outer_fold_index,
@@ -329,9 +335,6 @@ pub fn nested_grouped_regression(
             fit_count,
             error,
         })?;
-        for (&row, prediction) in outer.test_indices.iter().zip(predictions) {
-            out_of_fold_predictions[row] = prediction;
-        }
         outer_folds.push(OuterRegressionFold {
             train_indices: outer.train_indices,
             test_indices: outer.test_indices,
@@ -416,10 +419,17 @@ fn refill_feature_rows(
     }
 }
 
-fn predict_mean(y: &[f64], rows: usize) -> Result<Vec<f64>, (FailureStage, CandidateError)> {
+fn write_mean_predictions(
+    y: &[f64],
+    held_indices: &[usize],
+    predictions: &mut [f64],
+) -> Result<(), (FailureStage, CandidateError)> {
     let average = validated_target_mean(y)
         .map_err(|e| (FailureStage::Fit, CandidateError::Regression(e)))?;
-    Ok(vec![average; rows])
+    for &row in held_indices {
+        predictions[row] = average;
+    }
+    Ok(())
 }
 
 fn fit_feature_predict(

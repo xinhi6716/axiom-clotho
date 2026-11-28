@@ -345,6 +345,32 @@ fn failure_after_a_successful_inner_fit_discards_the_partial_predictions() {
 }
 
 #[test]
+fn mean_after_partial_fit_failure_matches_clean_nonconstant_target_run() {
+    let x = vec![vec![0.0], vec![0.0], vec![1.0], vec![0.0], vec![0.0], vec![0.0]];
+    let y = [1.0, -2.0, 4.0, 8.0, 16.0, -32.0];
+    let groups: Vec<_> = (0..x.len()).map(|i| i.to_string()).collect();
+    let mixed = nested_grouped_regression(
+        &x, &y, &groups, 3, 2,
+        &[RegressionCandidate::Ridge { alpha: 0.0 }, RegressionCandidate::Mean],
+        15,
+    ).unwrap();
+    let clean = nested_grouped_regression(&x, &y, &groups, 3, 2, &[RegressionCandidate::Mean], 9).unwrap();
+    let mixed_fold = &mixed.outer_folds[0];
+    let clean_fold = &clean.outer_folds[0];
+    let failed = mixed_fold.inner_candidate_scores[0].failure.as_ref().unwrap();
+    assert_eq!(failed.inner_fold_index, Some(1));
+    assert_eq!(failed.stage, FailureStage::Fit);
+    assert_eq!(mixed_fold.selected_candidate_index, 1);
+    assert_eq!(
+        mixed_fold.inner_candidate_scores[1].pooled_rmse.map(f64::to_bits),
+        clean_fold.inner_candidate_scores[0].pooled_rmse.map(f64::to_bits),
+    );
+    for &row in &mixed_fold.test_indices {
+        assert_eq!(mixed.out_of_fold_predictions[row].to_bits(), clean.out_of_fold_predictions[row].to_bits());
+    }
+}
+
+#[test]
 fn pooled_scoring_failure_is_recorded_after_all_inner_fits() {
     let x = vec![vec![1.0]; 6];
     let y = vec![0.0, 1e300, 1e-300, 0.0, 0.0, 0.0];
