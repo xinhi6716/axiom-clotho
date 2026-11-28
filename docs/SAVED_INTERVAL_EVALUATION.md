@@ -380,3 +380,23 @@ It does not fit a time-to-event model, infer censoring mechanisms, or
 produce confidence intervals. If events can reverse and only isolated
 snapshots were observed, do not treat a passing snapshot as authenticated
 event-free history or use this monotone-path restriction.
+
+### Shared gain and offset in a paired squared-error sensitivity check
+
+Use `bound_paired_mse_affine_calibration` when independent bench evidence
+certifies jointly admissible gain and offset. Pass the vertices of that
+closed convex set as `(gain, offset)` points and keep original forecasts
+fixed. Supply a complete independently frozen `(row_id, group)` roster
+and `(row_id, reported_target, a_forecast, b_forecast)` rows. The same
+calibration applies to all outcomes, in the stated units. Do not call
+this when instruments need different calibrations or the uncertainty set
+is supported by separate hard constraints that do not imply a convex hull.
+
+B-minus-A squared error is affine in the gain and offset because the two
+squared true-target terms cancel on each shared row. The returned extrema
+and attaining points therefore apply to the entire certified hull. Negative
+differences favor B; row and equal-group weights are distinct. Using the
+Cartesian product of the separate gain and offset ranges may allow
+unphysical combinations and obscure the result. These are conditional
+sensitivity ranges, not estimates of calibration or a confidence interval.
+Use forecasts committed before outcome access and externally established support.

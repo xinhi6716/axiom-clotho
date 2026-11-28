@@ -668,6 +668,62 @@ def bound_paired_onset_brier_paths(rows, *, expected_roster, horizons):
     }
 
 
+def bound_paired_mse_affine_calibration(rows, *, expected_roster, calibration_points):
+    """Sharp B-minus-A MSE over one certified convex affine calibration set.
+
+    Supply (row_id, reported_target, a_forecast, b_forecast) rows and an
+    independently frozen (row_id, group) roster. The latent target is
+    gain * reported_target + offset, with a common (gain, offset) in the
+    closed convex hull of calibration_points. Forecasts stay fixed. The
+    hull must be supplied from independent metrology, not fitted outcomes.
+    Bounds are descriptive, not a calibration estimate or a confidence set.
+    """
+    if type(calibration_points) not in (tuple, list) or not 1 <= len(calibration_points) <= 256:
+        raise ValueError("Calibration support needs a bounded nonempty list of points.")
+    support = set()
+    for p in calibration_points:
+        if type(p) is not tuple or len(p) != 2:
+            raise ValueError("Calibration points must be (gain, offset) tuples.")
+        gain, offset = map(_number, p)
+        if gain <= 0 or (gain, offset) in support:
+            raise ValueError("Calibration points must be unique with strictly positive gains.")
+        support.add((gain, offset))
+    if type(rows) not in (tuple, list) or not 1 <= len(rows) <= MAX_ROWS:
+        raise ValueError("Rows must be a bounded nonempty sequence.")
+    wrapped = []
+    for row in rows:
+        if type(row) is not tuple or len(row) != 4:
+            raise ValueError("Each row needs one ID, a reported target and two forecasts.")
+        wrapped.append((row[0], 0, 0, 0, 0, 0, 0))
+
+    # (b-y)^2-(a-y)^2 = (b-a)(a+b)-2(b-a)(g*x+o).
+    groups = {}
+    for (group, *_), (_, y, a, b) in zip(
+            _paired_bounded_interval_rows(wrapped, expected_roster), rows, strict=True):
+        y, a, b = map(_number, (y, a, b))
+        c = b - a
+        n, constant, gain_coef, offset_coef = groups.get(group, (0, Fraction(), Fraction(), Fraction()))
+        groups[group] = (n + 1, constant + c * (a + b), gain_coef - 2 * c * y, offset_coef - 2 * c)
+
+    def bounds(coef):
+        c, g, o = coef
+        values = [(c + g*gain + o*offset, gain, offset) for gain, offset in support]
+        lo = min(values)
+        hi = min(values, key=lambda v: (-v[0], v[1], v[2]))
+        return {
+            "b_minus_a_mse_bounds": (lo[0], hi[0]),
+            "attaining_calibration_points": (lo[1:], hi[1:]),
+        }
+
+    totals = tuple(groups.values())
+    n, k = len(rows), len(totals)
+    return {
+        "n_rows": n, "n_declared_groups": k, "n_calibration_points": len(support),
+        "row_weighted": bounds(tuple(sum(t[j] for t in totals) / n for j in (1, 2, 3))),
+        "equal_group": bounds(tuple(sum(t[j] / t[0] for t in totals) / k for j in (1, 2, 3))),
+    }
+
+
 def bound_paired_interval_coverage(rows, *, expected_roster):
     """Bound B-minus-A empirical coverage under a shared, bounded truth per row.
 
