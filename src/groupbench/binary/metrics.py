@@ -342,3 +342,92 @@ def paired_auc_tie_audit(rows, *, expected_roster):
         balanced = {"a": a, "b": b, "auc_b_minus_a": b["auc"] - a["auc"]}
     return {"n_rows": len(rows), "pooled": pooled_report, "per_group": per_group,
             "groups_without_comparable_classes": incomplete, "equal_group": balanced}
+
+
+def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_counts=None):
+    """Sharp B-minus-A Brier bounds on a fixed roster with unavailable labels.
+
+    Each row is (row_id, 0/1/None, probability_a, probability_b); None labels
+    remain in the target denominator. Freeze the separate (row_id, group)
+    roster and forecasts without using the scored truth. Optional
+    group_event_counts maps declared group IDs to independently certified
+    integer *total* positive counts (observed and missing) on that same
+    roster. Unspecified groups remain unconstrained. There are no cross-group
+    restrictions in this model. The output is descriptive sensitivity, not
+    a missingness correction, recorded label reconstruction or inference.
+    """
+    from fractions import Fraction
+
+    from ..metrics import (
+        _BINARY64_QUANTUM_DENOMINATOR, _bounded_paired_sequence,
+        _paired_binary64_units, _paired_roster_id,
+    )
+
+    if not all(map(_bounded_paired_sequence, (rows, expected_roster))):
+        raise ValueError("Paired rows and frozen roster require bounded nonempty sequences.")
+    roster = {}
+    for entry in expected_roster:
+        if type(entry) is not tuple or len(entry) != 2 or not all(map(_paired_roster_id, entry)):
+            raise ValueError("Frozen roster entries require valid (row ID, group ID) tuples.")
+        row_id, group = entry
+        if row_id in roster:
+            raise ValueError("Frozen roster row IDs must be unique.")
+        roster[row_id] = group
+    groups = set(roster.values())
+    declared = {} if group_event_counts is None else group_event_counts
+    if (type(declared) is not dict or len(declared) > len(groups)
+            or any(not _paired_roster_id(g) or g not in groups or type(v) is not int or v < 0
+                   for g, v in declared.items())):
+        raise ValueError("Event totals must be nonnegative integer counts for declared groups.")
+
+    unit = _BINARY64_QUANTUM_DENOMINATOR
+    seen, totals = set(), {}
+    for row in rows:
+        if type(row) is not tuple or len(row) != 4 or not _paired_roster_id(row[0]):
+            raise ValueError("Paired rows need an ID, optional label and two probabilities.")
+        key, label, a, b = row
+        if key not in roster or key in seen:
+            raise ValueError("Paired rows must match the frozen roster exactly.")
+        seen.add(key)
+        if label is not None and (type(label) is not int or label not in (0, 1)):
+            raise ValueError("Labels must be literal 0, 1 or None for unobserved.")
+        a, b = map(_paired_binary64_units, (a, b))
+        if not (0 <= a <= unit and 0 <= b <= unit):
+            raise ValueError("Paired Brier probabilities must be within [0, 1].")
+        d0 = (b - a) * (b + a)
+        increment = -2 * unit * (b - a)
+        entry = totals.setdefault(roster[key], [0, 0, 0, []])
+        entry[0] += 1
+        entry[2] += d0
+        if label is None:
+            entry[3].append(increment)
+        elif label == 1:
+            entry[1] += 1
+            entry[2] += increment
+    if len(seen) != len(roster):
+        raise ValueError("Paired rows must match the frozen roster exactly.")
+
+    bounds, n_missing = [], 0
+    for group, (n, positives_seen, baseline, increments) in totals.items():
+        k = len(increments)
+        n_missing += k
+        if group in declared:
+            count = declared[group] - positives_seen
+            if not 0 <= count <= k:
+                raise ValueError("A declared event total contradicts observed and missing labels.")
+            ordered = sorted(increments)
+            low, high = sum(ordered[:count]), sum(ordered[k-count:])
+        else:
+            low, high = (sum(x for x in increments if x < 0),
+                         sum(x for x in increments if x > 0))
+        bounds.append((n, baseline + low, baseline + high))
+
+    square = unit**2
+    return {
+        "n_rows": len(rows), "n_declared_groups": len(groups),
+        "n_missing_labels": n_missing, "n_groups_with_event_counts": len(declared),
+        "row_weighted_b_minus_a_brier_bounds": tuple(
+            Fraction(sum(b[j] for b in bounds), len(rows)*square) for j in (1, 2)),
+        "equal_group_b_minus_a_brier_bounds": tuple(
+            sum(Fraction(b[j], b[0]*square) for b in bounds) / len(bounds) for j in (1, 2)),
+    }

@@ -196,3 +196,23 @@ written. Success exits 0; invalid input or unavailable files exit 2 with a
 categorical stderr message and no partial score JSON. Supplied values and paths
 are not echoed in errors. The successful report intentionally includes declared
 metadata, row/group IDs, labels and probabilities; review it before sharing.
+
+### Paired score sensitivity when some true labels are unavailable
+
+Use `paired_brier_missing_label_bounds` in `groupbench.binary.metrics` to
+bound a frozen pair of forecasts on the **entire attempted roster**. Pass
+`(row_id, label_or_none, probability_a, probability_b)` records plus the
+separate `(row_id, group)` roster. A missing label is not a zero or an
+instruction to remove the row. The result gives exact Brier B-minus-A bounds
+with equal row weights and equal group weights. Negative favors B.
+
+If an independent audit reports an exact total number of events for a group
+on this same roster and endpoint, pass that total under `group_event_counts`.
+The procedure subtracts observed events and takes the smallest or largest
+possible changes from assigning exactly the remaining number of events among
+unlabelled cases. Unknown counts stay unrestricted. Conflicting counts,
+unmatched IDs and invalid probabilities reject the comparison. The bounds
+describe possible completions of the supplied roster; they do not recover
+any hidden label, assume labels are missing at random, validate the audit
+source, or estimate a confidence interval. Do not use counts from a subset,
+another acquisition policy, or a different physical endpoint.
