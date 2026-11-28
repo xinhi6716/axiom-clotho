@@ -91,13 +91,19 @@ impl<'a, 's> IntervalRoster<'a, 's> {
         if roster.is_empty() {
             return Err(Error::EmptyRoster);
         }
-        if !roster.iter().copied().chain(observations.iter().map(|r| r.key)).all(valid_key) {
+        let same_length = roster.len() == observations.len();
+        let aligned = same_length && strictly_aligned(roster, observations);
+        // String validity is a property of the key bytes. A strictly
+        // aligned observation repeats keys already checked by the roster.
+        if !roster.iter().copied().all(valid_key)
+            || (!aligned && !observations.iter().all(|r| valid_key(r.key)))
+        {
             return Err(Error::InvalidKey);
         }
-        if roster.len() != observations.len() {
+        if !same_length {
             return Err(Error::RosterMismatch);
         }
-        let observed = if strictly_aligned(roster, observations) {
+        let observed = if aligned {
             Cow::Borrowed(observations)
         } else {
             let expected = ordered_rows(roster, |key| *key);
@@ -131,21 +137,23 @@ impl<'a, 's> IntervalRoster<'a, 's> {
         if intervals.len() > MAX_CALIBRATION_ROWS {
             return Err(Error::Capacity);
         }
-        if !intervals.iter().all(|r| valid_key(r.key)) {
-            return Err(Error::InvalidKey);
-        }
-        if intervals.len() != self.observed.len() {
-            return Err(Error::RosterMismatch);
-        }
         let same_keys = |rows: &[QueryInterval<'_>]| {
             self.observed.iter().map(|r| r.key).eq(rows.iter().map(|r| r.key))
         };
-        let predicted = if self.observed.last().map(|r| r.key) == intervals.last().map(|r| r.key)
+        let same_length = intervals.len() == self.observed.len();
+        let predicted = if same_length && self.observed.last().map(|r| r.key) == intervals.last().map(|r| r.key)
             && same_keys(intervals)
         {
-            // Observed keys are already sorted and unique.
+            // Observed keys are already valid, sorted, and unique.
             Cow::Borrowed(intervals.as_slice())
         } else {
+            // Unaligned keys still get validated before any mismatch error.
+            if !intervals.iter().all(|r| valid_key(r.key)) {
+                return Err(Error::InvalidKey);
+            }
+            if !same_length {
+                return Err(Error::RosterMismatch);
+            }
             let sorted = ordered_rows(intervals, |r| r.key);
             if !same_keys(&sorted) {
                 return Err(Error::RosterMismatch);
@@ -258,6 +266,19 @@ mod tests {
             groups: 2, rank: 2, radius: 1.0,
             intervals: keys.iter().copied().map(|key| QueryInterval { key, lower: -1., upper: 1. }).collect(),
         }
+    }
+
+    #[test]
+    fn aligned_key_validation_preserves_malformed_key_precedence() {
+        let malformed = RowKey { group: "Z", row: "bad\u{7f}" };
+        let roster = [A, B, malformed];
+        let observations = [obs(A, 0.0), obs(B, 0.0), obs(malformed, f64::NAN)];
+        assert!(strictly_aligned(&roster, &observations));
+        assert!(matches!(IntervalRoster::new(&roster, &observations), Err(IntervalDiagnosticError::InvalidKey)));
+        assert!(matches!(IntervalRoster::new(&[A, B], &observations), Err(IntervalDiagnosticError::InvalidKey)));
+        let matched = IntervalRoster::new(&[A, B], &observations[..2]).unwrap();
+        assert!(matches!(matched.bounds(&bounds(&[A, B, malformed])), Err(IntervalDiagnosticError::InvalidKey)));
+        assert!(matches!(matched.bounds(&bounds(&[A])), Err(IntervalDiagnosticError::RosterMismatch)));
     }
 
     #[test]
