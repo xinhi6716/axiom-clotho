@@ -9,7 +9,7 @@ use crate::group_max_calibration::{
     calibrate_group_max, valid_key, CalibrationRow, GroupMaxCutoff, GroupMaxError, RowKey,
     MAX_CALIBRATION_ROWS,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub struct QueryCenter<'a> {
@@ -96,8 +96,36 @@ fn group_rosters_overlap(calibration: &[RowKey<'_>], query: &[RowKey<'_>]) -> bo
         }
         return false;
     }
+    // A small sparse group vocabulary favors the ordered set. For larger
+    // unordered rosters with visibly varied groups, index the shorter
+    // roster using borrowed IDs and avoid a full roster sort.
+    let (indexed, probed) = if calibration.len() <= query.len() {
+        (calibration, query)
+    } else {
+        (query, calibration)
+    };
+    if indexed.len() >= 256 && has_varied_groups(indexed) {
+        let mut groups = HashSet::with_capacity(128);
+        groups.extend(indexed.iter().map(|row| row.group));
+        return probed.iter().any(|row| groups.contains(row.group));
+    }
     let calibration_groups: BTreeSet<_> = calibration.iter().map(|r| r.group).collect();
     query.iter().any(|r| calibration_groups.contains(r.group))
+}
+
+fn has_varied_groups(roster: &[RowKey<'_>]) -> bool {
+    let mut sample = [""; 8];
+    let mut count = 0;
+    for row in roster.iter().take(16) {
+        if !sample[..count].contains(&row.group) {
+            sample[count] = row.group;
+            count += 1;
+            if count == sample.len() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Validate an independently declared query roster and return bounds in that
@@ -211,6 +239,20 @@ mod tests {
         let mut repeated = calibration.clone();
         repeated[0].group = &even[1];
         assert!(!group_rosters_overlap(&repeated, &query));
+    }
+
+    #[test]
+    fn indexed_unordered_overlap_is_symmetric_with_shared_groups_only() {
+        let calibration_names: Vec<_> = (0..520).rev().map(|i| format!("a:{i:04}")).collect();
+        let query_names: Vec<_> = (0..270).rev().map(|i| format!("z:{i:04}")).collect();
+        let calibration: Vec<_> = calibration_names.iter().map(|g| RowKey { group: g, row: "cal" }).collect();
+        let mut query: Vec<_> = query_names.iter().map(|g| RowKey { group: g, row: "query" }).collect();
+        assert!(has_varied_groups(&query));
+        assert!(!group_rosters_overlap(&calibration, &query));
+        assert!(!group_rosters_overlap(&query, &calibration));
+        query[255].group = calibration[519].group;
+        assert!(group_rosters_overlap(&calibration, &query));
+        assert!(group_rosters_overlap(&query, &calibration));
     }
 
     #[test]
