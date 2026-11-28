@@ -193,3 +193,133 @@ def verify_bundle(run_dir) -> VerificationResult:
         elif bundle_type == "temporal_evaluation":
             _reject_stale_temporal(directory_fd)
     return VerificationResult(bundle_type, tuple(sorted(records)), total_bytes)
+
+
+MAX_ZIP_BYTES = 16 * 1024 * 1024
+MAX_ZIP_EXPANDED_BYTES = 128 * 1024 * 1024
+MAX_ZIP_MEMBERS = 1024
+MAX_ZIP_MANIFEST_BYTES = 1024 * 1024
+
+
+def _zip_relative_parts(name):
+    if (type(name) is not str or not 1 <= len(name) <= 1024
+            or "\\" in name or ":" in name or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)):
+        raise ValueError("Invalid relative ZIP member name")
+    parts = name.split("/")
+    if any(not part or part in (".", "..") for part in parts):
+        raise ValueError("Invalid relative ZIP member name")
+    return parts
+
+
+def _decode_zip_inventory(raw):
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                     parse_constant=_reject_constant)
+    if (type(doc) is not dict or set(doc) != {"schema_version", "members"}
+            or type(doc["schema_version"]) is not int or doc["schema_version"] != 1
+            or type(doc["members"]) is not list or not 1 <= len(doc["members"]) <= MAX_ZIP_MEMBERS):
+        raise ValueError("Invalid ZIP inventory")
+    files, directories = {}, set()
+    for record in doc["members"]:
+        if type(record) is not dict or set(record) != {"path", "size_bytes"}:
+            raise ValueError("Invalid ZIP inventory record")
+        name, size = record["path"], record["size_bytes"]
+        parts = _zip_relative_parts(name)
+        if name in files or type(size) is not int or not 0 <= size <= MAX_ZIP_EXPANDED_BYTES:
+            raise ValueError("Duplicate or invalid ZIP inventory record")
+        files[name] = size
+        directories.update("/".join(parts[:end]) for end in range(1, len(parts)))
+    total = sum(files.values())
+    if files.keys() & directories or total > MAX_ZIP_EXPANDED_BYTES:
+        raise ValueError("ZIP inventory is inconsistent or exceeds the expanded-byte limit")
+    return files, directories, total
+
+
+def _read_zip_input(path, limit):
+    path = Path(path)
+    if path.name in ("", ".", ".."):
+        raise ValueError("Expected an explicit regular file")
+    with _open_run_directory(path.parent) as directory_fd:
+        _, _, raw, _ = _read_file(directory_fd, path.name, limit, collect=True)
+    return raw
+
+
+def audit_zip_payloads(archive_path, manifest_path):
+    """Inspect an explicitly declared local ZIP without extraction or semantics."""
+    from io import BytesIO
+    from struct import unpack
+    from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+    expected, allowed_dirs, total = _decode_zip_inventory(
+        _read_zip_input(manifest_path, MAX_ZIP_MANIFEST_BYTES))
+    raw = _read_zip_input(archive_path, MAX_ZIP_BYTES)
+    # Bound the number of members before constructing ZipFile's directory.
+    # Restrict to standard comment-free, single-volume archives here; never
+    # silently repair offsets or recover members from malformed containers.
+    if len(raw) < 22 or not raw.startswith(b"PK\x03\x04"):
+        raise ValueError("Invalid ZIP structure")
+    marker, disk, cd_disk, disk_count, count, size, offset, comment = unpack("<4s4H2LH", raw[-22:])
+    if (marker != b"PK\x05\x06" or disk != 0 or cd_disk != 0 or disk_count != count
+            or not 1 <= count <= MAX_ZIP_MEMBERS or comment != 0 or offset + size != len(raw) - 22
+            or size > (MAX_ZIP_MEMBERS * (46 + 1024 + 4096))):
+        raise ValueError("Unsupported ZIP directory")
+    # A declared member count alone does not bound the parser if the actual
+    # central directory has more entries. Validate bounded records first.
+    cursor = offset
+    for _ in range(count):
+        if cursor + 46 > len(raw) - 22 or raw[cursor:cursor+4] != b"PK\x01\x02":
+            raise ValueError("Invalid ZIP directory record")
+        name_size, extra_size, comment_size = unpack("<3H", raw[cursor+28:cursor+34])
+        if not 1 <= name_size <= 1024 or extra_size > 4096 or comment_size != 0:
+            raise ValueError("Unsupported ZIP directory record")
+        cursor += 46 + name_size + extra_size
+    if cursor != len(raw) - 22:
+        raise ValueError("ZIP directory count mismatch")
+
+    empty = all_nul = 0
+    with ZipFile(BytesIO(raw)) as archive:
+        seen, files = set(), []
+        for info in archive.infolist():
+            name = info.orig_filename
+            directory = name.endswith("/")
+            path = name[:-1] if directory else name
+            _zip_relative_parts(path)
+            kind = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
+            if (name != info.filename or info.volume != 0 or path in seen or info.flag_bits & 1
+                    or info.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
+                    or (info.compress_type == ZIP_STORED and info.compress_size != info.file_size)
+                    or kind not in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+                    or (info.external_attr & 16 and not directory)):
+                raise ValueError("Unsupported ZIP member type or encoding")
+            seen.add(path)
+            if directory:
+                if path not in allowed_dirs or info.file_size != 0 or info.CRC != 0:
+                    raise ValueError("Unexpected ZIP directory")
+                with archive.open(info) as payload:
+                    if payload.read(1):
+                        raise ValueError("Directory entry must not contain payload data")
+                continue
+            if expected.get(path) != info.file_size:
+                raise ValueError("ZIP file does not match the expected inventory")
+            files.append(info)
+        if len(files) != len(expected):
+            raise ValueError("ZIP file inventory is incomplete")
+
+        for info in files:
+            length, has_nonzero = 0, False
+            with archive.open(info) as payload:
+                while chunk := payload.read(READ_CHUNK_BYTES):
+                    length += len(chunk)
+                    if length > info.file_size:
+                        raise ValueError("ZIP expansion exceeded its declared length")
+                    has_nonzero |= chunk.count(0) != len(chunk)
+            if length != info.file_size:
+                raise ValueError("ZIP file length is inconsistent")
+            empty += length == 0
+            all_nul += length > 0 and not has_nonzero
+    return {
+        "schema_id": "mlcalc.zip_payload_audit", "schema_version": 1,
+        "claim_scope": "declared_sizes_and_payload_presence_only",
+        "n_expected_files": len(expected), "expanded_file_bytes": total,
+        "n_empty_files": empty, "n_all_nul_files": all_nul,
+        "n_nonzero_files": len(expected) - empty - all_nul,
+    }

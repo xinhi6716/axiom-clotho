@@ -233,3 +233,25 @@ one timestamp are counted separately and supply no gap. A gap exactly at the
 maximum is not counted as above it. Output contains only aggregate counts.
 It does not infer missing observations, interpolate, or inspect outcomes.
 Each file has at most 20,000 rows and must contain bounded local UTF-8 JSON.
+
+
+### CLI: check expected archive payload presence
+
+```sh
+mlcalc audit-zip-payloads source.zip manifest.json
+clotho tabular audit-zip-payloads source.zip manifest.json
+```
+
+Separately freeze expected relative POSIX member paths and exact expanded
+sizes, e.g. `{"schema_version":1,"members":[{"path":"data/readings.csv","size_bytes":48}]}`.
+Regular, local, symlink-free files are required on a POSIX installation.
+The command opens a standard comment-free, single-volume ZIP with stored
+or deflate members; matching empty directory entries are optional.
+Limits: 16 MiB archive, 1 MiB manifest, 1,024 total members, and 128 MiB
+expanded files. No contents are extracted, parsed, or reported. Counts
+distinguish empty files from positive-length, entirely NUL-byte files.
+Textual zeroes in a CSV are not NUL bytes. Exit 0 means every expected
+file is nonempty and has at least one non-NUL byte; exit 1 reports some
+empty/all-NUL files. Exit 2 means that no report was produced because the
+inputs were invalid, unsupported or inconsistent. This audit is not a
+format validator or evidence of authenticity or measurement validity.

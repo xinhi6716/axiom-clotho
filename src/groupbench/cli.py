@@ -502,6 +502,26 @@ def _audit_anchor_change_controls_main(argv):
     return 0
 
 
+def _zip_payload_audit_main(argv):
+    from zipfile import BadZipFile, LargeZipFile
+    from zlib import error as CompressionError
+    from .verification import audit_zip_payloads
+
+    parser = argparse.ArgumentParser(prog="mlcalc audit-zip-payloads", allow_abbrev=False,
+        description="Audit expected ZIP member payload presence without extraction.")
+    parser.add_argument("archive", type=Path, help="Local single-volume ZIP archive")
+    parser.add_argument("manifest", type=Path, help="Separately frozen expected relative paths and byte sizes")
+    args = parser.parse_args(argv)
+    try:
+        report = audit_zip_payloads(args.archive, args.manifest)
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    except (ValueError, TypeError, OSError, BadZipFile, LargeZipFile, CompressionError,
+            EOFError, RecursionError, RuntimeError):
+        print("ZIP payload audit rejected: invalid, unsupported or mismatched inputs", file=sys.stderr)
+        return 2
+    return int(report["n_nonzero_files"] != report["n_expected_files"])
+
+
 def _leaderboard_float(value):
     # Preserve nonzero scores below the fixed-decimal display resolution.
     return f"{value:.4e}" if 0 < abs(value) < 0.0001 else f"{value:.4f}"
@@ -516,6 +536,8 @@ def main(argv=None) -> int:
         return plan_group_windows(argv[1:])
     if argv and argv[0] == "validate-group-forward-bundle":
         return _validate_group_forward_main(argv[1:])
+    if argv and argv[0] == "audit-zip-payloads":
+        return _zip_payload_audit_main(argv[1:])
     if argv and argv[0] == "audit-schedule-gaps":
         from .elapsed_lag_support import schedule_gap_main
         return schedule_gap_main(argv[1:])
@@ -588,6 +610,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("audit-zip-payloads", add_help=False,
+                   help="Audit exact ZIP inventory and absent, empty or all-NUL payloads without extraction")
     sub.add_parser("audit-schedule-gaps", add_help=False,
                    help="Audit adjacent schedule gaps against a frozen roster and maximum")
     sub.add_parser("compare-control-availability", add_help=False,
