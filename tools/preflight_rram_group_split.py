@@ -5,7 +5,7 @@ import csv
 import json
 from pathlib import Path
 
-from preflight_rram_split_read_pairing import roster
+from preflight_rram_split_read_pairing import MAX_ROWS, TOKEN, roster
 
 UNITS = {"chip": 1, "address": 2, "cell": 3, "episode": 4}
 
@@ -50,6 +50,32 @@ def condition_support(fit, evaluation, unit, minimum):
     }
 
 
+def lot_support(path, fit, evaluation):
+    fit_chips = {key[0] for key in fit}
+    eval_chips = {key[0] for key in evaluation}
+    chips = fit_chips | eval_chips
+    lot_by_chip = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        if next(reader, []) != ["chip", "lot"]:
+            raise ValueError("lot roster must have exactly chip,lot columns")
+        for index, row in enumerate(reader, 1):
+            if index > MAX_ROWS or len(row) != 2 or not all(TOKEN.fullmatch(label) for label in row):
+                raise ValueError("invalid chip-to-lot declaration")
+            chip, lot = row
+            if chip in lot_by_chip or chip not in chips or lot.lower() == "unknown":
+                raise ValueError("lot roster has a repeated, unexpected, or unknown declaration")
+            lot_by_chip[chip] = lot
+    if lot_by_chip.keys() != chips:
+        raise ValueError("lot roster must cover all declared fit/evaluation chips")
+    fit_lots = {lot_by_chip[chip] for chip in fit_chips}
+    eval_lots = {lot_by_chip[chip] for chip in eval_chips}
+    shared = fit_lots & eval_lots
+    return {"fit_distinct_lots": len(fit_lots), "evaluation_distinct_lots": len(eval_lots),
+            "shared_declared_lots": len(shared),
+            "evaluation_rows_on_fit_lot": sum(lot_by_chip[key[0]] in shared for key in evaluation)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Roster format: chip,address,lane,episode,condition. A declared cell is chip/address/lane. "
@@ -61,6 +87,8 @@ def main():
     parser.add_argument("--disjoint-at", choices=UNITS, required=True)
     parser.add_argument("--minimum-fit-units-per-condition", type=int,
                         help="require this many distinct fit units at the chosen level for each evaluation condition")
+    parser.add_argument("--require-disjoint-lots", type=Path,
+                        help="independent chip,lot roster; lot labels must be globally scoped within the cohort")
     args = parser.parse_args()
     minimum = args.minimum_fit_units_per_condition
     if minimum is not None and minimum < 1:
@@ -69,6 +97,8 @@ def main():
         _, fit = roster(args.fit_roster)
         _, evaluation = roster(args.evaluation_roster)
         report = support(fit, evaluation, args.disjoint_at)
+        if args.require_disjoint_lots is not None:
+            report["declared_lot_support"] = lot_support(args.require_disjoint_lots, fit, evaluation)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
@@ -79,7 +109,8 @@ def main():
         report["declared_fit_condition_support"] = fit_support
         failed_support = bool(fit_support["evaluation_conditions_below_minimum"])
     print(json.dumps(report, indent=2, sort_keys=True))
-    return int(not report["declared_split_disjoint_at_required_unit"] or failed_support)
+    shared_lots = report.get("declared_lot_support", {}).get("shared_declared_lots", 0)
+    return int(not report["declared_split_disjoint_at_required_unit"] or failed_support or bool(shared_lots))
 
 
 if __name__ == "__main__":

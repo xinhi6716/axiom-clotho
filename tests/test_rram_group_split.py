@@ -10,12 +10,16 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_group_spl
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def cli(fit, evaluation, unit, *extra):
+def cli(fit, evaluation, unit, *extra, lots=None):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("fit.csv", "eval.csv"))
         for path, rows in ((a, fit), (b, evaluation)):
             with path.open("w", newline="", encoding="utf-8") as file:
                 csv.writer(file).writerows((HEADER, *rows))
+        if lots is not None:
+            lot_path = Path(directory) / "lots.csv"
+            lot_path.write_text("chip,lot\n" + lots)
+            extra += ("--require-disjoint-lots", str(lot_path))
         return subprocess.run([sys.executable, str(TOOL), "--fit-roster", str(a),
                                "--evaluation-roster", str(b), "--disjoint-at", unit, *extra],
                               text=True, capture_output=True, check=False)
@@ -66,3 +70,15 @@ class RramGroupSplit(unittest.TestCase):
         self.assertNotIn("privateNarrow", result.stdout)
         self.assertEqual(cli(fit, held[2:3], "chip", flag, "2").returncode, 0)
         self.assertEqual(cli(fit, held, "chip", flag, "0").returncode, 2)
+
+    def test_holdout_chip_can_share_manufacturing_lot(self):
+        fit, held = [("A", 1, 0, "early", "p")], [("B", 1, 0, "late", "p")]
+        self.assertEqual(cli(fit, held, "chip").returncode, 0)
+        shared = cli(fit, held, "chip", lots="A,privateLot\nB,privateLot\n")
+        self.assertEqual(shared.returncode, 1, shared.stderr)
+        info = json.loads(shared.stdout)["declared_lot_support"]
+        self.assertEqual((info["shared_declared_lots"], info["evaluation_rows_on_fit_lot"]), (1, 1))
+        self.assertNotIn("privateLot", shared.stdout)
+        self.assertEqual(cli(fit, held, "chip", lots="A,M1\nB,M2\n").returncode, 0)
+        for malformed in ("A,M1\n", "A,M1\nA,M2\nB,M2\n", "A,M1\nB,M2\nC,M3\n"):
+            self.assertEqual(cli(fit, held, "chip", lots=malformed).returncode, 2)
