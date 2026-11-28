@@ -924,6 +924,43 @@ def bound_paired_interval_coverage(rows, *, expected_roster):
     }
 
 
+def bound_paired_whole_group_coverage(rows, *, expected_roster):
+    """Sharp paired B-minus-A whole-group coverage on the finite roster.
+
+    Use bound_paired_interval_coverage's closed-interval row contract.
+    Each arm covers a group only when it covers every one of that group's
+    rows. Both arms share the same unknown truth per row, with independence
+    of *admissible choices* across rows (a product of declared intervals,
+    not statistical independence). Each group contributes one vote.
+    Descriptive sensitivity only; not a future-group or conformal guarantee.
+    """
+    groups = {}
+    for group, lo, hi, al, ah, bl, bh in _paired_bounded_interval_rows(rows, expected_roster):
+        # Coverage membership is constant between endpoints but may differ at
+        # an endpoint because both arms are closed. Probe each relevant
+        # endpoint and one exact midpoint per open segment.
+        cuts = sorted({lo, hi} | {x for x in (al, ah, bl, bh) if lo <= x <= hi})
+        probe = cuts + [(x + y) / 2 for x, y in zip(cuts, cuts[1:])]
+        states = {(al <= y <= ah, bl <= y <= bh) for y in probe}
+        prior = groups.get(group, {(True, True)})
+        groups[group] = {(a and c, b and d) for a, b in prior for c, d in states}
+
+    by_group = {}
+    lower = upper = 0
+    for group, states in sorted(groups.items()):
+        gaps = [int(b) - int(a) for a, b in states]
+        left, right = min(gaps), max(gaps)
+        by_group[group] = {"possible_joint_coverage": tuple(sorted(states)),
+                           "coverage_b_minus_a_bounds": (left, right)}
+        lower += left
+        upper += right
+    count = len(groups)
+    return {
+        "n_rows": len(rows), "n_declared_groups": count, "by_group": by_group,
+        "whole_group_coverage_b_minus_a_bounds": (Fraction(lower, count), Fraction(upper, count)),
+    }
+
+
 def bound_paired_aggregate_bias(rows, *, expected_roster):
     """Bound signed bias and paired absolute aggregate bias with censored truths.
 
