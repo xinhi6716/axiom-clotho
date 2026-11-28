@@ -135,7 +135,7 @@ impl fmt::Display for SupportError {
 
 impl std::error::Error for SupportError {}
 
-fn validate_table(columns: &[FeatureColumn]) -> Result<usize, SupportError> {
+fn validate_table(columns: &[FeatureColumn], verify_unique_names: bool) -> Result<usize, SupportError> {
     if !(1..=MAX_FEATURES).contains(&columns.len()) {
         return Err(SupportError::FeatureCount);
     }
@@ -145,7 +145,7 @@ fn validate_table(columns: &[FeatureColumn]) -> Result<usize, SupportError> {
     }
     let mut names = HashSet::new();
     for column in columns {
-        if !names.insert(column.name.as_str()) {
+        if verify_unique_names && !names.insert(column.name.as_str()) {
             return Err(SupportError::DuplicateNames);
         }
         if column.values.len() != rows {
@@ -207,25 +207,35 @@ pub fn prediction_input_support(
     training: &[FeatureColumn],
     incoming: &[FeatureColumn],
 ) -> Result<InputSupport, SupportError> {
-    let n_training_rows = validate_table(training)?;
-    let n_prediction_rows = validate_table(incoming)?;
-    let query_by_name: HashMap<_, _> = incoming
-        .iter()
-        .map(|column| (column.name.as_str(), &column.values))
-        .collect();
-    if training.len() != incoming.len()
-        || training
+    let n_training_rows = validate_table(training, true)?;
+    // Matching the validated training order proves incoming name uniqueness
+    // and schema membership. Still validate every incoming value before scoring.
+    let aligned = training.len() == incoming.len()
+        && training.iter().zip(incoming).all(|(source, query)| source.name == query.name);
+    let n_prediction_rows = validate_table(incoming, !aligned)?;
+    let query_by_name = if aligned {
+        None
+    } else {
+        let by_name: HashMap<_, _> = incoming
             .iter()
-            .any(|column| !query_by_name.contains_key(column.name.as_str()))
-    {
-        return Err(SupportError::SchemaMismatch);
-    }
+            .map(|column| (column.name.as_str(), &column.values))
+            .collect();
+        if training.len() != incoming.len()
+            || training.iter().any(|column| !by_name.contains_key(column.name.as_str()))
+        {
+            return Err(SupportError::SchemaMismatch);
+        }
+        Some(by_name)
+    };
 
     // Bit flags keep aggregate row unions bounded by the prediction row limit.
     let mut flags = vec![0u8; n_prediction_rows];
     let mut features = Vec::with_capacity(training.len());
-    for source in training {
-        let query = query_by_name[source.name.as_str()];
+    for (source, incoming_column) in training.iter().zip(incoming) {
+        let query = match &query_by_name {
+            Some(by_name) => by_name[source.name.as_str()],
+            None => &incoming_column.values,
+        };
         if std::mem::discriminant(&source.values) != std::mem::discriminant(query)
             && !query.all_missing()
         {

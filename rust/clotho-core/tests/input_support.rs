@@ -445,3 +445,28 @@ fn singleton_and_late_second_categories_match_literal_bytes() {
     assert_eq!(result.row_flag_counts.unseen_category, 3);
     assert_eq!(result.row_flag_counts.non_missing_value_in_all_missing_training_feature, 3);
 }
+
+#[test]
+fn aligned_and_reordered_support_preserve_training_order_and_value_validation() {
+    let train = [
+        numeric("x", &[Some(-0.0), None, Some(4.0)]),
+        categorical("lot", &[None, Some("A"), Some("B")]),
+        categorical("recipe", &[None, None, None]),
+    ];
+    let mut query = [
+        numeric("x", &[Some(8.0), None, Some(0.0)]),
+        categorical("lot", &[Some("unknown"), Some("A"), None]),
+        numeric("recipe", &[None, None, None]),
+    ];
+    let aligned = prediction_input_support(&train, &query).unwrap();
+    assert_eq!(aligned.features.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x", "lot", "recipe"]);
+    query.swap(0, 2);
+    assert_eq!(prediction_input_support(&train, &query), Ok(aligned));
+    query.swap(0, 2);
+    query[1] = categorical("lot", &[Some("A\0"), None, None]);
+    assert_eq!(prediction_input_support(&train, &query), Err(SupportError::NulCategory));
+    query[1].name = "other".into();
+    assert_eq!(prediction_input_support(&train, &query), Err(SupportError::NulCategory));
+    query[1].name = "x".into();
+    assert_eq!(prediction_input_support(&train, &query), Err(SupportError::DuplicateNames));
+}
