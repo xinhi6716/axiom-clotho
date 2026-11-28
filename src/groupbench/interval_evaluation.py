@@ -372,6 +372,78 @@ def compare_saved_interval_scores(document_a, document_b):
     }
 
 
+def paired_linear_trajectory_mse(rows, *, expected_roster):
+    """Compare exact elapsed-time MSE on frozen clocks under linear interpolation.
+
+    Supply (trace ID, times, observed, forecast A, forecast B) and an
+    independent roster of (trace ID, group ID, full time sequence). Times
+    must increase strictly, match that roster exactly and share one physical
+    unit across traces. The response unit must also be common. All series
+    are continuous piecewise linear between knots. No resampling, omitted
+    endpoints or fill for missing values is accepted. Freeze the clocks
+    before evaluating outcomes and qualify segment lengths/interpolation
+    separately: this is not the unobserved true continuous-time error.
+
+    Within each declared group, integrate each segment separately and divide
+    by the summed trace durations (even if traces overlap in clock time).
+    Return both globally elapsed-weighted and equal-group summaries. The
+    latter averages the within-group MSEs, not the unnormalized integrals.
+    """
+    def sequence(value):
+        return type(value) in (tuple, list) and 2 <= len(value) <= MAX_ROWS
+
+    if not all(type(x) in (tuple, list) and 1 <= len(x) <= MAX_ROWS
+               for x in (rows, expected_roster)):
+        raise ValueError("Trajectory rows and the expected roster must be bounded nonempty sequences.")
+    roster, n_knots = {}, 0
+    for entry in expected_roster:
+        if type(entry) is not tuple or len(entry) != 3 or not sequence(entry[2]):
+            raise ValueError("The frozen roster requires trace ID, group ID and a bounded time sequence.")
+        key, group = map(_label, entry[:2])
+        n_knots += len(entry[2])
+        if key in roster or n_knots > MAX_ROWS:
+            raise ValueError("Frozen trace IDs must be unique and total knots must not exceed 20,000.")
+        t = tuple(map(_number, entry[2]))
+        if any(start >= end for start, end in zip(t, t[1:])):
+            raise ValueError("Trajectory clocks must increase strictly.")
+        roster[key] = group, t
+
+    seen, groups = set(), {}
+    for entry in rows:
+        if type(entry) is not tuple or len(entry) != 5:
+            raise ValueError("Trajectory rows require trace ID, times, observed and two forecast series.")
+        key = _label(entry[0])
+        if key not in roster or key in seen:
+            raise ValueError("Trajectory rows must match the frozen roster exactly.")
+        seen.add(key)
+        group, expected_times = roster[key]
+        if not all(sequence(x) and len(x) == len(expected_times) for x in entry[1:]):
+            raise ValueError("Trajectory series must contain every frozen knot exactly once.")
+        t, y, a, b = [tuple(map(_number, x)) for x in entry[1:]]
+        if t != expected_times:
+            raise ValueError("Trajectory clocks must match the frozen roster exactly.")
+        accum = groups.setdefault(group, [Fraction(), Fraction(), Fraction()])
+        accum[0] += t[-1] - t[0]
+        for i, (left, right) in enumerate(zip(t, t[1:])):
+            width = right - left
+            for j, p in enumerate((a, b), 1):
+                r0, r1 = p[i]-y[i], p[i+1]-y[i+1]
+                accum[j] += width * (r0*r0 + r0*r1 + r1*r1) / 3
+    if len(seen) != len(roster):
+        raise ValueError("Trajectory rows must match the frozen roster exactly.")
+
+    def summary(a, b):
+        return {"a_mse": a, "b_mse": b, "mse_b_minus_a": b-a}
+
+    elapsed = sum(g[0] for g in groups.values())
+    return {
+        "n_traces": len(seen), "n_groups": len(groups), "total_elapsed": elapsed,
+        "elapsed_weighted": summary(*(sum(g[i] for g in groups.values()) / elapsed for i in (1, 2))),
+        "equal_group": summary(*(sum(g[i] / g[0] for g in groups.values()) / len(groups)
+                                 for i in (1, 2))),
+    }
+
+
 def calibration_rank_bounds(rows, *, expected_row_ids, alpha):
     """Bound the attempted-cohort split rank, not target or future coverage.
 
