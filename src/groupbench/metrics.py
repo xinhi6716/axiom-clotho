@@ -1121,6 +1121,67 @@ def paired_quantile_pinball_bounds(rows, *, expected_roster, quantile):
     }
 
 
+def paired_group_reference_scaled_mae(rows, *, expected_roster, reference_scenarios):
+    """Score B-minus-A MAE over explicit joint positive reference scenarios.
+
+    Complete rows are (row_id, observed, forecast_a, forecast_b), with
+    an independently frozen (row_id, group_id) roster. Each named scenario
+    maps every roster group to one positive reference error in that group's
+    target unit, applied identically to both models. Freeze these references
+    or the allowed scenarios from external metrology or pre-origin baseline
+    errors; do not recompute them from scored truth. Use a common unit for
+    interpreting the raw aggregate.
+
+    Group normalization changes relative contributions across groups. The
+    result gives exact fractions using represented binary64 inputs, for
+    equal rows or equal groups, and attained extrema across the listed
+    scenarios only. It is not a confidence set, a bound between scenarios,
+    or an implementation of a particular time-series reference recipe.
+    """
+    if type(reference_scenarios) is not dict or not 1 <= len(reference_scenarios) <= 128:
+        raise ValueError("Supply a bounded nonempty dict of named reference scenarios.")
+    totals = {}
+    for group, a, b in _paired_group_error_units(rows, expected_roster):
+        record = totals.setdefault(group, [0, 0])
+        record[0] += b - a
+        record[1] += 1
+    if len(totals) * len(reference_scenarios) > 20_000:
+        raise ValueError("Joint scenarios must contain at most 20,000 group-reference pairs.")
+    row_scores, group_scores = {}, {}
+    n, g = len(rows), len(totals)
+    for scenario, references in reference_scenarios.items():
+        if not _paired_roster_id(scenario) or type(references) is not dict or references.keys() != totals.keys():
+            raise ValueError("Use valid scenario names and complete frozen group reference maps.")
+        if not all(map(_paired_roster_id, references)):
+            raise ValueError("Reference groups must be valid literal identifiers.")
+        row_sum, group_sum = Fraction(), Fraction()
+        for group, (gap, count) in totals.items():
+            scale = _paired_binary64_units(references[group])
+            if scale <= 0:
+                raise ValueError("Every group reference must be strictly positive.")
+            row_sum += Fraction(gap, scale)
+            group_sum += Fraction(gap, scale * count)
+        row_scores[scenario] = row_sum / n
+        group_scores[scenario] = group_sum / g
+
+    def result(values, raw):
+        left = min(values, key=lambda name: (values[name], name))
+        right = min(values, key=lambda name: (-values[name], name))
+        return {
+            "raw_b_minus_a_mae": raw,
+            "b_minus_a_by_scenario": dict(sorted(values.items())),
+            "scaled_b_minus_a_scenario_bounds": (values[left], values[right]),
+            "attaining_scenarios": (left, right),
+        }
+
+    unit = _BINARY64_QUANTUM_DENOMINATOR
+    return {
+        "n_rows": n, "n_groups": g, "n_reference_scenarios": len(reference_scenarios),
+        "row_weighted": result(row_scores, Fraction(sum(x[0] for x in totals.values()), unit*n)),
+        "equal_group": result(group_scores, sum(Fraction(x, unit*y) for x, y in totals.values()) / g),
+    }
+
+
 def paired_mae_group_weight_bounds(rows, *, expected_roster, group_weight_bounds):
     """Bound B-minus-A MAE over a predeclared target group composition.
 
