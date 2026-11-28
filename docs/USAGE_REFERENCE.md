@@ -679,7 +679,8 @@ existing training and saved bundles are unchanged.
 
 For an existing regression prediction bundle, `mlcalc validate-prediction-bundle
 RUN_DIR` checks supported manifest/CSV count, position and input-support count
-relationships in the exact checksummed bytes. It does not fit or load a model.
+relationships in the exact checksummed bytes. This command uses only the
+Python standard library. It does not fit or load a model.
 This is separate from the unchanged byte-only `mlcalc verify`. Supported schema
 combinations, smaller parser bounds and explicitly unchecked metadata are in
 [the prediction bundle contract](../docs/PREDICTION_BUNDLE_SCHEMA.md). A pass is not

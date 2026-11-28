@@ -561,6 +561,24 @@ def _numeric_csv_audit_main(argv):
     return 0
 
 
+def _validate_prediction_main(run_dir):
+    # The prediction schema reader uses only the standard library; keep this
+    # route outside the model-dependency and pandas-specific error boundary.
+    _load_dependencies("validate_prediction_bundle_schema")
+    try:
+        result = validate_prediction_bundle_schema(run_dir)
+        print(f"Prediction contract {result.contract_version} checked: schema {result.schema_version}, {result.n_predictions} rows, {result.n_features} features.")
+        print(f"Input support: {result.input_support}.")
+        print("Checked metadata subset and exact CSV bytes only; not scientific correctness, authenticity, model execution, or an atomic snapshot.")
+        if result.schema_version == "1.5":
+            print("Declared candidate, selection and weighted-fit details are consistency-checked, not proof of actual training weights or source truth.")
+        print("Additional manifest fields and unlisted files are not validated.")
+        return 0
+    except (ValueError, TypeError, OSError) as exc:
+        print(f"groupbench: {exc}", file=sys.stderr)
+        return 2
+
+
 def _leaderboard_float(value):
     # Preserve nonzero scores below the fixed-decimal display resolution.
     return f"{value:.4e}" if 0 < abs(value) < 0.0001 else f"{value:.4f}"
@@ -719,19 +737,12 @@ The groupbench command is an alias for the same CLI.""",
     from .binary.cli import add_binary_parser, run_binary
     add_binary_parser(sub)
     args = parser.parse_args(argv)
+    if args.command == "validate-prediction-bundle":
+        return _validate_prediction_main(args.run_dir)
     _load_dependencies(*_DEPENDENCIES)
     try:
         if args.command == "binary":
             return run_binary(args)
-        if args.command == "validate-prediction-bundle":
-            result = validate_prediction_bundle_schema(args.run_dir)
-            print(f"Prediction contract {result.contract_version} checked: schema {result.schema_version}, {result.n_predictions} rows, {result.n_features} features.")
-            print(f"Input support: {result.input_support}.")
-            print("Checked metadata subset and exact CSV bytes only; not scientific correctness, authenticity, model execution, or an atomic snapshot.")
-            if result.schema_version == "1.5":
-                print("Declared candidate, selection and weighted-fit details are consistency-checked, not proof of actual training weights or source truth.")
-            print("Additional manifest fields and unlisted files are not validated.")
-            return 0
         if args.command == "validate-evaluation-bundle":
             options = {}
             if args.require_run_key:
