@@ -238,9 +238,10 @@ def _check_normalized_query_fingerprint(manifest, query, features):
         if (expected not in ("float64", "object")
                 or (str(column.dtype) != expected and not column.isna().all())):
             raise SavedScoringError("Declared query feature types cannot admit the retained query.")
+    return normalized
 
 
-def _check_query_support_missingness(manifest, query):
+def _check_query_support_missingness(manifest, query, normalized=None):
     support = manifest.get("input_support")
     if support is None:
         return
@@ -272,7 +273,25 @@ def _check_query_support_missingness(manifest, query):
             flag, count = unseen_flag, feature["unseen_category_count"]
         elif not all_missing_training:
             flag = range_flag
-            count = feature["below_training_min_count"] + feature["above_training_max_count"]
+            below = feature["below_training_min_count"]
+            above = feature["above_training_max_count"]
+            count = below + above
+            if normalized is not None and count:
+                # Strict min/max flags are ordered prefixes/suffixes of
+                # present query values: a fixed threshold cannot split ties.
+                values = normalized[feature["name"]].to_numpy()
+                positions = np.flatnonzero(present)
+                order = positions[np.argsort(values[positions], kind="stable")]
+                high = len(order) - above
+                for cut in (below, high):
+                    if 0 < cut < len(order) and values[order[cut - 1]] == values[order[cut]]:
+                        raise SavedScoringError("Saved numeric range support splits ties in the retained query.")
+                # The counts, if feasible, identify the rows exactly. They
+                # do not identify the original training min/max themselves.
+                for mask in (eligible[flag], required[flag]):
+                    mask[order[:below]] = True
+                    mask[order[high:]] = True
+                continue
         else:
             continue
         if count:
@@ -331,8 +350,8 @@ def compare_saved_predictions(run_a, run_b, query_csv, outcomes_csv, contract):
             raise SavedScoringError("Both target columns must match the explicit common target declaration.")
         if any(name not in query.columns for name in config["features"]):
             raise SavedScoringError("Original query is missing a declared model feature column.")
-        _check_normalized_query_fingerprint(manifest, query, config["features"])
-        _check_query_support_missingness(manifest, query)
+        normalized = _check_normalized_query_fingerprint(manifest, query, config["features"])
+        _check_query_support_missingness(manifest, query, normalized)
     outcome_raw, outcome_hash = _read_outcomes(outcomes_csv)
     outcomes = _outcomes(outcome_raw, n)
     report_a = _score_loaded_bundle(loaded_a, outcomes, outcome_hash)
