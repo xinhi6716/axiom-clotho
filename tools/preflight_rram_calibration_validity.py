@@ -28,7 +28,8 @@ def rows(path, fields):
             yield row
 
 
-def audit(roster_path, evidence_path, cert_path):
+def audit(roster_path, evidence_path, cert_path, *, require_range=False):
+    range_field = ["range"] if require_range else []
     roster = {}
     for row in rows(roster_path, ["read_id", "instrument", "channel", "measurand"]):
         key = row.pop("read_id")
@@ -39,35 +40,50 @@ def audit(roster_path, evidence_path, cert_path):
         raise ValueError
 
     certificates = {}
-    for row in rows(cert_path, ["certificate", "instrument", "channel", "measurand", "from_utc", "until_utc"]):
+    known_scopes = set()
+    for row in rows(cert_path, ["certificate", "instrument", "channel", "measurand", "from_utc", "until_utc"] + range_field):
         start, end = instant(row["from_utc"]), instant(row["until_utc"])
         scope = tuple(row[field] for field in ("instrument", "channel", "measurand"))
         key = (row["certificate"], scope)
+        known_scopes.add(key)
+        if require_range:
+            if row["range"] == "unknown":
+                raise ValueError
+            key += (row["range"],)
         if key in certificates or start >= end:
             raise ValueError
         certificates[key] = start, end
-    known_ids = {key for key, _ in certificates}
+    known_ids = {cert for cert, _ in known_scopes}
 
     evidence = {}
-    for row in rows(evidence_path, ["read_id", "capture_utc", "certificate"]):
+    for row in rows(evidence_path, ["read_id", "capture_utc", "certificate"] + range_field):
         key = row["read_id"]
         if key not in roster or key in evidence:
             raise ValueError
-        evidence[key] = instant(row["capture_utc"]), row["certificate"]
+        evidence[key] = instant(row["capture_utc"]), row["certificate"], row.get("range")
 
     reasons = dict.fromkeys(("valid", "missing_read_metadata", "unknown_certificate",
                              "scope_mismatch", "before_validity", "expired"), 0)
+    if require_range:
+        reasons.update(unknown_recorded_range=0, range_outside_scope=0)
     for key, scope in roster.items():
         if key not in evidence:
             status = "missing_read_metadata"
         else:
-            capture, cert = evidence[key]
+            capture, cert, recorded_range = evidence[key]
+            cert_scope = (cert, scope)
             if cert not in known_ids:
                 status = "unknown_certificate"
-            elif (cert, scope) not in certificates:
+            elif cert_scope not in known_scopes:
                 status = "scope_mismatch"
+            elif require_range and recorded_range == "unknown":
+                status = "unknown_recorded_range"
             else:
-                start, end = certificates[cert, scope]
+                scope_key = cert_scope + (recorded_range,) if require_range else cert_scope
+                if scope_key not in certificates:
+                    reasons["range_outside_scope"] += 1
+                    continue
+                start, end = certificates[scope_key]
                 status = "before_validity" if capture < start else "expired" if capture >= end else "valid"
         reasons[status] += 1
     return {"planned_reads": len(roster), "reads_by_status": reasons}
@@ -85,9 +101,13 @@ def main():
                         help="CSV: read_id,capture_utc,certificate")
     parser.add_argument("--certificates", required=True, type=Path,
                         help="CSV: certificate,instrument,channel,measurand,from_utc,until_utc")
+    parser.add_argument("--require-recorded-range", action="store_true",
+                        help="require a final range column in evidence and certificates, using the same "
+                             "independently documented range identifiers; use unknown only for evidence")
     args = parser.parse_args()
     try:
-        result = audit(args.roster, args.evidence, args.certificates)
+        result = audit(args.roster, args.evidence, args.certificates,
+                       require_range=args.require_recorded_range)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))

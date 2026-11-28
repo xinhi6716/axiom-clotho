@@ -7,14 +7,17 @@ import unittest
 
 
 class CalibrationValidityTest(unittest.TestCase):
-    def run_audit(self, roster, evidence, scopes):
+    def run_audit(self, roster, evidence, scopes, *, by_range=False):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
+            suffix = ",range" if by_range else ""
+            if by_range:
+                command.append("--require-recorded-range")
             for option, fields, data in (
                 ("roster", "read_id,instrument,channel,measurand", roster),
-                ("evidence", "read_id,capture_utc,certificate", evidence),
-                ("certificates", "certificate,instrument,channel,measurand,from_utc,until_utc", scopes),
+                ("evidence", "read_id,capture_utc,certificate" + suffix, evidence),
+                ("certificates", "certificate,instrument,channel,measurand,from_utc,until_utc" + suffix, scopes),
             ):
                 path = Path(directory) / (option + ".csv")
                 path.write_text(fields + "\n" + data)
@@ -51,3 +54,19 @@ class CalibrationValidityTest(unittest.TestCase):
             self.assertEqual(run.returncode, 2)
             self.assertEqual(run.stdout, "")
             self.assertEqual(run.stderr, "invalid calibration metadata: check input schemas and declarations\n")
+
+    def test_certificate_for_different_range_does_not_cover_read(self):
+        roster = "A,meter,A,current\nB,meter,A,current\nC,meter,A,current\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:03Z,R1\n"
+        evidence = ("A,2000-01-01T00:00:01Z,cert,R1\nB,2000-01-01T00:00:01Z,cert,R2\n"
+                    "C,2000-01-01T00:00:01Z,cert,unknown\n")
+        got = self.run_audit(roster, evidence, scope, by_range=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["planned_reads"], 3)
+        self.assertEqual(report["reads_by_status"]["valid"], 1)
+        self.assertEqual(report["reads_by_status"]["range_outside_scope"], 1)
+        self.assertEqual(report["reads_by_status"]["unknown_recorded_range"], 1)
+        boundary = self.run_audit(roster, evidence, scope.replace(",R1\n", ",unknown\n"), by_range=True)
+        self.assertEqual(boundary.returncode, 2)
+        self.assertEqual(boundary.stdout, "")
