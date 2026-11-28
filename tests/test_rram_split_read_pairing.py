@@ -10,7 +10,7 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_split_rea
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def run(pre_rows, post_rows, post_header=HEADER, *, alias=False):
+def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("pre.csv", "post.csv"))
         for path, header, rows in ((a, HEADER, pre_rows), (b, post_header, post_rows)):
@@ -19,8 +19,17 @@ def run(pre_rows, post_rows, post_header=HEADER, *, alias=False):
             else:
                 with path.open("w", newline="", encoding="utf-8") as stream:
                     csv.writer(stream).writerows((header, *rows))
-        return subprocess.run([sys.executable, str(TOOL), "--pre-roster", str(a), "--post-roster", str(b)],
-                              text=True, capture_output=True, check=False)
+        command = [sys.executable, str(TOOL), "--pre-roster", str(a), "--post-roster", str(b)]
+        if plan is not None:
+            p = Path(directory) / "plan.csv"
+            if plan == "alias":
+                p.hardlink_to(a)
+            else:
+                with p.open("w", newline="", encoding="utf-8") as stream:
+                    csv.writer(stream).writerows((HEADER, *plan))
+            command.extend(("--planned-roster", str(p)))
+        return subprocess.run(command, text=True, capture_output=True, check=False)
+
 
 
 class SplitReadPairing(unittest.TestCase):
@@ -58,3 +67,19 @@ class SplitReadPairing(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
             self.assertIn(error, result.stderr)
+
+    def test_frozen_plan_detects_common_omission_and_substitution(self):
+        plan = [("synthetic", 9, i, "e", "test") for i in range(3)]
+        substituted = [plan[0], ("synthetic", 9, 4, "e", "test"),
+                       ("synthetic", 9, 2, "e", "other")]
+        self.assertEqual(run(substituted, substituted).returncode, 0)
+        result = run(substituted, substituted, plan=plan)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report["all_declared_rows_pair_exactly"])
+        expected = {"missing_identities": 1, "unplanned_identities": 1, "condition_mismatches": 1}
+        self.assertEqual(report["planned_support"]["pre"], expected)
+        self.assertEqual(report["planned_support"]["post"], expected)
+        self.assertEqual(report["planned_support"]["exact_planned_pairs"], 1)
+        self.assertEqual(run(plan, plan, plan=plan).returncode, 0)
+        self.assertEqual(run(plan, plan, plan="alias").returncode, 2)

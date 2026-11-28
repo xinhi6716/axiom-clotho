@@ -63,6 +63,26 @@ def pair_support(pre, post):
     }
 
 
+def planned_support(plan, pre, post):
+    def side(observed):
+        return {
+            "missing_identities": len(plan.keys() - observed.keys()),
+            "unplanned_identities": len(observed.keys() - plan.keys()),
+            "condition_mismatches": sum(plan[key] != observed[key]
+                                        for key in plan.keys() & observed.keys()),
+        }
+
+    exact = sum(key in pre and key in post and plan[key] == pre[key] == post[key]
+                for key in plan)
+    return {
+        "planned_rows": len(plan),
+        "exact_planned_pairs": exact,
+        "pre": side(pre),
+        "post": side(post),
+        "all_planned_rows_and_only_planned_rows_pair_exactly": exact == len(plan) == len(pre) == len(post),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Each roster's identity must come from its own source acquisition metadata. "
@@ -71,19 +91,27 @@ def main():
     ))
     parser.add_argument("--pre-roster", type=Path, required=True)
     parser.add_argument("--post-roster", type=Path, required=True)
+    parser.add_argument("--planned-roster", type=Path,
+                        help="independent frozen plan with the same metadata columns")
     args = parser.parse_args()
     try:
         pre_file, pre = roster(args.pre_roster)
         post_file, post = roster(args.post_roster)
-        if pre_file == post_file:
-            raise ValueError("pre and post rosters must be distinct inputs")
+        plan_file, plan = roster(args.planned_roster) if args.planned_roster is not None else (None, None)
+        if pre_file == post_file or plan_file in (pre_file, post_file):
+            raise ValueError("pre, post and optional planned rosters must be distinct inputs")
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
     report = pair_support(pre, post)
+    passed = report["all_declared_rows_pair_exactly"]
+    if plan is not None:
+        support = planned_support(plan, pre, post)
+        report["planned_support"] = support
+        passed = support["all_planned_rows_and_only_planned_rows_pair_exactly"]
     print(json.dumps(report, indent=2, sort_keys=True))
-    return int(not report["all_declared_rows_pair_exactly"])
+    return int(not passed)
 
 
 if __name__ == "__main__":
