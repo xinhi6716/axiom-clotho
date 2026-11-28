@@ -235,6 +235,32 @@ impl FeatureScaler {
         deltas: &mut [f64],
     ) -> Result<Self, RegressionError> {
         let origin = x[0][column];
+        // Wide encoded tables can contain many repeated constant columns.
+        // Probe cheap positions first; exact equality over the whole column
+        // proves there is no nonzero normalized delta to guard.
+        if x.len() >= 32
+            && x[1][column] == origin
+            && x[x.len() / 2][column] == origin
+            && x[x.len() - 1][column] == origin
+        {
+            let mut constant = true;
+            for (delta, row) in deltas.iter_mut().zip(x) {
+                if row[column] != origin {
+                    constant = false;
+                    break;
+                }
+                // Keep the sign of zero for mixed +0/-0 coordinates.
+                *delta = row[column] - origin;
+            }
+            if constant {
+                return Ok(Self {
+                    origin,
+                    magnitude: if origin == 0.0 { 1.0 } else { origin.abs() },
+                    mean_delta: 0.0,
+                    deviation: 1.0,
+                });
+            }
+        }
         let magnitude = x
             .iter()
             .map(|row| row[column].abs())
@@ -530,6 +556,29 @@ fn check_condition(columns: &[Vec<f64>]) -> Result<(), RegressionError> {
 #[cfg(test)]
 mod pivot_tests {
     use super::*;
+
+    #[test]
+    fn constant_feature_scaling_preserves_signed_deltas_and_extreme_magnitudes() {
+        for origin in [-0.0_f64, 0.0, f64::from_bits(1), f64::MAX, -f64::MAX] {
+            let table: Vec<_> = (0..40).map(|row| {
+                vec![if row % 2 != 0 && origin == 0.0 { -origin } else { origin }]
+            }).collect();
+            let mut short_deltas = [1.0; 8];
+            let mut long_deltas = [1.0; 40];
+            let short = FeatureScaler::fit_into(&table[..8], 0, &mut short_deltas).unwrap();
+            let long = FeatureScaler::fit_into(&table, 0, &mut long_deltas).unwrap();
+            assert_eq!(format!("{short:?}"), format!("{long:?}"));
+            for (i, actual) in long_deltas.iter().enumerate() {
+                assert_eq!(actual.to_bits(), short_deltas[i % 8].to_bits());
+            }
+        }
+        let mut table = vec![vec![0.0]; 40];
+        table[38][0] = 1.0; // Invisible to the initial probes.
+        let mut deltas = [0.0; 40];
+        let scaler = FeatureScaler::fit_into(&table, 0, &mut deltas).unwrap();
+        assert_eq!(deltas[38].to_bits(), scaler.transform(1.0).unwrap().to_bits());
+        assert_ne!(deltas[38], deltas[39]);
+    }
 
     #[test]
     fn qr_norm_zero_skipping_preserves_hypot_recurrence_bits() {
