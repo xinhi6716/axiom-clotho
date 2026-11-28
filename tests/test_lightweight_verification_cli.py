@@ -11,8 +11,8 @@ import unittest
 from groupbench import verification
 
 SOURCE = str(Path(__file__).resolve().parents[1] / "src")
-# Exact help from the pre-change CLI at tree cda0981885701e71b2388936e5d0d192fa47c712.
-HELP_SHA256 = "db2fb290c1731f6e632c609c01bd24eaafa8aff25ca70d0963ba82f968108325"
+# Exact shared verify help with the opt-in JSON receipt.
+HELP_SHA256 = "b4049dd61353c9d4565acd747765b55ce3f2df42bda65bac28ececb1987b8ea9"
 ROUTES = (
     ("console", "mlcalc", "groupbench.cli:main", []),
     ("console", "groupbench", "groupbench.cli:main", []),
@@ -146,6 +146,34 @@ class LightweightVerificationCLITests(unittest.TestCase):
                     self.assertEqual(result.stdout, expected_stdout(kind, payloads))
         self.assertEqual(self.snapshot(), before)
 
+    @unittest.skipUnless(verification._SAFE_OPEN_SUPPORTED, "Requires POSIX no-follow descriptor access")
+    def test_opt_in_json_receipt_works_for_all_opaque_bundle_kinds(self):
+        fixtures = {kind: self.make_bundle("private-" + kind, kind) for kind in INVENTORIES}
+        before = self.snapshot()
+        for route in ROUTES:
+            for kind, (folder, payloads) in fixtures.items():
+                with self.subTest(route=route[1], bundle=kind):
+                    result = self.invoke(route, ["--json", str(folder)])
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+                    self.assertNotIn(b"private", result.stdout)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "schema_id": "mlcalc.bundle_byte_verification",
+                        "schema_version": 1,
+                        "bundle_type": kind,
+                        "n_verified_files": len(payloads),
+                        "verified_payload_bytes": sum(map(len, payloads.values())),
+                        "claim_scope": "listed_payload_bytes_only",
+                        "authenticity_verified": False,
+                        "scientific_validity_checked": False,
+                        "execution_verified": False,
+                        "atomic_snapshot": False,
+                    })
+            failure = self.invoke(route, ["--json", str(self.root / "private-unavailable")])
+            self.assertEqual((failure.returncode, failure.stdout), (2, b""))
+            self.assertNotIn(b"private", failure.stderr)
+            self.assertIn(b"bundle byte verification failed", failure.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_parse_failures_are_subcommand_focused_and_do_not_write(self):
         cases = (([], b"the following arguments are required: run_dir"),
                  (["unused", "--unknown"], b"unrecognized arguments: --unknown"),
@@ -156,7 +184,7 @@ class LightweightVerificationCLITests(unittest.TestCase):
                 with self.subTest(route=route[1], args=args):
                     result = self.invoke(route, args)
                     self.assertEqual((result.returncode, result.stdout), (2, b""))
-                    self.assertEqual(result.stderr, b"usage: groupbench verify [-h] run_dir\ngroupbench verify: error: " + error + b"\n")
+                    self.assertEqual(result.stderr, b"usage: groupbench verify [-h] [--json] run_dir\ngroupbench verify: error: " + error + b"\n")
         self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(verification._SAFE_OPEN_SUPPORTED, "Requires POSIX no-follow descriptor access")

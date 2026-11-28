@@ -281,6 +281,7 @@ def _add_verify_parser(sub):
                             description="Check SHA-256 byte integrity only, not scientific/model correctness. No fitting, writes, or model loading.",
                             epilog="Requires POSIX no-follow file access. Limits: 16 KiB checksums.json; 64 MiB per payload. Exit status: 0 verified, 2 failed.")
     verify.add_argument("run_dir", type=Path, help="Existing evaluation or prediction directory (no symlink components)")
+    verify.add_argument("--json", action="store_true", help="Emit one versioned aggregate receipt on stdout")
     return verify
 
 
@@ -292,12 +293,31 @@ def _verify_main(argv):
     _load_dependencies("verify_bundle")
     try:
         result = verify_bundle(args.run_dir)
+        if args.json:
+            document = {
+                "schema_id": "mlcalc.bundle_byte_verification",
+                "schema_version": 1,
+                "bundle_type": result.bundle_type,
+                "n_verified_files": len(result.files),
+                "verified_payload_bytes": result.total_bytes,
+                "claim_scope": "listed_payload_bytes_only",
+                "authenticity_verified": False,
+                "scientific_validity_checked": False,
+                "execution_verified": False,
+                "atomic_snapshot": False,
+            }
+            print(json.dumps(document, sort_keys=True, allow_nan=False))
+            return 0
         print(f"Verified {result.bundle_type} bundle: {len(result.files)} files, {result.total_bytes} payload bytes match checksums.json.")
         print("Byte integrity only, not scientific/model correctness, authenticity, or proof of execution.")
         print("Unlisted files are not checked. This is not an atomic directory snapshot; verify an idle directory.")
         return 0
     except (ValueError, TypeError, OSError) as exc:
-        print(f"groupbench: {exc}", file=sys.stderr)
+        if args.json:
+            print("groupbench: bundle byte verification failed; use verify without --json for details.",
+                  file=sys.stderr)
+        else:
+            print(f"groupbench: {exc}", file=sys.stderr)
         return 2
 
 

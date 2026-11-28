@@ -613,6 +613,15 @@ mlcalc verify runs/example-predictions
 
 `verify` only reads an existing directory. It does not fit a model, open the report in a browser, parse payload contents, load serialized models, read source datasets, access the network, or create/repair files. Exit status **0** means every expected file's observed bytes match `checksums.json`; **2** means verification or command usage failed. A missing file, changed byte, malformed/duplicate checksum record, unsupported file set, or unsafe file path fails verification.
 
+For automation, use `mlcalc verify --json RUN_DIR` or
+`clotho tabular verify --json RUN_DIR`. On exit 0, stdout contains one
+`mlcalc.bundle_byte_verification` version-1 JSON receipt with the supported
+bundle type, verified file count and payload byte count. Receipt counts
+exclude the checksum manifest and unlisted files. On exit 2, stdout is
+empty and stderr gives a generic diagnostic; rerun without `--json` for
+human-readable details. This option does not change what is verified.
+The default human-readable success output remains unchanged.
+
 The existing checksum format is exactly `{"algorithm": "sha256", "files": {"filename": "64 lowercase hexadecimal characters"}}`. Evaluation bundles must list exactly `report.html`, `summary.json`, `manifest.json`, and `predictions.csv`. Prediction bundles must list exactly `manifest.json` and `predictions.csv`, with no stale `report.html` or `summary.json` entries in the directory. Current-source temporal bundles list exactly `temporal_result.json`, report type `temporal_evaluation`, and reject stale `manifest.json`, `summary.json`, `predictions.csv`, or `report.html` names. Other unlisted files are not opened or verified. This command does not validate the manifest, CSV, report, temporal JSON, or model semantics and does not recognize arbitrary checksum manifests. Use `validate_group_forward_evaluation_bundle` for temporal declared-result consistency; byte verification does not dispatch to it.
 
 Verification requires POSIX directory-relative file access and no-follow opens. It fails closed on platforms without these primitives. Use a direct relative or absolute directory path without `..`, a network-style `//` root, or symlink components; checksum/payload entries must be regular files, not symlinks, directories, or FIFOs. Metadata is capped at **16 KiB** and each of at most four payloads at **64 MiB**, with **64 KiB** streaming reads. Larger bundles are rejected rather than partially verified. These are byte/read bounds, not a wall-clock deadline or a sandbox; use trusted local storage and OS limits where needed.
