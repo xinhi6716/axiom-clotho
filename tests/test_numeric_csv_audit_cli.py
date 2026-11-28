@@ -56,3 +56,45 @@ class NumericCsvAuditCliTests(unittest.TestCase):
                     self.assertEqual((bad.returncode, bad.stdout), (2, b""))
                     self.assertIn(b"numeric CSV audit rejected:", bad.stderr)
                     self.assertNotIn(b"private", bad.stderr)
+
+    def test_optional_frozen_row_keys_detect_same_count_substitution(self):
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        env = dict(os.environ, PYTHONPATH=source, PYTHONDONTWRITEBYTECODE="1")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            csv, contract, roster = [root / ("private " + name) for name in
+                                     ("dataset.csv", "schema.json", "roster.json")]
+            good = b"private-id,private-current\n001,0\n1,1e-200\n"
+            contract.write_text('{"schema_version":1,"columns":["private-id","private-current"],'
+                                '"numeric_columns":["private-current"],"expected_rows":2}')
+            expected = '{"schema_version":1,"key_column":"private-id","expected_row_keys":["1","001"]}'
+            for route in (("groupbench",), ("mlworkflow", "tabular")):
+                def invoke(*args):
+                    return subprocess.run([sys.executable, "-S", "-m", *route,
+                                           "audit-numeric-csv", csv.name, contract.name, *args],
+                                          cwd=root, env=env, capture_output=True, timeout=12)
+                csv.write_bytes(good)
+                roster.write_text(expected)
+                originals = {p.name: p.read_bytes() for p in root.iterdir()}
+                pinned = invoke("--expected-row-roster", roster.name)
+                self.assertEqual((pinned.returncode, pinned.stderr), (0, b""))
+                report = json.loads(pinned.stdout)
+                self.assertEqual(report.pop("row_roster_checked"), "exact_unique_declared_keys")
+                self.assertEqual(report, json.loads(invoke().stdout))
+                self.assertNotIn(b"private", pinned.stdout)
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, originals)
+                for wrong in (good.replace(b"001,0", b"1,0"), good.replace(b"001,0", b"002,0")):
+                    csv.write_bytes(wrong)
+                    self.assertEqual(invoke().returncode, 0)
+                    invalid = invoke("--expected-row-roster", roster.name)
+                    self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
+                    self.assertNotIn(b"private", invalid.stderr)
+                csv.write_bytes(good)
+                for invalid_roster in (expected.replace('"1","001"', '"1","1"'),
+                                       expected.replace('"1","001"', '1,"001"'),
+                                       expected.replace('"1","001"', '"1"'),
+                                       expected.replace('"key_column":"private-id"', '"key_column":"absent"')):
+                    roster.write_text(invalid_roster)
+                    invalid = invoke("--expected-row-roster", roster.name)
+                    self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
+                    self.assertNotIn(b"private", invalid.stderr)

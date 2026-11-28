@@ -329,9 +329,32 @@ MAX_NUMERIC_CSV_BYTES = 16 * 1024 * 1024
 MAX_NUMERIC_CSV_ROWS = 20_000
 MAX_NUMERIC_CSV_COLUMNS = 100
 MAX_NUMERIC_CSV_CONTRACT_BYTES = 64 * 1024
+MAX_NUMERIC_CSV_ROSTER_BYTES = 8 * 1024 * 1024
 
 
-def audit_numeric_csv(csv_path, contract_path):
+def _csv_identity(value):
+    return (type(value) is str and 1 <= len(value) <= 256 and value == value.strip()
+            and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in value))
+
+
+def _numeric_csv_roster(path, columns, expected_rows):
+    raw = _read_regular_input(path, MAX_NUMERIC_CSV_ROSTER_BYTES)
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                     parse_constant=_reject_constant)
+    if (type(doc) is not dict or set(doc) != {"schema_version", "key_column", "expected_row_keys"}
+            or type(doc["schema_version"]) is not int or doc["schema_version"] != 1
+            or not _csv_identity(doc["key_column"]) or doc["key_column"] not in columns):
+        raise ValueError("Invalid numeric CSV row roster")
+    keys = doc["expected_row_keys"]
+    if type(keys) is not list or len(keys) != expected_rows or not all(map(_csv_identity, keys)):
+        raise ValueError("Invalid numeric CSV row keys")
+    unique = set(keys)
+    if len(unique) != len(keys):
+        raise ValueError("Duplicate numeric CSV row keys")
+    return columns.index(doc["key_column"]), unique
+
+
+def audit_numeric_csv(csv_path, contract_path, *, expected_row_roster=None):
     """Check a frozen CSV shape and exact decimal fields, never emit values."""
     import csv
     from io import StringIO
@@ -351,14 +374,14 @@ def audit_numeric_csv(csv_path, contract_path):
 
     def names(items):
         return (type(items) is list and 1 <= len(items) <= MAX_NUMERIC_CSV_COLUMNS
-                and all(type(name) is str and 1 <= len(name) <= 256 and name == name.strip()
-                        and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
-                        for name in items)
+                and all(map(_csv_identity, items))
                 and len(set(items)) == len(items))
 
     if not names(columns) or not names(numeric) or not set(numeric) <= set(columns):
         raise ValueError("Invalid numeric CSV column roster")
 
+    roster = (None if expected_row_roster is None
+              else _numeric_csv_roster(expected_row_roster, columns, contract["expected_rows"]))
     raw_csv = _read_regular_input(csv_path, MAX_NUMERIC_CSV_BYTES)
     if b"\x00" in raw_csv:
         raise ValueError("NUL bytes are not accepted in CSV")
@@ -373,13 +396,22 @@ def audit_numeric_csv(csv_path, contract_path):
         count += 1
         if count > contract["expected_rows"] or len(row) != len(columns):
             raise ValueError("CSV record count or width disagrees with contract")
+        if roster is not None:
+            key_position, remaining = roster
+            key = row[key_position]
+            if key not in remaining:
+                raise ValueError("CSV row keys disagree with the frozen roster")
+            remaining.remove(key)
         normalize_decimal_tokens([row[i] for i in positions], grammar)
-    if count != contract["expected_rows"]:
+    if count != contract["expected_rows"] or (roster is not None and roster[1]):
         raise ValueError("CSV record count disagrees with contract")
 
-    return {
+    report = {
         "schema_id": "mlcalc.numeric_csv_audit", "schema_version": 1,
         "claim_scope": "declared_csv_shape_and_decimal_syntax_only",
         "n_rows": count, "n_columns": len(columns),
         "n_numeric_columns": len(positions), "n_numeric_cells": count * len(positions),
     }
+    if roster is not None:
+        report["row_roster_checked"] = "exact_unique_declared_keys"
+    return report

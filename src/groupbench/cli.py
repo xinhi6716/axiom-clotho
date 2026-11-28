@@ -554,9 +554,11 @@ def _numeric_csv_audit_main(argv):
         description="Check frozen CSV shape and exact decimal columns; aggregate counts only.")
     parser.add_argument("csv", type=Path, help="Local UTF-8 CSV file")
     parser.add_argument("contract", type=Path, help="Frozen v1 ordered columns, numeric subset, and exact row count")
+    parser.add_argument("--expected-row-roster", type=Path,
+                        help="Separately frozen v1 exact string row keys")
     args = parser.parse_args(argv)
     try:
-        report = audit_numeric_csv(args.csv, args.contract)
+        report = audit_numeric_csv(args.csv, args.contract, expected_row_roster=args.expected_row_roster)
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     except (ValueError, TypeError, OSError, CsvError, InvalidOperation, RecursionError):
         print("numeric CSV audit rejected: invalid, unavailable or mismatched inputs", file=sys.stderr)

@@ -275,3 +275,15 @@ Limits are 16 MiB of CSV, 64 KiB of contract, 20,000 rows, and 100 columns.
 Success reports aggregate counts on stdout, not paths, header names or
 values. Rejection exits 2 without a report. This is a shape and lexical
 check, not a validation of units, scientific provenance or model suitability.
+
+
+Row count alone cannot detect one research observation replacing another.
+To check identity too, pass `--expected-row-roster roster.json` with a
+separately frozen declaration such as
+`{"schema_version":1,"key_column":"device","expected_row_keys":["001","1"]}`.
+The roster file is at most 8 MiB and must contain exactly as many unique
+strings as the declared row count. IDs are case-sensitive and taken from
+decoded CSV cells without numeric or whitespace normalization. File and
+roster order can differ. Missing, extra or repeated keys reject; success
+adds a roster-check status but reports no IDs. The command cannot verify
+how the roster was generated or that values belong to a particular ID.
