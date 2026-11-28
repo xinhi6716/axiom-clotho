@@ -189,8 +189,19 @@ def load_document(text):
         return result
     def constant(value):
         raise ValueError("Nonfinite JSON constant")
+    def decimal(token):
+        # A syntactically legal JSON exponent can exceed Decimal's storage.
+        # With a disabled InvalidOperation trap, Decimal returns NaN instead.
+        try:
+            value = Decimal(token)
+        except InvalidOperation:
+            raise ValueError("Invalid decimal JSON token") from None
+        if not value.is_finite():
+            raise ValueError("Invalid decimal JSON token")
+        return value
+
     try:
-        return json.loads(text, object_pairs_hook=pairs, parse_float=Decimal, parse_constant=constant)
+        return json.loads(text, object_pairs_hook=pairs, parse_float=decimal, parse_constant=constant)
     except RecursionError as exc:
         raise ValueError("JSON nesting exceeds supported depth") from exc
 
