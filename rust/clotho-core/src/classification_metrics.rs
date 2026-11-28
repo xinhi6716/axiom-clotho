@@ -133,8 +133,25 @@ pub fn binary_metrics(
     // An endpoint-only prefix is valid by construction; once a score is
     // not an endpoint, validate the remainder against the closed interval.
     let first_other = probability.iter().position(|&p| !((p == 0.0) | (p == 1.0)));
+    let mut constant_fractional = false;
     if let Some(first) = first_other {
-        if probability[first..].iter().any(|p| !(0.0..=1.0).contains(p)) {
+        // Intercept-only baselines commonly repeat one fractional score.
+        // If the sample agrees, validate the repeated prefix by equality
+        // and resume ordinary validation at the first different probability.
+        let mut validate_from = first;
+        if first == 0
+            && probability.len() >= 32
+            && (0.0..=1.0).contains(&probability[0])
+            && probability[0] == probability[probability.len() - 1]
+            && probability[0] == probability[probability.len() / 2]
+        {
+            validate_from = probability[1..]
+                .iter()
+                .position(|&p| p != probability[0])
+                .map_or(probability.len(), |offset| offset + 1);
+            constant_fractional = validate_from == probability.len();
+        }
+        if probability[validate_from..].iter().any(|p| !(0.0..=1.0).contains(p)) {
             return Err(ClassificationMetricsError::InvalidProbability);
         }
     }
@@ -148,6 +165,9 @@ pub fn binary_metrics(
     if first_other.is_none() && y_true.len() >= 8 {
         (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
             endpoint_sums(y_true, probability, threshold);
+    } else if constant_fractional {
+        (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
+            constant_fractional_sums(y_true, probability[0], threshold);
     } else {
         for (&label, &value) in y_true.iter().zip(probability) {
             let positive = label == 1.0;
@@ -197,7 +217,12 @@ pub fn binary_metrics(
         f1: ratio(twice_tp, twice_tp + fp as f64 + fn_ as f64),
         log_loss: loss_sum.total() / count,
         brier,
-        roc_auc: ranked_auc(y_true, probability, n_positive, n_negative, first_other.is_none()),
+        roc_auc: if constant_fractional {
+            // With both classes, every pair contributes exactly half credit.
+            (n_positive != 0 && n_negative != 0).then_some(0.5)
+        } else {
+            ranked_auc(y_true, probability, n_positive, n_negative, first_other.is_none())
+        },
         n_positive,
         n_negative,
         tp,
@@ -205,6 +230,31 @@ pub fn binary_metrics(
         tn,
         fn_,
     })
+}
+
+// Preserve row-wise compensated addition and the exact libm values; only
+// hoist terms that depend on the fixed probability and binary label.
+#[inline(never)]
+fn constant_fractional_sums(
+    labels: &[f64],
+    probability: f64,
+    threshold: f64,
+) -> (usize, usize, usize, CompensatedSum, CompensatedSum) {
+    let clipped = probability.clamp(LOG_LOSS_EPSILON, 1.0 - LOG_LOSS_EPSILON);
+    let losses = [-(-clipped).ln_1p(), -clipped.ln()];
+    let positive_error = probability - 1.0;
+    let squares = [probability * probability, positive_error * positive_error];
+    let mut loss = CompensatedSum::default();
+    let mut brier = CompensatedSum::default();
+    let mut actual = 0;
+    for &label in labels {
+        let positive = usize::from(label == 1.0);
+        actual += positive;
+        loss.add(losses[positive]);
+        brier.add(squares[positive]);
+    }
+    let (tp, predicted) = if probability >= threshold { (actual, labels.len()) } else { (0, 0) };
+    (tp, actual, predicted, loss, brier)
 }
 
 // Endpoints have only four distinct clipped losses. Evaluate the same
@@ -466,6 +516,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn constant_fractional_scores_keep_runtime_loss_and_tiny_brier_contract() {
+        let labels: Vec<_> = (0..97).map(|i| if i % 3 == 0 { 1.0 } else { -0.0 }).collect();
+        for p in [f64::from_bits(1), LOG_LOSS_EPSILON, 0.125, 0.5, f64::from_bits(1.0_f64.to_bits() - 1)] {
+            let p = std::hint::black_box(p);
+            let result = binary_metrics(&labels, &[p; 97], p).unwrap();
+            let mut loss = CompensatedSum::default();
+            let mut brier = CompensatedSum::default();
+            for &label in &labels {
+                let clipped = p.clamp(LOG_LOSS_EPSILON, 1.0 - LOG_LOSS_EPSILON);
+                loss.add(if label == 1.0 { -clipped.ln() } else { -(-clipped).ln_1p() });
+                let error = p - label;
+                brier.add(error * error);
+            }
+            assert_eq!(result.roc_auc, Some(0.5));
+            assert_eq!((result.tp, result.fp, result.fn_, result.tn), (33, 64, 0, 0));
+            assert_eq!(result.log_loss.to_bits(), (loss.total() / 97.0).to_bits());
+            assert_eq!(result.brier.to_bits(), (brier.total() / 97.0).to_bits());
+        }
+        assert_eq!(
+            binary_metrics(&[0.0; 97], &[f64::from_bits(1); 97], 0.5),
+            Err(ClassificationMetricsError::BrierUnderflow),
+        );
+        let mut almost = [0.5; 97];
+        almost[95] = f64::NAN; // The constant probes cannot see this score.
+        assert_eq!(
+            binary_metrics(&labels, &almost, 0.5),
+            Err(ClassificationMetricsError::InvalidProbability),
+        );
     }
 
     #[test]
