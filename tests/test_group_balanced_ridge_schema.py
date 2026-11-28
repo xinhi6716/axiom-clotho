@@ -235,6 +235,45 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
                 result.write(root)
                 validate(root)
 
+    def test_v2_evaluation_fit_width_respects_retained_categorical_sparsity(self):
+        import pandas as pd
+        from groupbench import benchmark
+
+        targets = {"g": list("abcdef") * 2, "y": [i * i for i in range(12)]}
+        for category, impossible_width in (([None] * 12, 2), (["only"] + [None] * 11, 3)):
+            frame = pd.DataFrame(targets | {"category": pd.Series(category, dtype=object)})
+            for encoding in ("legacy-v1", "distinct-v2"):
+                with self.subTest(width=impossible_width, encoding=encoding):
+                    result = benchmark(frame, target="y", group="g", baselines=(FAMILY,),
+                                       outer_splits=3, inner_splits=2, categorical_encoding=encoding)
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        result.write(root)
+                        self.assertEqual(validate_evaluation_bundle(root).n_rows, 12)
+                        manifest = json.loads((root / "manifest.json").read_text())
+                        self.assertEqual(manifest["feature_schema"][0]["dtype"], "object")
+                        self.assertEqual(manifest["feature_schema"][0]["missing_count"], category.count(None))
+                        raw = (root / "predictions.csv").read_bytes()
+                        audit = manifest["outer_folds"][0]
+                        for details_kind in ("inner", "final"):
+                            with self.subTest(details_kind=details_kind):
+                                changed = deepcopy(manifest)
+                                altered = changed["outer_folds"][0]
+                                if details_kind == "inner":
+                                    for r in altered["inner_selection"]:
+                                        r["inner_fit_details"][0]["details"]["transformed_features"] = impossible_width
+                                else:
+                                    altered["family_fit_details"][FAMILY]["transformed_features"] = impossible_width
+                                self.assertLessEqual(impossible_width, audit["inner_folds"][0]["train_rows"])
+                                write_bundle(root, changed, result.summary, raw)
+                                verify_bundle(root)
+                                with self.assertRaisesRegex(ValueError, "preprocessing width.*feature roster"):
+                                    validate_evaluation_bundle(root)
+                                # Missing counts were not present on every legacy artifact.
+                                changed["feature_schema"][0].pop("missing_count")
+                                write_bundle(root, changed, result.summary, raw)
+                                self.assertEqual(validate_evaluation_bundle(root).n_rows, 12)
+
     def test_v2_fit_width_must_be_feasible_for_retained_features(self):
         import pandas as pd
         from groupbench import benchmark, fit_predict

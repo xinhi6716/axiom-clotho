@@ -583,7 +583,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
             if version == "1.4":
                 _extended_selection_v2(audit, n-test_rows, len(train_groups), inner, expected_seed,
                                        config, group_sizes={g: len(group_rows[g]) for g in train_groups},
-                                       feature_schema=manifest.get("feature_schema"))
+                                       feature_schema=manifest.get("feature_schema"), feature_population=n)
             elif optional:
                 _optional_selection_metadata(audit, n-test_rows, len(train_groups), inner, expected_seed, optional)
                 if version == "1.2":

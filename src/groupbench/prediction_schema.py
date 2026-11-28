@@ -579,33 +579,45 @@ def _balanced_ridge_details(value, rows, groups, alpha, group_sizes=None):
     return value
 
 
-def _width_profile(feature_schema):
+def _width_profile(feature_schema, feature_population):
     # Only interpret the normalized dtype spellings emitted by this writer.
     # An omitted historical roster or an unrecognized dtype is not enough
     # to recover numeric versus categorical preprocessing assignments.
     if not isinstance(feature_schema, list) or not 1 <= len(feature_schema) <= MAX_FEATURES:
         return None
-    numeric = 0
+    numeric, category_caps = 0, []
     for record in feature_schema:
         dtype = record.get("dtype") if isinstance(record, dict) else None
         if type(dtype) is not str or dtype not in ("float64", "object"):
             return None
-        numeric += dtype == "float64"
-    return numeric, len(feature_schema) - numeric
+        if dtype == "float64":
+            numeric += 1
+        else:
+            cap = 64
+            # Evaluation, unlike prediction, may retain validated missing
+            # counts over its full source cohort. A subset cannot contain
+            # more distinct present values than the full cohort's present
+            # rows. The constant imputer adds at most one category.
+            if feature_population is not None and "missing_count" in record:
+                missing = record["missing_count"]
+                cap = min(cap, feature_population - missing + (missing > 0))
+            category_caps.append(cap)
+    return numeric, category_caps
 
 
 def _check_transformed_width(width, fit_rows, profile):
     if profile is None:
         return
-    numeric, categorical = profile
+    numeric, category_caps = profile
     # The frozen recipe retains even an entirely missing feature. Numeric
     # imputation and scaling preserve one column; categorical imputation
     # forms at least one category and one-hot encoding caps width at 64.
-    if not numeric + categorical <= width <= numeric + categorical * min(64, fit_rows):
+    if not numeric + len(category_caps) <= width <= numeric + sum(min(cap, fit_rows) for cap in category_caps):
         _fail("extended-families-v2 preprocessing width is impossible for the retained feature roster and fit rows.")
 
 
-def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_sizes=None, feature_schema=None):
+def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_sizes=None,
+                           feature_schema=None, feature_population=None):
     """Strict v2 declarations and retained-count checks, without replaying fits."""
     _count(seed, 2**32 - 1)
     optional = [f for f in _EXTENDED_CAPABILITIES_V2 if f in config["baselines"]]
@@ -652,7 +664,7 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
     if objective not in ("mae", "group_mae"):
         _fail("extended-families-v2 selection objective differs.")
     widths, ridge_summaries, kernel_bases = {}, {}, {}
-    feature_profile = _width_profile(feature_schema)
+    feature_profile = _width_profile(feature_schema, feature_population)
     for record, candidate in zip(records, candidates):
         record = _object(record)
         keys = _SELECTION_RECORD_V2 | ({"inner_fit_details"} if candidate["family"] in optional else set())
