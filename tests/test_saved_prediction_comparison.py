@@ -143,6 +143,52 @@ class SavedPredictionComparisonTests(unittest.TestCase):
                 amend(self.b, lambda m: m.pop("new_features_sha256"))
                 self.assertEqual(self.score()["n_rows"], 3)  # historical masks-only receipt
 
+    def test_normalized_query_requires_whole_category_unseen_counts(self):
+        import pandas as pd
+        from groupbench import fit_predict, validate_prediction_bundle_schema
+
+        self.query.write_text("x,z,response\nu,1,99\nu,1,99\nv,1,99\nv,1,99\nv,1,99\n")
+        self.outcomes.write_text("row_position,group,observed\n" + "".join(
+            f"{i},A,0\n" for i in range(5)))
+        self.build(self.a, (0,) * 5)
+        incoming, query_digest = cli._read_csv_with_hash(self.query)
+        train = pd.DataFrame({"x": ["v", "seen"] * 3, "z": [1] * 6,
+                              "g": "A A B B C C".split(), "response": range(6)})
+        result = fit_predict(train, incoming[["x", "z"]], target="response", group="g",
+                             baselines=("dummy",), inner_splits=2, prediction_source_sha256=query_digest)
+        result.write(self.b, overwrite=True)
+        self.assertEqual(self.score()["n_rows"], 5)
+        self.assertEqual(result.manifest["input_support"]["features"][0]["unseen_category_count"], 2)
+
+        for count in (1, 4, 3):
+            with self.subTest(count=count):
+                result.write(self.b, overwrite=True)
+                def modify(manifest):
+                    support = manifest["input_support"]
+                    support["features"][0]["unseen_category_count"] = count
+                    support["row_flag_counts"]["unseen_category"] = support["rows_with_any_flag"] = count
+                amend(self.b, modify)
+                validate_prediction_bundle_schema(self.b)
+                if count == 3:
+                    # Feasible counts cannot recover the actual vocabulary.
+                    self.assertEqual(self.score()["n_rows"], 5)
+                else:
+                    before = snapshot(self.root)
+                    with self.assertRaisesRegex(scoring.SavedScoringError, "whole query categories"):
+                        self.score()
+                    self.assertEqual(before, snapshot(self.root))
+                    amend(self.b, lambda m: m.pop("new_features_sha256"))
+                    self.assertEqual(self.score()["n_rows"], 5)
+
+    def test_category_count_bitset_matches_small_exhaustive_oracle(self):
+        from itertools import product
+
+        for weights in product(range(1, 4), repeat=4):
+            possible = {sum(w for w, use in zip(weights, chosen) if use)
+                        for chosen in product((False, True), repeat=len(weights))}
+            for count in range(sum(weights) + 1):
+                self.assertEqual(scoring._whole_category_count_possible(weights, count), count in possible)
+
     def test_method_labels_have_distinct_unicode_scalar_identity(self):
         bad = dict(self.contract, method_a='\ud83d\ude00', method_b='\U0001f600')
         with self.assertRaisesRegex(scoring.SavedScoringError, 'Unicode scalar'):

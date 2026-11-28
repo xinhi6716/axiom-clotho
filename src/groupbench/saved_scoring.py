@@ -5,6 +5,7 @@ Read-only and zero-fit, not a fresh holdout or an identity/provenance guarantee.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -241,6 +242,32 @@ def _check_normalized_query_fingerprint(manifest, query, features):
     return normalized
 
 
+def _whole_category_count_possible(category_sizes, count):
+    """Exact bounded subset-sum over whole categories; no vocabulary inference."""
+    frequencies = Counter(category_sizes)
+    total = sum(size * copies for size, copies in frequencies.items())
+    count = min(count, total - count)  # a subset exists iff its complement does
+    if count <= 0:
+        return count == 0
+    wanted = 1 << count
+    limit = (wanted << 1) - 1
+    reachable = 1
+    for size, copies in frequencies.items():
+        # Binary chunks encode every quantity 0..copies without scanning each
+        # singleton. The bitset never grows beyond the bounded query roster.
+        chunk = 1
+        while copies:
+            take = min(chunk, copies)
+            weight = take * size
+            if weight <= count:
+                reachable = (reachable | (reachable << weight)) & limit
+                if reachable & wanted:
+                    return True
+            copies -= take
+            chunk <<= 1
+    return False
+
+
 def _check_query_support_missingness(manifest, query, normalized=None):
     support = manifest.get("input_support")
     if support is None:
@@ -271,6 +298,10 @@ def _check_query_support_missingness(manifest, query, normalized=None):
             rows_with_unsupported |= present
         if feature["kind"] == "categorical":
             flag, count = unseen_flag, feature["unseen_category_count"]
+            if normalized is not None and 0 < count < int(present.sum()):
+                multiplicities = Counter(normalized[feature["name"]].to_numpy()[present])
+                if not _whole_category_count_possible(multiplicities.values(), count):
+                    raise SavedScoringError("Saved unseen count cannot be formed from whole query categories.")
         elif not all_missing_training:
             flag = range_flag
             below = feature["below_training_min_count"]
