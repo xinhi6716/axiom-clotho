@@ -45,3 +45,19 @@ class ReadQualityTest(unittest.TestCase):
                 got = self.run_audit(plan, log)
                 self.assertEqual(got.returncode, 2)
                 self.assertEqual(got.stdout, "")
+
+    def test_cooccurring_status_bits_count_once_per_pair(self):
+        plan = "A,R1\nB,R1\n"
+        evidence = ("A,early,compliance+overrange,R1\n"
+                    "A,late,settling+compliance,R1\n"
+                    "B,early,settled,R1\nB,late,settled,R1\n")
+        report = self.run_audit(plan, evidence)
+        self.assertEqual(report.returncode, 1, report.stderr)
+        counts = json.loads(report.stdout)
+        self.assertEqual(counts["pairs_matching_status_and_range"], 1)
+        reasons = counts["pairs_by_reason_nonexclusive"]
+        self.assertEqual([reasons[key] for key in ("compliance", "overrange", "settling")],
+                         [1, 1, 1])
+        for invalid in ("settled+compliance", "unknown+compliance", "compliance+compliance", "overrange+"):
+            bad = evidence.replace("compliance+overrange", invalid)
+            self.assertEqual(self.run_audit(plan, bad).returncode, 2)

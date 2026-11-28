@@ -5,7 +5,19 @@ import json
 from pathlib import Path
 
 
-STATUSES = {"settled", "compliance", "overrange", "settling", "unknown"}
+FAULTS = {"compliance", "overrange", "settling"}
+
+
+def status_flags(status):
+    if status == "settled":
+        return set()
+    if status == "unknown":
+        return {"unknown_status"}
+    tokens = status.split("+")
+    flags = set(tokens)
+    if len(flags) != len(tokens) or not flags <= FAULTS:
+        raise ValueError
+    return flags
 
 
 def records(path, fields):
@@ -32,9 +44,9 @@ def audit(plan_path, quality_path):
     for row in records(quality_path, ("pair", "role", "status", "range")):
         pair, role = row["pair"], row["role"]
         if (pair not in plan or role not in {"early", "late"}
-                or row["status"] not in STATUSES or (pair, role) in reads):
+                or (pair, role) in reads):
             raise ValueError
-        reads[pair, role] = (row["status"], row["range"])
+        reads[pair, role] = (status_flags(row["status"]), row["range"])
 
     reasons = dict.fromkeys(("missing_read", "unknown_status", "compliance", "overrange",
                              "settling", "unknown_range", "unexpected_range", "range_changed"), 0)
@@ -46,11 +58,8 @@ def audit(plan_path, quality_path):
             if (pair, role) not in reads:
                 flags.add("missing_read")
                 continue
-            status, read_range = reads[pair, role]
-            if status == "unknown":
-                flags.add("unknown_status")
-            elif status != "settled":
-                flags.add(status)
+            read_flags, read_range = reads[pair, role]
+            flags.update(read_flags)
             if read_range == "unknown":
                 flags.add("unknown_range")
             else:
@@ -76,8 +85,8 @@ def main():
     parser.add_argument("--plan", required=True, type=Path,
                         help="CSV: pair,expected_range")
     parser.add_argument("--quality", required=True, type=Path,
-                        help="CSV: pair,role,status,range; role early/late; status " +
-                             "/".join(sorted(STATUSES)) + "; use unknown for missing range")
+                        help="CSV: pair,role,status,range; role early/late; status settled, unknown, or one or "
+                             "more distinct faults joined by + (compliance/overrange/settling)")
     args = parser.parse_args()
     try:
         result = audit(args.plan, args.quality)
