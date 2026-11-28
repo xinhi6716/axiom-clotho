@@ -234,7 +234,7 @@ def _decode_zip_inventory(raw):
     return files, directories, total
 
 
-def _read_zip_input(path, limit):
+def _read_regular_input(path, limit):
     path = Path(path)
     if path.name in ("", ".", ".."):
         raise ValueError("Expected an explicit regular file")
@@ -250,8 +250,8 @@ def audit_zip_payloads(archive_path, manifest_path):
     from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
     expected, allowed_dirs, total = _decode_zip_inventory(
-        _read_zip_input(manifest_path, MAX_ZIP_MANIFEST_BYTES))
-    raw = _read_zip_input(archive_path, MAX_ZIP_BYTES)
+        _read_regular_input(manifest_path, MAX_ZIP_MANIFEST_BYTES))
+    raw = _read_regular_input(archive_path, MAX_ZIP_BYTES)
     # Bound the number of members before constructing ZipFile's directory.
     # Restrict to standard comment-free, single-volume archives here; never
     # silently repair offsets or recover members from malformed containers.
@@ -322,4 +322,64 @@ def audit_zip_payloads(archive_path, manifest_path):
         "n_expected_files": len(expected), "expanded_file_bytes": total,
         "n_empty_files": empty, "n_all_nul_files": all_nul,
         "n_nonzero_files": len(expected) - empty - all_nul,
+    }
+
+
+MAX_NUMERIC_CSV_BYTES = 16 * 1024 * 1024
+MAX_NUMERIC_CSV_ROWS = 20_000
+MAX_NUMERIC_CSV_COLUMNS = 100
+MAX_NUMERIC_CSV_CONTRACT_BYTES = 64 * 1024
+
+
+def audit_numeric_csv(csv_path, contract_path):
+    """Check a frozen CSV shape and exact decimal fields, never emit values."""
+    import csv
+    from io import StringIO
+
+    from .quantity_contract import QuantityDeclaration, normalize_decimal_tokens
+
+    raw_contract = _read_regular_input(contract_path, MAX_NUMERIC_CSV_CONTRACT_BYTES)
+    contract = json.loads(raw_contract.decode("utf-8"), object_pairs_hook=_unique_object,
+                          parse_constant=_reject_constant)
+    if (type(contract) is not dict
+            or set(contract) != {"schema_version", "columns", "numeric_columns", "expected_rows"}
+            or type(contract["schema_version"]) is not int or contract["schema_version"] != 1
+            or type(contract["expected_rows"]) is not int
+            or not 1 <= contract["expected_rows"] <= MAX_NUMERIC_CSV_ROWS):
+        raise ValueError("Invalid numeric CSV contract")
+    columns, numeric = contract["columns"], contract["numeric_columns"]
+
+    def names(items):
+        return (type(items) is list and 1 <= len(items) <= MAX_NUMERIC_CSV_COLUMNS
+                and all(type(name) is str and 1 <= len(name) <= 256 and name == name.strip()
+                        and not any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
+                        for name in items)
+                and len(set(items)) == len(items))
+
+    if not names(columns) or not names(numeric) or not set(numeric) <= set(columns):
+        raise ValueError("Invalid numeric CSV column roster")
+
+    raw_csv = _read_regular_input(csv_path, MAX_NUMERIC_CSV_BYTES)
+    if b"\x00" in raw_csv:
+        raise ValueError("NUL bytes are not accepted in CSV")
+    reader = csv.reader(StringIO(raw_csv.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != columns:
+        raise ValueError("CSV header disagrees with declared order")
+    positions = tuple(columns.index(name) for name in numeric)
+    grammar = QuantityDeclaration("csv_value", "decimal_token", "literal", "caller_declared",
+                                  "dimensionless", "1")
+    count = 0
+    for row in reader:
+        count += 1
+        if count > contract["expected_rows"] or len(row) != len(columns):
+            raise ValueError("CSV record count or width disagrees with contract")
+        normalize_decimal_tokens([row[i] for i in positions], grammar)
+    if count != contract["expected_rows"]:
+        raise ValueError("CSV record count disagrees with contract")
+
+    return {
+        "schema_id": "mlcalc.numeric_csv_audit", "schema_version": 1,
+        "claim_scope": "declared_csv_shape_and_decimal_syntax_only",
+        "n_rows": count, "n_columns": len(columns),
+        "n_numeric_columns": len(positions), "n_numeric_cells": count * len(positions),
     }

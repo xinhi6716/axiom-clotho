@@ -522,6 +522,25 @@ def _zip_payload_audit_main(argv):
     return int(report["n_nonzero_files"] != report["n_expected_files"])
 
 
+def _numeric_csv_audit_main(argv):
+    from csv import Error as CsvError
+    from decimal import InvalidOperation
+    from .verification import audit_numeric_csv
+
+    parser = argparse.ArgumentParser(prog="mlcalc audit-numeric-csv", allow_abbrev=False,
+        description="Check frozen CSV shape and exact decimal columns; aggregate counts only.")
+    parser.add_argument("csv", type=Path, help="Local UTF-8 CSV file")
+    parser.add_argument("contract", type=Path, help="Frozen v1 ordered columns, numeric subset, and exact row count")
+    args = parser.parse_args(argv)
+    try:
+        report = audit_numeric_csv(args.csv, args.contract)
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    except (ValueError, TypeError, OSError, CsvError, InvalidOperation, RecursionError):
+        print("numeric CSV audit rejected: invalid, unavailable or mismatched inputs", file=sys.stderr)
+        return 2
+    return 0
+
+
 def _leaderboard_float(value):
     # Preserve nonzero scores below the fixed-decimal display resolution.
     return f"{value:.4e}" if 0 < abs(value) < 0.0001 else f"{value:.4f}"
@@ -536,6 +555,8 @@ def main(argv=None) -> int:
         return plan_group_windows(argv[1:])
     if argv and argv[0] == "validate-group-forward-bundle":
         return _validate_group_forward_main(argv[1:])
+    if argv and argv[0] == "audit-numeric-csv":
+        return _numeric_csv_audit_main(argv[1:])
     if argv and argv[0] == "audit-zip-payloads":
         return _zip_payload_audit_main(argv[1:])
     if argv and argv[0] == "audit-schedule-gaps":
@@ -610,6 +631,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("audit-numeric-csv", add_help=False,
+                   help="Check frozen CSV row count, ordered header, and exact decimal fields")
     sub.add_parser("audit-zip-payloads", add_help=False,
                    help="Audit exact ZIP inventory and absent, empty or all-NUL payloads without extraction")
     sub.add_parser("audit-schedule-gaps", add_help=False,

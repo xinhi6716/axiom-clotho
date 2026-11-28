@@ -255,3 +255,23 @@ file is nonempty and has at least one non-NUL byte; exit 1 reports some
 empty/all-NUL files. Exit 2 means that no report was produced because the
 inputs were invalid, unsupported or inconsistent. This audit is not a
 format validator or evidence of authenticity or measurement validity.
+
+
+### CLI: check declared numeric CSV intake
+
+```sh
+mlcalc audit-numeric-csv readings.csv frozen-contract.json
+clotho tabular audit-numeric-csv readings.csv frozen-contract.json
+```
+
+Example contract: `{"schema_version":1,"columns":["device","current"],"numeric_columns":["current"],"expected_rows":120}`.
+The header order and record count must match, including quoted records with
+newlines. The UTF-8 CSV may begin with a UTF-8 BOM. Declared numeric fields
+must be bounded nonmissing decimal tokens, with no implicit trimming,
+binary64 conversion, unit conversion, or acceptance of nonfinite values.
+Undeclared numeric semantics and values of other fields are not verified.
+The command reads local regular symlink-free files on POSIX and writes none.
+Limits are 16 MiB of CSV, 64 KiB of contract, 20,000 rows, and 100 columns.
+Success reports aggregate counts on stdout, not paths, header names or
+values. Rejection exits 2 without a report. This is a shape and lexical
+check, not a validation of units, scientific provenance or model suitability.
