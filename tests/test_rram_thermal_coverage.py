@@ -7,7 +7,7 @@ import unittest
 
 
 class ThermalCoverageTest(unittest.TestCase):
-    def run_audit(self, plan, monitor):
+    def run_audit(self, plan, monitor, *extra):
         with tempfile.TemporaryDirectory() as tmp:
             plan_path, monitor_path = (Path(tmp) / name for name in ("plan.csv", "monitor.csv"))
             plan_path.write_text("episode,start_s,end_s,min_c,max_c\n" + plan)
@@ -15,7 +15,7 @@ class ThermalCoverageTest(unittest.TestCase):
             return subprocess.run(
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_thermal_coverage.py"), "--plan", str(plan_path),
-                 "--monitor", str(monitor_path)], capture_output=True, text=True,
+                 "--monitor", str(monitor_path), *extra], capture_output=True, text=True,
             )
 
     def test_planned_denominator_and_joint_defects(self):
@@ -55,3 +55,18 @@ class ThermalCoverageTest(unittest.TestCase):
         self.assertEqual(got.returncode, 2)
         self.assertEqual(got.stdout, "")
         self.assertEqual(got.stderr, "invalid thermal metadata: check input files and declared intervals\n")
+
+    def test_nonzero_sensor_bound_distinguishes_possible_and_definite_excursion(self):
+        plan = "".join(f"{name},0,1,20,24\n" for name in "ABCD")
+        monitor = "A,0,1,20.1,23.9\nB,0,1,20,23\nC,0,1,19.89,23\nD,0,0.5,20,23\n"
+        got = self.run_audit(plan, monitor, "--sensor-error-bound-c", "0.1")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        counts = json.loads(got.stdout)["by_monitor_status"]
+        self.assertEqual(counts["complete_in_band"], 1)
+        self.assertEqual(counts["out_of_band"], 1)
+        self.assertEqual(counts["uncertain_band"], 1)
+        self.assertEqual(counts["gap_and_uncertain_band"], 1)
+        tiny = self.run_audit("A,0,1,20,24\n", "A,0,1,20,23\n",
+                              "--sensor-error-bound-c", "1e-30")
+        self.assertEqual(json.loads(tiny.stdout)["by_monitor_status"]["uncertain_band"], 1)
+        self.assertEqual(self.run_audit(plan, monitor, "--sensor-error-bound-c", "-0.1").returncode, 2)

@@ -2,6 +2,7 @@
 import argparse
 import csv
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import json
 from pathlib import Path
 
@@ -24,13 +25,26 @@ def number(token):
     return value
 
 
-def audit(plan_path, monitor_path):
+def exact_celsius(value):
+    parts = value.as_tuple()
+    if abs(parts.exponent) > 120 or len(parts.digits) > 120:
+        raise ValueError("Celsius metadata exceeds exact arithmetic limits")
+    return Fraction(value)
+
+
+def audit(plan_path, monitor_path, *, sensor_error=None):
+    if sensor_error is not None:
+        sensor_error = exact_celsius(number(sensor_error))
+        if sensor_error < 0:
+            raise ValueError("sensor error bound must be nonnegative")
     plan = {}
     for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c")):
         name = row["episode"]
         start, end, low, high = map(number, (row["start_s"], row["end_s"], row["min_c"], row["max_c"]))
         if name in plan or start < 0 or not start < end or low > high:
             raise ValueError("invalid or duplicate planned episode")
+        if sensor_error is not None:
+            low, high = map(exact_celsius, (low, high))
         plan[name] = (start, end, low, high)
     if not plan:
         raise ValueError("plan must name at least one episode")
@@ -42,11 +56,15 @@ def audit(plan_path, monitor_path):
         ))
         if name not in plan or start < 0 or not start < end or low > high:
             raise ValueError("invalid monitor interval or unplanned episode")
+        if sensor_error is not None:
+            low, high = map(exact_celsius, (low, high))
         windows[name].append((start, end, low, high))
     counts = {"complete_in_band": 0, "unobserved_gap": 0, "out_of_band": 0, "gap_and_out_of_band": 0}
+    if sensor_error is not None:
+        counts.update(uncertain_band=0, gap_and_uncertain_band=0)
     for name, (start, end, low, high) in plan.items():
         cursor = start
-        gap = outside_band = False
+        gap = outside_band = uncertain = False
         for left, right, seen_low, seen_high in sorted(windows[name]):
             if right <= start or left >= end:
                 continue
@@ -57,11 +75,17 @@ def audit(plan_path, monitor_path):
             if left < cursor:
                 raise ValueError("overlapping monitor intervals within planned window")
             gap |= left > cursor
-            outside_band |= seen_low < low or seen_high > high
+            if sensor_error is None:
+                outside_band |= seen_low < low or seen_high > high
+            else:
+                outside_band |= seen_low + sensor_error < low or seen_high - sensor_error > high
+                uncertain |= seen_low - sensor_error < low or seen_high + sensor_error > high
             cursor = right
         gap |= cursor < end
         key = ("gap_and_out_of_band" if gap and outside_band else
                "unobserved_gap" if gap else "out_of_band" if outside_band else "complete_in_band")
+        if uncertain and not outside_band:
+            key = "gap_and_uncertain_band" if gap else "uncertain_band"
         counts[key] += 1
     return {"planned_episodes": len(plan), "by_monitor_status": counts}
 
@@ -71,9 +95,12 @@ def main():
     parser.add_argument("--plan", required=True, type=Path, help="frozen episode windows and allowed Celsius bands")
     parser.add_argument("--monitor", required=True, type=Path,
                         help="certified contiguous time-block extrema on the declared episode-relative clock")
+    parser.add_argument("--sensor-error-bound-c",
+                        help="certified uniform absolute Celsius error bound on monitored extrema; "
+                             "ambiguous bands are not counted as complete in-band")
     args = parser.parse_args()
     try:
-        result = audit(args.plan, args.monitor)
+        result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))
