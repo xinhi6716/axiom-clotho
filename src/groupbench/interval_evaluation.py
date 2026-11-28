@@ -372,6 +372,56 @@ def compare_saved_interval_scores(document_a, document_b):
     }
 
 
+def calibration_rank_bounds(rows, *, expected_row_ids, alpha):
+    """Bound the attempted-cohort split rank, not target or future coverage.
+
+    Each (row_id, lower_score, upper_score) gives independent score bounds
+    on a frozen calibration unit; use equal endpoints for a known score and
+    None for a positive-unbounded upper endpoint. Keep failed attempts in
+    the roster, with defensible lower bounds and independently justified
+    upper bounds if available. For rank ceil((n+1)(1-alpha)), coordinatewise
+    monotonicity makes the rank of all lower and all upper endpoints sharp
+    (an unbounded upper is a supremum). When rank exceeds n, return no finite
+    sample rank, not the sample maximum. The result does not repair selective
+    capture or guarantee exchangeability, target-stratum support or coverage.
+    """
+    if not all(type(x) in (tuple, list) and 1 <= len(x) <= MAX_ROWS
+               for x in (rows, expected_row_ids)):
+        raise ValueError("Calibration rows and expected roster must be bounded nonempty sequences.")
+    expected = {_label(v) for v in expected_row_ids}
+    if len(expected) != len(expected_row_ids):
+        raise ValueError("Expected calibration row identifiers must be unique.")
+    a = _number(alpha)
+    if not 0 < a < 1:
+        raise ValueError("Alpha must be strictly between zero and one.")
+    lower, upper, seen = [], [], set()
+    n_exact = 0
+    for entry in rows:
+        if type(entry) is not tuple or len(entry) != 3:
+            raise ValueError("Calibration rows require ID, lower score and upper score.")
+        key = _label(entry[0])
+        if key not in expected or key in seen:
+            raise ValueError("Calibration rows must match the attempted roster exactly.")
+        seen.add(key)
+        lo = _number(entry[1])
+        hi = None if entry[2] is None else _number(entry[2])
+        if hi is not None and lo > hi:
+            raise ValueError("Calibration score bounds must be ordered.")
+        lower.append(lo)
+        if hi is not None:
+            upper.append(hi)
+            n_exact += lo == hi
+    if seen != expected:
+        raise ValueError("Calibration rows must match the attempted roster exactly.")
+    n = len(expected)
+    k = math.ceil((n + 1) * (1 - a))
+    endpoints = (None, None)
+    if k <= n:
+        endpoints = (sorted(lower)[k - 1], sorted(upper)[k - 1] if k <= len(upper) else None)
+    return {"n_attempted": n, "n_exact": n_exact, "rank": k, "rank_within_attempts": k <= n,
+            "score_bounds": endpoints}
+
+
 def _paired_bounded_interval_rows(rows, expected_roster):
     if not all(type(value) in (list, tuple) and 1 <= len(value) <= MAX_ROWS
                for value in (rows, expected_roster)):
