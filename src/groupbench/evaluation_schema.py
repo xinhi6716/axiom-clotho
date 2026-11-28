@@ -225,9 +225,10 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     by_target = defaultdict(Counter)
     for label, group in zip(observed, groups):
         by_target[label][group] += 1
-    possible_rows = possible_patterns = 0
+    possible_rows = possible_patterns = possible_within_group_rows = 0
     across_target_populations = []
     for counts in by_target.values():
+        possible_within_group_rows += sum(count for count in counts.values() if count >= 2)
         total = sum(counts.values())
         if total >= 2:
             possible_rows += total
@@ -245,6 +246,11 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
             or (across_rows == 0) != (across_patterns == 0)
             or across_patterns > min(across_rows // 2, possible_patterns)):
         _fail("duplicate diagnostics are impossible for the retained targets and groups.")
+    # Removing the cross-group patterns leaves entire same-group patterns.
+    # Each has at least two rows of the same label in that one group.
+    within_group_rows = duplicate_rows - across_rows
+    if within_group_rows == 1 or within_group_rows > possible_within_group_rows:
+        _fail("within-group-only duplicate diagnostics are impossible for the retained targets and groups.")
 
 
 def _check_dummy_fold_predictions(manifest, observed, folds, fold_rows, predictions):

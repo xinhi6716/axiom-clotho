@@ -116,6 +116,31 @@ class EvaluationSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evaluation run-key declaration"):
             validate_evaluation_bundle(self.root, require_run_key=True)
 
+    def test_writer_duplicate_counts_require_within_group_target_partners(self):
+        cases = (
+            ("capacity", [0] * 6 + [1] * 6, 12, 10),
+            ("singleton", [0, 0, 0, 1, 1, 1, 2, 3, 4, 5, 6, 1], 7, 6),
+        )
+        for reason, targets, expected, changed_across in cases:
+            with self.subTest(reason=reason):
+                frame = pd.DataFrame({"g": list("abcdef") * 2, "x": targets, "y": targets})
+                result = benchmark(frame, target="y", group="g", baselines=("dummy",),
+                                   outer_splits=3, inner_splits=2)
+                result.write(self.root, overwrite=True)
+                saved = json.loads((self.root / "manifest.json").read_text())["data_diagnostics"]
+                self.assertEqual(saved["identical_feature_target_rows"], expected)
+                self.assertEqual(saved["identical_feature_target_rows_across_groups"], expected)
+                self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+                self.mutate_json("manifest.json", lambda m: m["data_diagnostics"].update(
+                    identical_feature_target_rows_across_groups=changed_across))
+                self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                with self.assertRaisesRegex(ValueError, "within-group-only duplicate"):
+                    validate_evaluation_bundle(self.root)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+                self.mutate_json("manifest.json", lambda m: m.pop("data_diagnostics"))
+                self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+
     def test_cross_group_duplicate_rows_cannot_spread_one_pattern_across_targets(self):
         # Three same-target pairs from different groups. No target has
         # enough rows to explain three duplicated rows in one pattern.
