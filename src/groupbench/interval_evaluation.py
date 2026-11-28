@@ -372,6 +372,44 @@ def compare_saved_interval_scores(document_a, document_b):
     }
 
 
+def bound_log_lifetime_from_two_anchors(anchors, *, target_x, curvature_bound):
+    """Sharp two-anchor interpolation or extrapolation under bounded curvature.
+
+    Pass two (x, lower, upper) triples of independent closed log-lifetime
+    bounds, a target x, and an externally justified bound on the absolute
+    second derivative throughout the domain spanned by all three x values.
+    A typical x is an affine rescaling of inverse absolute temperature.
+    Use one log base, lifetime definition and x transform throughout; the
+    curvature bound is in those exact units. It cannot be inferred from
+    just the two anchors. In particular, zero curvature asserts linearity.
+
+    Absolute remainder is at most M*|(x-x0)*(x-x1)|/2. It is attainable by
+    an affine endpoint interpolant plus a signed quadratic, so both ends
+    are sharp under only the stated assumptions. This is not a physical
+    validation, a confidence interval, or a replacement for a measured
+    retention clock. No extrapolation is licensed without a defensible
+    curvature bound on the entire extrapolation domain.
+    """
+    if type(anchors) not in (tuple, list) or len(anchors) != 2 or any(
+            type(anchor) is not tuple or len(anchor) != 3 for anchor in anchors):
+        raise ValueError("Exactly two (x, lower, upper) anchors are required.")
+    (x0, l0, u0), (x1, l1, u1) = sorted(tuple(map(_number, a)) for a in anchors)
+    if x0 == x1 or l0 > u0 or l1 > u1:
+        raise ValueError("Anchor coordinates must differ and both intervals must be ordered.")
+    x, m = map(_number, (target_x, curvature_bound))
+    if m < 0:
+        raise ValueError("The absolute curvature bound must be nonnegative.")
+
+    w = (x - x0) / (x1 - x0)
+    interval0 = sorted(((1 - w) * l0, (1 - w) * u0))
+    interval1 = sorted((w * l1, w * u1))
+    lo, hi = (a + b for a, b in zip(interval0, interval1))
+    margin = m * abs((x - x0) * (x - x1)) / 2
+    region = "anchor" if x in (x0, x1) else "interpolation" if x0 < x < x1 else "extrapolation"
+    return {"region": region, "curvature_margin": margin,
+            "linear_log_lifetime_bounds": (lo, hi), "log_lifetime_bounds": (lo - margin, hi + margin)}
+
+
 def paired_linear_trajectory_mse(rows, *, expected_roster):
     """Compare exact elapsed-time MSE on frozen clocks under linear interpolation.
 
