@@ -36,15 +36,34 @@ impl std::error::Error for KnnError {}
 /// Feature order and units must match between fit and predict. No missing-value
 /// imputation, category encoding, extrapolation guarantee, or uncertainty estimate
 /// is provided. Distance ties use training-row order deterministically.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KnnRegressor {
     // Keep raw coordinates: separately rounded scaled values can erase a
     // real difference and invent a nearest-neighbor tie.
-    training: Vec<Vec<f64>>,
+    // Row-major storage shares one allocation across all fitted coordinates.
+    training: Vec<f64>,
     targets: Vec<f64>,
     scales: Vec<f64>,
     k: usize,
 }
+impl fmt::Debug for KnnRegressor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Preserve the logical row view rather than exposing storage layout.
+        struct Rows<'a>(std::slice::ChunksExact<'a, f64>);
+        impl fmt::Debug for Rows<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_list().entries(self.0.clone()).finish()
+            }
+        }
+        f.debug_struct("KnnRegressor")
+            .field("training", &Rows(self.training.chunks_exact(self.scales.len())))
+            .field("targets", &self.targets)
+            .field("scales", &self.scales)
+            .field("k", &self.k)
+            .finish()
+    }
+}
+
 impl KnnRegressor {
     pub fn fit(x: &[Vec<f64>], y: &[f64], k: usize) -> Result<Self, KnnError> {
         let width = x.first().ok_or(KnnError::Empty)?.len();
@@ -72,8 +91,12 @@ impl KnnRegressor {
         if training_scale_underflows(x, &scales) {
             return Err(KnnError::NumericOverflow);
         }
+        let mut training = Vec::with_capacity(x.len() * width);
+        for row in x {
+            training.extend_from_slice(row);
+        }
         Ok(Self {
-            training: x.to_vec(),
+            training,
             targets: y.to_vec(),
             scales,
             k,
@@ -81,7 +104,7 @@ impl KnnRegressor {
     }
     pub fn predict(&self, x: &[Vec<f64>]) -> Result<Vec<f64>, KnnError> {
         validate(x, self.scales.len())?;
-        if self.k == self.training.len() {
+        if self.k == self.targets.len() {
             // The whole roster always contributes, but distance guards
             // remain part of prediction and still run for every query.
             let mut rows = x.iter();
@@ -114,7 +137,7 @@ impl KnnRegressor {
                 })
                 .collect();
         }
-        if self.k == 2 && self.training.len() >= 8 {
+        if self.k == 2 && self.targets.len() >= 8 {
             return self.predict_two(x);
         }
         // Every query needs fresh distances, but their capacity depends only
@@ -124,7 +147,7 @@ impl KnnRegressor {
             .map(|row| {
                 self.validate_query_scaling(row)?;
                 let distances = distance_workspace
-                    .get_or_insert_with(|| Vec::with_capacity(self.training.len()));
+                    .get_or_insert_with(|| Vec::with_capacity(self.targets.len()));
                 distances.clear();
                 // Finite Euclidean distances are nonnegative and use +0.
                 // Binary64 bits therefore have exactly the same order.
@@ -172,7 +195,7 @@ impl KnnRegressor {
         row: &[f64],
         mut visit: impl FnMut(usize, f64),
     ) -> Result<(), KnnError> {
-        for (i, train) in self.training.iter().enumerate() {
+        for (i, train) in self.training.chunks_exact(self.scales.len()).enumerate() {
             // For a finite first component, hypot(0, delta) is exactly
             // abs(delta). Start there; remaining components retain hypot's
             // scaling and evaluation order.
@@ -270,6 +293,17 @@ fn validate(x: &[Vec<f64>], width: usize) -> Result<(), KnnError> {
 #[cfg(test)]
 mod stable_two_tests {
     use super::*;
+
+    #[test]
+    fn compact_fitted_rows_preserve_coordinate_order_and_owned_values() {
+        let mut training = [[2.0, -0.0, 1.0], [-2.0, 3.0, 1.0], [2.0, 3.0, -1.0]].map(Vec::from);
+        let model = KnnRegressor::fit(&training, &[10.0, 20.0, 30.0], 1).unwrap();
+        let cloned = model.clone();
+        training[1].fill(0.0);
+        let query = [[-2.0, 3.0, 1.0], [2.0, -0.0, 1.0], [2.0, 3.0, -1.0]].map(Vec::from);
+        assert_eq!(cloned.predict(&query).unwrap(), [20.0, 10.0, 30.0]);
+        assert_eq!(format!("{cloned:?}"), "KnnRegressor { training: [[2.0, -0.0, 1.0], [-2.0, 3.0, 1.0], [2.0, 3.0, -1.0]], targets: [10.0, 20.0, 30.0], scales: [2.0, 3.0, 1.0], k: 1 }");
+    }
 
     #[test]
     fn fit_underflow_guard_matches_direct_rounding_at_subnormal_ties() {
