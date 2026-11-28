@@ -63,6 +63,14 @@ def _compare(actual, expected, *, field=None):
             _fail("metric fields or identities differ.")
         for key in expected:
             _compare(actual[key], expected[key], field=key)
+        if "bias" in expected and "mae" in expected:
+            # When the retained residuals yield |bias| == MAE to replay
+            # precision, their direction is stable, even in tiny units.
+            # Keep the normal tolerance for populations with cancellation.
+            bias = expected["bias"]
+            if abs(bias) == expected["mae"] > 0 and (
+                    actual["bias"] == 0 or (actual["bias"] > 0) != (bias > 0)):
+                _fail("saved one-sided bias direction disagrees with retained predictions.")
     elif isinstance(expected, list):
         if not isinstance(actual, list) or len(actual) != len(expected):
             _fail("metric population differs.")

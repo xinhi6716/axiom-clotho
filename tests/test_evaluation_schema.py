@@ -989,6 +989,40 @@ class EvaluationSchemaTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "error magnitude sign or zero"):
                         validate_evaluation_bundle(self.root)
 
+    def test_writer_one_sided_tiny_bias_cannot_reverse_or_disappear(self):
+        units = 2.0 ** -50
+        frame = pd.DataFrame({"g": list("abcd") * 2, "x": range(8),
+                              "y": [value * units for value in [0, 1, 8, 9] * 2]})
+        result = benchmark(frame, target="y", group="g", baselines=("dummy",),
+                           outer_splits=2, inner_splits=2, objective="mae")
+        result.write(self.root, overwrite=True)
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 8)
+        for sign in (-1, 1):
+            for multiplier in (-1, 0):
+                with self.subTest(sign=sign, multiplier=multiplier):
+                    result.write(self.root, overwrite=True)
+                    def corrupt(summary):
+                        metrics = summary["models"]["dummy"]["per_group"]
+                        row = next(row for row in metrics if row["bias"] * sign > 0)
+                        self.assertEqual(abs(row["bias"]), row["mae"])
+                        self.assertLess(row["mae"], 1e-14)
+                        row["bias"] *= multiplier
+                    self.mutate_json("summary.json", corrupt)
+                    self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                    with self.assertRaisesRegex(ValueError, "one-sided bias direction"):
+                        validate_evaluation_bundle(self.root)
+
+        # Complementary, equal-size folds produce a canceled pooled bias.
+        # A harmless recorded rounding residual there remains compatible.
+        result.write(self.root, overwrite=True)
+        def rounding(summary):
+            record = summary["models"]["dummy"]["overall"]
+            self.assertEqual(record["bias"], 0)
+            self.assertGreater(record["mae"], 0)
+            record["bias"] = 1e-14
+        self.mutate_json("summary.json", rounding)
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 8)
+
     def test_exact_zero_sign_is_irrelevant_but_small_nonzero_is_not_a_zero(self):
         self.constant.write(self.root, overwrite=True)
         metrics = lambda data: data["models"]["selected"]["overall"]
