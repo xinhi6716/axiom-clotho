@@ -7,16 +7,19 @@ import unittest
 
 
 class CalibrationValidityTest(unittest.TestCase):
-    def run_audit(self, roster, evidence, scopes, *, by_range=False):
+    def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
             suffix = ",range" if by_range else ""
             if by_range:
                 command.append("--require-recorded-range")
+            if by_interval:
+                command.append("--capture-time-bounds")
+            capture = "capture_earliest_utc,capture_latest_utc" if by_interval else "capture_utc"
             for option, fields, data in (
                 ("roster", "read_id,instrument,channel,measurand", roster),
-                ("evidence", "read_id,capture_utc,certificate" + suffix, evidence),
+                ("evidence", f"read_id,{capture},certificate" + suffix, evidence),
                 ("certificates", "certificate,instrument,channel,measurand,from_utc,until_utc" + suffix, scopes),
             ):
                 path = Path(directory) / (option + ".csv")
@@ -70,3 +73,19 @@ class CalibrationValidityTest(unittest.TestCase):
         boundary = self.run_audit(roster, evidence, scope.replace(",R1\n", ",unknown\n"), by_range=True)
         self.assertEqual(boundary.returncode, 2)
         self.assertEqual(boundary.stdout, "")
+
+    def test_capture_bounds_require_entire_interval_within_certificate(self):
+        roster = "".join(f"{key},meter,A,current\n" for key in "ABCDEFG")
+        cert = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:04Z,R1\n"
+        bounds = [(1, 3), (1, 4), (0, 1), (0, 0), (4, 5), (2, 2), (0, 5)]
+        evidence = "".join(
+            f"{key},2000-01-01T00:00:0{lo}Z,2000-01-01T00:00:0{hi}Z,cert,R1\n"
+            for key, (lo, hi) in zip("ABCDEFG", bounds)
+        )
+        got = self.run_audit(roster, evidence, cert, by_interval=True, by_range=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        statuses = json.loads(got.stdout)["reads_by_status"]
+        self.assertEqual([statuses[name] for name in ("valid", "straddles_validity", "before_validity", "expired")],
+                         [2, 3, 1, 1])
+        bad = evidence.replace("A,2000-01-01T00:00:01Z", "A,2000-01-01T00:00:05Z")
+        self.assertEqual(self.run_audit(roster, bad, cert, by_interval=True, by_range=True).returncode, 2)

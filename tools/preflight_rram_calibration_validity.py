@@ -28,7 +28,7 @@ def rows(path, fields):
             yield row
 
 
-def audit(roster_path, evidence_path, cert_path, *, require_range=False):
+def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False):
     range_field = ["range"] if require_range else []
     roster = {}
     for row in rows(roster_path, ["read_id", "instrument", "channel", "measurand"]):
@@ -56,21 +56,28 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False):
     known_ids = {cert for cert, _ in known_scopes}
 
     evidence = {}
-    for row in rows(evidence_path, ["read_id", "capture_utc", "certificate"] + range_field):
+    time_fields = ["capture_earliest_utc", "capture_latest_utc"] if capture_bounds else ["capture_utc"]
+    for row in rows(evidence_path, ["read_id", *time_fields, "certificate"] + range_field):
         key = row["read_id"]
         if key not in roster or key in evidence:
             raise ValueError
-        evidence[key] = instant(row["capture_utc"]), row["certificate"], row.get("range")
+        earliest = instant(row[time_fields[0]])
+        latest = instant(row[time_fields[-1]])
+        if earliest > latest:
+            raise ValueError
+        evidence[key] = earliest, latest, row["certificate"], row.get("range")
 
     reasons = dict.fromkeys(("valid", "missing_read_metadata", "unknown_certificate",
                              "scope_mismatch", "before_validity", "expired"), 0)
     if require_range:
         reasons.update(unknown_recorded_range=0, range_outside_scope=0)
+    if capture_bounds:
+        reasons["straddles_validity"] = 0
     for key, scope in roster.items():
         if key not in evidence:
             status = "missing_read_metadata"
         else:
-            capture, cert, recorded_range = evidence[key]
+            earliest, latest, cert, recorded_range = evidence[key]
             cert_scope = (cert, scope)
             if cert not in known_ids:
                 status = "unknown_certificate"
@@ -84,7 +91,14 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False):
                     reasons["range_outside_scope"] += 1
                     continue
                 start, end = certificates[scope_key]
-                status = "before_validity" if capture < start else "expired" if capture >= end else "valid"
+                if latest < start:
+                    status = "before_validity"
+                elif earliest >= end:
+                    status = "expired"
+                elif earliest < start or latest >= end:
+                    status = "straddles_validity"
+                else:
+                    status = "valid"
         reasons[status] += 1
     return {"planned_reads": len(roster), "reads_by_status": reasons}
 
@@ -104,10 +118,13 @@ def main():
     parser.add_argument("--require-recorded-range", action="store_true",
                         help="require a final range column in evidence and certificates, using the same "
                              "independently documented range identifiers; use unknown only for evidence")
+    parser.add_argument("--capture-time-bounds", action="store_true",
+                        help="replace capture_utc with capture_earliest_utc,capture_latest_utc; "
+                             "use independently established closed UTC bounds, not rounded point times")
     args = parser.parse_args()
     try:
         result = audit(args.roster, args.evidence, args.certificates,
-                       require_range=args.require_recorded_range)
+                       require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))
