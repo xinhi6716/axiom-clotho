@@ -114,25 +114,34 @@ def _partitioned_metrics(observed, predicted, group_rows, fold_rows, fold_groups
     return dict(overall=overall, per_group=per_group, per_fold=per_fold)
 
 
-def _check_inner_group_median_scores(audit, objective, median_inputs, group_rows):
-    """Reconstruct v1.4 group-median objective scores without model or features."""
-    observed, groups = median_inputs
-    record = next(record for record in audit["inner_selection"] if record["family"] == "group_median")
+def _check_inner_constant_scores(audit, objective, replay_inputs, group_rows, family):
+    """Reconstruct a v1.4 constant predictor and scores without model or features."""
+    observed, groups = replay_inputs
+    record = next(record for record in audit["inner_selection"] if record["family"] == family)
+    use_median = family == "group_median"
+    label = "group-median" if use_median else "Dummy mean"
     held_predictions = {}
     group_scores = {}
-    for split, item, saved in zip(audit["inner_folds"], record["inner_fit_details"],
-                                  record["inner_fold_scores"], strict=True):
+    for fold, (split, saved) in enumerate(zip(audit["inner_folds"], record["inner_fold_scores"],
+                                             strict=True)):
         training = [row for group in split["train_groups"] for row in group_rows[group]]
-        expected, _ = _lower_group_median(observed[training], groups[training])
-        if item["details"]["constant"] != expected:
-            _fail("inner group-median constant differs from retained training labels.")
+        if use_median:
+            expected, _ = _lower_group_median(observed[training], groups[training])
+            if record["inner_fit_details"][fold]["details"]["constant"] != expected:
+                _fail("inner group-median constant differs from retained training labels.")
+        else:
+            # DummyRegressor reduces the original training row order.
+            with np.errstate(over="ignore", invalid="ignore"):
+                expected = np.average(observed[sorted(training)].reshape(-1, 1), axis=0)[0]
+            if not np.isfinite(expected):
+                _fail("inner Dummy mean from retained training labels is not finite.")
         # The writer scores inner holdouts in original row order, not group
         # ID order; preserve it for floating-point and encounter-order parity.
         held = sorted(row for group in split["test_groups"] for row in group_rows[group])
         prediction = np.full(len(held), expected, dtype=float)
         scores, per_group = grouped_metrics(observed[held], prediction, groups[held])
         if not math.isclose(saved, scores[objective], rel_tol=REL_TOL, abs_tol=0.0):
-            _fail("inner group-median fold score differs from retained holdout labels.")
+            _fail(f"inner {label} fold score differs from retained holdout labels.")
         held_predictions.update((row, expected) for row in held)
         group_scores.update((row["group"], row) for row in per_group)
     held = sorted(held_predictions)
@@ -140,8 +149,7 @@ def _check_inner_group_median_scores(audit, objective, median_inputs, group_rows
     scores = _aggregate_saved(observed[held], [held_predictions[row] for row in held],
                               [group_scores[group] for group in group_order])
     if not math.isclose(record["selection_score"], scores[objective], rel_tol=REL_TOL, abs_tol=0.0):
-        _fail("inner group-median pooled score differs from retained holdout labels.")
-
+        _fail(f"inner {label} pooled score differs from retained holdout labels.")
 
 def _check_seeded_outer_assignment(manifest, config, groups, fold_rows):
     environment = manifest.get("environment")
@@ -261,13 +269,17 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
         _fail("within-group-only duplicate diagnostics are impossible for the retained targets and groups.")
 
 
+def _can_replay_dummy_mean(manifest):
+    # Only replay the exact binary64 reduction with the producer versions.
+    environment = manifest.get("environment")
+    return (isinstance(environment, dict)
+            and environment.get("numpy") == np.__version__
+            and environment.get("scikit_learn") == _SKLEARN_VERSION)
+
+
 def _check_dummy_fold_predictions(manifest, observed, folds, fold_rows, predictions):
     # All versions' documented unweighted Dummy mean broadcasts one scalar.
-    # Only replay its exact binary64 reduction with the producer versions.
-    environment = manifest.get("environment")
-    replay_mean = (isinstance(environment, dict)
-                   and environment.get("numpy") == np.__version__
-                   and environment.get("scikit_learn") == _SKLEARN_VERSION)
+    replay_mean = _can_replay_dummy_mean(manifest)
     if replay_mean:
         _check_split_position_budget(len(observed) * len(fold_rows))
         targets = np.asarray(observed, dtype=float)
@@ -495,13 +507,15 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     if not isinstance(audits, list) or len(audits) != nf:
         _fail("outer fold audit coverage differs.")
     sorted_groups = sorted(membership)
-    if "group_median" in baselines and version == "1.4":
+    replay_v2_dummy = version == "1.4" and "dummy" in baselines and _can_replay_dummy_mean(manifest)
+    if version == "1.4" and ("group_median" in baselines or replay_v2_dummy):
         # Follow the producer's global nested schedule work bound before
-        # sorting any retained labels for inner median replay.
+        # sorting any retained labels for inner constant-predictor replay.
         inner_limit = _count(config.get("inner_splits"), ng, 2)
         _check_split_position_budget(n * nf + n * (nf - 1) * inner_limit)
+    if "group_median" in baselines or replay_v2_dummy:
+        replay_inputs = (np.asarray(observed, dtype=float), np.asarray(groups, dtype=object))
     if "group_median" in baselines:
-        median_inputs = (np.asarray(observed, dtype=float), np.asarray(groups, dtype=object))
         median_folds = np.asarray(folds, dtype=int)
     if version == "1.3":
         group_sizes = {group: len(rows) for group, rows in group_rows.items()}
@@ -589,12 +603,15 @@ def _check(manifest, summary, raw, *, require_run_key=False):
             # group sizes, both retained in the outer evaluation rows.
             train = median_folds != fold
             expected_constant, _ = _lower_group_median(
-                median_inputs[0][train], median_inputs[1][train])
+                replay_inputs[0][train], replay_inputs[1][train])
             if constant != expected_constant:
                 _fail("group-median constant differs from retained training labels.")
             if version == "1.4":
-                _check_inner_group_median_scores(
-                    audit, config["selection_objective"], median_inputs, group_rows)
+                _check_inner_constant_scores(
+                    audit, config["selection_objective"], replay_inputs, group_rows, "group_median")
+        if replay_v2_dummy:
+            _check_inner_constant_scores(
+                audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
         # Older narrow artifacts can omit selection metadata. Whenever the
         # family is declared, the selected entry must equal that fold's
         # family refit, not a separate vector with matching scalar metrics.
