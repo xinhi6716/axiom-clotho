@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from groupbench.verification import _SAFE_OPEN_SUPPORTED
-from test_group_time_saved import SavedFixtureTestCase, canonical, validate, write
+from test_group_time_saved import SavedFixtureTestCase, canonical, exact_result, invented_document, validate, write
 
 
 SOURCE = str(Path(__file__).resolve().parents[1] / "src")
@@ -66,3 +66,33 @@ class SavedTemporalCliTests(SavedFixtureTestCase):
         self.assertEqual((out.returncode, out.stdout), (2, ""))
         self.assertEqual(out.stderr, "Saved temporal bundle is invalid, changed, or unsupported for safe reading.\n")
         self.assertNotIn("PRIVATE", out.stderr)
+
+    def test_optional_frozen_digest_binds_the_payload_not_the_checksum_file(self):
+        intended = write(self.result, self.fresh("intended"))
+        alternative = write(exact_result(invented_document(zero=True)), self.fresh("alternative"))
+        expected = hashlib.sha256(intended.read_bytes()).hexdigest()
+        self.assertNotEqual(expected, hashlib.sha256(alternative.read_bytes()).hexdigest())
+        inventory_digest = hashlib.sha256((intended.parent / "checksums.json").read_bytes()).hexdigest()
+        self.assertNotEqual(expected, inventory_digest)
+        for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+            for payload in (intended, alternative):
+                result = self.invoke(module, prefix, "validate-group-forward-bundle", payload.parent)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertNotIn("matches the caller's expected SHA-256", result.stdout)
+            result = self.invoke(module, prefix, "validate-group-forward-bundle", intended.parent,
+                                 "--expected-payload-sha256", expected)
+            with self.subTest(module=module):
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                receipt = json.loads(result.stdout)
+                self.assertEqual(receipt["temporal_result_sha256"], expected)
+                self.assertEqual(receipt["validation_fits_performed"], 0)
+                self.assertIn("Retained payload matches the caller's expected SHA-256.",
+                              receipt["checked_scope"])
+            for payload, pin in ((alternative, expected), (intended, inventory_digest),
+                                 (intended, "PRIVATE-invalid")):
+                with self.subTest(module=module, pin_case=pin == expected):
+                    error = self.invoke(module, prefix, "validate-group-forward-bundle", payload.parent,
+                                        "--expected-payload-sha256", pin)
+                    self.assertEqual((error.returncode, error.stdout), (2, ""))
+                    self.assertNotIn("PRIVATE", error.stderr)
+                    self.assertNotIn(str(payload), error.stderr)

@@ -329,6 +329,8 @@ def _add_group_forward_validate_parser(sub):
         epilog="Requires idle POSIX no-follow storage. Not proof of training, provenance or scientific validity.",
     )
     parser.add_argument("run_dir", type=Path, help="Existing saved group-forward evaluation bundle")
+    parser.add_argument("--expected-payload-sha256", metavar="HEX",
+                        help="Match temporal_result.json to an independently frozen lowercase SHA-256")
     return parser
 
 
@@ -339,7 +341,8 @@ def _validate_group_forward_main(argv):
     args = parser.parse_args(argv)
     from .group_time_saved import GroupForwardBundleError, validate_group_forward_evaluation_bundle
     try:
-        result = validate_group_forward_evaluation_bundle(args.run_dir)
+        result = validate_group_forward_evaluation_bundle(
+            args.run_dir, expected_payload_sha256=args.expected_payload_sha256)
     except GroupForwardBundleError as exc:
         print(exc, file=sys.stderr)
         return 2

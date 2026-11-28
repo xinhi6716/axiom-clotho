@@ -28,6 +28,14 @@ storage; help does not load the numerical dependencies. This is distinct from
 `mlcalc verify`, which only checks retained byte integrity, and does not
 authenticate origin or prove what was executed.
 
+
+If the expected SHA-256 for `temporal_result.json` was saved independently
+before reviewing the bundle, pass it with `--expected-payload-sha256 HEX`
+(same flag for either alias). This expects 64 lowercase hex characters for
+the payload, not the digest of `checksums.json`. A different self-consistent
+bundle is rejected with no report. A match identifies the expected bytes,
+not their author or what was executed.
+
 ## Python API
 
 ```python
