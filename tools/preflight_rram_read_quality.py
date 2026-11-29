@@ -1,11 +1,18 @@
 """Check status and range metadata for declared early/late read pairs."""
 import argparse
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
+import re
 
 
 FAULTS = {"compliance", "overrange", "settling"}
+ROLES = ("early", "late")
+SOURCE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
+TICK = re.compile(r"[0-9]{1,19}", re.ASCII)
+MAX_STATUS_ROWS = 200_000
+APERTURE_FIELDS = ("pair", "role", "clock", "epoch", "start_tick", "end_tick")
 
 
 def status_flags(status):
@@ -31,7 +38,62 @@ def records(path, fields):
             yield row
 
 
-def audit(plan_path, quality_path, *, require_profile=False):
+def native_window(row, plan):
+    pair, role, clock, epoch, start, end = (row[key] for key in APERTURE_FIELDS)
+    if (pair not in plan or role not in ROLES
+            or not all(SOURCE.fullmatch(label) and label.casefold() != "unknown"
+                       for label in (clock, epoch))
+            or not TICK.fullmatch(start) or not TICK.fullmatch(end)
+            or int(start) >= int(end)):
+        raise ValueError
+    return (pair, role), (clock, epoch), int(start), int(end)
+
+
+def aperture_evidence(aperture_path, status_path, plan):
+    apertures = {}
+    windows = defaultdict(list)
+    for row in records(aperture_path, APERTURE_FIELDS):
+        key, source, start, end = native_window(row, plan)
+        if key in apertures:
+            raise ValueError
+        apertures[key] = source, start, end
+    for number, row in enumerate(records(status_path, APERTURE_FIELDS + ("status",)), 1):
+        if number > MAX_STATUS_ROWS:
+            raise ValueError
+        key, source, start, end = native_window(row, plan)
+        windows[key].append((source, start, end, status_flags(row["status"])))
+    return apertures, windows
+
+
+def aperture_reasons(aperture, windows):
+    """Classify coverage on the matched timebase, only inside the aperture."""
+    if aperture is None:
+        return {"missing_aperture"}
+    source, start, end = aperture
+    flags, clipped = set(), []
+    for clock, left, right, evidence in windows:
+        if clock != source:
+            flags.add("incompatible_timebase")
+        elif start < right and left < end:
+            clipped.append((max(left, start), min(right, end)))
+            flags.update(evidence)
+    cursor = start
+    for left, right in sorted(clipped):
+        if left > cursor:
+            flags.add("unobserved_aperture")
+        elif left < cursor:
+            flags.add("overlapping_status_windows")
+        cursor = max(cursor, right)
+    if cursor < end:
+        flags.add("unobserved_aperture")
+    return flags
+
+
+def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
+          status_path=None):
+    if (aperture_path is None) != (status_path is None):
+        raise ValueError
+    check_aperture = aperture_path is not None
     profile_field = ("profile",) if require_profile else ()
     plan = {}
     for row in records(plan_path, ("pair", "expected_range") + profile_field):
@@ -47,11 +109,16 @@ def audit(plan_path, quality_path, *, require_profile=False):
     reads = {}
     for row in records(quality_path, ("pair", "role", "status", "range") + profile_field):
         pair, role = row["pair"], row["role"]
-        if (pair not in plan or role not in {"early", "late"}
+        if (pair not in plan or role not in ROLES
                 or (pair, role) in reads):
             raise ValueError
         reads[pair, role] = (status_flags(row["status"]), row["range"], row.get("profile"))
 
+    apertures, windows = aperture_evidence(aperture_path, status_path, plan) if check_aperture else ({}, {})
+    aperture_counts = dict.fromkeys(("missing_aperture", "incompatible_timebase", "unobserved_aperture",
+                                    "overlapping_status_windows", "unknown_status", "compliance",
+                                    "overrange", "settling"), 0)
+    complete_with_aperture = 0
     reasons = dict.fromkeys(("missing_read", "unknown_status", "compliance", "overrange",
                              "settling", "unknown_range", "unexpected_range", "range_changed"), 0)
     complete = complete_with_profile = 0
@@ -60,7 +127,7 @@ def audit(plan_path, quality_path, *, require_profile=False):
         flags = set()
         known_ranges = set()
         actual_profiles = []
-        for role in ("early", "late"):
+        for role in ROLES:
             if (pair, role) not in reads:
                 flags.add("missing_read")
                 continue
@@ -79,6 +146,7 @@ def audit(plan_path, quality_path, *, require_profile=False):
         for flag in flags:
             reasons[flag] += 1
         complete += not flags
+        profile_status = "complete"
         if require_profile:
             profile_status = ("missing_read" if len(actual_profiles) != 2 else
                               "unknown_profile" if any(p.casefold() == "unknown" for p in actual_profiles) else
@@ -86,11 +154,22 @@ def audit(plan_path, quality_path, *, require_profile=False):
                               else "complete")
             profiles[profile_status] += 1
             complete_with_profile += not flags and profile_status == "complete"
+        if check_aperture:
+            interval_flags = set()
+            for role in ROLES:
+                key = pair, role
+                interval_flags.update(aperture_reasons(apertures.get(key), windows.get(key, ())))
+            for flag in interval_flags:
+                aperture_counts[flag] += 1
+            complete_with_aperture += not flags and profile_status == "complete" and not interval_flags
     result = {"planned_pairs": len(plan), "pairs_matching_status_and_range": complete,
               "pairs_by_reason_nonexclusive": reasons}
     if require_profile:
         result.update(pairs_by_profile_status=profiles,
                       pairs_matching_status_range_and_profile=complete_with_profile)
+    if check_aperture:
+        result.update(pairs_by_aperture_reason_nonexclusive=aperture_counts,
+                      pairs_matching_with_full_aperture_status=complete_with_aperture)
     return result
 
 
@@ -109,14 +188,23 @@ def main():
     parser.add_argument("--require-profile", action="store_true",
                         help="require a final profile column in both CSVs; compare actual profiles "
                              "to the independently planned instrument-settings identity")
+    parser.add_argument("--apertures", type=Path,
+                        help="CSV: pair,role,clock,epoch,start_tick,end_tick; ADC integration apertures")
+    parser.add_argument("--status-windows", type=Path,
+                        help="CSV: same columns as apertures plus status; native interval diagnostics")
     args = parser.parse_args()
+    if (args.apertures is None) != (args.status_windows is None):
+        parser.error("--apertures and --status-windows must be supplied together")
     try:
-        result = audit(args.plan, args.quality, require_profile=args.require_profile)
+        result = audit(args.plan, args.quality, require_profile=args.require_profile,
+                       aperture_path=args.apertures, status_path=args.status_windows)
     except (ValueError, OSError, csv.Error):
         parser.exit(2, "invalid read-quality metadata: check input schemas and pair declarations\n")
     print(json.dumps(result, sort_keys=True))
     gate = ("pairs_matching_status_range_and_profile" if args.require_profile
             else "pairs_matching_status_and_range")
+    if args.apertures is not None:
+        gate = "pairs_matching_with_full_aperture_status"
     return int(result["planned_pairs"] != result[gate])
 
 

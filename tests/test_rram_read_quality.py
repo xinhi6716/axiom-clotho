@@ -7,16 +7,24 @@ import unittest
 
 
 class ReadQualityTest(unittest.TestCase):
-    def run_audit(self, plan, measured, *, profiles=False):
+    def run_audit(self, plan, measured, *, profiles=False, apertures=None, windows=None):
         with tempfile.TemporaryDirectory() as directory:
             plan_path, reads_path = (Path(directory) / name for name in ("plan.csv", "reads.csv"))
             suffix = ",profile" if profiles else ""
             plan_path.write_text("pair,expected_range" + suffix + "\n" + plan)
             reads_path.write_text("pair,role,status,range" + suffix + "\n" + measured)
+            header = "pair,role,clock,epoch,start_tick,end_tick"
+            options = []
+            for name, content, tail in (("apertures", apertures, ""), ("status-windows", windows, ",status")):
+                if content is not None:
+                    path = Path(directory) / (name + ".csv")
+                    path.write_text(header + tail + "\n" + content)
+                    options.extend(("--" + name, str(path)))
             return subprocess.run(
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_read_quality.py"), "--plan", str(plan_path),
-                 "--quality", str(reads_path), *(["--require-profile"] if profiles else [])], text=True, capture_output=True)
+                 "--quality", str(reads_path), *(["--require-profile"] if profiles else []),
+                 *options], text=True, capture_output=True)
 
     def test_fixed_denominator_and_nonexclusive_flags(self):
         got = self.run_audit(
@@ -79,3 +87,67 @@ class ReadQualityTest(unittest.TestCase):
         self.assertNotIn("slow", got.stdout)
         self.assertEqual(self.run_audit("A,R1,fast\n", "".join(trace.splitlines(True)[:2]),
                                         profiles=True).returncode, 0)
+
+    def test_native_apertures_expose_point_status_false_passes(self):
+        plan = "".join(f"{key},R1\n" for key in "ABCDEFG")
+        reads = "".join(f"{key},{role},settled,R1\n" for key in "ABCDEFG" for role in ("early", "late"))
+        apertures = "".join(f"{key},{role},clk,e,10,20\n" for key in "ABCDEFG"
+                            for role in ("early", "late") if (key, role) != ("E", "late"))
+        windows = "".join(f"{key},early,clk,e,10,20,settled\n" for key in "ABCDEFG")
+        windows += (
+            "A,late,clk,e,15,21,settled\nA,late,clk,e,9,15,settled\n"
+            "A,late,clk,e,20,21,overrange\n"  # right-only contact ignored
+            "B,late,clk,e,10,12,settled\nB,late,clk,e,12,13,overrange+compliance\n"
+            "B,late,clk,e,13,20,settled\n"
+            "C,late,clk,e,10,14,settled\nC,late,clk,e,15,20,settled\n"
+            "D,late,clk,old,10,20,settled\n"
+            "E,late,clk,e,10,20,settled\n"
+            "F,late,clk,e,10,16,settled\nF,late,clk,e,14,20,unknown\n"
+            "G,late,clk,e,10,20,settled\n"
+        )
+        self.assertEqual(self.run_audit(plan, reads).returncode, 0)
+        got = self.run_audit(plan, reads, apertures=apertures, windows=windows)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["planned_pairs"], 7)
+        self.assertEqual(report["pairs_matching_status_and_range"], 7)
+        self.assertEqual(report["pairs_matching_with_full_aperture_status"], 2)
+        self.assertEqual(report["pairs_by_aperture_reason_nonexclusive"], {
+            "missing_aperture": 1, "incompatible_timebase": 1, "unobserved_aperture": 2,
+            "overlapping_status_windows": 1, "unknown_status": 1, "compliance": 1,
+            "overrange": 1, "settling": 0,
+        })
+        self.assertNotIn("clk", got.stdout)
+        self.assertNotIn("old", got.stdout)
+
+    def test_aperture_ticks_preserve_large_exact_boundary_and_profile_checks(self):
+        a = 2**53 + 1
+        apertures = (f"P,early,clk,e,{a},{a+2}\nP,late,clk,e,{a+4},{a+7}\n")
+        windows = (f"P,early,clk,e,{a-1},{a+1},settled\n"
+                   f"P,early,clk,e,{a+1},{a+2},settled\n"
+                   f"P,late,clk,e,{a+4},{a+7},settled\n")
+        plan = "P,R1,p\n"
+        reads = "P,early,settled,R1,p\nP,late,settled,R1,p\n"
+        for read, windows_row, code in (
+            (reads, windows, 0),
+            (reads.replace("late,settled,R1,p", "late,settled,R1,other"), windows, 1),
+            (reads, windows.replace(f"{a+1},{a+2}", f"{a+2},{a+3}"), 1),
+        ):
+            got = self.run_audit(plan, read, profiles=True, apertures=apertures, windows=windows_row)
+            self.assertEqual(got.returncode, code, got.stderr)
+            self.assertEqual(json.loads(got.stdout)["pairs_matching_with_full_aperture_status"], 1-code)
+
+    def test_aperture_inputs_fail_closed_without_emitting_partial_report(self):
+        plan = "P,R1\n"
+        reads = "P,early,settled,R1\nP,late,settled,R1\n"
+        ap = "P,early,clock,e,10,20\nP,late,clock,e,10,20\n"
+        win = "P,early,clock,e,10,20,settled\nP,late,clock,e,10,20,settled\n"
+        for apertures, windows in ((ap, None), (None, win), (ap + ap, win),
+                                   (ap.replace(",10,20", ",10,10"), win),
+                                   (ap.replace(",10,20", ",+10,20"), win),
+                                   (ap.replace(",clock,", ",UNKNOWN,"), win),
+                                   (ap, win.replace("P,early", "Q,early")),
+                                   (ap, win.replace("settled", "unknown+compliance"))):
+            with self.subTest(apertures=apertures, windows=windows):
+                got = self.run_audit(plan, reads, apertures=apertures, windows=windows)
+                self.assertEqual((got.returncode, got.stdout), (2, ""))
