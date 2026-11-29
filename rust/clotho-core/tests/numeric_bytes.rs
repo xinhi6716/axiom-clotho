@@ -231,3 +231,20 @@ fn errors_are_fixed_and_private() {
         "Numeric values must be finite or NaN for missing."
     );
 }
+
+#[test]
+fn range_extrema_treat_both_zero_signs_as_equal_with_missing_and_subnormals() {
+    let unit = f64::from_bits(1);
+    let nan = f64::from_bits(0xfff0_0000_0000_0001);
+    let train = [
+        ("zeros", vec![-0.0, 0.0, nan, -0.0, nan]),
+        ("tiny", vec![unit, -unit, 0.0, nan, unit]),
+        ("absent", vec![nan; 5]),
+    ];
+    let query = [
+        ("absent", vec![unit, nan, 0.0, -0.0, -unit]),
+        ("tiny", vec![-2.0 * unit, -unit, 0.0, unit, 2.0 * unit]),
+        ("zeros", vec![-unit, -0.0, 0.0, unit, nan]),
+    ];
+    compare(&train, &query);
+}

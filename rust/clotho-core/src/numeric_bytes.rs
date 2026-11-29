@@ -84,8 +84,15 @@ fn summarize_training(
     for chunk in bytes.chunks_exact(8) {
         let value = decode(chunk);
         if value.is_finite() {
-            minimum = minimum.min(value);
-            maximum = maximum.max(value);
+            // Bounds are consumed only by strict range comparisons.
+            // Finite values need no NaN-aware extrema; signed zeros compare
+            // alike, and their bit pattern is not returned.
+            if value < minimum {
+                minimum = value;
+            }
+            if value > maximum {
+                maximum = value;
+            }
         } else if value.is_nan() {
             missing += 1;
         } else {
