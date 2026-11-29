@@ -156,3 +156,55 @@ class ReadQualificationCliTests(unittest.TestCase):
                             finally:
                                 if proc.poll() is None:
                                     proc.kill()
+
+    def test_opt_in_exact_contract_digest_pin_precedes_episode_pipe(self):
+        import hashlib
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from groupbench import cli
+
+        data = b'{"schema_version":1,"value_unit":"V","episodes":[["a",[1,1],1]]}'
+        # CRLF and indentation are deliberate: parse semantics are identical
+        # under newline normalization, but an exact byte digest is not.
+        frozen = (b'{\r\n "schema_version":1,"value_unit":"V","expected_episodes":["a"],'
+                  b'"streak":2,"band":[0,1]\r\n}\r\n')
+        expected = hashlib.sha256(frozen).hexdigest()
+        env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "contract.json"
+            for route in (("groupbench",), ("mlworkflow", "tabular")):
+                path.write_bytes(frozen)
+                base = [sys.executable, "-S", "-m", *route, "audit-read-qualification",
+                        "--stdin", str(path)]
+                unlocked = subprocess.run(base, input=data, env=env, capture_output=True, timeout=15)
+                pinned = subprocess.run(base + ["--expected-contract-sha256", expected.upper()],
+                                        input=data, env=env, capture_output=True, timeout=15)
+                self.assertEqual((pinned.returncode, pinned.stderr), (0, b""))
+                self.assertEqual(pinned.stdout, unlocked.stdout)
+                self.assertNotIn(expected.encode(), pinned.stdout)
+                for modified, digest in (
+                    (frozen.replace(b"\r\n", b"\n"), expected),
+                    (frozen.replace(b"[0,1]", b"[0,2]"), expected),
+                    (frozen, expected[:-1]),
+                    (frozen, "g" * 64),
+                    (frozen + b" " * 8_000_001, expected),
+                ):
+                    with self.subTest(route=route, bytes=len(modified), digest=digest):
+                        path.write_bytes(modified)
+                        with subprocess.Popen(
+                            base + ["--expected-contract-sha256", digest], env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        ) as proc:
+                            try:
+                                self.assertEqual(proc.wait(timeout=5), 2)
+                                self.assertEqual(proc.stdout.read(), b"")
+                                err = proc.stderr.read()
+                                self.assertNotIn(b"Traceback", err)
+                                self.assertNotIn(digest.encode(), err)
+                            finally:
+                                if proc.poll() is None:
+                                    proc.kill()

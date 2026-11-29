@@ -206,12 +206,13 @@ def load_document(text):
         raise ValueError("JSON nesting exceeds supported depth") from exc
 
 
-def _read_input(path):
+def _read_input(path, *, raw_bytes=False):
     """Read only a regular local file, following explicitly supplied symlinks.
 
     Check before opening and again on the descriptor. Nonblocking open prevents
     waiting on a FIFO swapped in between checks where O_NONBLOCK is supported.
     These checks are not a filesystem-atomic snapshot or a wall-clock deadline.
+    Callers pinning a digest can request exact bytes with an independent byte cap.
     """
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("Saved comparison input must be a regular local file")
@@ -220,6 +221,12 @@ def _read_input(path):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Saved comparison input must be a regular local file")
+        if raw_bytes:
+            with os.fdopen(fd, "rb", closefd=False) as source:
+                raw = source.read(8_000_001)
+            if len(raw) > 8_000_000:
+                raise ValueError("Input exceeds the 8,000,000-byte limit")
+            return raw
         with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as source:
             return source.read(8_000_001)
     finally:

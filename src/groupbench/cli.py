@@ -583,6 +583,7 @@ def _numeric_csv_audit_main(argv):
 
 def _read_qualification_main(argv):
     from dataclasses import asdict
+    import re
     from .budget_comparison import _read_input, _read_stdin, load_document
     from .elapsed_lag_support import _label
     from .quantity_contract import (
@@ -599,6 +600,8 @@ def _read_qualification_main(argv):
                         help="Read UTF-8 episode JSON from stdin (at most 8,000,000 bytes)")
     parser.add_argument("contract", type=Path,
                         help="Frozen v1 JSON with value_unit, expected_episodes, streak and closed band")
+    parser.add_argument("--expected-contract-sha256", metavar="HEX",
+                        help="Independently frozen digest of the exact contract bytes (at most 8,000,000 bytes)")
     args = parser.parse_args(argv)
 
     def check(document, fields):
@@ -609,7 +612,19 @@ def _read_qualification_main(argv):
 
     try:
         # Verify the separate local source exists and parses before consuming a pipe.
-        contract = load_document(_read_input(args.contract))
+        expected = args.expected_contract_sha256
+        if expected is None:
+            contract_text = _read_input(args.contract)
+        else:
+            if re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None:
+                raise ValueError("Expected SHA-256 must be 64 hexadecimal characters")
+            # Compare and parse one bounded snapshot. A second path read could
+            # validate one contract but use another.
+            raw_contract = _read_input(args.contract, raw_bytes=True)
+            if hashlib.sha256(raw_contract).hexdigest() != expected.lower():
+                raise ValueError("Frozen contract byte digest mismatch")
+            contract_text = raw_contract.decode("utf-8")
+        contract = load_document(contract_text)
         contract_unit = check(contract, {"expected_episodes", "streak", "band"})
         frozen = _read_qualification_contract(
             contract["expected_episodes"], contract["streak"], contract["band"])
