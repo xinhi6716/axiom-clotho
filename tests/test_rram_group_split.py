@@ -113,3 +113,22 @@ class RramGroupSplit(unittest.TestCase):
         self.assertEqual(report["declared_lot_support"]["shared_calibration_evaluation_lots"], 1)
         self.assertEqual(cli(fit, eval_, "chip", lots="A,X\nB,Y\nC,Z\n", calibration=cal).returncode, 0)
         self.assertEqual(cli(fit, eval_, "chip", lots="A,X\nC,Z\n", calibration=cal).returncode, 2)
+
+    def test_held_condition_check_includes_calibration_without_requiring_fit_calibration_separation(self):
+        fit = [("A", 1, 0, "fit", "sharedFitOnly")]
+        calibration = [("B", 1, 0, "cal", "sharedFitOnly"), ("B", 2, 0, "cal", "heldA")]
+        held = [("C", 1, 0, "eval", "heldA"), ("C", 2, 0, "eval", "heldB"),
+                ("C", 3, 0, "eval", "heldA")]
+        flag = "--require-held-conditions"
+        self.assertEqual(cli(fit, held, "chip", calibration=calibration).returncode, 0)
+        got = cli(fit, held, "chip", flag, calibration=calibration)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["declared_held_condition_support"], {
+            "evaluation_distinct_conditions": 2,
+            "evaluation_conditions_seen_in_fit": 0,
+            "evaluation_conditions_seen_in_calibration": 1,
+            "evaluation_rows_in_previously_seen_conditions": 2,
+        })
+        self.assertNotIn("heldA", got.stdout)
+        self.assertEqual(cli(fit, held[1:2], "chip", flag, calibration=calibration).returncode, 0)
+        self.assertEqual(cli(fit, held, "chip", flag, "--minimum-fit-units-per-condition", "1").returncode, 2)

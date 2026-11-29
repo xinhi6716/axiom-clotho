@@ -96,6 +96,21 @@ def calibration_support(fit, calibration, evaluation, unit):
             "calibration_vs_evaluation": overlap(calibration, evaluation)}
 
 
+def held_condition_support(fit, evaluation, calibration):
+    eval_conditions = set(evaluation.values())
+    in_fit = eval_conditions.intersection(fit.values())
+    in_calibration = (eval_conditions.intersection(calibration.values())
+                      if calibration is not None else set())
+    seen_conditions = in_fit | in_calibration
+    return {
+        "evaluation_distinct_conditions": len(eval_conditions),
+        "evaluation_conditions_seen_in_fit": len(in_fit),
+        "evaluation_conditions_seen_in_calibration": len(in_calibration) if calibration is not None else None,
+        "evaluation_rows_in_previously_seen_conditions": sum(
+            value in seen_conditions for value in evaluation.values()),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Roster format: chip,address,lane,episode,condition. A declared cell is chip/address/lane. "
@@ -105,8 +120,11 @@ def main():
     parser.add_argument("--fit-roster", type=Path, required=True)
     parser.add_argument("--evaluation-roster", type=Path, required=True)
     parser.add_argument("--disjoint-at", choices=UNITS, required=True)
-    parser.add_argument("--minimum-fit-units-per-condition", type=int,
+    condition_mode = parser.add_mutually_exclusive_group()
+    condition_mode.add_argument("--minimum-fit-units-per-condition", type=int,
                         help="require this many distinct fit units at the chosen level for each evaluation condition")
+    condition_mode.add_argument("--require-held-conditions", action="store_true",
+                                help="all evaluation condition labels must be absent from fit and any calibration roster")
     parser.add_argument("--require-disjoint-lots", type=Path,
                         help="independent chip,lot roster; lot labels must be globally scoped within the cohort")
     parser.add_argument("--calibration-roster", type=Path,
@@ -134,6 +152,10 @@ def main():
         fit_support = condition_support(fit, evaluation, args.disjoint_at, minimum)
         report["declared_fit_condition_support"] = fit_support
         failed_support = bool(fit_support["evaluation_conditions_below_minimum"])
+    if args.require_held_conditions:
+        held = held_condition_support(fit, evaluation, calibration)
+        report["declared_held_condition_support"] = held
+        failed_support = bool(held["evaluation_rows_in_previously_seen_conditions"])
     print(json.dumps(report, indent=2, sort_keys=True))
     lot_report = report.get("declared_lot_support", {})
     shared_lots = any(lot_report.get(key, 0) for key in (
