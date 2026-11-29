@@ -470,3 +470,21 @@ fn aligned_and_reordered_support_preserve_training_order_and_value_validation() 
     query[1].name = "x".into();
     assert_eq!(prediction_input_support(&train, &query), Err(SupportError::DuplicateNames));
 }
+
+#[test]
+fn exact_two_category_support_promotes_on_a_late_third_level() {
+    let train = [categorical("state", &[Some("甲"), None, Some("乙"), Some("甲"), Some("乙")])];
+    let query = [categorical("state", &[Some("甲"), Some("乙"), None, Some("甲 "), Some("丙")])];
+    let result = prediction_input_support(&train, &query).unwrap();
+    assert_eq!(result.features[0].training_missing_count, 1);
+    assert_eq!(result.features[0].counts, FeatureCounts::Categorical { unseen_category_count: 2 });
+    assert_eq!(result.row_flag_counts.unseen_category, 2);
+    assert_eq!(result.rows_with_any_flag, 3);
+
+    let train = [categorical("state", &[Some("甲"), None, Some("乙"), Some("甲"), Some("丙")])];
+    let promoted = prediction_input_support(&train, &query).unwrap();
+    assert_eq!(promoted.features[0].training_missing_count, 1);
+    assert_eq!(promoted.features[0].counts, FeatureCounts::Categorical { unseen_category_count: 1 });
+    assert_eq!(promoted.row_flag_counts.unseen_category, 1);
+    assert_eq!(promoted.rows_with_any_flag, 2);
+}

@@ -169,6 +169,7 @@ fn validate_table(columns: &[FeatureColumn], verify_unique_names: bool) -> Resul
 
 enum CategorySupport<'a> {
     Single(&'a str),
+    Pair(&'a str, &'a str),
     Set(HashSet<&'a str>),
 }
 
@@ -178,19 +179,23 @@ fn summarize_categories(values: &[Option<String>]) -> (CategorySupport<'_>, usiz
         return (CategorySupport::Set(HashSet::new()), 0);
     };
     let mut non_missing = 1;
-    while let Some(value) = observed.next() {
+    while let Some(second) = observed.next() {
         non_missing += 1;
-        if value != first {
-            // Only materialize a vocabulary once a second category exists.
-            // Earlier observations were identical to the first category.
-            let mut categories = HashSet::new();
-            categories.insert(first);
-            categories.insert(value);
-            for value in observed {
+        if second != first {
+            // A binary recipe/state column does not need a hash vocabulary.
+            // Promote only on the first genuinely new third category.
+            for third in observed.by_ref() {
                 non_missing += 1;
-                categories.insert(value);
+                if third != first && third != second {
+                    let mut categories = HashSet::from([first, second, third]);
+                    for value in observed {
+                        non_missing += 1;
+                        categories.insert(value);
+                    }
+                    return (CategorySupport::Set(categories), non_missing);
+                }
             }
-            return (CategorySupport::Set(categories), non_missing);
+            return (CategorySupport::Pair(first, second), non_missing);
         }
     }
     (CategorySupport::Single(first), non_missing)
@@ -305,6 +310,21 @@ pub fn prediction_input_support(
                                         *flag |= MISSING;
                                     }
                                     Some(value) if value != category => {
+                                        unseen += 1;
+                                        *flag |= UNSEEN;
+                                    }
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        CategorySupport::Pair(first, second) => {
+                            for (value, flag) in query_values.iter().zip(&mut flags) {
+                                match value {
+                                    None => {
+                                        prediction_missing_count += 1;
+                                        *flag |= MISSING;
+                                    }
+                                    Some(value) if value != first && value != second => {
                                         unseen += 1;
                                         *flag |= UNSEEN;
                                     }
