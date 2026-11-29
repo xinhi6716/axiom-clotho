@@ -177,6 +177,62 @@ def compare_control_availability(schedule, roster):
     }
 
 
+def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
+    """Sharp candidate-minus-reference usable row counts under a common offset.
+
+    On the frozen (row ID, group) roster, supply matching schedule rows
+    [row ID, group, reference release, candidate release, forecast cutoff].
+    Use one declared time unit for all timestamps and the offset. An
+    independently bounded common offset adds to both release tracks but
+    not to the forecast clock. A release exactly at the cutoff does not
+    count. This is a count on the declared cohort, not accuracy or evidence
+    that clocks actually share this offset. Different alignment models
+    (e.g. per-device offset, drift, or uncertain cutoff) require a new audit.
+    """
+    if type(offset_bounds) not in (list, tuple) or len(offset_bounds) != 2:
+        raise ValueError("Supply two closed offset bounds")
+    lo, hi = (_number(x, "Offset") for x in offset_bounds)
+    if lo > hi:
+        raise ValueError("Offset bounds must be ordered")
+    expected = _associations(roster)
+    rows = _document(schedule, {"time_unit", "rows"}, "rows")
+    _label(schedule["time_unit"])
+    seen, events = set(), Counter()
+    difference = 0
+    for row in rows:
+        if type(row) is not list or len(row) != 5:
+            raise ValueError("Expected one association, two releases and one forecast cutoff")
+        ident, group = map(_label, row[:2])
+        if ident in seen or expected.get(ident) != group:
+            raise ValueError("Schedule contradicts frozen associations")
+        seen.add(ident)
+        reference, candidate, cutoff = (_number(x, "Timestamp") for x in row[2:])
+        for release, sign in ((reference, -1), (candidate, 1)):
+            edge = cutoff - release
+            if edge > lo:
+                difference += sign
+                if edge <= hi:
+                    events[edge] -= sign
+    if len(seen) != len(expected):
+        raise ValueError("Schedule omits declared associations")
+
+    # A tied transition is simultaneous and must be applied as a batch:
+    # observing one arm before a common tied edge creates impossible states.
+    min_result = max_result = (difference, lo)
+    for edge, change in sorted(events.items()):
+        difference += change
+        if difference < min_result[0]:
+            min_result = difference, edge
+        if difference > max_result[0]:
+            max_result = difference, edge
+    return {
+        "n_rows": len(seen),
+        "n_groups": len(set(expected.values())),
+        "concurrent_count_difference_bounds": (min_result[0], max_result[0]),
+        "attaining_offsets": (min_result[1], max_result[1]),
+    }
+
+
 def control_availability_main(argv=None):
     parser = argparse.ArgumentParser(prog="mlcalc compare-control-availability", allow_abbrev=False,
         description="Compare fixed versus updated declared control availability; no outcomes read.")
