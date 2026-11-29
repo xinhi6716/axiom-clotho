@@ -109,8 +109,14 @@ fn group_rosters_overlap(calibration: &[RowKey<'_>], query: &[RowKey<'_>]) -> bo
         groups.extend(indexed.iter().map(|row| row.group));
         return probed.iter().any(|row| groups.contains(row.group));
     }
-    let calibration_groups: BTreeSet<_> = calibration.iter().map(|r| r.group).collect();
-    query.iter().any(|r| calibration_groups.contains(r.group))
+    // A singleton vocabulary can be probed without allocating a set at all.
+    // Otherwise index the smaller roster even when only the tree path is
+    // warranted; asymmetric requests can differ by 20,000x in row count.
+    if let [only] = indexed {
+        return probed.iter().any(|row| row.group == only.group);
+    }
+    let groups: BTreeSet<_> = indexed.iter().map(|row| row.group).collect();
+    probed.iter().any(|row| groups.contains(row.group))
 }
 
 fn has_varied_groups(roster: &[RowKey<'_>]) -> bool {
@@ -396,5 +402,31 @@ mod tests {
         let smallest = f64::from_bits(1);
         assert_ne!((smallest - 0.0).abs(), 0.0);
         assert_ne!((f64::MIN_POSITIVE - f64::from_bits(f64::MIN_POSITIVE.to_bits()-1)).abs(), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::*;
+
+    #[test]
+    fn asymmetric_overlap_matches_pairwise_oracle() {
+        let names: Vec<_> = (0..520).map(|n| format!("group-{n:04}")).collect();
+        for small_len in [0, 1, 2, 7, 15, 16, 31, 255, 256] {
+            let small: Vec<_> = (0..small_len).rev().map(|i| RowKey {
+                group: &names[i], row: "small",
+            }).collect();
+            let mut large: Vec<_> = (0..260).map(|i| RowKey {
+                group: &names[260 + (113*i)%260], row: "large",
+            }).collect();
+            for shared in [false, true] {
+                if shared && !small.is_empty() {
+                    large[249].group = small[small.len()-1].group;
+                }
+                let expected = small.iter().any(|a| large.iter().any(|b| a.group == b.group));
+                assert_eq!(group_rosters_overlap(&small, &large), expected);
+                assert_eq!(group_rosters_overlap(&large, &small), expected);
+            }
+        }
     }
 }
