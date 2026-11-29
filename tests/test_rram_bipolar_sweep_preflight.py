@@ -175,3 +175,28 @@ class BipolarSweepPreflight(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertFalse(bad.stdout)
             self.assertIn(text, bad.stderr)
+
+    def test_geometry_alone_does_not_verify_planned_voltage_apices(self):
+        experiments = (
+            (0, "0.9", 0, "-1.1", 0),
+            (0, "0.899999999999999999999999999999", 0, -1, 0),
+            (0, 1, 0, "-1.100000000000000000000000000001", 0),
+            (0, 2, 0, -2, 0),
+            (0, 2, 0, 0, 0),
+        )
+        rows = [(f"trace{k}", t, v) for k, pattern in enumerate(experiments)
+                for t, v in enumerate(pattern)]
+        args = ("--declared-voltage-apex-bands", "0.9", "1.1", "-1.1", "-0.9")
+        result = check(rows, extra=args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["declared_voltage_apex_support"], {
+            "both_within": 1, "positive_outside": 1, "negative_outside": 1,
+            "both_outside": 1, "unresolved_geometry": 1,
+        })
+        local = [("x", t, v) for t, v in ((0, 0), (1, 1), (0, 1), (1, 0),
+                                            (0, 0), (1, -1), (0, -1), (1, 0))]
+        self.assertEqual(json.loads(check(local, local=True, extra=args).stdout)
+                         ["declared_voltage_apex_support"]["both_within"], 1)
+        for invalid in (("0", "1", "-1.1", "-0.9"), ("1.1", "0.9", "-1.1", "-0.9"),
+                        ("NaN", "1.1", "-1.1", "-0.9")):
+            self.assertEqual(check(rows, extra=(args[0], *invalid)).returncode, 2)

@@ -165,7 +165,27 @@ def local_cadence_support(traces, outcomes, cadences):
     }
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None):
+def apex_support(traces, outcomes, limits):
+    if len(limits) != 4 or not all(TOKEN.fullmatch(token) for token in limits):
+        raise ValueError("voltage apex bounds require four fixed-point voltages")
+    positive_lo, positive_hi, negative_lo, negative_hi = map(Decimal, limits)
+    if not 0 < positive_lo <= positive_hi or not negative_lo <= negative_hi < 0:
+        raise ValueError("voltage apex bands must be ordered and strictly signed")
+    counts = dict.fromkeys(("both_within", "positive_outside", "negative_outside",
+                            "both_outside", "unresolved_geometry"), 0)
+    for points, (_, recognized) in zip(traces.values(), outcomes):
+        if recognized is None:
+            key = "unresolved_geometry"
+        else:
+            positive = positive_lo <= max(v for _, v in points) <= positive_hi
+            negative = negative_lo <= min(v for _, v in points) <= negative_hi
+            key = ("both_within" if positive and negative else
+                   "negative_outside" if positive else "positive_outside" if negative else "both_outside")
+        counts[key] += 1
+    return counts
+
+
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None):
     cadences = declared_cadences(cadence_spec)
     if cadences and not local_clocks:
         raise ValueError("local cadence requires confirmed local clocks")
@@ -224,6 +244,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         )
     if cadences:
         report["declared_local_cadence_support"] = local_cadence_support(traces, outcomes, cadences)
+    if apex_bands is not None:
+        report["declared_voltage_apex_support"] = apex_support(traces, outcomes, apex_bands)
     return report
 
 
@@ -241,11 +263,14 @@ def main():
                         help="bind segment roster positions to previously trusted exact geometry bytes")
     parser.add_argument("--local-cadence", action="append", nargs=3, metavar=("LEG", "MIN", "MAX"),
                         help="closed gap bounds in declared local-clock units, never across resets")
+    parser.add_argument("--declared-voltage-apex-bands", nargs=4,
+                        metavar=("POS_MIN", "POS_MAX", "NEG_MIN", "NEG_MAX"),
+                        help="compare observed apices with declared closed voltage bands; diagnostic only")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
-                       cadence_spec=args.local_cadence)
+                       cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
