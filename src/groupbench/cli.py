@@ -744,7 +744,15 @@ The groupbench command is an alias for the same CLI.""",
     args = parser.parse_args(argv)
     if args.command == "validate-prediction-bundle":
         return _validate_prediction_main(args.run_dir)
-    _load_dependencies(*_DEPENDENCIES)
+    try:
+        _load_dependencies(*_DEPENDENCIES)
+    except ImportError:
+        # Report the environment boundary without leaking import paths or
+        # doing any work. The pandas error handler below requires pandas.
+        print("error: the tabular calculator or its existing ML dependencies are unavailable; "
+              "check the current Python environment and complete distribution. "
+              "Use `mlcalc --help` for dependency-free command navigation.", file=sys.stderr)
+        return 2
     try:
         if args.command == "binary":
             return run_binary(args)

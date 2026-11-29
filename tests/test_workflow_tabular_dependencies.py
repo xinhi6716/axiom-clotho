@@ -36,12 +36,12 @@ class TabularDependencyGuidanceTests(unittest.TestCase):
             code = cli.main(args)
         return code, out.getvalue(), err.getvalue()
 
-    def assert_safe_failure(self, result):
+    def assert_safe_failure(self, result, help_command="clotho --help"):
         code, out, err = result
         self.assertEqual((code, out), (2, ""))
         self.assertIn("existing ML dependencies are unavailable", err)
         self.assertIn("current Python environment", err)
-        self.assertIn("clotho --help", err)
+        self.assertIn(help_command, err)
         for private in ("Traceback", "PRIVATE", "INJECTED", "\x1b", "numpy", "site-packages"):
             self.assertNotIn(private, err)
 
@@ -113,14 +113,23 @@ print(absent + owned)
                 cwd=directory, env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual((probe.returncode, probe.stdout, probe.stderr),
                              (0, "(True, True, True, True, True)\n", ""))
-            for args in (("run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT"),
-                         ("binary", "run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT")):
-                with self.subTest(command=args[0]):
+            routes = [
+                ("mlworkflow", ("tabular",), ("run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT")),
+                ("mlworkflow", ("tabular",), ("binary", "run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT")),
+                ("groupbench", (), ("run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT")),
+                ("groupbench", (), ("binary", "run", "PRIVATE.csv", "--target", "y", "--group", "g", "--out", "PRIVATE_OUT")),
+                ("groupbench", (), ("fixture", "--out", "PRIVATE_OUT/fixture.csv")),
+                ("groupbench", (), ("validate-evaluation-bundle", "PRIVATE_OUT")),
+            ]
+            for module, prefix, args in routes:
+                with self.subTest(module=module, command=args[0]):
                     result = subprocess.run(
-                        [sys.executable, "-S", "-m", "mlworkflow", "tabular", *args],
+                        [sys.executable, "-S", "-m", module, *prefix, *args],
                         cwd=directory, env=env,
                         capture_output=True, text=True, timeout=15)
-                    self.assert_safe_failure((result.returncode, result.stdout, result.stderr))
+                    expected_help = ("clotho --help" if prefix and "clotho --help" in result.stderr
+                                     else "mlcalc --help")
+                    self.assert_safe_failure((result.returncode, result.stdout, result.stderr), expected_help)
                     self.assertEqual(list(root.iterdir()), [sentinel])
                     self.assertEqual(sentinel.read_bytes(), b"unchanged")
                     self.assertNotIn(directory, result.stderr)
