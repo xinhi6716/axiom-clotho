@@ -1040,7 +1040,8 @@ def _metadata(manifest):
     return version, n_pred, len(names), support_status
 
 
-def _predictions(raw, n_predictions, *, selected_median=None, selected_dummy_mean=False):
+def _predictions(raw, n_predictions, *, selected_median=None, selected_dummy_mean=False,
+                 exact_bare_integers=False):
     try:
         text = raw.decode("utf-8")
         if "\0" in text:
@@ -1061,16 +1062,19 @@ def _predictions(raw, n_predictions, *, selected_median=None, selected_dummy_mea
                 _fail("CSV predictions must be bounded finite decimal numbers.")
             if value == 0 and any(ch in "123456789" for ch in token.lower().split("e", 1)[0]):
                 _fail("nonzero CSV prediction underflows to zero in binary64.")
-            if selected_median is not None or selected_dummy_mean:
-                if token.lstrip("+-").isdigit():
-                    value = int(token)
-                if selected_median is not None and value != selected_median:
-                    _fail("CSV predictions differ from the selected group-median refit constant.")
-                if selected_dummy_mean:
-                    if first_dummy_mean is None:
-                        first_dummy_mean = value
-                    elif value != first_dummy_mean:
-                        _fail("selected Dummy mean predictions must broadcast one constant.")
+            exact_integer = int(token) if token.lstrip("+-").isdigit() else None
+            model_value = exact_integer if exact_integer is not None else value
+            if selected_median is not None and model_value != selected_median:
+                _fail("CSV predictions differ from the selected group-median refit constant.")
+            if selected_dummy_mean:
+                if first_dummy_mean is None:
+                    first_dummy_mean = model_value
+                elif model_value != first_dummy_mean:
+                    _fail("selected Dummy mean predictions must broadcast one constant.")
+            # Scoring also preserves integer identity before binary64
+            # coercion. Explicit decimal/exponent syntax retains rounding.
+            if exact_bare_integers and exact_integer is not None and exact_integer != int(value):
+                _fail("a CSV prediction integer is not exactly representable in binary64.")
             count += 1
         if count != n_predictions:
             _fail("CSV row count differs from n_predictions.")
@@ -1111,7 +1115,8 @@ def _load_prediction_bundle(run_dir):
         selected_dummy_mean = (manifest.get("selected_family") == "dummy"
                                and manifest.get("selected_candidate") == "dummy_mean")
         _predictions(payloads["predictions.csv"], n_pred, selected_median=selected_median,
-                     selected_dummy_mean=selected_dummy_mean)
+                     selected_dummy_mean=selected_dummy_mean,
+                     exact_bare_integers="new_features_sha256" in manifest)
         for name, signature in signatures.items():
             if _signature(os.stat(name, dir_fd=fd, follow_symlinks=False)) != signature:
                 _fail("bundle changed during validation; retry with an idle directory.")

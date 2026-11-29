@@ -463,6 +463,39 @@ class PredictionSchemaTests(unittest.TestCase):
         for pos in ("00", "+0", "0.0", " 0", "-0", "０"):
             self.reject(csv=f"row_position,prediction\n{pos},1\n1,2\n".encode())
 
+    def test_real_writer_bare_integer_replay_matches_saved_scoring(self):
+        import pandas as pd
+        from groupbench import fit_predict
+        from groupbench.saved_scoring import SavedScoringError, score_saved_predictions
+
+        frame = pd.DataFrame({"g": list("abcdef") * 2, "x": range(12), "y": range(12)})
+        run = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                          baselines=("ridge",), inner_splits=2)
+        run.write(self.root, overwrite=True)
+        saved = json.loads((self.root / "manifest.json").read_text())
+        outcomes = self.root.parent / "outcomes.csv"
+        outcomes.write_text("row_position,group,observed\n0,A,1\n1,B,1\n")
+        self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
+        score_saved_predictions(self.root, outcomes)
+
+        for token in ("+9007199254740993", "-9007199254740993"):
+            with self.subTest(token=token):
+                write_bundle(self.root, saved, csv=f"row_position,prediction\n0,{token}\n1,2\n".encode())
+                self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                with self.assertRaises(SavedScoringError):
+                    score_saved_predictions(self.root, outcomes)
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                with self.assertRaisesRegex(ValueError, "integer.*exactly representable"):
+                    validate_prediction_bundle_schema(self.root)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+        # Exactly representable large integers are accepted; explicitly
+        # decimal/scientific syntax keeps documented binary64 rounding.
+        for token in ("9007199254740992", "-9007199254740992", "9007199254740993.0", "9.007199254740993e15"):
+            write_bundle(self.root, saved, csv=f"row_position,prediction\n0,{token}\n1,2\n".encode())
+            self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
+            score_saved_predictions(self.root, outcomes)
+
     def test_prediction_numbers_strict_and_finite(self):
         for token in ("", "NaN", "Infinity", "-inf", "1e309", "1_0", "0x10", "true", " 1", "１", "1" * 65):
             with self.subTest(token=token): self.reject(csv=f"row_position,prediction\n0,{token}\n1,2\n".encode())

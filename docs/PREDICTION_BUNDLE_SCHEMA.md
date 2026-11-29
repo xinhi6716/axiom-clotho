@@ -36,8 +36,12 @@ for the byte-only verifier; it limits this explicitly selected consumer.
   records. Row positions are exactly `0,1,...,n_predictions-1` in that order:
   `+0`, `00`, `0.0`, whitespace or Unicode digit substitutes are rejected.
 - Predictions use at most 64 ASCII decimal characters, optionally signed and
-  exponent-formatted, and convert to finite numbers. Finite underflow is not a
-  numerical accuracy assessment. UTF-8, CSV quoting and NUL checks are explicit.
+  exponent-formatted, and convert to finite numbers. When the producer retains
+  its normalized query fingerprint, bare integers must be exactly representable
+  in binary64. Narrow historical bundles without that field keep the legacy
+  readback; saved outcome scoring always requires exact bare integers. Explicit
+  decimal or exponent tokens retain binary64 rounding. A nonzero value rounded
+  to zero is rejected. UTF-8, CSV quoting and NUL checks are explicit.
 - For input support 1.0: fixed reference/action, feature names/order, counts
   within their populations, all-missing-source relationships, and necessary
   aggregate union bounds. Numeric below/above counts are mutually exclusive
