@@ -37,6 +37,13 @@ help displays the canonical `clotho` command name. Existing option names,
 required inputs, successful outputs, and exit statuses are unchanged. Calling
 `clotho` with no arguments still displays help and does not start a demo.
 
+For `init`, `prepare`, `plan`, `run`, `score`, and `demo`, supply each
+option at most once. Repeating a configuration, input, output, or flag is a
+syntax error even when both occurrences have the same value or use different
+forms such as `--config path` and `--config=path`. This prevents generated
+command lines from silently using the last of two inputs. The error names
+the declared option but prints neither supplied value.
+
 ## Privacy and scope
 
 Syntax guidance is built from declared option names and placeholders, not the

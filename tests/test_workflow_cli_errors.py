@@ -21,6 +21,7 @@ class WorkflowArgumentGuidanceTests(unittest.TestCase):
                 "mlworkflow.cli._snapshot_calculator", "mlworkflow.scaffold.initialize",
                 "mlworkflow.regression.prepare", "mlworkflow.regression.plan",
                 "mlworkflow.regression.run", "mlworkflow.regression.score",
+                "mlworkflow.regression.budget_summary",
             )]
             stack.enter_context(redirect_stdout(out))
             stack.enter_context(redirect_stderr(err))
@@ -70,6 +71,39 @@ class WorkflowArgumentGuidanceTests(unittest.TestCase):
                 self.assertIn("--help", err)
                 for token in (secret, "PRIVATE_PATH", "PRIVATE", "INJECTED", "\x1b", "Traceback"):
                     self.assertNotIn(token, err)
+
+    def test_duplicate_options_reject_last_value_before_side_effects(self):
+        config = "PRIVATE_CONFIG\n\x1b[31m"
+        cases = (
+            ("--workflow", ["init", "--workflow", "rram", "--workflow=fet", "--out", "PRIVATE"]),
+            ("--out", ["init", "--workflow", "rram", "--out", "PRIVATE", "--out=PRIVATE"]),
+            ("--config", ["prepare", "--input-dir", "in", "--partitions", "part",
+                          "--training-targets", "target", "--config", config,
+                          "--output-dir", "PRIVATE", "--config=PRIVATE_OTHER"]),
+            ("--prepared", ["plan", "--prepared", "first", "--pre=PRIVATE"]),
+            ("--budget-summary", ["plan", "--prepared", "first", "--budget-summary", "--budget-summary"]),
+            ("--output-dir", ["run", "--output-dir", "PRIVATE", "--prepared", "bundle",
+                              "--output-dir=PRIVATE_OTHER"]),
+            ("--outcomes", ["score", "--run-dir", "bundle", "--outcomes", "PRIVATE",
+                            "--output-dir", "output", "--outcomes=PRIVATE_OTHER"]),
+            ("--run-invented-example", ["demo", "--run-invented-example", "--output-dir", "PRIVATE",
+                                        "--run-invented-example"]),
+        )
+        for option, arguments in cases:
+            with self.subTest(command=arguments[0], option=option):
+                code, out, err = self.invoke(arguments)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(f"option {option} must be supplied at most once", err)
+                self.assertIn(f"clotho {arguments[0]} --help", err)
+                for token in ("PRIVATE", "\x1b", "Traceback"):
+                    self.assertNotIn(token, err)
+
+    def test_inline_option_like_value_is_not_a_duplicate(self):
+        with patch("mlworkflow.regression.plan", return_value={}) as plan, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["plan", "--prepared=--prepared"]), 0)
+        plan.assert_called_once_with("--prepared")
+        self.assertEqual(out.getvalue(), "{}\n")
 
     def test_executable_path_is_not_exposed_in_root_error_or_help(self):
         with patch.object(sys, "argv", ["/PRIVATE_EXECUTABLE/PRIVATE_LAUNCHER"]):

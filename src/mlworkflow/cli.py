@@ -22,10 +22,11 @@ from .components import ComponentError, RESOURCE_ROOT, verify_components
 class WorkflowArgumentError(ComponentError):
     """Static parser guidance, never argparse's potentially private message."""
 
-    def __init__(self, usage, help_command):
+    def __init__(self, usage, help_command, *, duplicate_option=None):
         super().__init__("invalid workflow arguments")
         self.usage = usage
         self.help_command = help_command
+        self.duplicate_option = duplicate_option
 
 
 class DemoOutputError(ComponentError):
@@ -37,6 +38,21 @@ class Parser(argparse.ArgumentParser):
         # argparse's message can include supplied values, paths and unknown
         # options. Only show our declared syntax and a static command name.
         raise WorkflowArgumentError(self.format_usage(), self.prog + " --help")
+
+
+class StoreOnce(argparse.Action):
+    """Treat repeated occurrences as ambiguity, not as last-wins overrides."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if hasattr(namespace, self.dest):
+            # Report the canonical, parser-defined option, never a supplied
+            # token (which could be an abbreviation) or either supplied value.
+            raise WorkflowArgumentError(parser.format_usage(), parser.prog + " --help",
+                                        duplicate_option=self.option_strings[0])
+        setattr(namespace, self.dest, self.const if self.nargs == 0 else values)
 
 
 def run_features(arguments):
@@ -71,9 +87,9 @@ def _snapshot_calculator(destination):
 
 def run_demo(arguments):
     parser = Parser(prog="clotho demo", description="Entirely invented software example, not scientific validation.")
-    parser.add_argument("--output-dir", required=True,
+    parser.add_argument("--output-dir", action=StoreOnce, required=True,
                         help="Fresh directory with an existing parent; no overwrite or automatic parent creation")
-    parser.add_argument("--run-invented-example", action="store_true", required=True)
+    parser.add_argument("--run-invented-example", action=StoreOnce, nargs=0, const=True, required=True)
     args = parser.parse_args(arguments)
     output = Path(args.output_dir).absolute()
     if os.path.lexists(output):
@@ -148,7 +164,9 @@ Read the generated README.md before filling your own measurements and choices.""
         return 2
     except WorkflowArgumentError as error:
         print(error.usage, end="", file=sys.stderr)
-        print("error: invalid workflow arguments; use `" + error.help_command +
+        reason = ("option " + error.duplicate_option + " must be supplied at most once"
+                  if error.duplicate_option else "invalid workflow arguments")
+        print("error: " + reason + "; use `" + error.help_command +
               "` for supported commands and options. Supplied values are not echoed.", file=sys.stderr)
         return 2
     except (ComponentError, OSError):
@@ -163,9 +181,9 @@ def init_main(arguments):
                     description="Create blank RRAM or FET input files, not invented measurements. "
                                 "Included in 0.3.0b4; not in the frozen 0.3.0b3 wheel. "
                                 "No fitting, extraction, download or upload.")
-    parser.add_argument("--workflow", required=True, choices=("rram", "fet"),
+    parser.add_argument("--workflow", action=StoreOnce, required=True, choices=("rram", "fet"),
                         help="choose the existing measurement contract explicitly")
-    parser.add_argument("--out", required=True,
+    parser.add_argument("--out", action=StoreOnce, required=True,
                         help="fresh directory with an existing parent; rejects pre-existing outputs and symlink path components")
     args = parser.parse_args(arguments)
     try:
@@ -189,26 +207,26 @@ def regression_main(arguments):
     parser = Parser(prog="clotho " + arguments[0], description="Axiom Clotho: explicit device joins, grouped regression and separate saved scoring.")
     command = arguments[0]
     if command == "prepare":
-        parser.add_argument("--input-dir", required=True)
-        parser.add_argument("--partitions", required=True)
-        parser.add_argument("--training-targets", required=True)
-        parser.add_argument("--config", required=True)
+        parser.add_argument("--input-dir", action=StoreOnce, required=True)
+        parser.add_argument("--partitions", action=StoreOnce, required=True)
+        parser.add_argument("--training-targets", action=StoreOnce, required=True)
+        parser.add_argument("--config", action=StoreOnce, required=True)
     elif command in ("plan", "run"):
-        parser.add_argument("--prepared", required=True)
+        parser.add_argument("--prepared", action=StoreOnce, required=True)
         if command == "plan":
-            parser.add_argument("--budget-summary", action="store_true",
+            parser.add_argument("--budget-summary", action=StoreOnce, nargs=0, const=True,
                                 help="Print fit-count JSON only, including above max_fits (exit 2); no fitting, writes or cap changes")
     else:
-        parser.add_argument("--run-dir", required=True)
-        parser.add_argument("--outcomes", required=True)
+        parser.add_argument("--run-dir", action=StoreOnce, required=True)
+        parser.add_argument("--outcomes", action=StoreOnce, required=True)
     if command != "plan":
-        parser.add_argument("--output-dir", required=True)
+        parser.add_argument("--output-dir", action=StoreOnce, required=True)
     args = parser.parse_args(arguments[1:])
     try:
         if command == "prepare":
             regression.prepare(args.input_dir, args.partitions, args.training_targets, args.config, args.output_dir)
         elif command == "plan":
-            if args.budget_summary:
+            if getattr(args, "budget_summary", False):
                 summary = regression.budget_summary(args.prepared)
                 print(json.dumps(summary, indent=2, sort_keys=True, allow_nan=False))
                 return 0 if summary["within_budget"] else 2
