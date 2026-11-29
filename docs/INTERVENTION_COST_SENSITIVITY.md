@@ -56,3 +56,16 @@ versus stop after prior action ranges from −1 to +1 before action costs,
 although first action after sham decreases loss by 1. This does not infer
 the missing AA loss from any of the other three nor supply statistical
 uncertainty, an experimental design, or an individualized treatment rule.
+
+## Assignment, delivery, and a direct command pathway
+
+`diagnose_assignment_delivery_contrast` reports the mean loss contrast by
+assignment and the actual delivery-rate contrast, both over all attempted
+units. The default does not turn those two numbers into a delivery-effect
+claim. If the first stage is positive and independently specified bounds
+constrain an additive direct command pathway in units of mean loss, it
+shows the range of the residual contrast divided by the first stage.
+Arm mixtures must refer to the same decision horizon and endpoint.
+This arithmetic neither certifies exclusion or monotonicity nor accounts
+for sampling variation. Do not replace assignment-based analyses with a
+comparison between delivered and undelivered attempts.

@@ -3,7 +3,7 @@ from fractions import Fraction
 from itertools import combinations, product
 
 from groupbench.metrics import (bound_monotone_selective_cost, bound_signed_selective_cost,
-                                bound_paired_two_stage_policy_cost)
+                                bound_paired_two_stage_policy_cost, diagnose_assignment_delivery_contrast)
 
 
 class InterventionCostTests(unittest.TestCase):
@@ -140,3 +140,40 @@ class TwoStagePolicyCostTests(unittest.TestCase):
                         dict(per_action_cost=-1), dict(per_action_cost=0.5)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 bound_paired_two_stage_policy_cost(**(setup | changes))
+
+
+class AssignmentDeliveryTests(unittest.TestCase):
+    def test_command_direct_path_changes_interpretation_not_counts(self):
+        setup = dict(sham_arm=(4, 1, 7), command_arm=(4, 3, 5))
+        a = diagnose_assignment_delivery_contrast(**setup)
+        self.assertEqual(a["assignment_loss_command_minus_sham"], Fraction(-1, 2))
+        self.assertEqual(a["delivery_rate_command_minus_sham"], Fraction(1, 2))
+        self.assertIsNone(a["conditional_scaled_residual_bounds"])
+        b = diagnose_assignment_delivery_contrast(**setup, direct_loss_contrast_bounds=(0, 0))
+        self.assertEqual(b["conditional_scaled_residual_bounds"], (-1, -1))
+        c = diagnose_assignment_delivery_contrast(sham_arm=setup["sham_arm"], command_arm=(4, 3, 7),
+                                                 direct_loss_contrast_bounds=(0, Fraction(1, 2)))
+        self.assertEqual(c["assignment_loss_command_minus_sham"], 0)
+        self.assertEqual(c["conditional_scaled_residual_bounds"], (-1, 0))
+
+    def test_unequal_denominator_oracle_and_no_ratio_for_zero_or_negative_first_stage(self):
+        for n, m in product(range(1, 10), repeat=2):
+            for d, e in product(range(n+1), range(m+1)):
+                a, b = Fraction(2, 5), Fraction(-3, 7)
+                out = diagnose_assignment_delivery_contrast(sham_arm=(n, d, a), command_arm=(m, e, b),
+                                                           direct_loss_contrast_bounds=(-1, 2))
+                t = b*n - a*m
+                q = e*n - d*m
+                self.assertEqual(out["assignment_loss_command_minus_sham"], t/(n*m))
+                expected = ((t-2*n*m)/q, (t+n*m)/q) if q > 0 else None
+                self.assertEqual(out["conditional_scaled_residual_bounds"], expected)
+
+    def test_reject_invalid_even_if_ratio_would_not_report(self):
+        s, c = (3, 1, 2), (4, 1, 0)
+        inputs = dict(sham_arm=s, command_arm=c)
+        for change in (dict(sham_arm=(0, 0, 0)), dict(command_arm=(4, 5, 0)),
+                       dict(command_arm=(4, False, 0)), dict(sham_arm=(3, 1, 0.5)),
+                       dict(direct_loss_contrast_bounds=(2, 1)),
+                       dict(direct_loss_contrast_bounds=(0, True))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                diagnose_assignment_delivery_contrast(**(inputs | change))

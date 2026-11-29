@@ -2054,3 +2054,47 @@ def bound_paired_two_stage_policy_cost(
         "varying_histories_cancelled": cancelled,
         "varying_histories_unused": tied_cells,
     }
+
+
+def diagnose_assignment_delivery_contrast(
+    *, sham_arm: tuple, command_arm: tuple, direct_loss_contrast_bounds=None,
+) -> dict:
+    """Separate exact assignment loss from achieved-action sensitivity.
+
+    Each arm declares (attempted, delivered, total_loss) for the same endpoint,
+    decision horizon, and prior-history population. Totals include all
+    randomly assigned attempts, not just valid deliveries. Fixed aggregate
+    counts do not certify randomization, no interference, a first-stage
+    population effect, or any other identification condition.
+
+    If a caller supplies exact lower/upper bounds on the additive *mean*
+    direct loss contrast (command minus sham), divide the residual assignment
+    loss by a positive observed delivery contrast. The result is a
+    conditional algebraic sensitivity of a Wald ratio, not a causal estimate
+    or confidence interval. No exclusion restriction is imposed by default.
+    """
+    def exact(v):
+        return type(v) in (int, Fraction)
+
+    for arm in (sham_arm, command_arm):
+        if type(arm) is not tuple or len(arm) != 3:
+            raise ValueError("Each arm requires (attempted, delivered, total loss).")
+        n, done, loss = arm
+        if (type(n) is not int or type(done) is not int or n <= 0
+                or not 0 <= done <= n or not exact(loss)):
+            raise ValueError("Each arm requires positive attempts, valid deliveries and exact total loss.")
+    if direct_loss_contrast_bounds is not None:
+        bounds = direct_loss_contrast_bounds
+        if (type(bounds) is not tuple or len(bounds) != 2
+                or not all(map(exact, bounds)) or bounds[0] > bounds[1]):
+            raise ValueError("Direct loss bounds require two ordered exact rational endpoints.")
+    s, c = sham_arm, command_arm
+    itt = Fraction(c[2], c[0]) - Fraction(s[2], s[0])
+    delivery = Fraction(c[1], c[0]) - Fraction(s[1], s[0])
+    sensitivity = None
+    if delivery > 0 and direct_loss_contrast_bounds is not None:
+        lower, upper = direct_loss_contrast_bounds
+        sensitivity = ((itt - upper) / delivery, (itt - lower) / delivery)
+    return {"assignment_loss_command_minus_sham": itt,
+            "delivery_rate_command_minus_sham": delivery,
+            "conditional_scaled_residual_bounds": sensitivity}
