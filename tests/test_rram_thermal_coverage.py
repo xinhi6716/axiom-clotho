@@ -100,3 +100,18 @@ class ThermalCoverageTest(unittest.TestCase):
             "no_gap": 1, "leading+trailing": 1, "interior": 1,
             "no_intersecting_monitor_blocks": 1, "trailing": 1,
         })
+
+    def test_physical_temperature_support_checks_certified_uncertainty(self):
+        plan = "A,0,1,-273.15,24\n"
+        exact = "A,0,1,-273.15,20\n"
+        self.assertEqual(self.run_audit(plan, exact).returncode, 0)
+        impossible_plan = "A,0,1,-275,-274\n"
+        self.assertEqual(self.run_audit(impossible_plan, "A,0,1,-275,-274\n").returncode, 2)
+        near = "A,0,1,-273.150000000000000000000000000001,20\n"
+        for args in ((), ("--sensor-error-bound-c", "0")):
+            self.assertEqual(self.run_audit(plan, near, *args).returncode, 2)
+        got = self.run_audit(plan, near, "--sensor-error-bound-c", "1e-30")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["by_monitor_status"]["uncertain_band"], 1)
+        ignored = "A,1,2,-275,-274\n"
+        self.assertEqual(self.run_audit(plan, exact + ignored).returncode, 0)

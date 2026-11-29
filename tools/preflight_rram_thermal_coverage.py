@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 
+ABSOLUTE_ZERO_C = Decimal("-273.15")
 MONITOR_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 
 
@@ -47,7 +48,7 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
     for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c") + source_field):
         name = row["episode"]
         start, end, low, high = map(number, (row["start_s"], row["end_s"], row["min_c"], row["max_c"]))
-        if name in plan or start < 0 or not start < end or low > high:
+        if name in plan or start < 0 or not start < end or low > high or high < ABSOLUTE_ZERO_C:
             raise ValueError("invalid or duplicate planned episode")
         if sensor_error is not None:
             low, high = map(exact_celsius, (low, high))
@@ -89,6 +90,11 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         for left, right, seen_low, seen_high in sorted(windows[name]):
             if right <= start or left >= end:
                 continue
+            # Under the declared extrema error bound, even the warmest
+            # possible true minimum must be physically attainable.
+            warmest_minimum = seen_low if sensor_error is None else seen_low + sensor_error
+            if warmest_minimum < ABSOLUTE_ZERO_C:
+                raise ValueError("reported minimum cannot represent a physical Celsius temperature")
             # An extrema window straddling a plan boundary cannot be clipped:
             # its out-of-band observation might lie outside the planned window.
             if left < start or right > end:
