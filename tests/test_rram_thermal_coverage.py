@@ -115,3 +115,45 @@ class ThermalCoverageTest(unittest.TestCase):
         self.assertEqual(json.loads(got.stdout)["by_monitor_status"]["uncertain_band"], 1)
         ignored = "A,1,2,-275,-274\n"
         self.assertEqual(self.run_audit(plan, exact + ignored).returncode, 0)
+
+    def test_shared_offset_rejects_jointly_impossible_even_if_individually_possible(self):
+        plan = "".join(f"{name},0,1,20,24,m\n" for name in "ABCD")
+        monitor = ("A,0,0.5,19.9,22,m\nA,0.5,1,21,24.1,m\n"
+                   "B,0,0.4,19.9,22,m\nB,0.5,1,21,24.1,m\n"
+                   "C,0,1,20,23,m\n"
+                   "D,0,1,20.1,23.9,m\nD,0,1,19.9,24.1,other\n")
+        got = self.run_audit(plan, monitor, "--shared-offset-range-c", "-0.1", "0.1", source=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout), {
+            "by_monitor_status": {"complete_in_band": 1, "out_of_band": 1, "unobserved_gap": 0,
+                                  "gap_and_out_of_band": 1, "uncertain_band": 1,
+                                  "gap_and_uncertain_band": 0},
+            "episodes_with_joint_offset_conflict": 2, "planned_episodes": 4,
+            "wrong_monitor_intersecting_blocks": 1,
+        })
+        independent = self.run_audit(plan, monitor, "--sensor-error-bound-c", "0.1", source=True)
+        counts = json.loads(independent.stdout)["by_monitor_status"]
+        self.assertEqual(counts["out_of_band"], 0)
+        self.assertEqual(counts["uncertain_band"], 2)
+        self.assertEqual(counts["gap_and_uncertain_band"], 1)
+
+    def test_shared_correction_closed_boundary_and_exact_small_conflict(self):
+        plan = "A,0,1,20,24,m\n"
+        trace = "A,0,0.5,19.9,22,m\nA,0.5,1,21,23.9,m\n"
+        exact = self.run_audit(plan, trace, "--shared-offset-range-c", "0.1", "0.1", source=True)
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        tiny = self.run_audit(plan, trace.replace("23.9", "23.900000000000000000000000000001"),
+                              "--shared-offset-range-c", "0", "0.2", source=True)
+        self.assertEqual(tiny.returncode, 1, tiny.stderr)
+        self.assertEqual(json.loads(tiny.stdout)["episodes_with_joint_offset_conflict"], 1)
+
+    def test_shared_offset_requires_physical_support_and_frozen_monitor(self):
+        plan, trace = "A,0,1,-273.15,24,m\n", "A,0,1,-273.16,22,m\n"
+        got = self.run_audit(plan, trace, "--shared-offset-range-c", "0", "0.02", source=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        for args in (("0", "0.009"), ("1", "0"), ("NaN", "1")):
+            got = self.run_audit(plan, trace, "--shared-offset-range-c", *args, source=True)
+            self.assertEqual((got.returncode, got.stdout), (2, ""), got.stderr)
+        no_source = self.run_audit("A,0,1,20,24\n", "A,0,1,21,23\n",
+                                   "--shared-offset-range-c", "0", "0")
+        self.assertEqual((no_source.returncode, no_source.stdout), (2, ""))

@@ -37,12 +37,19 @@ def exact_celsius(value):
     return Fraction(value)
 
 
-def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False, diagnose_gap_topology=False):
+def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False,
+          diagnose_gap_topology=False, shared_offset=None):
     source_field = ("monitor_id",) if require_monitor_identity else ()
     if sensor_error is not None:
         sensor_error = exact_celsius(number(sensor_error))
         if sensor_error < 0:
             raise ValueError("sensor error bound must be nonnegative")
+    if shared_offset is not None:
+        if sensor_error is not None or not require_monitor_identity:
+            raise ValueError("shared offset requires a frozen monitor and no independent error bound")
+        offset_lo, offset_hi = (exact_celsius(number(token)) for token in shared_offset)
+        if offset_lo > offset_hi:
+            raise ValueError("offset minimum exceeds maximum")
     plan = {}
     planned_monitor = {}
     for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c") + source_field):
@@ -50,7 +57,7 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         start, end, low, high = map(number, (row["start_s"], row["end_s"], row["min_c"], row["max_c"]))
         if name in plan or start < 0 or not start < end or low > high or high < ABSOLUTE_ZERO_C:
             raise ValueError("invalid or duplicate planned episode")
-        if sensor_error is not None:
+        if sensor_error is not None or shared_offset is not None:
             low, high = map(exact_celsius, (low, high))
         plan[name] = (start, end, low, high)
         if require_monitor_identity:
@@ -69,7 +76,7 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         ))
         if name not in plan or start < 0 or not start < end or low > high:
             raise ValueError("invalid monitor interval or unplanned episode")
-        if sensor_error is not None:
+        if sensor_error is not None or shared_offset is not None:
             low, high = map(exact_celsius, (low, high))
         if require_monitor_identity:
             monitor_id = row["monitor_id"]
@@ -81,19 +88,26 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
                 continue
         windows[name].append((start, end, low, high))
     counts = {"complete_in_band": 0, "unobserved_gap": 0, "out_of_band": 0, "gap_and_out_of_band": 0}
-    if sensor_error is not None:
+    if sensor_error is not None or shared_offset is not None:
         counts.update(uncertain_band=0, gap_and_uncertain_band=0)
+    joint_conflict = 0
     patterns = Counter()
     for name, (start, end, low, high) in plan.items():
         cursor = start
         leading = interior = has_block = outside_band = uncertain = False
+        if shared_offset is not None:
+            physical_lo = offset_lo
+            # Unrestricted intersection of band constraints; clip to
+            # physically possible offsets only after all windows are read.
+            band_lo = band_hi = None
+            all_local_nonempty = True
         for left, right, seen_low, seen_high in sorted(windows[name]):
             if right <= start or left >= end:
                 continue
             # Under the declared extrema error bound, even the warmest
             # possible true minimum must be physically attainable.
             warmest_minimum = seen_low if sensor_error is None else seen_low + sensor_error
-            if warmest_minimum < ABSOLUTE_ZERO_C:
+            if shared_offset is None and warmest_minimum < ABSOLUTE_ZERO_C:
                 raise ValueError("reported minimum cannot represent a physical Celsius temperature")
             # An extrema window straddling a plan boundary cannot be clipped:
             # its out-of-band observation might lie outside the planned window.
@@ -107,12 +121,27 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
                 else:
                     leading = True
             has_block = True
-            if sensor_error is None:
+            if shared_offset is not None:
+                physical_lo = max(physical_lo, Fraction(ABSOLUTE_ZERO_C) - seen_low)
+                required_lo, required_hi = low - seen_low, high - seen_high
+                band_lo = required_lo if band_lo is None else max(band_lo, required_lo)
+                band_hi = required_hi if band_hi is None else min(band_hi, required_hi)
+                all_local_nonempty &= required_lo <= required_hi
+            elif sensor_error is None:
                 outside_band |= seen_low < low or seen_high > high
             else:
                 outside_band |= seen_low + sensor_error < low or seen_high - sensor_error > high
                 uncertain |= seen_low - sensor_error < low or seen_high + sensor_error > high
             cursor = right
+        if shared_offset is not None and has_block:
+            if physical_lo > offset_hi:
+                raise ValueError("no declared offset is physically possible")
+            outside_band = max(physical_lo, band_lo) > min(offset_hi, band_hi)
+            uncertain = not outside_band and (band_lo > physical_lo or band_hi < offset_hi)
+            # Every window admits some offset in the same physical range,
+            # but the windows may require different offsets.
+            joint_conflict += (outside_band and all_local_nonempty
+                               and band_lo <= offset_hi and band_hi >= physical_lo)
         trailing = cursor < end
         gap = leading or interior or trailing
         if diagnose_gap_topology:
@@ -130,6 +159,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         result["wrong_monitor_intersecting_blocks"] = wrong_monitor
     if diagnose_gap_topology:
         result["episodes_by_monitor_gap_pattern"] = dict(patterns)
+    if shared_offset is not None:
+        result["episodes_with_joint_offset_conflict"] = joint_conflict
     return result
 
 
@@ -138,9 +169,13 @@ def main():
     parser.add_argument("--plan", required=True, type=Path, help="frozen episode windows and allowed Celsius bands")
     parser.add_argument("--monitor", required=True, type=Path,
                         help="certified contiguous time-block extrema on the declared episode-relative clock")
-    parser.add_argument("--sensor-error-bound-c",
+    calibration = parser.add_mutually_exclusive_group()
+    calibration.add_argument("--sensor-error-bound-c",
                         help="certified uniform absolute Celsius error bound on monitored extrema; "
                              "ambiguous bands are not counted as complete in-band")
+    calibration.add_argument("--shared-offset-range-c", nargs=2, metavar=("MIN", "MAX"),
+                             help="certified additive correction shared by all windows in one episode; "
+                                  "requires --require-monitor-identity")
     parser.add_argument("--require-monitor-identity", action="store_true",
                         help="require a final monitor_id column in both files; only the planned monitor covers an episode")
     parser.add_argument("--diagnose-gap-topology", action="store_true",
@@ -149,7 +184,8 @@ def main():
     try:
         result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
                        require_monitor_identity=args.require_monitor_identity,
-                       diagnose_gap_topology=args.diagnose_gap_topology)
+                       diagnose_gap_topology=args.diagnose_gap_topology,
+                       shared_offset=args.shared_offset_range_c)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))
