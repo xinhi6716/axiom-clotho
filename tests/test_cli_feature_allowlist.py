@@ -2,6 +2,11 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import csv
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -43,6 +48,49 @@ class FeatureAllowlistCLITests(unittest.TestCase):
                         self.assertNotIn("Traceback", error.getvalue())
                         self.assertEqual(output.getvalue(), "")
                         self.assertFalse(out.exists())
+
+    def test_literal_repeated_features_work_in_actual_regression_and_binary_plans(self):
+        from groupbench import cli
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "measurements.csv"
+            with source.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["lot", "sensor, A", " leading ", "unused", "y"])
+                writer.writerows((i, i + 1, i + 2, i + 8, label)
+                                 for i in range(6) for label in (0, 1))
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]),
+                       OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+            before = source.read_bytes()
+            for module, prefix, lane in (("groupbench", (), ()),
+                                          ("mlworkflow", ("tabular",), ("binary",))):
+                with self.subTest(module=module):
+                    def invoke(*options):
+                        return subprocess.run(
+                            [sys.executable, "-m", module, *prefix, *lane, "plan", "run",
+                             str(source), "--target", "y", "--group", "lot",
+                             "--outer-splits", "3", "--inner-splits", "2",
+                             "--baselines", "dummy", *options],
+                            cwd=root, env=env, capture_output=True, text=True, timeout=20)
+
+                    literal = ("--feature", " leading ", "--feature", "sensor, A")
+                    for opts, expected in ((literal, [" leading ", "sensor, A"]),
+                                           (("--features", "unused"), ["unused"]),
+                                           ((), ["sensor, A", " leading ", "unused"])):
+                        result = invoke(*opts)
+                        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+                        self.assertEqual(json.loads(result.stdout)["config"]["features"], expected)
+                    for options, expected in (
+                        ((*literal, "--features", "unused"), "not allowed with argument"),
+                        ((*literal, "--features-file", "fake.json"), "not allowed with argument"),
+                        (("--feature", ""), "--feature requires a nonblank"),
+                        (("--unsupported",), "unrecognized arguments"),
+                    ):
+                        result = invoke(*options)
+                        self.assertEqual((result.returncode, result.stdout), (2, ""))
+                        self.assertIn(expected, result.stderr)
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual(list(root.iterdir()), [source])
 
     def test_omitted_and_valid_allowlists_keep_their_original_meanings(self):
         from argparse import Namespace

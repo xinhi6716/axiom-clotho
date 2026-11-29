@@ -92,6 +92,8 @@ def _add_columns(parser):
     parser.add_argument("--group", required=True)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--features", help="Optional comma-separated feature allowlist")
+    selection.add_argument("--feature", action="append", metavar="COLUMN",
+                           help="Repeat for an ordered exact-name allowlist; commas and spaces are literal")
     selection.add_argument("--features-file", type=Path,
                            help="Local version-1 feature_schema.json; use only its model_feature_allowlist")
 
@@ -267,6 +269,10 @@ def _read_training(args):
     if args.features_file is not None:
         _load_dependencies("read_feature_manifest")
         features = read_feature_manifest(args.features_file)
+    elif getattr(args, "feature", None) is not None:
+        features = args.feature
+        if any(not name.strip() or "\x00" in name for name in features):
+            raise ValueError("--feature requires a nonblank exact column name without NUL characters.")
     elif args.features is not None:
         features = [c.strip() for c in args.features.split(",")]
         if any(not name for name in features):
