@@ -38,3 +38,21 @@ one-quarter action cost per unit failure loss. With no harm cap, selective
 net prevention is 1–6 and total per-device cost is 5/32–10/32, against 9/32
 for doing nothing. Zero induced failures yields 7/32–10/32. These are exact
 finite-cohort sensitivities, not estimates from randomized trial data.
+
+## Paired two-stage policy mixtures
+
+`bound_paired_two_stage_policy_cost` compares exact ex-ante mixtures of four
+histories: AA, AB, BA, BB, where A is action and B is sham. Supply a closed
+interval for each history's terminal mean loss, all for the same cohort,
+endpoint and assessment clock. In the B-minus-A comparison between policies,
+each history has coefficient equal to its difference in probability. An
+uncertain history used equally by both policies cancels: it is the same
+unknown, not two separate uncertain values. Bounds come from the interval
+vertices with favorable or unfavorable signs. Per-action cost can be added
+separately if not already part of loss.
+
+If AB=3, BA=1, BB=2 and a separate declaration bounds AA to [2,4], repeat
+versus stop after prior action ranges from −1 to +1 before action costs,
+although first action after sham decreases loss by 1. This does not infer
+the missing AA loss from any of the other three nor supply statistical
+uncertainty, an experimental design, or an individualized treatment rule.

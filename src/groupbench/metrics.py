@@ -1998,3 +1998,59 @@ def bound_signed_selective_cost(
     high = min(selected_baseline_failures, net + unsel_ok, net + cap)
     return {"selected_net_prevention": (low, high), **_selective_cost_summary(
         cohort_size, selected_size, net, low, high, action_cost, failure_cost)}
+
+
+def bound_paired_two_stage_policy_cost(
+    *, loss_bounds: dict, policy_a: dict, policy_b: dict,
+    per_action_cost: Fraction | int = 0,
+) -> dict:
+    """Sharp B−A cost sensitivity for two mixtures of the same four histories.
+
+    A in histories AA/AB/BA/BB means action; B means sham. All four
+    closed loss intervals must describe the same target cohort, endpoint,
+    and assessment clock. Mixtures are exact ex-ante weights on whole
+    histories, not individualized treatment rules or observed arm fractions.
+    Add action cost only when it is not already in terminal loss. No
+    dependence restriction across the four unknown means is imposed; the
+    two policies share each history's unknown mean. This is not an estimate,
+    an identification result from observed arms, or a confidence interval.
+    """
+    histories = ("AA", "AB", "BA", "BB")
+    required = set(histories)
+
+    def exact(v):
+        return type(v) in (int, Fraction)
+
+    for mapping in (loss_bounds, policy_a, policy_b):
+        if type(mapping) is not dict or mapping.keys() != required:
+            raise ValueError("Supply the four exact histories AA, AB, BA and BB.")
+    if not exact(per_action_cost) or per_action_cost < 0:
+        raise ValueError("Action cost must be an exact nonnegative rational.")
+    for policy in (policy_a, policy_b):
+        if (any(not exact(v) or v < 0 for v in policy.values())
+                or sum(policy.values()) != 1):
+            raise ValueError("Policy weights must be exact and nonnegative, summing to one.")
+    lo = hi = resource = Fraction(0)
+    contributing = cancelled = tied_cells = 0
+    for history in histories:
+        interval = loss_bounds[history]
+        if (type(interval) is not tuple or len(interval) != 2
+                or not all(map(exact, interval)) or interval[0] > interval[1]):
+            raise ValueError("History loss intervals require ordered exact rational endpoints.")
+        left, right = interval
+        gap = policy_b[history] - policy_a[history]
+        resource += gap * history.count("A") * per_action_cost
+        if left != right:
+            contributing += bool(gap)
+            cancelled += gap == 0 and policy_a[history] > 0
+            tied_cells += gap == 0 and policy_a[history] == 0
+        first, last = gap * left, gap * right
+        lo += min(first, last)
+        hi += max(first, last)
+    return {
+        "cost_b_minus_a": (lo + resource, hi + resource),
+        "action_cost_b_minus_a": resource,
+        "varying_histories_with_nonzero_contrast": contributing,
+        "varying_histories_cancelled": cancelled,
+        "varying_histories_unused": tied_cells,
+    }

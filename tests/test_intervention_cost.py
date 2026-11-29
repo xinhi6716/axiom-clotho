@@ -2,7 +2,8 @@ import unittest
 from fractions import Fraction
 from itertools import combinations, product
 
-from groupbench.metrics import bound_monotone_selective_cost, bound_signed_selective_cost
+from groupbench.metrics import (bound_monotone_selective_cost, bound_signed_selective_cost,
+                                bound_paired_two_stage_policy_cost)
 
 
 class InterventionCostTests(unittest.TestCase):
@@ -94,3 +95,48 @@ class SignedInterventionCostTests(unittest.TestCase):
                         dict(selected_baseline_failures=3), dict(cohort_size=0)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 bound_signed_selective_cost(**(inputs | changes))
+
+
+class TwoStagePolicyCostTests(unittest.TestCase):
+    histories = ("AA", "AB", "BA", "BB")
+
+    def test_missing_repeat_can_flip_and_shared_unknown_cancels(self):
+        bounds = dict(AA=(2, 4), AB=(3, 3), BA=(1, 1), BB=(2, 2))
+        repeat = dict(AA=1, AB=0, BA=0, BB=0)
+        stop = dict(AA=0, AB=1, BA=0, BB=0)
+        out = bound_paired_two_stage_policy_cost(loss_bounds=bounds, policy_a=stop, policy_b=repeat)
+        self.assertEqual(out["cost_b_minus_a"], (-1, 1))
+        self.assertEqual(out["varying_histories_with_nonzero_contrast"], 1)
+        half = Fraction(1, 2)
+        p = dict(AA=half, AB=half, BA=0, BB=0)
+        q = dict(AA=half, AB=0, BA=0, BB=half)
+        out = bound_paired_two_stage_policy_cost(loss_bounds=bounds, policy_a=p, policy_b=q,
+                                                per_action_cost=Fraction(1, 4))
+        self.assertEqual(out["cost_b_minus_a"], (Fraction(-5, 8), Fraction(-5, 8)))
+        self.assertEqual(out["action_cost_b_minus_a"], Fraction(-1, 8))
+        self.assertEqual(out["varying_histories_cancelled"], 1)
+
+    def test_against_simultaneous_vertex_replay(self):
+        mixes = [dict(zip(self.histories, (Fraction(i, 4) for i in seq)))
+                 for seq in product(range(5), repeat=4) if sum(seq) == 4]
+        bounds = dict(zip(self.histories,
+                          ((-4, 1), (2, 4), (Fraction(1, 4), Fraction(3, 4)), (3, 3))))
+        for a, b in product(mixes, repeat=2):
+            def cost(policy, y):
+                return sum(policy[h] * (value + Fraction(h.count("A"), 3))
+                           for h, value in zip(self.histories, y))
+            diffs = [cost(b, y) - cost(a, y) for y in product(*bounds.values())]
+            got = bound_paired_two_stage_policy_cost(
+                loss_bounds=bounds, policy_a=a, policy_b=b, per_action_cost=Fraction(1, 3))
+            self.assertEqual(got["cost_b_minus_a"], (min(diffs), max(diffs)))
+
+    def test_refuses_inexact_or_incompatible_contract(self):
+        p = dict(AA=1, AB=0, BA=0, BB=0)
+        y = dict(AA=(0, 1), AB=(0, 1), BA=(0, 1), BB=(0, 1))
+        setup = dict(loss_bounds=y, policy_a=p, policy_b=p)
+        for changes in (dict(loss_bounds={}), dict(loss_bounds=y | {"AA": (3, 2)}),
+                        dict(loss_bounds=y | {"AA": (0, 1.0)}), dict(policy_a=p | {"AA": True}),
+                        dict(policy_b=p | {"AA": 2}), dict(policy_b=p | {"AA": 2, "BB": -1}),
+                        dict(per_action_cost=-1), dict(per_action_cost=0.5)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                bound_paired_two_stage_policy_cost(**(setup | changes))
