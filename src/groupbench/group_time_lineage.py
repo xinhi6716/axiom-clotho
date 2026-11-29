@@ -368,3 +368,97 @@ def audit_joint_forecast_timing(
         if feature_row.origin != label_row.forecast_origin:
             _fail(f"Feature cutoff and label forecast origin differ at row position {position}.")
     return JointForecastTimingAudit(feature_report, label_report)
+
+
+def audit_split_raw_ancestors(nodes, *, row_assignments):
+    """Count transitive shared raw origins across independently fixed splits.
+
+    Nodes are (node ID, None for a raw observation or nonempty tuple of
+    parent IDs for a derivation). Assignments are (row ID, node ID, role),
+    using train, calibration, or evaluation. Every contributing physical
+    observation and all derivation edges must be independently recorded.
+    No aliases or shared calibration exceptions are inferred. Counts alone
+    cannot establish ancestry completeness or independence of disjoint roots.
+    The report contains aggregates, no IDs, and uses no outcomes or fits.
+    """
+    def id_ok(value):
+        return (type(value) is str and 1 <= len(value) <= 256 and value == value.strip()
+                and all(ord(c) >= 32 and ord(c) != 127 and not 0xD800 <= ord(c) <= 0xDFFF
+                        for c in value))
+
+    if type(nodes) not in (tuple, list) or not 1 <= len(nodes) <= _MAX_REVISIONS:
+        _fail("Raw ancestry graph must be a bounded nonempty sequence.")
+    parents, child_counts, total_edges = {}, {}, 0
+    for entry in nodes:
+        if type(entry) is not tuple or len(entry) != 2 or not id_ok(entry[0]):
+            _fail("Ancestry node must declare an ID and raw or derived parents.")
+        key, upstream = entry
+        if key in parents:
+            _fail("Duplicate ancestry node ID.")
+        if upstream is not None:
+            if type(upstream) is not tuple or not 1 <= len(upstream) <= _MAX_EDGES - total_edges:
+                _fail("Derived nodes require a nonempty bounded parent tuple.")
+            if not all(map(id_ok, upstream)) or len(set(upstream)) != len(upstream):
+                _fail("Derived nodes require distinct valid parent IDs.")
+            total_edges += len(upstream)
+        parents[key] = upstream
+        child_counts[key] = 0
+    for upstream in parents.values():
+        for p in upstream or ():
+            if p not in child_counts:
+                _fail("Ancestry graph contains an undeclared parent.")
+            child_counts[p] += 1
+
+    if type(row_assignments) not in (tuple, list) or not 1 <= len(row_assignments) <= _MAX_ROWS:
+        _fail("Ancestry audit needs a bounded nonempty split roster.")
+    roles = {"train": 1, "calibration": 2, "evaluation": 4}
+    masks = dict.fromkeys(parents, 0)
+    row_ids, row_counts = set(), dict.fromkeys(roles, 0)
+    for entry in row_assignments:
+        if type(entry) is not tuple or len(entry) != 3 or not all(map(id_ok, entry)):
+            _fail("Split roster entries require row ID, node ID and role.")
+        row_id, key, role = entry
+        if row_id in row_ids or key not in masks or role not in roles:
+            _fail("Split roster has a duplicate row, unknown node, or invalid role.")
+        row_ids.add(row_id)
+        row_counts[role] += 1
+        masks[key] |= roles[role]
+    if not row_counts["train"] or not row_counts["evaluation"]:
+        _fail("Split roster needs both training and evaluation rows.")
+
+    # Visit descendants first, so each parent receives all role bits once
+    # its last child is processed. Multiple paths through a diamond do not
+    # duplicate counts, and an unused cycle still makes the graph invalid.
+    stack = [key for key, n in child_counts.items() if not n]
+    visited = 0
+    root_masks = [0] * 8
+    while stack:
+        key = stack.pop()
+        visited += 1
+        upstream = parents[key]
+        if upstream is None:
+            root_masks[masks[key]] += 1
+            continue
+        for p in upstream:
+            masks[p] |= masks[key]
+            child_counts[p] -= 1
+            if not child_counts[p]:
+                stack.append(p)
+    if visited != len(parents):
+        _fail("Ancestry graph contains a cycle.")
+
+    return {
+        "assigned_rows": row_counts,
+        "raw_ancestors_by_role": {
+            name: sum(count for mask, count in enumerate(root_masks) if bit & mask)
+            for name, bit in roles.items()
+        },
+        "raw_ancestors_shared": {
+            "train_calibration": root_masks[3] + root_masks[7],
+            "train_evaluation": root_masks[5] + root_masks[7],
+            "calibration_evaluation": root_masks[6] + root_masks[7],
+            "all_three": root_masks[7],
+        },
+        "raw_ancestors_used": sum(root_masks[1:]),
+        "independent_ancestry_verified": False,
+    }
