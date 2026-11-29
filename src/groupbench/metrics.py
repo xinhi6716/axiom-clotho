@@ -2231,3 +2231,61 @@ def audit_fixed_budget_joint_allocations(observations, *, expected_roster):
             "n_units": {p: len(losses) for p, losses in sums.items()},
             "mean_unit_loss": means,
             "spread_minus_concentrated_mean_unit_loss": means["spread"] - means["concentrated"]}
+
+
+def bound_assigned_loss_with_missing_attempts(rows, *, expected_assignment, loss_support):
+    """Bound all-attempt B-minus-A loss without filtering on observation.
+
+    The independent frozen roster maps each attempted unit ID to "A"/"B".
+    Each row is (unit ID, observed exact loss or None); a missing value still
+    requires its row. The common exact loss_support is a closed endpoint
+    range fixed independently of these observations. Observed zeros are not
+    missing. Endpoints are sharp over unrestricted missing values in this
+    support. This is a finite-roster contrast, not a population interval or
+    a guarantee that the endpoint support or assignments are scientifically valid.
+    """
+    exact = (int, Fraction)
+    if (type(loss_support) is not tuple or len(loss_support) != 2
+            or any(type(x) not in exact for x in loss_support)
+            or loss_support[0] > loss_support[1]):
+        raise ValueError("Declare ordered exact loss support endpoints.")
+    if (type(expected_assignment) is not dict or not _bounded_paired_sequence(rows)
+            or not expected_assignment or len(rows) != len(expected_assignment)):
+        raise ValueError("Supply exactly one row for every frozen assignment.")
+    low, high = loss_support
+    stats = {"A": [0, 0, Fraction(0)], "B": [0, 0, Fraction(0)]}
+    pending = {}
+    for unit, arm in expected_assignment.items():
+        if not _paired_roster_id(unit) or type(arm) is not str or arm not in stats:
+            raise ValueError("Frozen assignments require valid unique unit IDs and A/B labels.")
+        pending[unit] = arm
+        stats[arm][0] += 1
+    if not all(n for n, _, _ in stats.values()):
+        raise ValueError("The frozen roster must contain both assignment arms.")
+    for row in rows:
+        if (type(row) is not tuple or len(row) != 2
+                or not _paired_roster_id(row[0]) or row[0] not in pending):
+            raise ValueError("Supply exactly one row for every frozen assignment.")
+        unit, value = row
+        s = stats[pending.pop(unit)]
+        if value is not None:
+            if type(value) not in exact or not low <= value <= high:
+                raise ValueError("Observed loss must be exact and inside the declared support.")
+            s[1] += 1
+            s[2] += value
+    reports = {}
+    for arm, (n, observed, total) in stats.items():
+        missing = n - observed
+        reports[arm] = {
+            "attempted": n, "observed": observed, "missing": missing,
+            "observed_mean": total / observed if observed else None,
+            "all_attempt_mean_bounds": ((total + low * missing) / n,
+                                        (total + high * missing) / n),
+        }
+    a, b = reports["A"], reports["B"]
+    al, ah = a["all_attempt_mean_bounds"]
+    bl, bh = b["all_attempt_mean_bounds"]
+    observed_delta = (b["observed_mean"] - a["observed_mean"]
+                      if a["observed"] and b["observed"] else None)
+    return {"arms": reports, "observed_only_b_minus_a": observed_delta,
+            "all_attempt_b_minus_a_bounds": (bl - ah, bh - al)}
