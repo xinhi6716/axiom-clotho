@@ -88,3 +88,15 @@ class ThermalCoverageTest(unittest.TestCase):
         self.assertNotIn("otherMonitor", got.stdout)
         self.assertEqual(self.run_audit(plan.replace("plannedMonitor", "unknown"),
                                         monitor, source=True).returncode, 2)
+
+    def test_gap_topology_distinguishes_no_start_from_mid_episode_dropout(self):
+        plan = "".join(f"{key},0,1,20,24\n" for key in "ABCDE")
+        trace = ("A,0.2,0.8,21,23\nB,0,0.5,21,23\n"
+                 "B,0.500000000000000000000000000001,1,21,23\n"
+                 "D,0,1,21,23\nE,0,0.5,21,23\n")
+        got = self.run_audit(plan, trace, "--diagnose-gap-topology")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["episodes_by_monitor_gap_pattern"], {
+            "no_gap": 1, "leading+trailing": 1, "interior": 1,
+            "no_intersecting_monitor_blocks": 1, "trailing": 1,
+        })

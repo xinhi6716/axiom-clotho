@@ -1,6 +1,7 @@
 """Audit declared chamber-monitor intervals, not device temperature or retention."""
 import argparse
 import csv
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import json
@@ -35,7 +36,7 @@ def exact_celsius(value):
     return Fraction(value)
 
 
-def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False):
+def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False, diagnose_gap_topology=False):
     source_field = ("monitor_id",) if require_monitor_identity else ()
     if sensor_error is not None:
         sensor_error = exact_celsius(number(sensor_error))
@@ -81,9 +82,10 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
     counts = {"complete_in_band": 0, "unobserved_gap": 0, "out_of_band": 0, "gap_and_out_of_band": 0}
     if sensor_error is not None:
         counts.update(uncertain_band=0, gap_and_uncertain_band=0)
+    patterns = Counter()
     for name, (start, end, low, high) in plan.items():
         cursor = start
-        gap = outside_band = uncertain = False
+        leading = interior = has_block = outside_band = uncertain = False
         for left, right, seen_low, seen_high in sorted(windows[name]):
             if right <= start or left >= end:
                 continue
@@ -93,14 +95,25 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
                 raise ValueError("monitor interval straddles planned window boundary")
             if left < cursor:
                 raise ValueError("overlapping monitor intervals within planned window")
-            gap |= left > cursor
+            if left > cursor:
+                if has_block:
+                    interior = True
+                else:
+                    leading = True
+            has_block = True
             if sensor_error is None:
                 outside_band |= seen_low < low or seen_high > high
             else:
                 outside_band |= seen_low + sensor_error < low or seen_high - sensor_error > high
                 uncertain |= seen_low - sensor_error < low or seen_high + sensor_error > high
             cursor = right
-        gap |= cursor < end
+        trailing = cursor < end
+        gap = leading or interior or trailing
+        if diagnose_gap_topology:
+            present = [label for label, exists in (("leading", leading), ("interior", interior),
+                                                   ("trailing", trailing)) if exists]
+            pattern = ("+".join(present) or "no_gap") if has_block else "no_intersecting_monitor_blocks"
+            patterns[pattern] += 1
         key = ("gap_and_out_of_band" if gap and outside_band else
                "unobserved_gap" if gap else "out_of_band" if outside_band else "complete_in_band")
         if uncertain and not outside_band:
@@ -109,6 +122,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
     result = {"planned_episodes": len(plan), "by_monitor_status": counts}
     if require_monitor_identity:
         result["wrong_monitor_intersecting_blocks"] = wrong_monitor
+    if diagnose_gap_topology:
+        result["episodes_by_monitor_gap_pattern"] = dict(patterns)
     return result
 
 
@@ -122,10 +137,13 @@ def main():
                              "ambiguous bands are not counted as complete in-band")
     parser.add_argument("--require-monitor-identity", action="store_true",
                         help="require a final monitor_id column in both files; only the planned monitor covers an episode")
+    parser.add_argument("--diagnose-gap-topology", action="store_true",
+                        help="distinguish missing leading, interior, and trailing coverage")
     args = parser.parse_args()
     try:
         result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
-                       require_monitor_identity=args.require_monitor_identity)
+                       require_monitor_identity=args.require_monitor_identity,
+                       diagnose_gap_topology=args.diagnose_gap_topology)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))
