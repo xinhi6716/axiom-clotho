@@ -8,18 +8,21 @@ import unittest
 
 class CalibrationValidityTest(unittest.TestCase):
     def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False,
-                  withdrawals=None):
+                  withdrawals=None, by_plan_range=False):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
-            suffix = ",range" if by_range else ""
+            suffix = ",range" if by_range or by_plan_range else ""
+            if by_plan_range:
+                command.append("--require-planned-range")
             if by_range:
                 command.append("--require-recorded-range")
             if by_interval:
                 command.append("--capture-time-bounds")
             capture = "capture_earliest_utc,capture_latest_utc" if by_interval else "capture_utc"
             for option, fields, data in (
-                ("roster", "read_id,instrument,channel,measurand", roster),
+                ("roster", "read_id,instrument,channel,measurand"
+                 + (",expected_range" if by_plan_range else ""), roster),
                 ("evidence", f"read_id,{capture},certificate" + suffix, evidence),
                 ("certificates", "certificate,instrument,channel,measurand,from_utc,until_utc" + suffix, scopes),
             ):
@@ -78,6 +81,54 @@ class CalibrationValidityTest(unittest.TestCase):
         boundary = self.run_audit(roster, evidence, scope.replace(",R1\n", ",unknown\n"), by_range=True)
         self.assertEqual(boundary.returncode, 2)
         self.assertEqual(boundary.stdout, "")
+
+    def test_planned_range_must_match_even_on_multi_range_certificate(self):
+        keys = "ABCDEFGH"
+        roster = "".join(f"{key},meter,A,current,R1\n" for key in keys)
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:04Z,"
+        scopes = scope + "R1\n" + scope + "R2\n"
+        evidence = "".join(
+            f"{r},2000-01-01T00:00:0{lo}Z,2000-01-01T00:00:0{hi}Z,{cert},{rng}\n"
+            for r, lo, hi, cert, rng in (
+                ("A", 1, 2, "cert", "R1"), ("B", 1, 2, "cert", "R2"),
+                ("C", 1, 2, "cert", "UnKnOwN"), ("D", 1, 2, "missing", "R1"),
+                ("E", 1, 3, "cert", "R1"), ("F", 3, 3, "cert", "R1"),
+                ("H", 1, 2, "cert", "R4"),
+            )
+        )
+        withdrawal = "cert,2000-01-01T00:00:03Z\n"
+        got = self.run_audit(roster.replace("H,meter,A,current,R1", "H,meter,A,current,R4"),
+                             evidence, scopes, by_interval=True, by_plan_range=True,
+                             withdrawals=withdrawal)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["planned_reads"], 8)
+        statuses = report["reads_by_status"]
+        self.assertEqual(sum(statuses.values()), 8)
+        self.assertEqual([statuses[k] for k in ("valid", "recorded_range_differs_from_plan",
+                         "unknown_recorded_range", "unknown_certificate", "straddles_withdrawal",
+                         "withdrawn", "missing_read_metadata", "range_outside_scope")], [1]*8)
+        ro = "B,meter,A,current"
+        read = "B,2000-01-01T00:00:01Z,cert,R2\n"
+        self.assertEqual(self.run_audit(ro + "\n", read, scopes, by_range=True).returncode, 0)
+        self.assertEqual(self.run_audit(ro + ",R1\n", read, scopes, by_plan_range=True).returncode, 1)
+        same = self.run_audit(ro + ",R2\n", read, scopes, by_plan_range=True, by_range=True)
+        self.assertEqual(same.returncode, 0, same.stderr)
+
+    def test_planned_range_declaration_is_required_and_not_an_unknown_marker(self):
+        base = "A,meter,A,current"
+        record = "A,2000-01-01T00:00:01Z,cert,R1\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:03Z,R1\n"
+        for suffix, read, cert in (
+            ("\n", record, scope), (", UnKnOwN\n", record, scope),
+            (",UnKnOwN\n", record, scope), (",\n", record, scope),
+            (",R1\n", record.replace(",R1", ""), scope),
+            (",R1\n", record, scope.replace(",R1", "")),
+        ):
+            with self.subTest(suffix=suffix, record=read, cert=cert):
+                got = self.run_audit(base + suffix, read, cert, by_plan_range=True)
+                self.assertEqual(got.returncode, 2)
+                self.assertEqual(got.stdout, "")
 
     def test_capture_bounds_require_entire_interval_within_certificate(self):
         roster = "".join(f"{key},meter,A,current\n" for key in "ABCDEFG")

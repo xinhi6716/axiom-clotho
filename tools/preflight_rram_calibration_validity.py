@@ -36,14 +36,19 @@ def known_scope(row):
 
 
 def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False,
-          withdrawals_path=None):
+          withdrawals_path=None, require_planned_range=False):
+    require_range = require_range or require_planned_range
     range_field = ["range"] if require_range else []
     roster = {}
-    for row in rows(roster_path, ["read_id", "instrument", "channel", "measurand"]):
+    roster_range_field = ["expected_range"] if require_planned_range else []
+    for row in rows(roster_path, ["read_id", "instrument", "channel", "measurand"] + roster_range_field):
         key = row.pop("read_id")
         if key in roster:
             raise ValueError
-        roster[key] = known_scope(row)
+        expected_range = row.get("expected_range")
+        if expected_range is not None and expected_range.casefold() == "unknown":
+            raise ValueError
+        roster[key] = known_scope(row), expected_range
     if not roster:
         raise ValueError
 
@@ -89,13 +94,15 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                              "scope_mismatch", "before_validity", "expired"), 0)
     if require_range:
         reasons.update(unknown_recorded_range=0, range_outside_scope=0)
+    if require_planned_range:
+        reasons["recorded_range_differs_from_plan"] = 0
     if capture_bounds:
         reasons["straddles_validity"] = 0
     if withdrawals_path is not None:
         reasons["withdrawn"] = 0
         if capture_bounds:
             reasons["straddles_withdrawal"] = 0
-    for key, scope in roster.items():
+    for key, (scope, expected_range) in roster.items():
         if key not in evidence:
             status = "missing_read_metadata"
         else:
@@ -107,6 +114,8 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                 status = "scope_mismatch"
             elif require_range and recorded_range.casefold() == "unknown":
                 status = "unknown_recorded_range"
+            elif require_planned_range and recorded_range != expected_range:
+                status = "recorded_range_differs_from_plan"
             else:
                 scope_key = cert_scope + (recorded_range,) if require_range else cert_scope
                 if scope_key not in certificates:
@@ -148,6 +157,9 @@ def main():
     parser.add_argument("--require-recorded-range", action="store_true",
                         help="require a final range column in evidence and certificates, using the same "
                              "independently documented range identifiers; use unknown only for evidence")
+    parser.add_argument("--require-planned-range", action="store_true",
+                        help="require the roster's final expected_range column and exact recorded match; "
+                             "implies --require-recorded-range even for multi-range certificates")
     parser.add_argument("--capture-time-bounds", action="store_true",
                         help="replace capture_utc with capture_earliest_utc,capture_latest_utc; "
                              "use independently established closed UTC bounds, not rounded point times")
@@ -158,7 +170,7 @@ def main():
     try:
         result = audit(args.roster, args.evidence, args.certificates,
                        require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds,
-                       withdrawals_path=args.withdrawals)
+                       withdrawals_path=args.withdrawals, require_planned_range=args.require_planned_range)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))
