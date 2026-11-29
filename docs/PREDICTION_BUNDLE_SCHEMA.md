@@ -121,3 +121,13 @@ unchanged. Select this additive API/CLI only when the documented subset is usefu
 For retained outer-validation rows and metrics, see the separate opt-in
 [saved regression evaluation consistency check](EVALUATION_BUNDLE_CONSISTENCY.md).
 This does not extend the prediction-only consumer described above.
+
+## Optional-family transform width in schemas 1.3 and 1.4
+
+For retained GroupMedian and Nyström fit details, the checker also bounds
+each inner/final transformed width from the recognized normalized feature
+roster and the fit's row count. Each numeric input contributes exactly one
+transformed column; each categorical input contributes one to the smaller
+of the row count and 64. Unknown historical dtype labels are not interpreted
+as normalized recipe inputs. This necessary size check neither recovers the
+category roster nor confirms that preprocessing or fitting took place.

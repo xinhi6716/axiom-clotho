@@ -309,7 +309,7 @@ def _check_prediction_inner_fold_counts(audits, rows, groups, inner_splits, pref
         _fail(f"{prefix} inner held coverage differs from the declared training population.")
 
 
-def _optional_selection_metadata(value, rows, groups, inner_splits, seed, optional):
+def _optional_selection_metadata(value, rows, groups, inner_splits, seed, optional, *, width_profile=None):
     """Check saved extension details/counts, never authenticate or replay fits."""
     _count(seed, 2**32 - 1)
     audits = value.get("inner_folds")
@@ -374,8 +374,15 @@ def _optional_selection_metadata(value, rows, groups, inner_splits, seed, option
             _median_details(final[family], rows, groups)
         else:
             _fail("unknown optional family in the v1 detail contract.")
-    if len({final[family]["transformed_features"] for family in optional}) > 1:
+    final_widths = {final[family]["transformed_features"] for family in optional}
+    if len(final_widths) > 1:
         _fail("extended preprocessing widths differ for the same final training slice.")
+    # The older prediction schemas also retain the source feature roster.
+    # Count consistency between families cannot catch a shared impossible width.
+    for fold, width in inner_widths.items():
+        _check_transformed_width(width, audits[fold]["train_rows"], width_profile, protocol="extended")
+    for width in final_widths:
+        _check_transformed_width(width, rows, width_profile, protocol="extended")
 
 
 _DOMAIN_FIELDS = {"inner_strategy", "domain", "domain_values_sha256", "group_domains", "n_domains", "inner_splits_per_outer"}
@@ -618,7 +625,7 @@ def _width_profile(feature_schema, feature_population):
     return numeric, category_caps
 
 
-def _check_transformed_width(width, fit_rows, profile):
+def _check_transformed_width(width, fit_rows, profile, *, protocol="extended-families-v2"):
     if profile is None:
         return
     numeric, category_caps = profile
@@ -626,7 +633,7 @@ def _check_transformed_width(width, fit_rows, profile):
     # imputation and scaling preserve one column; categorical imputation
     # forms at least one category and one-hot encoding caps width at 64.
     if not numeric + len(category_caps) <= width <= numeric + sum(min(cap, fit_rows) for cap in category_caps):
-        _fail("extended-families-v2 preprocessing width is impossible for the retained feature roster and fit rows.")
+        _fail(f"{protocol} preprocessing width is impossible for the retained feature roster and fit rows.")
 
 
 def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_sizes=None,
@@ -1030,7 +1037,10 @@ def _metadata(manifest):
             _extended_selection_v2(manifest, n_train, manifest["n_training_groups"], inner,
                                    config.get("random_state"), config, feature_schema=manifest.get("feature_schema"))
         elif optional:
-            _optional_selection_metadata(manifest, n_train, manifest["n_training_groups"], inner, config.get("random_state"), optional)
+            _optional_selection_metadata(
+                manifest, n_train, manifest["n_training_groups"], inner,
+                config.get("random_state"), optional,
+                width_profile=_width_profile(manifest.get("feature_schema"), None))
         if version == "1.3":
             _check_prediction_inner_group_identities(manifest["inner_folds"])
             _check_extended_v1_selected_candidate(manifest, config)

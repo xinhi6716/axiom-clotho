@@ -416,6 +416,41 @@ class PredictionSchemaTests(unittest.TestCase):
                 self.assertFalse(reply.stdout)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_v1_optional_prediction_width_requires_feasible_feature_roster(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        frame = pd.DataFrame({"g": list("abcdef") * 3, "x": range(18),
+                              "d": list("AAABBB") * 3, "y": range(18)})
+        for version, kwargs in (
+            ("1.3", {"inner_splits": 3}),
+            ("1.4", {"inner_splits": None, "domain": "d", "inner_strategy": "leave_one_domain_out"}),
+        ):
+            with self.subTest(version=version):
+                fit = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                                  features=("x",), baselines=("group_median",), **kwargs)
+                fit.write(self.root, overwrite=True)
+                self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+                raw = (self.root / "predictions.csv").read_bytes()
+                for stage in ("inner", "final"):
+                    with self.subTest(stage=stage):
+                        modified = copy.deepcopy(fit.manifest)
+                        if stage == "inner":
+                            details = modified["inner_selection"][0]["inner_fit_details"][0]["details"]
+                        else:
+                            details = modified["family_fit_details"]["group_median"]
+                        self.assertEqual(details["transformed_features"], 1)
+                        details["transformed_features"] = 2
+                        write_bundle(self.root, modified, csv=raw)
+                        self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                        with self.assertRaisesRegex(ValueError, "preprocessing width is impossible"):
+                            validate_prediction_bundle_schema(self.root)
+                        # A genuinely opaque historical label is not enough
+                        # evidence to infer this old receipt's transform.
+                        modified["feature_schema"][0]["dtype"] = "historical_float"
+                        write_bundle(self.root, modified, csv=raw)
+                        self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+
     def test_cli_validates_ordinary_prediction_inner_receipts(self):
         import pandas as pd
         from groupbench import fit_predict
