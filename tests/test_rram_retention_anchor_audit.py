@@ -472,6 +472,66 @@ class RetentionAnchorAudit(unittest.TestCase):
         self.assertEqual(support["0"]["timing_eligible_by_status"]["timestamp_interval_within_declared_window"], 3)
         self.assertEqual(report, json.loads(ordinary.stdout))
 
+    def test_joint_timing_requires_one_shared_origin_and_keeps_gate(self):
+        def key(n):
+            return (*BASE[:-1], f"E{n}")
+
+        def anchors(k, origin, error, early, terminal):
+            values = ((0, origin, error), (1_000_000, early, 0),
+                      (100_000_000_000, terminal, 0))
+            return [[*k, nominal, "counter", "epoch", tick, err]
+                    for nominal, tick, err in values]
+
+        # The early read needs origin >= 80,000. The first terminal read
+        # needs origin <= 0. Each constraint is individually feasible.
+        # The second terminal read allows equality at exactly 80,000.
+        low = 80_000_000_000
+        rows = (anchors(key(1), 150_000, 150_000, 1_100_000, low)
+                + anchors(key(2), 150_000, 150_000, 1_100_000, low + 80_000)
+                + anchors(key(3), 47, 0, 47, low + 47)
+                + episode(key(4))
+                + episode(key(5))[:-1]
+                + episode(key(6)))
+        rows[-1][6] = "different_clock"
+        windows = [(*key(n), "counter", "epoch", lo, hi) for n, lo, hi in (
+            (1, 0, low), (2, 0, low + 80_000), (3, 0, low + 47),
+            (5, 0, 1), (6, 0, 1),
+        )]
+        roster = [key(n) for n in range(1, 7)]
+        old = self.run_capture(roster, rows, envelopes=windows)
+        new = self.run_capture(roster, rows, envelopes=windows,
+                               extra=("--diagnose-joint-anchor-timing",))
+        self.assertEqual(old.returncode, 1, old.stderr)
+        self.assertEqual(new.returncode, 1, new.stderr)
+        report = json.loads(new.stdout)
+        self.assertEqual(report.pop("conditional_joint_anchor_timing_support"), {
+            "frozen_attempted_by_status": {
+                "pairwise_feasible_but_no_common_origin": 1,
+                "common_origin_feasible_within_declared_window": 1,
+                "elapsed_pair_infeasible_within_declared_window": 1,
+                "no_declared_window_for_anchor_clock_epoch": 1,
+                "unusable_anchor_timestamps": 1,
+                "different_clock_or_epoch": 1,
+            },
+            "timing_eligible_by_status": {
+                "no_declared_window_for_anchor_clock_epoch": 1,
+            },
+        })
+        self.assertEqual(report, json.loads(old.stdout))
+        self.assertNotIn(BASE[0], new.stdout)
+
+    def test_joint_timing_requires_validity_window_and_reports_disjoint_tick(self):
+        missing = self.run_capture([BASE], episode(), extra=("--diagnose-joint-anchor-timing",))
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("requires timing envelope windows", missing.stderr)
+        disjoint = self.run_capture([BASE], episode(), extra=("--diagnose-joint-anchor-timing",),
+                                    envelopes=[(*BASE, "counter", "epoch", 0, 46)])
+        self.assertEqual(disjoint.returncode, 0, disjoint.stderr)
+        self.assertEqual(json.loads(disjoint.stdout)["conditional_joint_anchor_timing_support"], {
+            "frozen_attempted_by_status": {"anchor_interval_outside_declared_window": 1},
+            "timing_eligible_by_status": {"anchor_interval_outside_declared_window": 1},
+        })
+
     def test_timing_envelope_rejects_ambiguous_or_invalid_metadata(self):
         seal = (*BASE, "counter", "epoch", 0, 100)
         for sidecar, diagnostic in (

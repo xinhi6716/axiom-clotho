@@ -536,6 +536,43 @@ def timing_envelope_status(rows, windows):
     return "timestamp_interval_within_declared_window"
 
 
+def joint_anchor_timing_status(slots, windows):
+    """Conditional integer-tick feasibility with one shared origin.
+
+    The independent validity range clips each declared absolute tick interval.
+    For a read interval [a,b] and elapsed range [u,v], permissible origin
+    ticks are [a-v,b-u]. Intersect both projections with the *same* origin
+    interval. A nonempty result is a possibility, not timing eligibility or
+    proof of clock calibration; no dependence in the errors is assumed.
+    """
+    if any(len(slots.get(nominal, ())) != 1 or slots[nominal][0] is None
+           for nominal in ANCHORS):
+        return "unusable_anchor_timestamps"
+    stamps = [slots[nominal][0] for nominal in ANCHORS]
+    identity = stamps[0][:2]
+    if any(stamp[:2] != identity for stamp in stamps[1:]):
+        return "different_clock_or_epoch"
+    if identity not in windows:
+        return "no_declared_window_for_anchor_clock_epoch"
+    valid_lo, valid_hi = windows[identity]
+    clipped = [(max(tick - err, valid_lo), min(tick + err, valid_hi))
+               for _, _, tick, err in stamps]
+    if any(lo > hi for lo, hi in clipped):
+        return "anchor_interval_outside_declared_window"
+    origin_lo, origin_hi = clipped[0]
+    projections = []
+    for (read_lo, read_hi), (elapsed_lo, elapsed_hi) in zip(
+            clipped[1:], ((1, EARLY_UPPER), (TERMINAL_LOWER, TERMINAL_UPPER))):
+        pair_lo = max(origin_lo, read_lo - elapsed_hi)
+        pair_hi = min(origin_hi, read_hi - elapsed_lo)
+        if pair_lo > pair_hi:
+            return "elapsed_pair_infeasible_within_declared_window"
+        projections.append((pair_lo, pair_hi))
+    if max(lo for lo, _ in projections) > min(hi for _, hi in projections):
+        return "pairwise_feasible_but_no_common_origin"
+    return "common_origin_feasible_within_declared_window"
+
+
 def native_timer_segments(path, roster):
     segments = defaultdict(dict)
     fields = IDENTITY + ("nominal_us", "native_timer_segment")
@@ -930,7 +967,9 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
           diagnose_individual_read_counters=False, native_timer_segment_table=None, timing_envelope_table=None, decimal_time_token_table=None,
           diagnose_decimal_elapsed=False, diagnose_early_route_terminal=False, repeat_request_table=None,
           diagnose_cross_anchor_requests=False, terminal_potential_table=None,
-          diagnose_native_read_timestamps=False):
+          diagnose_native_read_timestamps=False, diagnose_joint_anchor_timing=False):
+    if diagnose_joint_anchor_timing and timing_envelope_table is None:
+        raise ValueError("joint anchor timing diagnosis requires timing envelope windows")
     if diagnose_native_read_timestamps and native_read_table is None:
         raise ValueError("native read timestamp diagnosis requires native read identities")
     if terminal_potential_table is not None and read_bias_table is None:
@@ -1037,6 +1076,7 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
                         if timing_envelope_table is not None else None)
     attempted_envelopes = {nominal: Counter() for nominal in ANCHORS}
     eligible_envelopes = {nominal: Counter() for nominal in ANCHORS}
+    attempted_joint_timing, eligible_joint_timing = Counter(), Counter()
     role_plans = (acquisition_event_roles(planned_role_table, expected, planned=True)
                   if planned_role_table is not None else None)
     logged_roles = (acquisition_event_roles(logged_role_table, expected, planned=False)
@@ -1116,6 +1156,11 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
                 attempted_envelopes[nominal][status] += 1
                 if reason == "eligible":
                     eligible_envelopes[nominal][status] += 1
+        if diagnose_joint_anchor_timing:
+            status = joint_anchor_timing_status(slots, envelope_windows.get(key, {}))
+            attempted_joint_timing[status] += 1
+            if reason == "eligible":
+                eligible_joint_timing[status] += 1
         if decimal_tokens is not None:
             status = decimal_time_order(decimal_tokens.get(key, {}))
             attempted_token_order[status] += 1
@@ -1340,6 +1385,11 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
             }
             for nominal in ANCHORS
         }
+    if diagnose_joint_anchor_timing:
+        report["conditional_joint_anchor_timing_support"] = {
+            "frozen_attempted_by_status": dict(sorted(attempted_joint_timing.items())),
+            "timing_eligible_by_status": dict(sorted(eligible_joint_timing.items())),
+        }
     if decimal_tokens is not None:
         report["conditional_decimal_time_token_order_support"] = {
             "frozen_attempted_by_status": dict(sorted(attempted_token_order.items())),
@@ -1478,6 +1528,8 @@ def main():
                         help="independent reset-qualified physical timer identities at captured anchors")
     parser.add_argument("--timing-envelope-windows", type=Path,
                         help="independent validity windows for declared timestamp-error envelopes")
+    parser.add_argument("--diagnose-joint-anchor-timing", action="store_true",
+                        help="check whether one origin tick can satisfy both elapsed windows within declared validity")
     parser.add_argument("--decimal-time-tokens", type=Path,
                         help="independent common-clock rounded time tokens and declared resolutions")
     parser.add_argument("--diagnose-decimal-elapsed", action="store_true",
@@ -1522,7 +1574,8 @@ def main():
                        repeat_request_table=args.repeat_request_keys,
                        diagnose_cross_anchor_requests=args.diagnose_cross_anchor_requests,
                        terminal_potential_table=args.terminal_read_potentials,
-                       diagnose_native_read_timestamps=args.diagnose_native_read_timestamps)
+                       diagnose_native_read_timestamps=args.diagnose_native_read_timestamps,
+                       diagnose_joint_anchor_timing=args.diagnose_joint_anchor_timing)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
