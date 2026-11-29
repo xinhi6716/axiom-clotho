@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import csv
 from contextlib import contextmanager
 import hashlib
@@ -735,7 +736,9 @@ The groupbench command is an alias for the same CLI.""",
     evaluation_schema.add_argument("--expected-checksums-sha256", metavar="HEX",
                                    help="Require checksums.json to match an independently recorded SHA-256")
     fixture = sub.add_parser("fixture", help="Write a wholly synthetic materials-process CSV")
-    fixture.add_argument("--out", type=Path, required=True)
+    destination = fixture.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--out", type=Path, help="Create a new CSV file; never overwrite an existing path")
+    destination.add_argument("--stdout", action="store_true", help="Write only the synthetic UTF-8 CSV to stdout")
     fixture.add_argument("--groups", type=int, default=24)
     fixture.add_argument("--rows-per-group", type=int, default=12)
     fixture.add_argument("--seed", type=int, default=7)
@@ -778,6 +781,15 @@ The groupbench command is an alias for the same CLI.""",
             return 0
         if args.command == "fixture":
             frame = make_materials_fixture(args.groups, args.rows_per_group, args.seed)
+            if args.stdout:
+                # Match the UTF-8 file route without the terminal's locale or
+                # text newline translation. Keep text-only injected streams
+                # (such as redirect_stdout in library usage) usable too.
+                raw = getattr(sys.stdout, "buffer", None)
+                destination = codecs.getwriter("utf-8")(raw) if raw is not None else sys.stdout
+                frame.to_csv(destination, index=False)
+                destination.flush()
+                return 0
             args.out.parent.mkdir(parents=True, exist_ok=True)
             with args.out.open("x", encoding="utf-8", newline="") as handle:
                 frame.to_csv(handle, index=False)
@@ -815,6 +827,15 @@ The groupbench command is an alias for the same CLI.""",
             raise FileExistsError("Output already contains a report; choose a new --out or use --overwrite.")
         if args.command == "demo":
             frame = make_materials_fixture(args.groups, args.rows_per_group, args.seed)
+            if args.stdout:
+                # Match the UTF-8 file route without the terminal's locale or
+                # text newline translation. Keep text-only injected streams
+                # (such as redirect_stdout in library usage) usable too.
+                raw = getattr(sys.stdout, "buffer", None)
+                destination = codecs.getwriter("utf-8")(raw) if raw is not None else sys.stdout
+                frame.to_csv(destination, index=False)
+                destination.flush()
+                return 0
             target, group, features = "response", "batch", None
         else:
             frame, features, source_hash = _read_training(args)
