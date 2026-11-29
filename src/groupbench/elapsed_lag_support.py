@@ -399,6 +399,40 @@ def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
     }
 
 
+def release_count_shared_offset_main(argv=None):
+    parser = argparse.ArgumentParser(prog="mlcalc compare-release-count-shared-offset",
+        allow_abbrev=False,
+        description="Bound candidate-minus-reference timely releases under one shared release-clock offset.")
+    parser.add_argument("schedule", type=Path, help="V1 JSON rows: ID, group, reference release, candidate release, forecast cutoff")
+    parser.add_argument("roster", type=Path, help="Separate frozen v1 row-to-group association roster JSON")
+    parser.add_argument("bounds", type=Path, help="V1 JSON with schema_version, time_unit, offset_bounds [lower, upper]")
+    args = parser.parse_args(argv)
+    try:
+        schedule, roster, bounds = (load_document(_read_input(path))
+                                    for path in (args.schedule, args.roster, args.bounds))
+        if (type(bounds) is not dict or set(bounds) != {"schema_version", "time_unit", "offset_bounds"}
+                or type(bounds["schema_version"]) is not int or bounds["schema_version"] != 1
+                or type(schedule) is not dict or _label(bounds["time_unit"]) != schedule.get("time_unit")):
+            raise ValueError("Declare ordered bounds in the schedule's time unit")
+        result = compare_release_count_shared_offset(schedule, roster, offset_bounds=bounds["offset_bounds"])
+        witnesses = result.pop("attaining_offsets")
+        report = {
+            "schema_id": "mlcalc.shared_release_offset_count_bounds",
+            "schema_version": 1,
+            "claim_scope": "declared_schedule_under_shared_release_offset_only",
+            "release_rule": "strictly_before_cutoff",
+            "bounds_order": ["minimum", "maximum"],
+            **result,
+            "attaining_offsets_exact": [str(value) for value in witnesses],
+        }
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    except (ValueError, OSError, TypeError, InvalidOperation, RecursionError):
+        print("shared release offset comparison rejected: invalid, unavailable or mismatched inputs",
+              file=sys.stderr)
+        return 2
+    return 0
+
+
 def control_availability_main(argv=None):
     parser = argparse.ArgumentParser(prog="mlcalc compare-control-availability", allow_abbrev=False,
         description="Compare fixed versus updated declared control availability; no outcomes read.")

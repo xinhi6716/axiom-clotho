@@ -641,6 +641,9 @@ def main(argv=None) -> int:
     if argv and argv[0] == "audit-schedule-gaps":
         from .elapsed_lag_support import schedule_gap_main
         return schedule_gap_main(argv[1:])
+    if argv and argv[0] == "compare-release-count-shared-offset":
+        from .elapsed_lag_support import release_count_shared_offset_main
+        return release_count_shared_offset_main(argv[1:])
     if argv and argv[0] == "compare-control-availability":
         from .elapsed_lag_support import control_availability_main
         return control_availability_main(argv[1:])
@@ -718,6 +721,8 @@ The groupbench command is an alias for the same CLI.""",
                    help="Audit exact ZIP inventory and absent, empty or all-NUL payloads without extraction")
     sub.add_parser("audit-schedule-gaps", add_help=False,
                    help="Audit adjacent schedule gaps against a frozen roster and maximum")
+    sub.add_parser("compare-release-count-shared-offset", add_help=False,
+                   help="Bound timely release count differences under one common clock offset")
     sub.add_parser("compare-control-availability", add_help=False,
                    help="Compare two declared information cutoffs on the same frozen control roster")
     sub.add_parser("compare-elapsed-lag-support", add_help=False,

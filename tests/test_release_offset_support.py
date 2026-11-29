@@ -45,3 +45,46 @@ class SharedOffsetTests(unittest.TestCase):
         for a in ([['a','g',0,0,float('inf')]],x['rows']*2,[['other','g',0,0,0]],[['a','x',0,0,0]]):
             with self.assertRaises(ValueError):
                 compare(dict(x,rows=a),r,offset_bounds=(0,1))
+
+
+class SharedOffsetCliTests(unittest.TestCase):
+    def test_real_aliases_exact_witnesses_and_bound_contract(self):
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        from groupbench import cli
+
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            schedule, roster = docs([["private-a", "private-g", 2, 0, 3],
+                                     ["private-b", "private-g", 0, 3, 3]])
+            bounds = {"schema_version": 1, "time_unit": "ticks", "offset_bounds": [0, 4]}
+            for name, value in (("schedule", schedule), ("roster", roster), ("bounds", bounds),
+                                ("wrong-unit", {**bounds, "time_unit": "seconds"}),
+                                ("invalid", {**bounds, "offset_bounds": [4, 0]})):
+                (root / name).write_text(json.dumps(value), encoding="utf-8")
+            before = {path: path.read_bytes() for path in root.iterdir()}
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                with self.subTest(module=module):
+                    def run(*args):
+                        return subprocess.run([sys.executable, "-S", "-m", module, *prefix, *args],
+                                              cwd=root, env=env, text=True, capture_output=True, timeout=15)
+                    cmd = "compare-release-count-shared-offset"
+                    ok = run(cmd, "schedule", "roster", "bounds")
+                    self.assertEqual((ok.returncode, ok.stderr), (0, ""), ok.stderr)
+                    report = json.loads(ok.stdout)
+                    self.assertEqual(report["concurrent_count_difference_bounds"], [-1, 0])
+                    self.assertEqual(report["attaining_offsets_exact"], ["0", "1"])
+                    self.assertNotIn("private-", ok.stdout)
+                    self.assertIn(cmd, run("--help").stdout)
+                    self.assertEqual(run("compare-control-availability", "--help").returncode, 0)
+                    for args in (("schedule", "roster", "wrong-unit"), ("schedule", "roster", "invalid"),
+                                 ("schedule", "roster", "bounds", "--unsupported"), ()):
+                        failed = run(cmd, *args)
+                        self.assertEqual((failed.returncode, failed.stdout), (2, ""))
+                        self.assertNotIn("Traceback", failed.stderr)
+            self.assertEqual({path: path.read_bytes() for path in root.iterdir()}, before)
