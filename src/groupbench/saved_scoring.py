@@ -10,6 +10,7 @@ import csv
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import hashlib
+from heapq import nlargest
 from importlib import import_module as _import_module
 import io
 import json
@@ -298,10 +299,18 @@ def _check_query_support_missingness(manifest, query, normalized=None):
             rows_with_unsupported |= present
         if feature["kind"] == "categorical":
             flag, count = unseen_flag, feature["unseen_category_count"]
-            if normalized is not None and 0 < count < int(present.sum()):
+            present_count = len(query) - feature["prediction_missing_count"]
+            if normalized is not None and count < present_count:
                 multiplicities = Counter(normalized[feature["name"]].to_numpy()[present])
-                if not _whole_category_count_possible(multiplicities.values(), count):
+                if count and not _whole_category_count_possible(multiplicities.values(), count):
                     raise SavedScoringError("Saved unseen count cannot be formed from whole query categories.")
+                # Every seen query category requires its own nonmissing
+                # training observation. Even choosing the most frequent
+                # query categories cannot exceed this retained capacity.
+                training_present = support["n_training_rows"] - feature["training_missing_count"]
+                if (training_present < len(multiplicities)
+                        and present_count - count > sum(nlargest(training_present, multiplicities.values()))):
+                    raise SavedScoringError("Saved seen count exceeds categorical training-row capacity.")
         elif not all_missing_training:
             flag = range_flag
             below = feature["below_training_min_count"]

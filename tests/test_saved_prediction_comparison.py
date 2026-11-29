@@ -275,6 +275,44 @@ class SavedPredictionComparisonTests(unittest.TestCase):
                 amend(self.b, lambda m: m.pop("new_features_sha256"))
                 self.assertEqual(self.score()["n_rows"], 3)
 
+    def test_normalized_query_seen_categories_respect_training_row_capacity(self):
+        import pandas as pd
+        from groupbench import fit_predict, validate_prediction_bundle_schema
+
+        labels = "aaaabbbccd"
+        self.query.write_text("x,z,response\n" + "".join(f"{category},1,99\n" for category in labels))
+        self.outcomes.write_text("row_position,group,observed\n" + "".join(
+            f"{i},A,0\n" for i in range(len(labels))))
+        self.build(self.a, (0,) * len(labels))
+        incoming, query_digest = cli._read_csv_with_hash(self.query)
+        train = pd.DataFrame({"x": ["a", "b", None, None, None, None],
+                              "g": "A A B B C C".split(), "response": range(6)})
+        result = fit_predict(train, incoming[["x"]], target="response", group="g",
+                             baselines=("dummy",), inner_splits=2, prediction_source_sha256=query_digest)
+        result.write(self.b, overwrite=True)
+        self.assertEqual(result.manifest["input_support"]["features"][0]["training_missing_count"], 4)
+        self.assertEqual(result.manifest["input_support"]["features"][0]["unseen_category_count"], 3)
+        self.assertEqual(self.score()["n_rows"], 10)
+
+        for count in (1, 2, 4):
+            with self.subTest(unseen=count):
+                result.write(self.b, overwrite=True)
+                def edit(manifest):
+                    support = manifest["input_support"]
+                    support["features"][0]["unseen_category_count"] = count
+                    support["row_flag_counts"]["unseen_category"] = support["rows_with_any_flag"] = count
+                amend(self.b, edit)
+                validate_prediction_bundle_schema(self.b)
+                if count == 4:  # feasible: seen query labels a and c cover six rows
+                    self.assertEqual(self.score()["n_rows"], 10)
+                    continue
+                before = snapshot(self.root)
+                with self.assertRaisesRegex(scoring.SavedScoringError, "categorical training-row capacity"):
+                    self.score()
+                self.assertEqual(before, snapshot(self.root))
+                amend(self.b, lambda m: m.pop("new_features_sha256"))
+                self.assertEqual(self.score()["n_rows"], 10)
+
     def test_method_labels_have_distinct_unicode_scalar_identity(self):
         bad = dict(self.contract, method_a='\ud83d\ude00', method_b='\U0001f600')
         with self.assertRaisesRegex(scoring.SavedScoringError, 'Unicode scalar'):
