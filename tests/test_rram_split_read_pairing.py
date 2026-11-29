@@ -10,16 +10,18 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_split_rea
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None):
+def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, timed=False):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("pre.csv", "post.csv"))
-        for path, header, rows in ((a, HEADER, pre_rows), (b, post_header, post_rows)):
+        for path, header, rows in ((a, post_header if timed else HEADER, pre_rows), (b, post_header, post_rows)):
             if alias and path == b:
                 b.hardlink_to(a)
             else:
                 with path.open("w", newline="", encoding="utf-8") as stream:
                     csv.writer(stream).writerows((header, *rows))
         command = [sys.executable, str(TOOL), "--pre-roster", str(a), "--post-roster", str(b)]
+        if timed:
+            command.append("--check-declared-timing")
         if plan is not None:
             p = Path(directory) / "plan.csv"
             if plan == "alias":
@@ -83,3 +85,21 @@ class SplitReadPairing(unittest.TestCase):
         self.assertEqual(report["planned_support"]["exact_planned_pairs"], 1)
         self.assertEqual(run(plan, plan, plan=plan).returncode, 0)
         self.assertEqual(run(plan, plan, plan="alias").returncode, 2)
+
+    def test_shared_identity_does_not_establish_forward_clock_order(self):
+        keys = [("chip", 7, i, "ep", "cond") for i in range(4)]
+        pre = [(*key, "clock", "a", 1, 3) for key in keys]
+        post = [(*key, "clock", epoch, lo, hi) for key, (epoch, lo, hi) in zip(keys, [
+            ("a", 4, 5), ("a", 3, 8), ("a", 0, 0), ("b", 4, 5),
+        ])]
+        header = (*HEADER, "clock", "epoch", "earliest_tick", "latest_tick")
+        result = run(pre, post, header, timed=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report["all_declared_rows_pair_exactly"])
+        self.assertEqual(report["declared_pair_timing_support"], {
+            "strictly_forward": 1, "strictly_reversed": 1, "order_unresolved": 1,
+            "unshared_clock_or_epoch": 1,
+        })
+        self.assertEqual(run(pre[:1], post[:1], header, timed=True).returncode, 0)
+        self.assertEqual(run(pre[:1], [(*post[0][:-1], 1)], header, timed=True).returncode, 2)

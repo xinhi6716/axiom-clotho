@@ -15,7 +15,11 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 100_000
 
 
-def roster(path):
+TIME_FIELDS = ("clock", "epoch", "earliest_tick", "latest_tick")
+
+
+def roster(path, time_info=None):
+    fields = FIELDS + TIME_FIELDS if time_info is not None else FIELDS
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -26,12 +30,15 @@ def roster(path):
         raise ValueError("metadata input exceeds byte limit")
     reader = csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
     header = next(reader, [])
-    if len(header) != len(FIELDS) or set(header) != set(FIELDS):
+    if len(header) != len(fields) or set(header) != set(fields):
+        if time_info is not None:
+            raise ValueError("timed rosters require the identity and four timing columns; omit read values")
         raise ValueError("pre/post rosters require exactly chip,address,lane,episode,condition; omit read values")
     cols = [header.index(name) for name in FIELDS]
+    time_cols = [header.index(name) for name in TIME_FIELDS] if time_info is not None else []
     result = {}
     for n, row in enumerate(reader, 1):
-        if n > MAX_ROWS or len(row) != len(FIELDS):
+        if n > MAX_ROWS or len(row) != len(fields):
             raise ValueError("row limit exceeded or wrong field count")
         chip, address, lane, episode, condition = (row[i] for i in cols)
         if not all(TOKEN.fullmatch(v) for v in (chip, episode, condition)):
@@ -42,6 +49,15 @@ def roster(path):
         if key in result:
             raise ValueError("duplicate chip/address/lane/episode prevents one-to-one pairing")
         result[key] = condition
+        if time_info is not None:
+            clock, epoch, lo, hi = (row[i] for i in time_cols)
+            if not all(TOKEN.fullmatch(v) for v in (clock, epoch)) or not all(
+                    INDEX.fullmatch(v) for v in (lo, hi)):
+                raise ValueError("timed roster requires clock, epoch and unsigned integral tick bounds")
+            start, end = int(lo), int(hi)
+            if start > end:
+                raise ValueError("timed roster tick bounds must be ordered")
+            time_info[key] = (clock, epoch), start, end
     if not result:
         raise ValueError("pre/post read roster is empty")
     return (info.st_dev, info.st_ino), result
@@ -83,6 +99,21 @@ def planned_support(plan, pre, post):
     }
 
 
+def declared_timing_support(pre, post, pre_time, post_time):
+    counts = dict.fromkeys(("strictly_forward", "strictly_reversed", "order_unresolved",
+                            "unshared_clock_or_epoch"), 0)
+    for key in pre.keys() & post.keys():
+        if pre[key] != post[key]:
+            continue
+        pre_source, pre_lo, pre_hi = pre_time[key]
+        post_source, post_lo, post_hi = post_time[key]
+        status = ("unshared_clock_or_epoch" if pre_source != post_source else
+                  "strictly_forward" if pre_hi < post_lo else
+                  "strictly_reversed" if post_hi < pre_lo else "order_unresolved")
+        counts[status] += 1
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Each roster's identity must come from its own source acquisition metadata. "
@@ -93,10 +124,15 @@ def main():
     parser.add_argument("--post-roster", type=Path, required=True)
     parser.add_argument("--planned-roster", type=Path,
                         help="independent frozen plan with the same metadata columns")
+    parser.add_argument("--check-declared-timing", action="store_true",
+                        help="require clock,epoch,earliest_tick,latest_tick fields in both captures; "
+                             "bounds must be certified comparable within one clock epoch")
     args = parser.parse_args()
+    pre_time = {} if args.check_declared_timing else None
+    post_time = {} if args.check_declared_timing else None
     try:
-        pre_file, pre = roster(args.pre_roster)
-        post_file, post = roster(args.post_roster)
+        pre_file, pre = roster(args.pre_roster, pre_time)
+        post_file, post = roster(args.post_roster, post_time)
         plan_file, plan = roster(args.planned_roster) if args.planned_roster is not None else (None, None)
         if pre_file == post_file or plan_file in (pre_file, post_file):
             raise ValueError("pre, post and optional planned rosters must be distinct inputs")
@@ -110,6 +146,10 @@ def main():
         support = planned_support(plan, pre, post)
         report["planned_support"] = support
         passed = support["all_planned_rows_and_only_planned_rows_pair_exactly"]
+    if args.check_declared_timing:
+        timing = declared_timing_support(pre, post, pre_time, post_time)
+        report["declared_pair_timing_support"] = timing
+        passed = passed and timing["strictly_forward"] == report["exact_declared_identity_condition_pairs"]
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(not passed)
 
