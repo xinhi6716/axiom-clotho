@@ -2426,3 +2426,37 @@ def compare_missing_loss_evidence_options(
         support_options[s] = {"width_removed": gain, "remaining_width": width-gain}
 
     return {"current_width": width, "recover_one": recovery, "narrow_one_stratum": support_options}
+
+
+def summarize_two_policy_minimax_regret(loss_b_minus_a_bounds, *, fixed_b_premium=0):
+    """Exact worst-case regret for two actions with a common loss endpoint.
+
+    Supply closed exact bounds for B-minus-A loss and optionally B's fixed
+    incremental cost in the same units (exclude it from the input bounds).
+    Regret is relative to the better of A and B in each admissible state.
+    Mixed regret, when reported, concerns randomized mean loss, not
+    realized per-unit guarantees; choosing to mix is a separate design
+    decision. No confidence, probability over states, or feasibility of
+    randomization is implied. Interprets endpoints as attainable for
+    these losses; if conservative, the result is an upper bound instead.
+    """
+    exact = (int, Fraction)
+    if (type(loss_b_minus_a_bounds) is not tuple or len(loss_b_minus_a_bounds) != 2
+            or any(type(v) not in exact for v in loss_b_minus_a_bounds)
+            or loss_b_minus_a_bounds[0] > loss_b_minus_a_bounds[1]
+            or type(fixed_b_premium) not in exact):
+        raise ValueError("Supply ordered exact rational loss bounds and an exact premium.")
+    lo, hi = (Fraction(v) + fixed_b_premium for v in loss_b_minus_a_bounds)
+    risk_a, risk_b = max(Fraction(0), -lo), max(Fraction(0), hi)
+    best = min(risk_a, risk_b)
+    pure = tuple(a for a, risk in (("A", risk_a), ("B", risk_b)) if risk == best)
+    if not risk_a and not risk_b:
+        mix, mixed_risk = (Fraction(0), Fraction(1)), Fraction(0)
+    else:
+        p = risk_a / (risk_a + risk_b)
+        mix, mixed_risk = (p, p), p * risk_b
+    return {"cost_adjusted_b_minus_a_bounds": (lo, hi),
+            "worst_regret_by_pure_policy": {"A": risk_a, "B": risk_b},
+            "minimax_pure_policies": pure, "minimax_pure_regret": best,
+            "minimax_mixed_b_probability_bounds": mix,
+            "minimax_mixed_expected_regret": mixed_risk}
