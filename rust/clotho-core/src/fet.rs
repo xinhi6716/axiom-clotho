@@ -135,10 +135,26 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
     if s.len() < 3 || s.len() > 1000 {
         return Err(FetError::ResourceLimit);
     }
+    // Acquisition rows are usually already in source order, even on a
+    // descending voltage sweep. Strict source order proves uniqueness.
+    // Retain per-sample duplicate checks (and their error order) otherwise.
+    let first = &s[0];
+    let last_source = s[s.len() - 1].source_row;
+    let descending_rows = first.source_row > last_source;
+    let ordered_rows = first.source_row != last_source
+        && first.source_row >= 2
+        && first.temperature_k > 0.0
+        && first.drain_voltage_v != 0.0
+        && first.drain_current_a * sign >= 0.0
+        && [first.temperature_k, first.drain_voltage_v, first.body_voltage_v, first.gate_voltage_v, first.drain_current_a].into_iter().all(bounded)
+        && s.windows(2).all(|w| {
+        if descending_rows { w[0].source_row > w[1].source_row }
+        else { w[0].source_row < w[1].source_row }
+    });
     let mut rows = BTreeSet::new();
     for q in s {
         if q.source_row < 2
-            || !rows.insert(q.source_row)
+            || (!ordered_rows && !rows.insert(q.source_row))
             || ![
                 q.temperature_k,
                 q.drain_voltage_v,

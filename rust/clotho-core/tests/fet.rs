@@ -478,3 +478,24 @@ fn borrowed_fit_window_includes_endpoints_and_preserves_acquisition_provenance()
     p.window_max_v = 60.0;
     assert_eq!(extract_branch(&acquisition(), &sweep, p).unwrap_err(), FetError::InsufficientWindow);
 }
+
+#[test]
+fn source_roster_uniqueness_keeps_provenance_and_row_error_priority() {
+    let a = acquisition();
+    let p = settings();
+    let mut ordered = samples();
+    for (q, source) in ordered.iter_mut().zip([2, 8, 20, 67]) {
+        q.source_row = source;
+    }
+    let baseline = extract_branch(&a, &ordered, p).unwrap();
+    assert_eq!(baseline.all_source_rows, [2, 8, 20, 67]);
+    let mut shuffled_ids = ordered.clone();
+    shuffled_ids[0].source_row = 29;
+    let actual = extract_branch(&a, &shuffled_ids, p).unwrap();
+    assert_eq!(actual.all_source_rows, [29, 8, 20, 67]);
+    assert_eq!(actual.log_slope_decades_per_v.to_bits(), baseline.log_slope_decades_per_v.to_bits());
+    shuffled_ids[3].source_row = 29;
+    assert!(matches!(extract_branch(&a, &shuffled_ids, p), Err(FetError::InvalidSample)));
+    shuffled_ids[1].temperature_k = 0.0;
+    assert!(matches!(extract_branch(&a, &shuffled_ids, p), Err(FetError::InvalidConditions)));
+}
