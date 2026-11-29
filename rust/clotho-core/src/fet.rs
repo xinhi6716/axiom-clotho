@@ -272,9 +272,30 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
     // source ordering in the provenance above.
     let last = selected.len() - 1;
     let sample = |i| &selected[if ascending { i } else { last - i }];
-    let logs: Vec<_> = (0..selected.len())
-        .map(|i| (sample(i).drain_current_a * sign).log10())
-        .collect();
+    let logs: Vec<_> = if selected.len() >= 32
+        && [0, last / 2, last - 3].into_iter().any(|i| {
+            let current = sample(i).drain_current_a;
+            sample(i + 1).drain_current_a == current && sample(i + 3).drain_current_a == current
+        })
+    {
+        // Exact repeated readouts are common on the acquisition floor or
+        // compliance plateau. Reuse the same log, but retain a point and
+        // identical arithmetic weight for each observation.
+        let mut previous = None;
+        (0..selected.len()).map(|i| {
+            let current = sample(i).drain_current_a;
+            if let Some((old, log)) = previous {
+                if old == current {
+                    return log;
+                }
+            }
+            let log = (current * sign).log10();
+            previous = Some((current, log));
+            log
+        }).collect()
+    } else {
+        (0..selected.len()).map(|i| (sample(i).drain_current_a * sign).log10()).collect()
+    };
     validate_distinct_current_logs(&logs, |i| sample(i).drain_current_a)?;
     let n = selected.len() as f64;
     let lo = sample(0).gate_voltage_v;

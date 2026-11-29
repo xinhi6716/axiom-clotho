@@ -499,3 +499,38 @@ fn source_roster_uniqueness_keeps_provenance_and_row_error_priority() {
     shuffled_ids[1].temperature_k = 0.0;
     assert!(matches!(extract_branch(&a, &shuffled_ids, p), Err(FetError::InvalidConditions)));
 }
+
+#[test]
+fn long_current_plateaus_keep_each_point_in_semilog_regression() {
+    let mut p = settings();
+    p.criterion_a = 1.0;
+    p.window_max_v = 1.0;
+    let rows: Vec<_> = (0..=64).map(|i| Sample {
+        source_row: i as usize + 2,
+        temperature_k: 300.0,
+        drain_voltage_v: 1.0,
+        body_voltage_v: 0.0,
+        gate_voltage_v: i as f64 / 64.0,
+        drain_current_a: 2.0_f64.powi(i.clamp(20, 44) - 32),
+    }).collect();
+    let logs: Vec<_> = rows.iter().map(|s| s.drain_current_a.log10()).collect();
+    let mean = logs.iter().sum::<f64>() / 65.0;
+    let xx = rows.iter().map(|s| (s.gate_voltage_v - 0.5).powi(2)).sum::<f64>();
+    let slope = rows.iter().zip(logs).map(|(s, log)| {
+        (s.gate_voltage_v - 0.5) * (log - mean)
+    }).sum::<f64>() / xx;
+    let actual = extract_branch(&acquisition(), &rows, p).unwrap();
+    assert_eq!(actual.log_slope_decades_per_v.to_bits(), slope.to_bits());
+    assert_eq!(actual.criterion_source_rows, [34]);
+    assert_eq!(actual.log_selected_source_rows, (2..=66).collect::<Vec<_>>());
+    let mut descending = rows.clone();
+    descending.reverse();
+    for row in &mut descending {
+        row.drain_current_a = -row.drain_current_a;
+    }
+    p.positive_current = false;
+    p.criterion_a = -1.0;
+    let actual = extract_branch(&acquisition(), &descending, p).unwrap();
+    assert_eq!(actual.log_slope_decades_per_v.to_bits(), slope.to_bits());
+    assert_eq!(actual.log_selected_source_rows, (2..=66).rev().collect::<Vec<_>>());
+}
