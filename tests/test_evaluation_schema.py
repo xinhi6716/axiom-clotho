@@ -517,6 +517,8 @@ class EvaluationSchemaTests(unittest.TestCase):
 
         def change_seed(manifest):
             manifest["config"]["random_state"] = alternate_seed
+            for fold, audit in enumerate(manifest["outer_folds"]):
+                audit["inner_seed"] = alternate_seed + fold + 1
             # Maintain the run-key declaration; only the source allocation
             # contradicts this seed, not the internal metrics or digests.
             manifest["run_key"] = _evaluation_run_key(manifest["data_sha256"], manifest["config"])
@@ -534,6 +536,43 @@ class EvaluationSchemaTests(unittest.TestCase):
         # without asserting this runtime can reproduce another NumPy RNG.
         self.mutate_json("manifest.json", lambda m: m["environment"].update(numpy="0.0"))
         self.assertEqual(replay().returncode, 0)
+
+    def test_declared_seed_schedule_is_checked_without_rng_replay(self):
+        for version, encoding in (("1.0", "legacy-v1"), ("1.1", "distinct-v2")):
+            frame = pd.DataFrame({"g": list("abcdef") * 2, "x": range(12), "y": range(12)})
+            result = benchmark(frame, target="y", group="g", baselines=("dummy",),
+                               random_state=0, outer_splits=3, inner_splits=2,
+                               categorical_encoding=encoding)
+            self.assertEqual(result.manifest["schema_version"], version)
+            for env in ("foreign", "absent"):
+                with self.subTest(version=version, environment=env):
+                    result.write(self.root, overwrite=True)
+                    def foreign(manifest):
+                        if env == "absent":
+                            manifest.pop("environment")
+                        else:
+                            manifest["environment"]["numpy"] = "0.0"
+                    self.mutate_json("manifest.json", foreign)
+                    self.assertEqual(validate_evaluation_bundle(self.root).schema_version, version)
+
+                    self.mutate_json("manifest.json", lambda m: m["outer_folds"][0].update(inner_seed=2))
+                    self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                    with self.assertRaisesRegex(ValueError, "inner seed differs from the scheduled fold"):
+                        validate_evaluation_bundle(self.root)
+
+                    self.mutate_json("manifest.json", lambda m: m["outer_folds"][0].update(inner_seed=True))
+                    with self.assertRaisesRegex(ValueError, "inner seed is outside the supported integer range"):
+                        validate_evaluation_bundle(self.root)
+
+                    # The outer seed alone is individually legal but the
+                    # final derived inner seed exceeds the producer's bound.
+                    def overflow(manifest):
+                        manifest["config"]["random_state"] = 2**32 - 103
+                        for fold, audit in enumerate(manifest["outer_folds"]):
+                            audit["inner_seed"] = 2**32 - 102 + fold
+                    self.mutate_json("manifest.json", overflow)
+                    with self.assertRaisesRegex(ValueError, "cannot produce a valid inner seed schedule"):
+                        validate_evaluation_bundle(self.root)
 
     def test_cli_replays_frozen_standard_candidate_winners(self):
         frame = pd.DataFrame({"g": ["a", "b", "c", "d"] * 2, "x": range(8),

@@ -167,6 +167,19 @@ def _has_legacy_constant_scores(audit, family):
                and "inner_fold_scores" in record for record in audit["inner_selection"])
 
 
+def _check_declared_seed_schedule(config, n_folds):
+    if "random_state" not in config:
+        return None  # Narrow historical receipts may omit the seed.
+    try:
+        seed = validate_seed(config["random_state"])
+        # The final inner seed is the largest in the monotone schedule.
+        # Validate the producer's full seed range without relying on RNG replay.
+        validate_seed(seed + n_folds)
+    except ValueError:
+        _fail("declared outer seed cannot produce a valid inner seed schedule.")
+    return seed
+
+
 def _check_seeded_outer_assignment(manifest, config, groups, fold_rows):
     environment = manifest.get("environment")
     if ("random_state" not in config or not isinstance(environment, dict)
@@ -421,9 +434,6 @@ def _check_seeded_inner_assignment(manifest, config, groups, membership, audits)
         seed = validate_seed(config["random_state"])
         for fold, audit in enabled:
             inner_seed = validate_seed(seed + fold + 1)
-            if ("inner_seed" in audit and
-                    (type(audit["inner_seed"]) is not int or audit["inner_seed"] != inner_seed)):
-                _fail(message)
             # The writer subsets the outer-training rows in original input
             # order. GroupKFold factorizes by first encounter, so sorting or
             # repeating the group roster in a different order is not valid.
@@ -499,6 +509,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     n = _count(manifest.get("n_rows"), 20000, 1)
     ng = _count(manifest.get("n_groups"), n, 2)
     nf = _count(config.get("outer_splits"), ng, 2)
+    declared_seed = _check_declared_seed_schedule(config, nf)
     try:
         text = raw.decode("utf-8")
         if "\0" in text:
@@ -627,6 +638,14 @@ def _check(manifest, summary, raw, *, require_run_key=False):
         _compare({key: audit.get(key) for key in expected}, expected)
         if version != "1.3":
             _reject_domain_audits(audit)
+        if version in ("1.0", "1.1") and "inner_seed" in audit:
+            inner_seed = audit["inner_seed"]
+            try:
+                validate_seed(inner_seed)
+            except ValueError:
+                _fail("declared inner seed is outside the supported integer range.")
+            if declared_seed is not None and inner_seed != declared_seed + fold + 1:
+                _fail("declared inner seed differs from the scheduled fold.")
         if version in ("1.0", "1.1", "1.2"):
             _check_nested_inner_group_ledger(audit, config, train_groups, group_rows)
         if version in ("1.0", "1.1"):

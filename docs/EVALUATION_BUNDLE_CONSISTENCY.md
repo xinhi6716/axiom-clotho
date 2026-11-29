@@ -37,6 +37,11 @@ Checks cover:
   not numbers or missing values. Quoted commas/newlines retain CSV semantics.
 - Group counts, complete fold coverage, one held-out fold per group, and each
   outer audit's train/test group lists, row counts, group counts and zero overlap.
+- The declared outer seed must allow every scheduled inner seed. Retained
+  inner seeds must match `random_state + outer_fold + 1` when both fields are
+  available. These integer checks do not depend on NumPy version. Replaying
+  randomized fold membership still requires a matching NumPy version;
+  omitted seed fields in narrow historical receipts stay optional.
 - Summary schema, selection objective and primary entry consistency.
 - All overall, per-group and per-fold metrics, recomputed with the current shared
   `regression_metrics` arithmetic and group aggregation parity-tested against the
