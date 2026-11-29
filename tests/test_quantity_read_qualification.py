@@ -126,3 +126,33 @@ class ReadQualificationCliTests(unittest.TestCase):
                         self.assertNotIn(b"Traceback", bad.stderr)
                         self.assertNotIn(b"omitted", bad.stderr)
             self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
+    def test_invalid_frozen_contract_fails_without_waiting_for_stdin(self):
+        import json, os, subprocess, sys, tempfile
+        from pathlib import Path
+        from groupbench import cli
+
+        good = dict(schema_version=1, value_unit="V", expected_episodes=["a"],
+                    streak=2, band=[0, 1])
+        env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+        with tempfile.TemporaryDirectory() as work:
+            contract = Path(work) / "contract.json"
+            for changed in (dict(expected_episodes=["private-duplicated"] * 2),
+                            dict(expected_episodes=[]), dict(streak=True),
+                            dict(band=[1, 0]), dict(band=[0, "private-invalid"])):
+                contract.write_text(json.dumps(good | changed), encoding="utf-8")
+                for route in (("groupbench",), ("mlworkflow", "tabular")):
+                    with self.subTest(changed=changed, route=route):
+                        with subprocess.Popen(
+                            [sys.executable, "-S", "-m", *route, "audit-read-qualification",
+                             "--stdin", str(contract)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, cwd=work, env=env,
+                        ) as proc:
+                            try:
+                                self.assertEqual(proc.wait(timeout=5), 2)
+                                self.assertEqual(proc.stdout.read(), b"")
+                                self.assertNotIn(b"private-", proc.stderr.read())
+                            finally:
+                                if proc.poll() is None:
+                                    proc.kill()

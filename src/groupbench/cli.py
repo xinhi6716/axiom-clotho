@@ -585,7 +585,10 @@ def _read_qualification_main(argv):
     from dataclasses import asdict
     from .budget_comparison import _read_input, _read_stdin, load_document
     from .elapsed_lag_support import _label
-    from .quantity_contract import audit_read_qualification
+    from .quantity_contract import (
+        _audit_read_qualification_against_contract,
+        _read_qualification_contract,
+    )
 
     parser = argparse.ArgumentParser(prog="mlcalc audit-read-qualification", allow_abbrev=False,
         description="Compare last-read and full-streak selection on a separately frozen episode roster.")
@@ -608,15 +611,16 @@ def _read_qualification_main(argv):
         # Verify the separate local source exists and parses before consuming a pipe.
         contract = load_document(_read_input(args.contract))
         contract_unit = check(contract, {"expected_episodes", "streak", "band"})
+        frozen = _read_qualification_contract(
+            contract["expected_episodes"], contract["streak"], contract["band"])
         records = load_document(_read_stdin() if args.stdin else _read_input(args.records))
         if check(records, {"episodes"}) != contract_unit:
             raise ValueError("Declared value units disagree")
         episodes = records["episodes"]
         if type(episodes) is not list or any(type(row) is not list or len(row) != 3 for row in episodes):
             raise ValueError("Expected an array of episode triples")
-        result = asdict(audit_read_qualification(
-            [tuple(row) for row in episodes], expected_episodes=contract["expected_episodes"],
-            streak=contract["streak"], band=contract["band"]))
+        result = asdict(_audit_read_qualification_against_contract(
+            [tuple(row) for row in episodes], frozen))
         for key in ("roster_rate", "last_selected_rate", "streak_selected_rate"):
             value = result.pop(key)
             result[key + "_exact"] = None if value is None else str(value)

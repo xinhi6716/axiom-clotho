@@ -556,7 +556,18 @@ def audit_read_qualification(records, *, expected_episodes, streak, band):
     acquisition chronology and identical exposures are caller obligations.
     The selected rates are descriptive, not causal policy effects.
     """
-    _values(records)
+    frozen = _read_qualification_contract(expected_episodes, streak, band)
+    return _audit_read_qualification_against_contract(records, frozen)
+
+
+def _qualification_episode_id(key):
+    if (type(key) is not str or not 1 <= len(key) <= 256 or key.strip() != key
+            or any(unicodedata.category(c) in ("Cc", "Cs") for c in key)):
+        raise ValueError("Qualifications require plain nonblank episode IDs.")
+    return key
+
+
+def _read_qualification_contract(expected_episodes, streak, band):
     _values(expected_episodes)
     if type(streak) is not int or not 2 <= streak <= 256:
         raise ValueError("A qualification streak needs 2 to 256 predeclared reads.")
@@ -566,21 +577,21 @@ def audit_read_qualification(records, *, expected_episodes, streak, band):
     if lo > hi:
         raise ValueError("Qualification band endpoints must be ordered.")
 
-    def plain_id(key):
-        if (type(key) is not str or not 1 <= len(key) <= 256 or key.strip() != key
-                or any(unicodedata.category(c) in ("Cc", "Cs") for c in key)):
-            raise ValueError("Qualifications require plain nonblank episode IDs.")
-        return key
-
-    expected = {plain_id(key) for key in expected_episodes}
+    expected = frozenset(_qualification_episode_id(key) for key in expected_episodes)
     if len(expected) != len(expected_episodes):
         raise ValueError("Duplicate episode in the frozen qualification roster.")
+    return expected, streak, lo, hi
+
+
+def _audit_read_qualification_against_contract(records, frozen):
+    expected, streak, lo, hi = frozen
+    _values(records)
     seen = set()
     followups = last = full = last_pass = full_pass = 0
     for row in records:
         if type(row) is not tuple or len(row) != 3:
             raise ValueError("Qualification requires each episode's prior reads and fresh follow-up.")
-        key = plain_id(row[0])
+        key = _qualification_episode_id(row[0])
         if key not in expected or key in seen:
             raise ValueError("Qualification records must match the frozen episode roster exactly.")
         seen.add(key)
