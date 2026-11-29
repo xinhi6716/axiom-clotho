@@ -161,10 +161,17 @@ pub fn binary_metrics(
     let mut predicted_positive = 0_usize;
     let mut loss_sum = CompensatedSum::default();
     let mut brier_sum = CompensatedSum::default();
+    let mut endpoint_counts = None;
 
     if first_other.is_none() && y_true.len() >= 8 {
-        (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
-            endpoint_sums(y_true, probability, threshold);
+        let (high_positive, positives, high, loss, brier) = endpoint_sums(y_true, probability);
+        endpoint_counts = Some((high, high_positive));
+        (actual_positive, loss_sum, brier_sum) = (positives, loss, brier);
+        (tp, predicted_positive) = if threshold == 0.0 {
+            (positives, y_true.len())
+        } else {
+            (high_positive, high)
+        };
     } else if constant_fractional {
         (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
             constant_fractional_sums(y_true, probability[0], threshold);
@@ -217,7 +224,9 @@ pub fn binary_metrics(
         f1: ratio(twice_tp, twice_tp + fp as f64 + fn_ as f64),
         log_loss: loss_sum.total() / count,
         brier,
-        roc_auc: if constant_fractional {
+        roc_auc: if let Some((high, high_positive)) = endpoint_counts {
+            endpoint_auc(n_positive, n_negative, high, high_positive)
+        } else if constant_fractional {
             // With both classes, every pair contributes exactly half credit.
             (n_positive != 0 && n_negative != 0).then_some(0.5)
         } else {
@@ -263,7 +272,6 @@ fn constant_fractional_sums(
 fn endpoint_sums(
     labels: &[f64],
     probabilities: &[f64],
-    threshold: f64,
 ) -> (usize, usize, usize, CompensatedSum, CompensatedSum) {
     // Use the runtime libm path, just like a clipped runtime probability:
     // compile-time transcendental folding need not use the target's libm.
@@ -272,21 +280,20 @@ fn endpoint_sums(
     let losses = [[-(-low).ln_1p(), -low.ln()], [-(-high).ln_1p(), -high.ln()]];
     let mut loss = CompensatedSum::default();
     let mut brier = CompensatedSum::default();
-    let mut predicted = 0;
+    let mut ones = 0;
     let mut actual = 0;
-    let mut tp = 0;
+    let mut positive_ones = 0;
 
     for (&label, &value) in labels.iter().zip(probabilities) {
         let positive = label == 1.0;
         let one = value == 1.0;
-        let classified_positive = one | (threshold == 0.0);
         actual += usize::from(positive);
-        predicted += usize::from(classified_positive);
-        tp += usize::from(positive & classified_positive);
+        ones += usize::from(one);
+        positive_ones += usize::from(positive & one);
         loss.add(losses[usize::from(one)][usize::from(positive)]);
         brier.add(f64::from(u8::from(positive != one)));
     }
-    (tp, actual, predicted, loss, brier)
+    (positive_ones, actual, ones, loss, brier)
 }
 
 // Integer units are 2^-2148, the square of the minimum subnormal. Even a
@@ -383,9 +390,14 @@ fn ranked_auc(
     // Hard 0/1 forecasts can mix arbitrarily in acquisition order.
     // Count their two ties instead of allocating and sorting a row per score.
     if endpoints_only {
-        let concordance = endpoint_concordance(y_true, probability, n_positive, n_negative);
-        let pairs = n_positive as f64 * n_negative as f64;
-        return Some((concordance / pairs).clamp(0.0, 1.0));
+        let mut high = 0;
+        let mut high_positive = 0;
+        for (&score, &label) in probability.iter().zip(y_true) {
+            let one = score == 1.0;
+            high += usize::from(one);
+            high_positive += usize::from(one & (label == 1.0));
+        }
+        return endpoint_auc(n_positive, n_negative, high, high_positive);
     }
     // A validated probability can have its sign bit set only for -0.0.
     // Shifting drops that sign (so both zeros tie), preserves all 63 score
@@ -412,25 +424,23 @@ fn ranked_auc(
     Some((concordance / pairs).clamp(0.0, 1.0))
 }
 
-fn endpoint_concordance(
-    y_true: &[f64],
-    probability: &[f64],
+// The same raw endpoint counts drive AUC for every decision threshold.
+fn endpoint_auc(
     n_positive: usize,
     n_negative: usize,
-) -> f64 {
-    let mut high = 0;
-    let mut high_positive = 0;
-    for (&score, &label) in probability.iter().zip(y_true) {
-        let one = score == 1.0;
-        high += usize::from(one);
-        high_positive += usize::from(one & (label == 1.0));
+    high: usize,
+    high_positive: usize,
+) -> Option<f64> {
+    if n_positive == 0 || n_negative == 0 {
+        return None;
     }
     let high_negative = high - high_positive;
     let low_negative = n_negative - high_negative;
     let mut sum = CompensatedSum::default();
     add_tie_group(&mut sum, n_positive - high_positive, low_negative, 0);
     add_tie_group(&mut sum, high_positive, high_negative, low_negative);
-    sum.total()
+    let pairs = n_positive as f64 * n_negative as f64;
+    Some((sum.total() / pairs).clamp(0.0, 1.0))
 }
 
 fn add_tie_group(sum: &mut CompensatedSum, p: usize, n: usize, before: usize) {
@@ -514,6 +524,34 @@ mod tests {
                     assert_eq!(result.log_loss.to_bits(), (loss.total() / n as f64).to_bits());
                     assert_eq!(result.brier.to_bits(), (brier.total() / n as f64).to_bits());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn endpoint_auc_uses_raw_counts_even_when_threshold_predicts_every_row_positive() {
+        let labels: Vec<_> = (0..137).map(|i| if i % 11 < 4 { 1.0 } else { -0.0 }).collect();
+        let scores: Vec<_> = (0..137).map(|i| if i % 5 < 2 { 1.0 } else { -0.0 }).collect();
+        let mut twice_credit = 0;
+        let mut pairs = 0;
+        for (&label, &positive_score) in labels.iter().zip(&scores) {
+            if label == 1.0 {
+                for (&label, &negative_score) in labels.iter().zip(&scores) {
+                    if label == 0.0 {
+                        pairs += 1;
+                        twice_credit += if positive_score == negative_score { 1 }
+                            else if positive_score > negative_score { 2 } else { 0 };
+                    }
+                }
+            }
+        }
+        let auc = twice_credit as f64 / (2.0 * pairs as f64);
+        for threshold in [-0.0, f64::from_bits(1), 0.5, 1.0] {
+            let result = binary_metrics(&labels, &scores, threshold).unwrap();
+            assert_eq!(result.roc_auc.unwrap().to_bits(), auc.to_bits());
+            if threshold == 0.0 {
+                assert_eq!((result.tp, result.fp), (result.n_positive, result.n_negative));
+                assert_eq!((result.tn, result.fn_), (0, 0));
             }
         }
     }
