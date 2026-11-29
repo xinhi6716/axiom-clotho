@@ -562,3 +562,40 @@ def audit_physical_block_weights(rows, *, expected_roster, maximum_block_share=N
         "within_declared_share_cap": None if cap is None else largest <= cap,
         "block_independence_verified": False,
     }
+
+
+def physical_block_weights_main(argv=None):
+    parser = argparse.ArgumentParser(prog="mlcalc audit-physical-block-weights", allow_abbrev=False,
+        description="Describe fixed target mass concentration over declared physical blocks; no outcomes.")
+    parser.add_argument("weights", type=Path,
+                        help="V1 JSON with schema_version, rows [ID, mass], and maximum_block_share (or null)")
+    parser.add_argument("roster", type=Path, help="Separate frozen v1 associations [ID, block]")
+    args = parser.parse_args(argv)
+    try:
+        weights, roster = (load_document(_read_input(path)) for path in (args.weights, args.roster))
+        rows = _document(weights, {"rows", "maximum_block_share"}, "rows")
+        if any(type(row) is not list for row in rows):
+            raise ValueError("Each weight row must be a JSON array")
+        result = audit_physical_block_weights(
+            [tuple(row) for row in rows],
+            expected_roster=list(_associations(roster).items()),
+            maximum_block_share=weights["maximum_block_share"],
+        )
+        report = {
+            "schema_id": "mlcalc.physical_block_weight_audit",
+            "schema_version": 1,
+            "claim_scope": "declared_weight_concentration_only",
+            "effective_sample_size_estimated": False,
+        }
+        for name, value in result.items():
+            if name in {"maximum_block_share", "sum_squared_block_shares",
+                        "minimum_remaining_mass_fraction_after_one_loss"}:
+                report[name + "_exact"] = str(value)
+            else:
+                report[name] = value
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    except (ValueError, OSError, TypeError, InvalidOperation, RecursionError):
+        print("physical block weight audit rejected: invalid, unavailable or mismatched inputs",
+              file=sys.stderr)
+        return 2
+    return 0

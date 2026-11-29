@@ -42,3 +42,47 @@ class PhysicalBlockWeightTests(unittest.TestCase):
                      [("a", True), ("b", 1)], [("a", 1)]]:
             with self.assertRaises(ValueError):
                 audit(rows, expected_roster=roster)
+
+
+class PhysicalBlockWeightsCliTests(unittest.TestCase):
+    def test_aliases_audit_exact_mass_and_keep_zero_rows(self):
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        from groupbench import cli
+
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            files = {
+                "weights": '{"schema_version":1,"rows":[["p1",0.7],["p2",0.3],["p3",0]],"maximum_block_share":0.6999999999999999999}',
+                "roster": '{"schema_version":1,"associations":[["p1","private-a"],["p2","private-b"],["p3","private-c"]]}',
+                "short": '{"schema_version":1,"rows":[["p1",0.7],["p2",0.3]],"maximum_block_share":null}',
+            }
+            for name, data in files.items():
+                (root / name).write_text(data, encoding="utf-8")
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                with self.subTest(module=module):
+                    def invoke(*args):
+                        return subprocess.run([sys.executable, "-S", "-m", module, *prefix, *args],
+                                              cwd=root, env=env, text=True, capture_output=True, timeout=15)
+                    name = "audit-physical-block-weights"
+                    output = invoke(name, "weights", "roster")
+                    self.assertEqual((output.returncode, output.stderr), (0, ""), output.stderr)
+                    parsed = json.loads(output.stdout)
+                    self.assertEqual(parsed["maximum_block_share_exact"], "7/10")
+                    self.assertEqual(parsed["sum_squared_block_shares_exact"], "29/50")
+                    self.assertEqual(parsed["minimum_remaining_mass_fraction_after_one_loss_exact"], "3/10")
+                    self.assertEqual((parsed["n_declared_blocks"], parsed["n_positive_mass_blocks"]), (3, 2))
+                    self.assertIs(parsed["within_declared_share_cap"], False)
+                    self.assertNotIn("private-", output.stdout)
+                    self.assertIn(name, invoke("--help").stdout)
+                    self.assertEqual(invoke("compare-release-count-shared-offset", "--help").returncode, 0)
+                    for args in (("short", "roster"), ("weights", "roster", "--unsupported"), ()):
+                        rejected = invoke(name, *args)
+                        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+                        self.assertNotIn("Traceback", rejected.stderr)
+            self.assertEqual({p.name: p.read_text() for p in root.iterdir()}, files)
