@@ -129,3 +129,23 @@ attempts, and no interval is a confidence bound. Use a separate
 randomized deployment experiment if verifier decisions affect the writes
 or reads; reserve a distinct terminal-disturbance endpoint if the
 acceptance metrics do not measure that risk.
+
+## Factor read exposure away from post-acquisition dispatch delay
+
+Use `summarize_factorial_read_dispatch` for separately assigned sparse or
+dense reads crossed with fast or delayed availability. Freeze matched
+blocks of four physically isolated units, the deadline, attempted roster
+and terminal assay. Delay placement is after the ADC has irrevocably
+logged the result and must not change physical exposures, the terminal
+assay, or time-zero. Distinguish acquisition time from availability:
+an eventually correct reading cannot be used by a decision emitted
+before it arrives.
+
+Keep every attempt, whether accepted by the deadline or not. Return
+equal-block held-minus-fast and dense-minus-sparse contrasts as well as
+their interaction and terminal-assay contrast. That terminal contrast can
+test for unexpected physical effects of dispatch; compute a separate
+equivalence confidence interval from the assignment design if required.
+Do not infer no physical effect from a nonsignificant point comparison.
+Arithmetic bounds for unobserved labels are not sampling confidence
+intervals and do not establish that dispatch was independent.

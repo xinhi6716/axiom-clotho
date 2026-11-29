@@ -2683,3 +2683,99 @@ def summarize_yoked_verifier_regimes(rows_by_unit, *, expected_blocks):
             "schedule_dense_masked_minus_sparse": subtract_across_units(b, a),
             "evidence_dense_visible_minus_dense_masked": average(masked_visibility),
             "net_dense_visible_minus_sparse": subtract_across_units(c, a)}
+
+
+def summarize_factorial_read_dispatch(observations, *, expected_blocks):
+    """Exact all-attempt contrasts for two read schedules and dispatch delays.
+
+    Each frozen block maps the four named cells (sparse_fast, sparse_hold,
+    dense_fast, dense_hold) to distinct (physical_unit, planned_attempts)
+    pairs. The four denominators must match within a block; blocks receive
+    equal weight. One observed tuple per physical unit contains its ID,
+    then counts for (valid, invalid, unknown terminal assay) among on-time
+    accepts and those three counts among all other attempts, in that order.
+
+    The hold is assigned after immutable acquisition and must not change
+    either the physical read regime or the independent terminal assay. The
+    assay contrast is a negative-control outcome for that premise; a
+    small estimated contrast does not itself establish equivalence.
+    Bounds are sharp over unrestricted unknown endpoint labels, not sampling
+    confidence intervals. The function checks declarations, not isolation,
+    timing, assignment, or delivery of the read and delay factors.
+    """
+    arms = ("sparse_fast", "sparse_hold", "dense_fast", "dense_hold")
+    if (type(expected_blocks) is not dict or not expected_blocks
+            or not _bounded_paired_sequence(observations)
+            or len(observations) != len(expected_blocks) * len(arms)):
+        raise ValueError("Supply four observations for each frozen factorial block.")
+    roster, plans = {}, []
+    for block, plan in expected_blocks.items():
+        if not _paired_roster_id(block) or type(plan) is not dict or plan.keys() != set(arms):
+            raise ValueError("Every block requires the four fixed read-by-dispatch cells.")
+        ids, attempts = [], set()
+        for arm in arms:
+            entry = plan[arm]
+            if type(entry) is not tuple or len(entry) != 2:
+                raise ValueError("A cell requires a physical unit and planned attempt count.")
+            unit, n = entry
+            if (not _paired_roster_id(unit) or unit in roster
+                    or type(n) is not int or not 1 <= n <= 1_000_000):
+                raise ValueError("Physical unit IDs must be globally unique with valid counts.")
+            roster[unit] = n
+            ids.append(unit)
+            attempts.add(n)
+        if len(attempts) != 1:
+            raise ValueError("Cells within a block require equal planned attempts.")
+        plans.append(tuple(ids))
+
+    rates = {}
+    for row in observations:
+        if type(row) is not tuple or len(row) != 7:
+            raise ValueError("Every unit needs the two complete three-status counts.")
+        unit, av, ai, au, nv, ni, nu = row
+        counts = row[1:]
+        if (not _paired_roster_id(unit) or unit not in roster or unit in rates
+                or any(type(x) is not int or x < 0 for x in counts)
+                or sum(counts) != roster[unit]):
+            raise ValueError("Observed unit counts must exhaust its unique frozen attempt roster.")
+        n = roster[unit]
+        rates[unit] = {
+            "on_time_accept_rate": Fraction(av + ai + au, n),
+            "valid_accept_rate_bounds": (Fraction(av, n), Fraction(av + au, n)),
+            "false_accept_rate_bounds": (Fraction(ai, n), Fraction(ai + au, n)),
+            "terminal_valid_rate_bounds": (Fraction(av + nv, n), Fraction(av + nv + au + nu, n)),
+        }
+
+    weights = {
+        "dense_minus_sparse_fast": (-1, 0, 1, 0),
+        "dense_minus_sparse_hold": (0, -1, 0, 1),
+        "hold_minus_fast_sparse": (-1, 1, 0, 0),
+        "hold_minus_fast_dense": (0, 0, -1, 1),
+        "interaction": (1, -1, -1, 1),
+    }
+    point = "on_time_accept_rate"
+    interval_keys = ("valid_accept_rate_bounds", "false_accept_rate_bounds",
+                     "terminal_valid_rate_bounds")
+
+    def summary(coefficients):
+        point_accum = Fraction(0)
+        bounds = {k: [Fraction(0), Fraction(0)] for k in interval_keys}
+        for ids in plans:
+            for coefficient, unit in zip(coefficients, ids):
+                if not coefficient:
+                    continue
+                unit_metrics = rates[unit]
+                point_accum += coefficient * unit_metrics[point]
+                for k, target in bounds.items():
+                    lo, hi = unit_metrics[k]
+                    if coefficient < 0:
+                        lo, hi = hi, lo
+                    target[0] += coefficient * lo
+                    target[1] += coefficient * hi
+        return {point: point_accum / len(plans),
+                **{k: tuple(v / len(plans) for v in b) for k, b in bounds.items()}}
+
+    return {"blocks": len(plans), "total_attempts": sum(roster.values()),
+            "by_regime": {arm: summary(tuple(int(i == j) for j in range(4)))
+                          for i, arm in enumerate(arms)},
+            "contrasts": {name: summary(weight) for name, weight in weights.items()}}
