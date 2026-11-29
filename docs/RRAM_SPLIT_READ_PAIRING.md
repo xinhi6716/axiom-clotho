@@ -1,0 +1,38 @@
+# Split-read pairing with a certified clock-rate range
+
+Use `tools/preflight_rram_split_read_pairing.py` to compare independently
+labelled pre/post metadata, without outcome values. For timed rosters, use
+`chip,address,lane,episode,condition,clock,epoch,earliest_tick,latest_tick`.
+Same-device declarations alone do not establish time order or physical
+lineage. Pairing and timing checks are separate.
+
+```sh
+python tools/preflight_rram_split_read_pairing.py \
+  --pre-roster pre.csv --post-roster post.csv \
+  --check-declared-timing --declared-delay-ns 1000000000 3000000000 \
+  --clock-rate-bounds-manifest certified-rates.csv
+```
+
+The separate manifest is a CSV with exactly the header
+`clock,epoch,min_ticks_per_second,max_ticks_per_second`. Each clock/epoch
+pair must be unique; rates are positive decimal integers and the minimum
+cannot exceed the maximum. A rate range must conservatively cover the
+clock over the full interval between captures, not just its nominal
+frequency or a single calibration point. The tool checks these
+declarations; it does not authenticate a certificate, estimate
+oscillator drift, or align different clock epochs.
+
+For a strictly forward same-epoch pair, let `d_min` be post-earliest
+minus pre-latest and `d_max` be post-latest minus pre-earliest (ticks).
+If the certified rate lies in `[r_min, r_max]` ticks/second, the delay is
+enclosed by `[d_min/r_max, d_max/r_min]` seconds. The classifier uses
+integer cross-products to test the entire enclosure against a closed
+nanosecond window. Any overlap that is not fully contained, including
+contact with a boundary from outside, fails the declared timing gate.
+Missing rates or incompatible clock/epoch declarations are reported,
+not dropped from the exact identity/condition pair denominator.
+
+For example, a delay of 3–6 ticks at a nominal 3 Hz would fit a 1–3
+second window. A certified 2–4 Hz range permits 0.75–3 seconds, so it
+does not pass. If the rate really is certified exact, the original
+`--clock-rate-manifest` (`clock,epoch,ticks_per_second`) remains available.

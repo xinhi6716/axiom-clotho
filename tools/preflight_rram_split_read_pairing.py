@@ -31,19 +31,25 @@ def metadata_csv(path):
             csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True))
 
 
-def clock_rates(path):
+def clock_rates(path, *, bounded=False):
     identity, reader = metadata_csv(path)
-    if next(reader, []) != ["clock", "epoch", "ticks_per_second"]:
-        raise ValueError("clock rate manifest requires clock,epoch,ticks_per_second")
+    fields = ("min_ticks_per_second", "max_ticks_per_second") if bounded else ("ticks_per_second",)
+    expected = ["clock", "epoch", *fields]
+    if next(reader, []) != expected:
+        raise ValueError(f"clock rate manifest requires {','.join(expected)}")
     rates = {}
     for n, row in enumerate(reader, 1):
-        if n > MAX_ROWS or len(row) != 3:
+        if n > MAX_ROWS or len(row) != len(expected):
             raise ValueError("clock rate manifest exceeds row limit or has wrong field count")
-        clock, epoch, rate = row
-        if (not TOKEN.fullmatch(clock) or not TOKEN.fullmatch(epoch) or not INDEX.fullmatch(rate)
-                or not int(rate) or (clock, epoch) in rates):
+        clock, epoch, *raw = row
+        if (not TOKEN.fullmatch(clock) or not TOKEN.fullmatch(epoch)
+                or not all(INDEX.fullmatch(rate) and int(rate) > 0 for rate in raw)
+                or (clock, epoch) in rates):
             raise ValueError("clock rate manifest requires unique identities and positive integral rates")
-        rates[clock, epoch] = int(rate)
+        low, high = int(raw[0]), int(raw[-1])
+        if low > high:
+            raise ValueError("clock rate bounds must be ordered")
+        rates[clock, epoch] = low, high
     if not rates:
         raise ValueError("clock rate manifest is empty")
     return identity, rates
@@ -147,13 +153,18 @@ def declared_timing_support(pre, post, pre_time, post_time, delay_band=None, rat
                 category = "missing_declared_clock_rate"
             else:
                 if rates is not None:
-                    # Compare physical nanoseconds without dividing or rounding ticks.
+                    # Fastest clock gives the minimum physical delay; slowest
+                    # gives the maximum. Keep all comparisons exact at the
+                    # closed boundaries, without converting to float or rounding.
+                    slow, fast = rates[pre_source]
                     shortest *= 1_000_000_000
                     longest *= 1_000_000_000
-                    lo *= rates[pre_source]
-                    hi *= rates[pre_source]
-                category = ("below_window" if longest < lo else "above_window" if shortest > hi else
-                            "within_window" if shortest >= lo and longest <= hi else "partially_overlaps_window")
+                else:
+                    slow = fast = 1
+                category = ("below_window" if longest < lo * slow else
+                            "above_window" if shortest > hi * fast else
+                            "within_window" if shortest >= lo * fast and longest <= hi * slow else
+                            "partially_overlaps_window")
             delay[category] += 1
     return counts, delay
 
@@ -174,12 +185,17 @@ def main():
     parser.add_argument("--declared-delay-ticks", nargs=2, metavar=("MIN", "MAX"),
                         help="require the entire possible forward delay in a closed tick window; "
                              "the tick unit must be consistent across all audited clock epochs")
-    parser.add_argument("--clock-rate-manifest", type=Path,
-                        help="separate certified nominal clock,epoch,ticks_per_second CSV")
+    manifests = parser.add_mutually_exclusive_group()
+    manifests.add_argument("--clock-rate-manifest", type=Path,
+                           help="separate certified exact clock,epoch,ticks_per_second CSV")
+    manifests.add_argument("--clock-rate-bounds-manifest", type=Path,
+                           help="separate clock,epoch,min_ticks_per_second,max_ticks_per_second CSV; "
+                                "each bound must apply over the entire interval between captures")
     parser.add_argument("--declared-delay-ns", nargs=2, metavar=("MIN", "MAX"),
-                        help="closed physical delay window using independently declared exact clock rates")
+                        help="closed physical delay window using independent clock-rate certification")
     args = parser.parse_args()
-    if (args.clock_rate_manifest is None) != (args.declared_delay_ns is None):
+    manifest = args.clock_rate_manifest or args.clock_rate_bounds_manifest
+    if (manifest is None) != (args.declared_delay_ns is None):
         parser.error("physical delay requires both clock-rate manifest and nanosecond bounds")
     if args.declared_delay_ns is not None and args.declared_delay_ticks is not None:
         parser.error("tick and nanosecond delay windows are mutually exclusive")
@@ -197,8 +213,8 @@ def main():
         pre_file, pre = roster(args.pre_roster, pre_time)
         post_file, post = roster(args.post_roster, post_time)
         plan_file, plan = roster(args.planned_roster) if args.planned_roster is not None else (None, None)
-        rate_file, rates = (clock_rates(args.clock_rate_manifest)
-                            if args.clock_rate_manifest is not None else (None, None))
+        rate_file, rates = (clock_rates(manifest, bounded=args.clock_rate_bounds_manifest is not None)
+                            if manifest is not None else (None, None))
         inputs = [f for f in (pre_file, post_file, plan_file, rate_file) if f is not None]
         if len(set(inputs)) != len(inputs):
             raise ValueError("rosters and clock rate manifest must be distinct inputs")
@@ -219,6 +235,8 @@ def main():
         if delay_band is not None:
             key = "declared_pair_delay_ns_support" if rates is not None else "declared_pair_delay_support"
             report[key] = delay
+            if args.clock_rate_bounds_manifest is not None:
+                report["declared_clock_rate_model"] = "bounded_over_capture_interval"
             passed = passed and delay["within_window"] == report["exact_declared_identity_condition_pairs"]
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(not passed)
