@@ -725,6 +725,14 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
                         _fail("group-balanced Ridge summaries differ across alphas for the same training slice.")
     for fold, width in widths.items():
         _check_transformed_width(width, audits[fold]["train_rows"], feature_profile)
+    # Every fit in this selection starts the same seed afresh. Nyström
+    # permutes relative row indices, so equal-sized slices have equal hashes
+    # even when the source groups or preprocessed widths differ.
+    bases_by_rows = {}
+    for fold, digest in kernel_bases.items():
+        fit_rows = audits[fold]["train_rows"]
+        if bases_by_rows.setdefault(fit_rows, digest) != digest:
+            _fail("extended-families-v2 kernel basis differs across equal-size inner fits.")
     winner = min(records, key=lambda r: r["selection_score"])
     winners = {f: min((r for r in records if r["family"] == f), key=lambda r: r["selection_score"])
                for f in config["baselines"]}

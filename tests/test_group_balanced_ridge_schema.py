@@ -339,12 +339,53 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
                     validate(root)
                 self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
 
-                # Consistency of declarations is narrower than verifying
-                # actual sampled indices, even if every candidate agrees.
-                for detail in kernels:
-                    detail["basis_indices_sha256"] = different
+                # Consistency does not authenticate actual indices. An
+                # alternative digest across all equal-size fits can agree.
+                for record in location["inner_selection"]:
+                    if record["family"] == "nystroem_ridge":
+                        for item in record["inner_fit_details"]:
+                            item["details"]["basis_indices_sha256"] = different
                 write_bundle(root, saved, summary, raw)
                 validate(root)
+
+    def test_v2_equal_size_inner_fits_share_relative_kernel_indices(self):
+        import pandas as pd
+        from groupbench import benchmark, fit_predict
+
+        # Different rows and categorical vocabularies can keep the same
+        # relative sample indices when seed and training row count agree.
+        frame = pd.DataFrame({"g": list("abcdef") * 2,
+                              "x": list("abcdef") + list("ghijkl"), "y": [i * i for i in range(12)]})
+        opts = dict(target="y", group="g", baselines=(FAMILY, "nystroem_ridge"), inner_splits=2)
+        runs = ((fit_predict(frame, frame[["x"]].head(2), **opts), validate_prediction_bundle_schema),
+                (benchmark(frame, outer_splits=3, **opts), validate_evaluation_bundle))
+        for result, validate in runs:
+            with self.subTest(validator=validate):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    result.write(root)
+                    validate(root)
+                    saved = json.loads((root / "manifest.json").read_text())
+                    summary = getattr(result, "summary", None)
+                    raw = (root / "predictions.csv").read_bytes()
+                    selection = saved if summary is None else saved["outer_folds"][0]
+                    a, b = selection["inner_folds"]
+                    self.assertEqual(a["train_rows"], b["train_rows"])
+                    self.assertNotEqual(a["train_groups"], b["train_groups"])
+                    kernels = [record["inner_fit_details"] for record in selection["inner_selection"]
+                               if record["family"] == "nystroem_ridge"]
+                    field = "basis_indices_sha256"
+                    original = {item["details"][field] for pair in kernels for item in pair}
+                    self.assertEqual(len(original), 1)
+                    different = "0" * 64 if "0" * 64 not in original else "1" * 64
+                    for pair in kernels:
+                        pair[0]["details"][field] = different
+                    write_bundle(root, saved, summary, raw)
+                    verify_bundle(root)
+                    before = {path.name: path.read_bytes() for path in root.iterdir()}
+                    with self.assertRaisesRegex(ValueError, "kernel basis differs across equal-size inner fits"):
+                        validate(root)
+                    self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
 
     def test_new_versions_combinations_objectives_and_encodings(self):
         for families in [(FAMILY,), ("dummy", FAMILY), (FAMILY, "ridge", "extra_trees", "group_median", "nystroem_ridge")]:
