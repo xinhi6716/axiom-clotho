@@ -2289,3 +2289,70 @@ def bound_assigned_loss_with_missing_attempts(rows, *, expected_assignment, loss
                       if a["observed"] and b["observed"] else None)
     return {"arms": reports, "observed_only_b_minus_a": observed_delta,
             "all_attempt_b_minus_a_bounds": (bl - ah, bh - al)}
+
+
+def bound_standardized_assignment_loss(
+    rows, *, expected_assignment, loss_support_by_stratum, target_weights,
+):
+    """Bound standardized B-minus-A loss with explicit missing assigned outcomes.
+
+    Each unit maps to (frozen preassignment stratum ID, "A"/"B"); rows contain
+    (unit, observed exact loss or None). Supports and target weights are exact
+    and fixed independently of the observed outcomes. Every positive-weight
+    stratum must have attempts in both arms and every declared attempt must be
+    present. Compute finite-roster endpoints on a common target mixture, not
+    a confidence interval or a guarantee of adequate support or randomization.
+    """
+    exact = (int, Fraction)
+    if (type(expected_assignment) is not dict or not _bounded_paired_sequence(rows)
+            or not expected_assignment or len(expected_assignment) != len(rows)):
+        raise ValueError("Supply exactly one row per frozen assignment.")
+    if (type(loss_support_by_stratum) is not dict or type(target_weights) is not dict
+            or not 1 <= len(target_weights) <= 10000
+            or len(loss_support_by_stratum) != len(target_weights)):
+        raise ValueError("Supply one exact support and target weight per stratum.")
+    weights = {}
+    supports = {}
+    for stratum, weight in target_weights.items():
+        if not _paired_roster_id(stratum) or type(weight) not in exact or not 0 < weight <= 1:
+            raise ValueError("Target weights require unique stratum IDs and positive exact fractions.")
+        weights[stratum] = Fraction(weight)
+    if sum(weights.values()) != 1:
+        raise ValueError("Frozen target weights must sum exactly to one.")
+    for stratum, support in loss_support_by_stratum.items():
+        if (not _paired_roster_id(stratum) or stratum not in weights or type(support) is not tuple
+                or len(support) != 2 or any(type(x) not in exact for x in support)
+                or support[0] > support[1]):
+            raise ValueError("Each target stratum requires independently declared ordered exact endpoints.")
+        supports[stratum] = support
+
+    plans = {s: {} for s in weights}
+    pending = {}
+    for unit, assigned in expected_assignment.items():
+        if (not _paired_roster_id(unit) or type(assigned) is not tuple or len(assigned) != 2
+                or not _paired_roster_id(assigned[0]) or assigned[0] not in plans
+                or type(assigned[1]) is not str or assigned[1] not in ("A", "B")):
+            raise ValueError("Frozen assignments require unit ID, target stratum and A/B label.")
+        stratum, arm = assigned
+        plans[stratum][unit] = arm
+        pending[unit] = stratum
+    if any(set(plan.values()) != {"A", "B"} for plan in plans.values()):
+        raise ValueError("Every target stratum requires attempted units in both arms.")
+
+    outcomes = {s: [] for s in weights}
+    for row in rows:
+        if (type(row) is not tuple or len(row) != 2 or not _paired_roster_id(row[0])
+                or row[0] not in pending):
+            raise ValueError("Supply exactly one row per frozen assignment.")
+        outcomes[pending.pop(row[0])].append(row)
+
+    reports = {}
+    lower = upper = Fraction(0)
+    for s, w in weights.items():
+        summary = bound_assigned_loss_with_missing_attempts(
+            outcomes[s], expected_assignment=plans[s], loss_support=supports[s])
+        l, u = summary["all_attempt_b_minus_a_bounds"]
+        lower += w * l
+        upper += w * u
+        reports[s] = {"target_weight": w, **summary}
+    return {"strata": reports, "standardized_b_minus_a_bounds": (lower, upper)}
