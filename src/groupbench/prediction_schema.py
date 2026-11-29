@@ -756,6 +756,24 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
     if len(final_widths) != 1:
         _fail("extended-families-v2 preprocessing widths differ for the same final training slice.")
     _check_transformed_width(next(iter(final_widths)), rows, feature_profile)
+    if feature_profile is not None:
+        numeric, category_caps = feature_profile
+        final_width = next(iter(final_widths))
+        # For this recipe, each category key is a row-local transform and
+        # one-hot width is min(64, distinct keys). Every inner training
+        # slice is a subset of the final fit, so width cannot shrink on
+        # adding its held-out rows or grow by >1 per row per column.
+        expandable = sum(cap > 1 for cap in category_caps)
+        omitted_widths = {fold: final_width - width for fold, width in widths.items()}
+        if any(not 0 <= gap <= audits[fold]["test_rows"] * expandable
+               for fold, gap in omitted_widths.items()):
+            _fail("extended-families-v2 preprocessing widths are incompatible across nested training slices.")
+        # For each categorical feature choose as many distinct representative
+        # keys as the final width (at most 64). Any key can be absent from at
+        # most one inner train split because the held-out sets are disjoint.
+        # Keys outside the representatives can only reduce observed deficits.
+        if sum(omitted_widths.values()) > final_width - numeric:
+            _fail("extended-families-v2 preprocessing widths cannot cover the final slice across disjoint holds.")
     full = final["group_balanced_ridge"]
     for summary in ridge_summaries.values():
         # GroupKFold retains whole groups. A training subset cannot contain

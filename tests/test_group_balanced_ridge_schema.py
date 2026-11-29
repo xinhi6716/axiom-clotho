@@ -271,8 +271,48 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
                                     validate_evaluation_bundle(root)
                                 # Missing counts were not present on every legacy artifact.
                                 changed["feature_schema"][0].pop("missing_count")
+                                if details_kind == "inner":
+                                    # Removing counts drops the global cardinality cap, but
+                                    # the final slice still cannot be narrower than a subset.
+                                    altered["family_fit_details"][FAMILY]["transformed_features"] = impossible_width
                                 write_bundle(root, changed, result.summary, raw)
                                 self.assertEqual(validate_evaluation_bundle(root).n_rows, 12)
+
+    def test_v2_width_uses_nested_complementarity_in_both_public_validators(self):
+        import pandas as pd
+        from groupbench import benchmark, fit_predict
+
+        frame = pd.DataFrame({"g": list("abcdef") * 2, "category": list("aabbcc") * 2,
+                              "x": list(range(12)), "y": [i * i for i in range(12)]})
+        opts = dict(target="y", group="g", baselines=(FAMILY,), inner_splits=3)
+        runs = ((fit_predict(frame, frame[["category", "x"]].iloc[:2], **opts),
+                 validate_prediction_bundle_schema),
+                (benchmark(frame, outer_splits=2, **opts), validate_evaluation_bundle))
+        for result, validate in runs:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result.write(root)
+                validate(root)
+                pristine = json.loads((root / "manifest.json").read_text())
+                summary = getattr(result, "summary", None)
+                raw = (root / "predictions.csv").read_bytes()
+                # Each edited width fits its own row count and feature profile.
+                # All candidate records sharing an inner slice agree.
+                for inner_width, final_width, message in (
+                    (3, 2, "incompatible across nested"),
+                    (2, 4, "cover the final slice"),
+                ):
+                    with self.subTest(validator=validate, inner=inner_width, final=final_width):
+                        manifest = deepcopy(pristine)
+                        audit = manifest if summary is None else manifest["outer_folds"][0]
+                        audit["family_fit_details"][FAMILY]["transformed_features"] = final_width
+                        for record in audit["inner_selection"]:
+                            for fit in record["inner_fit_details"]:
+                                fit["details"]["transformed_features"] = inner_width
+                        write_bundle(root, manifest, summary, raw)
+                        verify_bundle(root)
+                        with self.assertRaisesRegex(ValueError, message):
+                            validate(root)
 
     def test_v2_fit_width_must_be_feasible_for_retained_features(self):
         import pandas as pd
