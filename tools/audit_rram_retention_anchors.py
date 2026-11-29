@@ -678,6 +678,35 @@ def terminal_bias_agreement(dual, logged):
     return "logged_and_dual_sense_bias_intervals_overlap"
 
 
+def joint_common_bias_status(logged, sensed, planned):
+    """Check one possible applied bias across both read anchors, conditionally.
+
+    The two-electrode interval, logged interval and independent planned
+    interval at each read constrain the same candidate bias. A known
+    contradiction is decisive even with missing sensor records. Overlap
+    is not a measurement, calibration proof, or retention qualification.
+    """
+    constraints = []
+    complete = True
+    for nominal in ANCHORS[1:]:
+        known = [planned[nominal]]
+        for sources in (logged, sensed):
+            interval = sources.get(nominal)
+            if interval is None:
+                complete = False
+            else:
+                known.append(interval)
+        lo, hi = max(v[0] for v in known), min(v[1] for v in known)
+        if lo > hi:
+            return "within_read_known_bias_conflict"
+        constraints.append((lo, hi))
+    if max(v[0] for v in constraints) > min(v[1] for v in constraints):
+        return "readwise_possible_but_common_bias_ruled_out"
+    if not complete:
+        return "incomplete_evidence_without_known_bias_conflict"
+    return "shared_bias_possible_under_all_declared_intervals"
+
+
 def planned_read_bias(path, roster):
     plans = defaultdict(dict)
     fields = IDENTITY + ("nominal_us", "planned_bias_min_uV", "planned_bias_max_uV")
@@ -967,7 +996,11 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
           diagnose_individual_read_counters=False, native_timer_segment_table=None, timing_envelope_table=None, decimal_time_token_table=None,
           diagnose_decimal_elapsed=False, diagnose_early_route_terminal=False, repeat_request_table=None,
           diagnose_cross_anchor_requests=False, terminal_potential_table=None,
-          diagnose_native_read_timestamps=False, diagnose_joint_anchor_timing=False):
+          diagnose_native_read_timestamps=False, diagnose_joint_anchor_timing=False,
+          diagnose_joint_common_bias=False):
+    if diagnose_joint_common_bias and any(table is None for table in
+                                          (read_bias_table, planned_bias_table, terminal_potential_table)):
+        raise ValueError("joint common bias diagnosis requires logged bias, planned bias and terminal potentials")
     if diagnose_joint_anchor_timing and timing_envelope_table is None:
         raise ValueError("joint anchor timing diagnosis requires timing envelope windows")
     if diagnose_native_read_timestamps and native_read_table is None:
@@ -1086,6 +1119,7 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
     attempted_bias, eligible_bias = Counter(), Counter()
     dual_sense = (terminal_read_potentials(terminal_potential_table, expected)
                   if terminal_potential_table is not None else None)
+    attempted_joint_bias, eligible_joint_bias = Counter(), Counter()
     attempted_dual = {nominal: Counter() for nominal in ANCHORS[1:]}
     eligible_dual = {nominal: Counter() for nominal in ANCHORS[1:]}
     bias_plans = planned_read_bias(planned_bias_table, expected) if planned_bias_table is not None else None
@@ -1190,6 +1224,12 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
                 attempted_dual[nominal][status] += 1
                 if reason == "eligible":
                     eligible_dual[nominal][status] += 1
+        if diagnose_joint_common_bias:
+            status = joint_common_bias_status(biases.get(key, {}), dual_sense.get(key, {}),
+                                              bias_plans[key])
+            attempted_joint_bias[status] += 1
+            if reason == "eligible":
+                eligible_joint_bias[status] += 1
         if bias_plans is not None:
             status = planned_bias_status(biases.get(key, {}), bias_plans[key])
             attempted_bias_plan[status] += 1
@@ -1421,6 +1461,11 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
             }
             for nominal in ANCHORS[1:]
         }
+    if diagnose_joint_common_bias:
+        report["conditional_joint_common_read_bias_support"] = {
+            "frozen_attempted_by_status": dict(sorted(attempted_joint_bias.items())),
+            "timing_eligible_by_status": dict(sorted(eligible_joint_bias.items())),
+        }
     if bias_plans is not None:
         report["planned_read_bias_agreement"] = {
             "frozen_attempted_by_status": dict(sorted(attempted_bias_plan.items())),
@@ -1542,6 +1587,8 @@ def main():
                         help="assume source request keys globally identify a single frozen anchor")
     parser.add_argument("--terminal-read-potentials", type=Path,
                         help="independently sensed plus and minus DUT electrode potentials relative to one reference")
+    parser.add_argument("--diagnose-joint-common-read-bias", action="store_true",
+                        help="assume one shared bias across read anchors; jointly constrain with logged, sensed and planned intervals")
     args = parser.parse_args()
     try:
         report = audit(args.frozen_roster, args.capture, diagnose_anchors=args.diagnose_anchors,
@@ -1575,7 +1622,8 @@ def main():
                        diagnose_cross_anchor_requests=args.diagnose_cross_anchor_requests,
                        terminal_potential_table=args.terminal_read_potentials,
                        diagnose_native_read_timestamps=args.diagnose_native_read_timestamps,
-                       diagnose_joint_anchor_timing=args.diagnose_joint_anchor_timing)
+                       diagnose_joint_anchor_timing=args.diagnose_joint_anchor_timing,
+                       diagnose_joint_common_bias=args.diagnose_joint_common_read_bias)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:

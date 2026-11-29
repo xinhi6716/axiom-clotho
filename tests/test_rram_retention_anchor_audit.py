@@ -253,6 +253,51 @@ class RetentionAnchorAudit(unittest.TestCase):
         self.assertEqual(state["frozen_attempted_by_status"], expected | {"missing_or_incomplete_dual_sense_evidence": 2})
         self.assertEqual(report, json.loads(plain.stdout))
 
+    def test_joint_common_bias_intersects_all_sources_and_keeps_denominators(self):
+        roster = [(*BASE[:4], f"E{i}") for i in range(5)]
+        early, terminal = 1_000_000, 100_000_000_000
+        rows = sum((episode(key) for key in roster[:4]), [])
+        bounds = [
+            ((0, 200), (0, 200)),  # Each anchor feasible; no common bias.
+            ((0, 100), (0, 200)),  # Sensed early missed plan; logged matches both.
+            ((40, 100), (100, 160)),  # Closed intersection at 100 uV.
+            ((0, 200), (0, 200)),  # Missing evidence cannot imply feasibility.
+            ((0, 10), (20, 30)),  # Known plan conflicts even without capture.
+        ]
+        plans = [(*k, nominal, lo, hi) for k, per_read in zip(roster, bounds)
+                 for nominal, (lo, hi) in zip((0, early, terminal), ((0, 200), *per_read))]
+        biases = [(*k, n, 100, 100) for k in roster[:4] for n in (early, terminal)]
+        potentials = [
+            (*roster[i], n, center, error, 0, 0)
+            for i, n, center, error in ((0, early, 10, 0), (0, terminal, 190, 0),
+                                         (1, early, 190, 0), (1, terminal, 90, 0),
+                                         (2, early, 95, 5), (2, terminal, 105, 5),
+                                         (3, terminal, 100, 0))
+        ]
+        tables = dict(read_bias=biases, planned_bias=plans, terminal_potentials=potentials)
+        plain = self.run_capture(roster, rows, **tables)
+        checked = self.run_capture(roster, rows, **tables,
+                                   extra=("--diagnose-joint-common-read-bias",))
+        self.assertEqual((plain.returncode, checked.returncode), (1, 1))
+        report = json.loads(checked.stdout)
+        status = report.pop("conditional_joint_common_read_bias_support")
+        expected = {"readwise_possible_but_common_bias_ruled_out": 1,
+                    "within_read_known_bias_conflict": 1,
+                    "shared_bias_possible_under_all_declared_intervals": 1,
+                    "incomplete_evidence_without_known_bias_conflict": 1}
+        self.assertEqual(status["timing_eligible_by_status"], expected)
+        self.assertEqual(status["frozen_attempted_by_status"],
+                         expected | {"readwise_possible_but_common_bias_ruled_out": 2})
+        self.assertEqual(report, json.loads(plain.stdout))
+        self.assertNotIn("privateLot", checked.stdout)
+
+    def test_joint_common_bias_requires_all_independent_sources(self):
+        result = self.run_capture([BASE], episode(), read_bias=[],
+                                  extra=("--diagnose-joint-common-read-bias",))
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(result.stdout)
+        self.assertIn("requires logged bias, planned bias and terminal potentials", result.stderr)
+
     def test_terminal_potentials_require_exact_captured_read_and_nonnegative_bounds(self):
         early = 1_000_000
         evidence = (*BASE, early, 3, 0, -1, 0)
