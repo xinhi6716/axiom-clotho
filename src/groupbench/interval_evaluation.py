@@ -302,13 +302,22 @@ def evaluate_saved_intervals(document):
 
 
 
-def compare_saved_interval_scores(document_a, document_b):
+_UNDECLARED_PAIRED_INTERVAL_ROSTER = object()
+
+
+def compare_saved_interval_scores(
+    document_a, document_b, *, expected_roster=_UNDECLARED_PAIRED_INTERVAL_ROSTER,
+):
     """Compare two declared central intervals on the same frozen cohort.
 
     Existing single-arm validation is applied to both documents. Expected
     roster order is immaterial; scored identities, normalized groups,
     observations, alpha and all metadata must match exactly. Calculations use
     exact rational arithmetic until reporting and do not fit or resample.
+
+    Optionally supply a separately frozen list/tuple of (row ID, group ID)
+    pairs. Both arms must match it, including the text/numeric group
+    namespace. This checks the caller's declared roster, not its origin.
     """
     a, b = map(evaluate_saved_intervals, (document_a, document_b))
     if a["metadata"] != b["metadata"]:
@@ -324,6 +333,23 @@ def compare_saved_interval_scores(document_a, document_b):
                             != isinstance(document_b["rows"][0]["group"], str))
     if different_group_kind or keys(a) != keys(b):
         raise ValueError("Paired interval roster, row-to-group bindings and exact observations must match.")
+    roster_checked = expected_roster is not _UNDECLARED_PAIRED_INTERVAL_ROSTER
+    if roster_checked:
+        if (type(expected_roster) not in (tuple, list) or not 1 <= len(expected_roster) <= MAX_ROWS
+                or any(type(pair) not in (tuple, list) or len(pair) != 2 for pair in expected_roster)):
+            raise ValueError("The frozen roster must contain 1 to 20,000 row ID and group ID pairs.")
+        try:
+            ids = [_label(pair[0]) for pair in expected_roster]
+            groups = _groups([pair[1] for pair in expected_roster])
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("The frozen roster contains invalid row or group identities.") from None
+        if len(set(ids)) != len(ids):
+            raise ValueError("The frozen roster must contain unique row IDs.")
+        roster_is_text = isinstance(expected_roster[0][1], str)
+        arm_is_text = isinstance(document_a["rows"][0]["group"], str)
+        actual = {row["row_id"]: row["group"] for row in a["observations"]}
+        if roster_is_text != arm_is_text or dict(zip(ids, map(str, groups))) != actual:
+            raise ValueError("Both interval arms must match the frozen roster and typed row-to-group bindings.")
     alpha = Fraction(a["alpha_exact"])
 
     def components(row):
@@ -359,6 +385,7 @@ def compare_saved_interval_scores(document_a, document_b):
     n_rows = len(a["observations"])
     return {
         "status": "complete_descriptive_paired_interval_scores",
+        **({"expected_roster_match": "exact_row_to_group_bindings"} if roster_checked else {}),
         "n_rows": n_rows, "n_declared_groups": len(groups), "metadata": a["metadata"],
         "alpha_exact": a["alpha_exact"],
         "row_weighted": report([total / n_rows for total in sums]),

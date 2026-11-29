@@ -57,6 +57,42 @@ class PairedIntervalScoreTests(unittest.TestCase):
         b["expected_row_ids"].reverse()
         self.assertEqual(compare_saved_interval_scores(a, b), results)
 
+    def test_external_roster_detects_joint_omission_and_regrouping(self):
+        a, b = document(-1), document(-10)
+        roster = [(r["row_id"], r["group"]) for r in reversed(a["rows"])]
+        checked = compare_saved_interval_scores(a, b, expected_roster=roster)
+        self.assertEqual(checked.pop("expected_roster_match"), "exact_row_to_group_bindings")
+        self.assertEqual(checked, compare_saved_interval_scores(a, b))
+        self.assertEqual(checked["equal_group"]["b_minus_a"]["interval_score_exact"], "90")
+        for change in ("omit", "regroup", "substitute"):
+            left, right = deepcopy((a, b))
+            for arm in (left, right):
+                if change == "omit":
+                    arm["rows"].pop()
+                    arm["expected_row_ids"].pop()
+                elif change == "regroup":
+                    arm["rows"][-1]["group"] = "early"
+                else:
+                    arm["rows"][-1]["row_id"] = arm["expected_row_ids"][-1] = "replacement"
+            with self.subTest(change=change):
+                unchecked = compare_saved_interval_scores(left, right)
+                if change == "omit":
+                    self.assertEqual(unchecked["equal_group"]["b_minus_a"]["interval_score_exact"], "0")
+                with self.assertRaisesRegex(ValueError, "frozen roster"):
+                    compare_saved_interval_scores(left, right, expected_roster=roster)
+
+    def test_external_roster_validates_typed_group_and_unique_ids(self):
+        a, b = document(-1), document(-10)
+        for arm in (a, b):
+            for i, row in enumerate(arm["rows"]):
+                row["group"] = 2**60 + i % 2
+        roster = [(r["row_id"], Decimal(r["group"])) for r in a["rows"]]
+        self.assertEqual(compare_saved_interval_scores(a, b, expected_roster=roster)["n_declared_groups"], 2)
+        for invalid in (None, [], roster + [roster[0]], [(key, str(group)) for key, group in roster],
+                        [(key, float(group)) for key, group in roster]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "frozen roster"):
+                compare_saved_interval_scores(a, b, expected_roster=invalid)
+
     def test_shared_positive_unit_transform(self):
         results = compare_saved_interval_scores(document(-1, 1000, 10), document(-10, 1000, 10))
         row = results["row_weighted"]
