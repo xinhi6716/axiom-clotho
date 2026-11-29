@@ -467,3 +467,64 @@ def schedule_gap_main(argv=None):
         print("schedule gap audit rejected: invalid, unavailable or mismatched inputs", file=sys.stderr)
         return 2
     return 0
+
+
+def audit_physical_block_weights(rows, *, expected_roster, maximum_block_share=None):
+    """Summarize concentration of fixed nonnegative target mass by block.
+
+    Accept (row ID, mass) and independently frozen (row ID, block ID)
+    tuples. A zero-mass row stays in the matched roster. Whole-block
+    removal can discard at most the largest normalized block share;
+    this reports lost mass, not a renormalized replacement estimand.
+    Weight concentration alone estimates neither effective sample size
+    nor variance, independence, physical grouping, or transport validity.
+    """
+    def verify_sequence(value):
+        return type(value) in (tuple, list) and 1 <= len(value) <= MAX_ASSOCIATIONS
+
+    if not all(map(verify_sequence, (rows, expected_roster))):
+        raise ValueError("Need bounded nonempty weight records and frozen block roster")
+    roster = {}
+    totals = {}
+    for entry in expected_roster:
+        if type(entry) is not tuple or len(entry) != 2:
+            raise ValueError("Expected row ID and block ID tuples")
+        key, block = map(_label, entry)
+        if key in roster:
+            raise ValueError("Duplicate frozen row ID")
+        roster[key] = block
+        totals[block] = 0
+
+    seen = set()
+    for entry in rows:
+        if type(entry) is not tuple or len(entry) != 2:
+            raise ValueError("Expected row ID and nonnegative target mass")
+        key = _label(entry[0])
+        if key not in roster or key in seen:
+            raise ValueError("Weight rows must match the frozen roster exactly")
+        mass = _number(entry[1], "Weight")
+        if mass < 0:
+            raise ValueError("Weights must be nonnegative")
+        seen.add(key)
+        totals[roster[key]] += mass
+    if len(seen) != len(roster):
+        raise ValueError("Weight rows must match the frozen roster exactly")
+
+    total = sum(totals.values())
+    if total <= 0:
+        raise ValueError("Target mass must be positive")
+    shares = [m / total if m else 0 for m in totals.values()]
+    largest = max(shares)
+    cap = None if maximum_block_share is None else _number(maximum_block_share, "Block share cap")
+    if cap is not None and not 0 < cap <= 1:
+        raise ValueError("Block share cap must be positive and at most one")
+    return {
+        "n_rows": len(roster),
+        "n_declared_blocks": len(totals),
+        "n_positive_mass_blocks": sum(w > 0 for w in shares),
+        "maximum_block_share": largest,
+        "sum_squared_block_shares": sum(w*w for w in shares),
+        "minimum_remaining_mass_fraction_after_one_loss": 1 - largest,
+        "within_declared_share_cap": None if cap is None else largest <= cap,
+        "block_independence_verified": False,
+    }
