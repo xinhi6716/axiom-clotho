@@ -10,7 +10,7 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_split_rea
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, timed=False, extra=()):
+def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, timed=False, extra=(), rates=None):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("pre.csv", "post.csv"))
         for path, header, rows in ((a, post_header if timed else HEADER, pre_rows), (b, post_header, post_rows)):
@@ -30,6 +30,11 @@ def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, time
                 with p.open("w", newline="", encoding="utf-8") as stream:
                     csv.writer(stream).writerows((HEADER, *plan))
             command.extend(("--planned-roster", str(p)))
+        if rates is not None:
+            r = Path(directory) / "rates.csv"
+            with r.open("w", newline="", encoding="utf-8") as stream:
+                csv.writer(stream).writerows((("clock", "epoch", "ticks_per_second"), *rates))
+            command.extend(("--clock-rate-manifest", str(r)))
         return subprocess.run(command, text=True, capture_output=True, check=False)
 
 
@@ -122,3 +127,39 @@ class SplitReadPairing(unittest.TestCase):
         self.assertEqual(run(pre[:1], post[:1], header, timed=True,
                              extra=(band[0], "7", "5")).returncode, 2)
         self.assertEqual(run(keys, keys, extra=band).returncode, 2)
+
+
+    def test_physical_delay_uses_separate_exact_rates_and_preserves_denominator(self):
+        header = (*HEADER, "clock", "epoch", "earliest_tick", "latest_tick")
+        keys = [("chip", 7, i, "ep", "cond") for i in range(4)]
+        clocks = ("slow", "fast", "odd", "unlisted")
+        pre = [(*key, clock, "epoch", 0, 0) for key, clock in zip(keys, clocks)]
+        post = [(*key, clock, "epoch", lo, hi) for key, clock, lo, hi in zip(
+            keys, clocks, (2, 4, 1, 2), (2, 4, 1, 2))]
+        rates = [("slow", "epoch", 2), ("fast", "epoch", 4), ("odd", "epoch", 3)]
+        band = ("--declared-delay-ns", "333333333", "1000000000")
+        got = run(pre, post, header, timed=True, rates=rates, extra=band)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        out = json.loads(got.stdout)
+        self.assertEqual(out["exact_declared_identity_condition_pairs"], 4)
+        self.assertEqual(out["declared_pair_delay_ns_support"]["within_window"], 3)
+        self.assertEqual(out["declared_pair_delay_ns_support"]["missing_declared_clock_rate"], 1)
+        self.assertNotIn("unlisted", got.stdout)
+        self.assertEqual(run(pre[:3], post[:3], header, timed=True, rates=rates,
+                             extra=band).returncode, 0)
+        got = run(pre[2:3], post[2:3], header, timed=True, rates=rates,
+                  extra=(band[0], "1", "333333333"))
+        self.assertEqual(json.loads(got.stdout)["declared_pair_delay_ns_support"]["above_window"], 1)
+
+    def test_physical_delay_manifest_contract_fails_closed(self):
+        header = (*HEADER, "clock", "epoch", "earliest_tick", "latest_tick")
+        row = ("chip", 7, 2, "ep", "cond", "clock", "epoch")
+        pre, post = [(*row, 0, 0)], [(*row, 1, 1)]
+        rate = ("clock", "epoch", 1)
+        band = ("--declared-delay-ns", "1", "1000000000")
+        for rates, extra in ((None, band), ([rate], ()), ([], band),
+                             ([rate, rate], band), ([("clock", "epoch", 0)], band),
+                             ([rate], (*band, "--declared-delay-ticks", "1", "2"))):
+            got = run(pre, post, header, timed=True, rates=rates, extra=extra)
+            self.assertEqual(got.returncode, 2, got.stderr)
+            self.assertFalse(got.stdout)

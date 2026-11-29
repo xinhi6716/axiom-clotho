@@ -18,8 +18,7 @@ MAX_ROWS = 100_000
 TIME_FIELDS = ("clock", "epoch", "earliest_tick", "latest_tick")
 
 
-def roster(path, time_info=None):
-    fields = FIELDS + TIME_FIELDS if time_info is not None else FIELDS
+def metadata_csv(path):
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -28,7 +27,31 @@ def roster(path, time_info=None):
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("metadata input exceeds byte limit")
-    reader = csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True)
+    return ((info.st_dev, info.st_ino),
+            csv.reader(io.StringIO(data.decode("utf-8-sig"), newline=""), strict=True))
+
+
+def clock_rates(path):
+    identity, reader = metadata_csv(path)
+    if next(reader, []) != ["clock", "epoch", "ticks_per_second"]:
+        raise ValueError("clock rate manifest requires clock,epoch,ticks_per_second")
+    rates = {}
+    for n, row in enumerate(reader, 1):
+        if n > MAX_ROWS or len(row) != 3:
+            raise ValueError("clock rate manifest exceeds row limit or has wrong field count")
+        clock, epoch, rate = row
+        if (not TOKEN.fullmatch(clock) or not TOKEN.fullmatch(epoch) or not INDEX.fullmatch(rate)
+                or not int(rate) or (clock, epoch) in rates):
+            raise ValueError("clock rate manifest requires unique identities and positive integral rates")
+        rates[clock, epoch] = int(rate)
+    if not rates:
+        raise ValueError("clock rate manifest is empty")
+    return identity, rates
+
+
+def roster(path, time_info=None):
+    fields = FIELDS + TIME_FIELDS if time_info is not None else FIELDS
+    identity, reader = metadata_csv(path)
     header = next(reader, [])
     if len(header) != len(fields) or set(header) != set(fields):
         if time_info is not None:
@@ -53,14 +76,14 @@ def roster(path, time_info=None):
             clock, epoch, lo, hi = (row[i] for i in time_cols)
             if not all(TOKEN.fullmatch(v) for v in (clock, epoch)) or not all(
                     INDEX.fullmatch(v) for v in (lo, hi)):
-                raise ValueError("timed roster requires clock, epoch and unsigned integral tick bounds")
+                raise ValueError("timed roster requires clock, epoch and unsigned integral bounds")
             start, end = int(lo), int(hi)
             if start > end:
                 raise ValueError("timed roster tick bounds must be ordered")
             time_info[key] = (clock, epoch), start, end
     if not result:
         raise ValueError("pre/post read roster is empty")
-    return (info.st_dev, info.st_ino), result
+    return identity, result
 
 
 def pair_support(pre, post):
@@ -99,11 +122,13 @@ def planned_support(plan, pre, post):
     }
 
 
-def declared_timing_support(pre, post, pre_time, post_time, delay_band=None):
+def declared_timing_support(pre, post, pre_time, post_time, delay_band=None, rates=None):
     counts = dict.fromkeys(("strictly_forward", "strictly_reversed", "order_unresolved",
                             "unshared_clock_or_epoch"), 0)
     delay = dict.fromkeys(("below_window", "above_window", "within_window",
                            "partially_overlaps_window", "unresolved_clock_or_order"), 0)
+    if rates is not None:
+        delay["missing_declared_clock_rate"] = 0
     for key in pre.keys() & post.keys():
         if pre[key] != post[key]:
             continue
@@ -116,9 +141,19 @@ def declared_timing_support(pre, post, pre_time, post_time, delay_band=None):
         if delay_band is not None:
             lo, hi = delay_band
             shortest, longest = post_lo - pre_hi, post_hi - pre_lo
-            category = ("unresolved_clock_or_order" if status != "strictly_forward" else
-                        "below_window" if longest < lo else "above_window" if shortest > hi else
-                        "within_window" if shortest >= lo and longest <= hi else "partially_overlaps_window")
+            if status != "strictly_forward":
+                category = "unresolved_clock_or_order"
+            elif rates is not None and pre_source not in rates:
+                category = "missing_declared_clock_rate"
+            else:
+                if rates is not None:
+                    # Compare physical nanoseconds without dividing or rounding ticks.
+                    shortest *= 1_000_000_000
+                    longest *= 1_000_000_000
+                    lo *= rates[pre_source]
+                    hi *= rates[pre_source]
+                category = ("below_window" if longest < lo else "above_window" if shortest > hi else
+                            "within_window" if shortest >= lo and longest <= hi else "partially_overlaps_window")
             delay[category] += 1
     return counts, delay
 
@@ -139,12 +174,21 @@ def main():
     parser.add_argument("--declared-delay-ticks", nargs=2, metavar=("MIN", "MAX"),
                         help="require the entire possible forward delay in a closed tick window; "
                              "the tick unit must be consistent across all audited clock epochs")
+    parser.add_argument("--clock-rate-manifest", type=Path,
+                        help="separate certified nominal clock,epoch,ticks_per_second CSV")
+    parser.add_argument("--declared-delay-ns", nargs=2, metavar=("MIN", "MAX"),
+                        help="closed physical delay window using independently declared exact clock rates")
     args = parser.parse_args()
+    if (args.clock_rate_manifest is None) != (args.declared_delay_ns is None):
+        parser.error("physical delay requires both clock-rate manifest and nanosecond bounds")
+    if args.declared_delay_ns is not None and args.declared_delay_ticks is not None:
+        parser.error("tick and nanosecond delay windows are mutually exclusive")
     delay_band = None
-    if args.declared_delay_ticks is not None:
-        if not args.check_declared_timing or not all(INDEX.fullmatch(v) for v in args.declared_delay_ticks):
-            parser.error("declared delay requires the timing audit and unsigned integral tick bounds")
-        delay_band = tuple(map(int, args.declared_delay_ticks))
+    band_arg = args.declared_delay_ticks or args.declared_delay_ns
+    if band_arg is not None:
+        if not args.check_declared_timing or not all(INDEX.fullmatch(v) for v in band_arg):
+            parser.error("declared delay requires the timing audit and unsigned integral bounds")
+        delay_band = tuple(map(int, band_arg))
         if not 0 < delay_band[0] <= delay_band[1]:
             parser.error("declared delay bounds must be positive and ordered")
     pre_time = {} if args.check_declared_timing else None
@@ -153,8 +197,11 @@ def main():
         pre_file, pre = roster(args.pre_roster, pre_time)
         post_file, post = roster(args.post_roster, post_time)
         plan_file, plan = roster(args.planned_roster) if args.planned_roster is not None else (None, None)
-        if pre_file == post_file or plan_file in (pre_file, post_file):
-            raise ValueError("pre, post and optional planned rosters must be distinct inputs")
+        rate_file, rates = (clock_rates(args.clock_rate_manifest)
+                            if args.clock_rate_manifest is not None else (None, None))
+        inputs = [f for f in (pre_file, post_file, plan_file, rate_file) if f is not None]
+        if len(set(inputs)) != len(inputs):
+            raise ValueError("rosters and clock rate manifest must be distinct inputs")
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
@@ -166,11 +213,12 @@ def main():
         report["planned_support"] = support
         passed = support["all_planned_rows_and_only_planned_rows_pair_exactly"]
     if args.check_declared_timing:
-        timing, delay = declared_timing_support(pre, post, pre_time, post_time, delay_band)
+        timing, delay = declared_timing_support(pre, post, pre_time, post_time, delay_band, rates)
         report["declared_pair_timing_support"] = timing
         passed = passed and timing["strictly_forward"] == report["exact_declared_identity_condition_pairs"]
         if delay_band is not None:
-            report["declared_pair_delay_support"] = delay
+            key = "declared_pair_delay_ns_support" if rates is not None else "declared_pair_delay_support"
+            report[key] = delay
             passed = passed and delay["within_window"] == report["exact_declared_identity_condition_pairs"]
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(not passed)
