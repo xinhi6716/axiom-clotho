@@ -156,9 +156,20 @@ pub fn calibrate_group_max_intervals<'a>(
     // Aligned, strictly ordered keys already establish a one-to-one match.
     // Otherwise consume an exact-key index in roster order: removing each
     // match rejects duplicate expected keys as well as missing identities.
-    let realigned = if query_roster.iter().copied().eq(query_centers.iter().map(|r| r.key))
-        && query_roster.windows(2).all(|keys| keys[0] < keys[1])
+    let ascending = query_roster[0] <= query_roster[query_roster.len() - 1];
+    let ordered = || query_roster.windows(2).all(|keys| {
+        if ascending { keys[0] < keys[1] } else { keys[0] > keys[1] }
+    });
+    let mut reversed = false;
+    let realigned = if query_roster.iter().copied().eq(query_centers.iter().map(|r| r.key)) && ordered() {
+        None
+    } else if query_roster[0] == query_centers[query_centers.len() - 1].key
+        && query_roster[query_roster.len() - 1] == query_centers[0].key
+        && query_roster.iter().copied().eq(query_centers.iter().rev().map(|r| r.key))
+        && ordered()
     {
+        // An exactly reversed center series binds without copying values.
+        reversed = true;
         None
     } else {
         let mut supplied: HashMap<_, _> =
@@ -197,19 +208,30 @@ pub fn calibrate_group_max_intervals<'a>(
             if !guard.is_finite() {
                 return Err(QueryIntervalError::NonfiniteBound);
             }
-            let intervals = query_roster.iter().copied().enumerate().map(|(i, key)| {
-                let center = realigned.as_ref().map_or_else(|| query_centers[i].center, |c| c[i]);
-                // Preserve even a signed-zero center for a point cutoff.
-                let (lower, upper) = if guard == 0.0 {
-                    (center, center)
-                } else {
-                    (outward_sum(center, -guard, false)?, outward_sum(center, guard, true)?)
-                };
-                Ok(QueryInterval { key, lower, upper })
-            }).collect::<Result<_, _>>()?;
+            let intervals = match realigned {
+                Some(values) => build_intervals(query_roster, values, guard),
+                None if reversed => build_intervals(query_roster, query_centers.iter().rev().map(|r| r.center), guard),
+                None => build_intervals(query_roster, query_centers.iter().map(|r| r.center), guard),
+            }?;
             Ok(GroupMaxIntervals::Finite { groups, rank, radius, intervals })
         }
     }
+}
+
+fn build_intervals<'a>(
+    roster: &[RowKey<'a>],
+    centers: impl IntoIterator<Item = f64>,
+    guard: f64,
+) -> Result<Vec<QueryInterval<'a>>, QueryIntervalError> {
+    roster.iter().copied().zip(centers).map(|(key, center)| {
+        // Preserve even a signed-zero center for a point cutoff.
+        let (lower, upper) = if guard == 0.0 {
+            (center, center)
+        } else {
+            (outward_sum(center, -guard, false)?, outward_sum(center, guard, true)?)
+        };
+        Ok(QueryInterval { key, lower, upper })
+    }).collect()
 }
 
 #[cfg(test)]
@@ -222,6 +244,30 @@ mod tests {
     const CAL: CalibrationRow<'static> = CalibrationRow {
         key: A, observed: f64::EPSILON / 4.0, prediction: 0.0,
     };
+
+    #[test]
+    fn reversed_center_binding_keeps_roster_order_and_signed_point_bounds() {
+        let calibration = [CalibrationRow { key: A, observed: 0.0, prediction: 0.0 }];
+        let roster = [B, C];
+        let mut centers = [
+            QueryCenter { key: C, center: 3.0 },
+            QueryCenter { key: B, center: -0.0 },
+        ];
+        let interval = calibrate_group_max_intervals(&[A], &calibration, &roster, &centers, 1, 2).unwrap();
+        let GroupMaxIntervals::Finite { intervals, .. } = interval else { panic!("expected finite"); };
+        assert_eq!(intervals[0].key, B);
+        assert_eq!(intervals[0].lower.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(intervals[0].upper.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(intervals[1].key, C);
+        assert_eq!(intervals[1].lower, 3.0);
+        assert_eq!(intervals[1].upper, 3.0);
+        centers[1].key = C;
+        centers[1].center = f64::NAN;
+        assert_eq!(
+            calibrate_group_max_intervals(&[A], &calibration, &roster, &centers, 1, 2),
+            Err(QueryIntervalError::QueryRosterMismatch),
+        );
+    }
 
     #[test]
     fn ordered_overlap_ignores_row_ids_and_matches_unordered_fallback() {
