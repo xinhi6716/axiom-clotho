@@ -185,7 +185,33 @@ def apex_support(traces, outcomes, limits):
     return counts
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None):
+def bracket_support(traces, outcomes, limit):
+    if not TOKEN.fullmatch(limit) or Decimal(limit) <= 0:
+        raise ValueError("maximum middle-zero bracket must be a positive fixed-point voltage")
+    maximum = Fraction(Decimal(limit))
+    counts = dict.fromkeys(("within_maximum_bracket_span", "above_maximum_bracket_span",
+                            "unique_measured_middle_zero", "middle_zero_plateau",
+                            "unresolved_geometry"), 0)
+    for points, (status, _) in zip(traces.values(), outcomes):
+        if status == "bipolar_only_brackets_middle_zero":
+            # The recognized +,-,+ geometry ensures exactly one direct
+            # positive-to-negative step in the central descending traversal.
+            a, b = next((v0, v1) for (_, v0), (_, v1) in zip(points, points[1:]) if v0 > 0 > v1)
+            key = ("within_maximum_bracket_span" if Fraction(a) - Fraction(b) <= maximum
+                   else "above_maximum_bracket_span")
+        elif status == "bipolar_with_unique_measured_middle_zero":
+            key = "unique_measured_middle_zero"
+        elif status == "bipolar_with_middle_zero_plateau":
+            key = "middle_zero_plateau"
+        else:
+            key = "unresolved_geometry"
+        counts[key] += 1
+    return counts
+
+
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None):
+    if bracket_limit is not None and local_clocks:
+        raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
     cadences = declared_cadences(cadence_spec)
     if cadences and not local_clocks:
         raise ValueError("local cadence requires confirmed local clocks")
@@ -246,6 +272,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         report["declared_local_cadence_support"] = local_cadence_support(traces, outcomes, cadences)
     if apex_bands is not None:
         report["declared_voltage_apex_support"] = apex_support(traces, outcomes, apex_bands)
+    if bracket_limit is not None:
+        report["declared_middle_zero_bracket_support"] = bracket_support(traces, outcomes, bracket_limit)
     return report
 
 
@@ -266,11 +294,14 @@ def main():
     parser.add_argument("--declared-voltage-apex-bands", nargs=4,
                         metavar=("POS_MIN", "POS_MAX", "NEG_MIN", "NEG_MAX"),
                         help="compare observed apices with declared closed voltage bands; diagnostic only")
+    parser.add_argument("--maximum-middle-zero-bracket-v",
+                        help="closed span cap for an observed direct zero bracket; global-clock diagnostic only")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
-                       cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands)
+                       cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
+                       bracket_limit=args.maximum_middle_zero_bracket_v)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:

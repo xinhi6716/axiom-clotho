@@ -200,3 +200,20 @@ class BipolarSweepPreflight(unittest.TestCase):
         for invalid in (("0", "1", "-1.1", "-0.9"), ("1.1", "0.9", "-1.1", "-0.9"),
                         ("NaN", "1.1", "-1.1", "-0.9")):
             self.assertEqual(check(rows, extra=(args[0], *invalid)).returncode, 2)
+
+    def test_middle_zero_bracket_does_not_imply_fine_voltage_support(self):
+        experiments = (
+            (0, 1, "0.05", "-0.05", -1, 0),
+            (0, 1, "0.050000000000000000000000000001", "-0.05", -1, 0),
+            (0, 1, 0, -1, 0),
+            (0, 1, 0, 0, -1, 0),
+            (0, 1, 0, 0, 0),
+        )
+        rows = [(f"x{k}", t, v) for k, pattern in enumerate(experiments) for t, v in enumerate(pattern)]
+        got = check(rows, extra=("--maximum-middle-zero-bracket-v", "0.1"))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["declared_middle_zero_bracket_support"], {
+            "within_maximum_bracket_span": 1, "above_maximum_bracket_span": 1,
+            "unique_measured_middle_zero": 1, "middle_zero_plateau": 1, "unresolved_geometry": 1,
+        })
+        self.assertEqual(check(rows, extra=("--maximum-middle-zero-bracket-v", "0")).returncode, 2)
