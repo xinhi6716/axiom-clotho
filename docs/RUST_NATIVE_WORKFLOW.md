@@ -370,3 +370,12 @@ would normalize to zero. This change does not alter neighbor selection or
 row-order tie breaking, prediction bounds, artifact formats, or Mean/Ridge
 estimators. Correct rounding refers to the actual binary64 inputs, not to
 decimal values before ingestion or to arbitrary-precision distance ordering.
+
+When the native kNN neighbor count equals the entire fitted roster, every
+training target contributes to the exact same mean. For a large roster and
+queries inside the fitted maximum-absolute scaling box, prediction can skip
+the pairwise distance scan only if adjacent binary64 spacings also certify
+that no nonzero distance component would round to zero. The ordinary scale
+checks still run; an uncertifiable query keeps the original full scan and
+numeric errors. The shortcut is not approximate nearest-neighbor search,
+changes no model result, and is not used for a strict subset of neighbors.

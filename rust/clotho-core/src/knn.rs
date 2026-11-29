@@ -110,11 +110,11 @@ impl KnnRegressor {
             let mut rows = x.iter();
             let first = rows.next().ok_or(KnnError::Empty)?;
             self.validate_query_scaling(first)?;
-            self.visit_distances(first, |_, _| {})?;
+            self.validate_all_neighbor_distances(first)?;
             let mean = exact_mean::checked_mean(self.targets.iter().copied(), self.k)?;
             for row in rows {
                 self.validate_query_scaling(row)?;
-                self.visit_distances(row, |_, _| {})?;
+                self.validate_all_neighbor_distances(row)?;
             }
             return Ok(vec![mean; x.len()]);
         }
@@ -213,6 +213,15 @@ impl KnnRegressor {
             .collect()
     }
 
+    #[inline(never)]
+    fn validate_all_neighbor_distances(&self, row: &[f64]) -> Result<(), KnnError> {
+        if self.targets.len() >= 16 && all_distances_safe_in_fitted_box(row, &self.scales) {
+            Ok(())
+        } else {
+            self.visit_distances(row, |_, _| {})
+        }
+    }
+
     fn validate_query_scaling(&self, row: &[f64]) -> Result<(), KnnError> {
         for (&value, &scale) in row.iter().zip(&self.scales) {
             let scaled = value / scale;
@@ -244,6 +253,26 @@ impl KnnRegressor {
         Ok(())
     }
 }
+// Called only with finite, validated query and positive fitted scales.
+fn all_distances_safe_in_fitted_box(row: &[f64], scales: &[f64]) -> bool {
+    row.iter().zip(scales).all(|(&query, &scale)| {
+        let magnitude = query.abs();
+        if magnitude > scale {
+            return false;
+        }
+        // Both endpoints have magnitude <= scale. Therefore, if raw
+        // subtraction is finite, scaling is bounded near ±2; otherwise
+        // the existing difference of individually scaled operands is
+        // also bounded by 2. A hypot over <=100 such axes cannot overflow.
+        // For nonzero differences the smallest possible rounded magnitude
+        // is at least the nearest adjacent spacing. At zero that spacing
+        // is the minimum subnormal. Adjacent subtraction is exact, and
+        // correctly rounded division is monotone. Preserve the standard
+        // distance scan if a distinct point might cancel down to zero.
+        scale <= 1.0 || (magnitude - magnitude.next_down()) / scale != 0.0
+    })
+}
+
 fn distance_component(a: f64, b: f64, scale: f64) -> Result<f64, KnnError> {
     let direct = a - b;
     let delta = if direct.is_finite() {
@@ -326,6 +355,87 @@ fn validate(x: &[Vec<f64>], width: usize) -> Result<(), KnnError> {
 #[cfg(test)]
 mod stable_two_tests {
     use super::*;
+
+    #[test]
+    fn all_neighbor_certificate_keeps_extreme_numeric_guards() {
+        let min = f64::from_bits(1);
+        let ordinary = vec![vec![0.0, f64::MAX]; 32];
+        let mut targets = vec![1.0; 32];
+        targets[1] = 33.0;
+        let fitted = KnnRegressor::fit(&ordinary, &targets, ordinary.len()).unwrap();
+        // Raw MAX minus -MAX overflows, but scaled distance is finite.
+        let row = vec![-0.0, -f64::MAX];
+        assert!(all_distances_safe_in_fitted_box(&row, &fitted.scales));
+        assert_eq!(fitted.predict(&[row]).unwrap(), [2.0]);
+
+        let mut close = vec![vec![1.0]; 32];
+        close[0][0] = 0.0;
+        close[1][0] = 2.0;
+        let fitted = KnnRegressor::fit(&close, &targets, close.len()).unwrap();
+        assert!(!all_distances_safe_in_fitted_box(&[min], &fitted.scales));
+        assert_eq!(fitted.predict(&[vec![min]]), Err(KnnError::NumericOverflow));
+
+        let mut near_zero = vec![vec![1.0]; 32];
+        near_zero[0][0] = min * 2.0;
+        near_zero[1][0] = min * 3.0;
+        near_zero[2][0] = 2.0;
+        let fitted = KnnRegressor::fit(&near_zero, &targets, near_zero.len()).unwrap();
+        let query = [min * 3.0];
+        // Both values have nonzero scaled coordinates, but their difference
+        // rounds to zero when scaled. The fallback must catch it.
+        assert!(fitted.validate_query_scaling(&query).is_ok());
+        assert!(!all_distances_safe_in_fitted_box(&query, &fitted.scales));
+        assert_eq!(fitted.predict(&[query.to_vec()]), Err(KnnError::NumericOverflow));
+
+        let opposite = vec![vec![-1.0, -1.0]; 32];
+        let fitted = KnnRegressor::fit(&opposite, &targets, opposite.len()).unwrap();
+        assert!(!all_distances_safe_in_fitted_box(&[f64::MAX; 2], &fitted.scales));
+        assert_eq!(fitted.predict(&[vec![f64::MAX; 2]]), Err(KnnError::NumericOverflow));
+    }
+
+    #[test]
+    fn all_neighbor_certificate_matches_scans_across_float_scales() {
+        let mut seed = 0x36f5_000c_1998_715au64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for i in 0..640 {
+            let scale = f64::from_bits(match i % 8 {
+                0 => 1,
+                1 => 1.0f64.to_bits(),
+                2 => 2.0f64.to_bits(),
+                3 => f64::MAX.to_bits(),
+                _ => (random() & 0x7fef_ffff_ffff_ffff).max(1),
+            });
+            let width = 1 + i % 9;
+            let n = [15, 16, 33, 64][i % 4];
+            let mut x = vec![vec![scale; width]; n];
+            for row in &mut x[1..] {
+                for a in row {
+                    let s = if random() & 1 != 0 { -1.0 } else { 1.0 };
+                    *a = s * (random() % 17) as f64 / 16.0;
+                    *a *= scale;
+                }
+            }
+            let y = (0..n).map(|j| j as f64 - 5.0).collect::<Vec<_>>();
+            let Ok(fitted) = KnnRegressor::fit(&x, &y, n) else { continue; };
+            let mut queries = x.iter().step_by(3).cloned().collect::<Vec<_>>();
+            queries.push(vec![0.0; width]);
+            queries.push(vec![f64::from_bits(1); width]);
+            queries.push(vec![f64::MAX; width]);
+            for row in queries {
+                let direct = fitted.validate_query_scaling(&row)
+                    .and_then(|()| fitted.visit_distances(&row, |_, _| {}))
+                    .and_then(|()| exact_mean::checked_mean(y.iter().copied(), n))
+                    .map(f64::to_bits);
+                let applied = fitted.predict(&[row]).map(|p| p[0].to_bits());
+                assert_eq!(applied, direct, "case {i}");
+            }
+        }
+    }
 
     #[test]
     fn compact_fitted_rows_preserve_coordinate_order_and_owned_values() {
