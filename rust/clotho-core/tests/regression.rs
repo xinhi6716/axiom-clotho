@@ -408,3 +408,17 @@ fn regression_validation_prioritizes_shape_then_capacity_then_finiteness() {
         Err(RegressionError::Shape)
     ));
 }
+
+#[test]
+fn repeated_nonzero_targets_keep_exact_mean_and_check_late_range_changes() {
+    let x: Vec<_> = (0..81).map(|i| vec![i as f64]).collect();
+    let unit = f64::from_bits(1);
+    for target in [unit, -unit, f64::MAX, -f64::MAX, -3.0] {
+        let y = [target; 81];
+        let model = MeanRegressor::fit(&x, &y).unwrap();
+        assert_eq!(model.mean().to_bits(), target.to_bits());
+    }
+    let mut y = [f64::MAX; 81];
+    y[79] = unit;
+    assert!(matches!(MeanRegressor::fit(&x, &y), Err(RegressionError::NumericFailure)));
+}

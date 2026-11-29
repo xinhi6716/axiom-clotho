@@ -416,7 +416,21 @@ pub(crate) fn validated_target_mean(y: &[f64]) -> Result<f64, RegressionError> {
 // Inputs were validated by the estimator. Sharing the scale with TargetScaler
 // avoids reading the targets again merely to recover their magnitude.
 fn checked_target_location(y: &[f64]) -> Result<(f64, f64), RegressionError> {
-    let scale = y.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
+    let first = y[0];
+    let mut remaining = y;
+    let mut magnitude = 0.0;
+    // Nonzero constant targets normalize to exactly +/-1. The bounded
+    // row count sums these terms exactly, and restoring the scale returns
+    // the original value. If the sampled prefix breaks, reuse its scale.
+    if y.len() >= 32 && first != 0.0 && y[y.len() / 2] == first && y[y.len() - 1] == first {
+        if let Some(index) = y[1..].iter().position(|&value| value != first) {
+            magnitude = first.abs();
+            remaining = &y[index + 1..];
+        } else {
+            return Ok((first, first.abs()));
+        }
+    }
+    let scale = remaining.iter().map(|value| value.abs()).fold(magnitude, f64::max);
     if scale == 0.0 {
         return Ok((0.0, 0.0));
     }
