@@ -121,22 +121,22 @@ def declared_leg_agreement(path, input_ordinals, inferred):
     return dict(sorted(counts.items()))
 
 
-def declared_cadences(spec):
+def declared_cadences(spec, label="cadence"):
     result = {}
     for leg, lower, upper in spec or ():
         if leg not in {"1", "2", "3", "4"} or not TOKEN.fullmatch(lower) or not TOKEN.fullmatch(upper):
-            raise ValueError("local cadence requires leg 1–4 and exact fixed-point bounds")
+            raise ValueError(f"local {label} requires leg 1–4 and exact fixed-point bounds")
         lo, hi = Fraction(lower), Fraction(upper)
         if not 0 < lo <= hi:
-            raise ValueError("local cadence bounds must be positive and ordered")
+            raise ValueError(f"local {label} bounds must be positive and ordered")
         leg = int(leg)
         if leg in result:
-            raise ValueError("duplicate cadence declaration for one local leg")
+            raise ValueError(f"duplicate {label} declaration for one local leg")
         result[leg] = lo, hi
     return result
 
 
-def local_cadence_support(traces, outcomes, cadences):
+def local_cadence_support(traces, outcomes, cadences, *, voltage_step=False):
     counts = {leg: Counter() for leg in cadences}
     successful = 0
     for points, (status, _) in zip(traces.values(), outcomes):
@@ -144,7 +144,7 @@ def local_cadence_support(traces, outcomes, cadences):
             continue
         successful += 1
         leg = 1
-        for (before, _), (after, _) in zip(points, points[1:]):
+        for (before, voltage_before), (after, voltage_after) in zip(points, points[1:]):
             if after < before:
                 leg += 1
                 continue
@@ -153,16 +153,20 @@ def local_cadence_support(traces, outcomes, cadences):
             lo, hi = cadences[leg]
             # Decimal subtraction would round under the ambient decimal context.
             dt = Fraction(after) - Fraction(before)
-            result = "below" if dt < lo else "above" if dt > hi else "within"
+            value = abs(Fraction(voltage_after) - Fraction(voltage_before)) if voltage_step else dt
+            result = "below" if value < lo else "above" if value > hi else "within"
             counts[leg][result] += 1
-    return {
+    field = "within_segment_voltage_step_counts_by_leg" if voltage_step else "within_segment_gap_counts_by_leg"
+    report = {
         "traces_with_usable_local_geometry": successful,
         "traces_without_usable_local_geometry": len(traces) - successful,
-        "within_segment_gap_counts_by_leg": {
+        field: {
             str(leg): dict(sorted(bucket.items())) for leg, bucket in sorted(counts.items())
         },
-        "intersegment_cadence_verified": False,
     }
+    if not voltage_step:
+        report["intersegment_cadence_verified"] = False
+    return report
 
 
 def apex_support(traces, outcomes, limits):
@@ -233,11 +237,14 @@ def local_leg_row_support(traces, outcomes, expected):
     return result
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None):
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None):
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
     if local_leg_rows is not None and not local_clocks:
         raise ValueError("local leg row counts require confirmed local clocks")
+    steps = declared_cadences(voltage_step_spec, "voltage step")
+    if steps and not local_clocks:
+        raise ValueError("local voltage step requires confirmed local clocks")
     cadences = declared_cadences(cadence_spec)
     if cadences and not local_clocks:
         raise ValueError("local cadence requires confirmed local clocks")
@@ -302,6 +309,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         report["declared_middle_zero_bracket_support"] = bracket_support(traces, outcomes, bracket_limit)
     if local_leg_rows is not None:
         report["declared_local_leg_row_support"] = local_leg_row_support(traces, outcomes, local_leg_rows)
+    if steps:
+        report["declared_local_voltage_step_support"] = local_cadence_support(traces, outcomes, steps, voltage_step=True)
     return report
 
 
@@ -326,12 +335,15 @@ def main():
                         help="closed span cap for an observed direct zero bracket; global-clock diagnostic only")
     parser.add_argument("--expected-local-leg-rows", nargs=4, type=int, metavar="N",
                         help="expected rows on each of four confirmed local legs, including both endpoints")
+    parser.add_argument("--local-voltage-step-v", action="append", nargs=3, metavar=("LEG", "MIN", "MAX"),
+                        help="closed absolute voltage-step bounds on one local leg, never across resets")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
                        cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
-                       bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows)
+                       bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows,
+                       voltage_step_spec=args.local_voltage_step_v)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:

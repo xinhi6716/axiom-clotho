@@ -235,3 +235,23 @@ class BipolarSweepPreflight(unittest.TestCase):
         })
         self.assertEqual(check(rows, extra=options).returncode, 2)
         self.assertEqual(check(rows, local=True, extra=(options[0], "1", "2", "2", "2")).returncode, 2)
+
+    def test_local_voltage_steps_are_independent_of_clock_cadence(self):
+        good = [(0, 0), (1, "0.5"), (2, 1), (0, 1), (1, 0),
+                (0, 0), (1, -1), (0, -1), (1, 0)]
+        skewed = list(good)
+        skewed[1] = (1, "0.500000000000000000000000000001")
+        rows = [(name, t, v) for name, trace in (("a", good), ("b", skewed)) for t, v in trace]
+        rows += [("unresolved", 0, 0)]
+        options = ("--local-voltage-step-v", "1", "0.5", "0.5", "--local-cadence", "1", "1", "1")
+        got = check(rows, local=True, extra=options)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["declared_local_voltage_step_support"], {
+            "traces_with_usable_local_geometry": 2, "traces_without_usable_local_geometry": 1,
+            "within_segment_voltage_step_counts_by_leg": {"1": {"below": 1, "above": 1, "within": 2}},
+        })
+        self.assertEqual(report["declared_local_cadence_support"]["within_segment_gap_counts_by_leg"],
+                         {"1": {"within": 4}})
+        self.assertEqual(check(rows, extra=options[:4]).returncode, 2)
+        self.assertEqual(check(rows, local=True, extra=options[:4] * 2).returncode, 2)
