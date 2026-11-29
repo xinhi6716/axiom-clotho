@@ -393,3 +393,49 @@ class ResultSourceMetadataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PackageSourceCliTests(unittest.TestCase):
+    @unittest.skipUnless(source._SAFE_OPEN_SUPPORTED, "Requires POSIX safe source observation")
+    def test_real_no_deps_aliases_observe_the_same_fixed_inventory(self):
+        import subprocess
+        import sys
+
+        expected = source.observe_package_source()
+        self.assertEqual(expected["status"], "available")
+        with tempfile.TemporaryDirectory() as work:
+            env = dict(os.environ, PYTHONPATH=str(Path(source.__file__).resolve().parents[1]),
+                       PYTHONDONTWRITEBYTECODE="1")
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                with self.subTest(module=module):
+                    def run(*args):
+                        return subprocess.run([sys.executable, "-S", "-m", module, *prefix, *args],
+                                              cwd=work, env=env, capture_output=True, text=True, timeout=15)
+                    cmd = "inspect-package-source"
+                    result = run(cmd)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "schema_id": "mlcalc.package_source_inspection", "schema_version": 1,
+                        "status": "available", "source_scope": expected["scope"],
+                        "source_algorithm": "sha256", "source_sha256": expected["sha256"],
+                        "n_source_files": len(expected["files"]), "executed_code_verified": False,
+                    })
+                    self.assertIn(cmd, run("--help").stdout)
+                    self.assertEqual(run("verify", "--help").returncode, 0)
+                    for arguments in (("unrequested/path",), ("--unsupported",)):
+                        rejected = run(cmd, *arguments)
+                        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+            self.assertEqual(list(Path(work).iterdir()), [])
+
+    def test_unavailable_is_clear_and_no_aggregate_digest_is_invented(self):
+        from contextlib import redirect_stdout
+        import io
+        from groupbench.cli import main
+
+        output = io.StringIO()
+        with patch.object(source, "_SAFE_OPEN_SUPPORTED", False), redirect_stdout(output):
+            self.assertEqual(main(["inspect-package-source"]), 2)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["status"], "unavailable")
+        self.assertIsNone(report["source_sha256"])
+        self.assertIsNone(report["n_source_files"])

@@ -581,6 +581,27 @@ def _numeric_csv_audit_main(argv):
     return 0
 
 
+def _inspect_package_source_main(argv):
+    from .package_source import observe_package_source
+
+    parser = argparse.ArgumentParser(prog="mlcalc inspect-package-source", allow_abbrev=False,
+        description="Report the fixed GroupBench Python source fingerprint. No models or caller paths; not proof of executed code.")
+    parser.parse_args(argv)
+    result = observe_package_source()
+    available = result["status"] == "available"
+    report = {
+        "schema_id": "mlcalc.package_source_inspection", "schema_version": 1,
+        "status": result["status"], "source_scope": result["scope"], "source_algorithm": result["algorithm"],
+        "source_sha256": result["sha256"] if available else None,
+        "n_source_files": len(result["files"]) if available else None,
+        "executed_code_verified": False,
+    }
+    if not available:
+        report["reason"] = result["reason"]
+    print(json.dumps(report, sort_keys=True, allow_nan=False))
+    return 0 if available else 2
+
+
 def _pairing_envelope_main(argv):
     from .budget_comparison import _read_input, load_document
     from .quantity_contract import _PAIRING_MAX_BINS, PairingCertificate, certify_pairing_envelope
@@ -670,6 +691,8 @@ def _leaderboard_float(value):
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "inspect-package-source":
+        return _inspect_package_source_main(argv[1:])
     if argv and argv[0] == "certify-pairing-envelope":
         return _pairing_envelope_main(argv[1:])
     if argv and argv[0] == "validate-feature-manifest":
@@ -763,6 +786,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("inspect-package-source", add_help=False,
+                   help="Observe a fingerprint of the fixed GroupBench Python source inventory")
     sub.add_parser("certify-pairing-envelope", add_help=False,
                    help="Verify exact cost extrema over couplings of supplied histograms")
     sub.add_parser("validate-feature-manifest", add_help=False,
