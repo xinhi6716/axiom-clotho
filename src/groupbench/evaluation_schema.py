@@ -259,9 +259,14 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
         by_target[label][group] += 1
     possible_rows = possible_patterns = possible_within_group_rows = 0
     across_target_populations = []
+    within_group_can_be_odd = total_can_be_odd = False
     for counts in by_target.values():
-        possible_within_group_rows += sum(count for count in counts.values() if count >= 2)
+        for count in counts.values():
+            if count >= 2:
+                possible_within_group_rows += count
+                within_group_can_be_odd |= count >= 3
         total = sum(counts.values())
+        total_can_be_odd |= total >= 3
         if total >= 2:
             possible_rows += total
         if len(counts) >= 2:
@@ -273,7 +278,10 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     # patterns can draw rows from at most P target populations. Several
     # patterns at one target still cannot consume any row more than once.
     possible_across_rows = sum(sorted(across_target_populations, reverse=True)[:across_patterns])
+    # When every retained target has only one or two rows, every
+    # duplicate pattern consumes exactly two, whatever its features.
     if (duplicate_rows == 1 or duplicate_rows > possible_rows
+            or (duplicate_rows % 2 and not total_can_be_odd)
             or across_rows > min(duplicate_rows, possible_across_rows)
             or (across_rows == 0) != (across_patterns == 0)
             or across_patterns > min(across_rows // 2, possible_patterns)):
@@ -281,7 +289,8 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     # Removing the cross-group patterns leaves entire same-group patterns.
     # Each has at least two rows of the same label in that one group.
     within_group_rows = duplicate_rows - across_rows
-    if within_group_rows == 1 or within_group_rows > possible_within_group_rows:
+    if (within_group_rows == 1 or within_group_rows > possible_within_group_rows
+            or (within_group_rows % 2 and not within_group_can_be_odd)):
         _fail("within-group-only duplicate diagnostics are impossible for the retained targets and groups.")
 
 

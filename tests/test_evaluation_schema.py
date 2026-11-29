@@ -141,6 +141,43 @@ class EvaluationSchemaTests(unittest.TestCase):
                 self.mutate_json("manifest.json", lambda m: m.pop("data_diagnostics"))
                 self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
 
+    def test_duplicate_row_parity_uses_the_correct_retained_cell(self):
+        # Labels confined to two rows worldwide force the total count to be even.
+        # For the within-only check, targets can have triples globally, but
+        # if no individual group/target cell has three then every within-only
+        # pattern still consumes exactly a pair.
+        fixtures = (
+            (list("aabbccdd"), [0, 0, 1, 1, 2, 2, 3, 3],
+             (3, 0, 0), "duplicate diagnostics are impossible"),
+            (list("aabbccdd"), [0, 0, 0, 0, 0, 1, 2, 2],
+             (6, 3, 1), "within-group-only duplicate"),
+        )
+        for groups, targets, (total, across, patterns), error in fixtures:
+            with self.subTest(error=error):
+                frame = pd.DataFrame({"g": groups, "x": targets, "y": targets})
+                benchmark(frame, target="y", group="g", baselines=("dummy",),
+                          outer_splits=2, inner_splits=2).write(self.root, overwrite=True)
+                self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 8)
+                self.mutate_json("manifest.json", lambda m: m["data_diagnostics"].update(
+                    identical_feature_target_rows=total,
+                    identical_feature_target_rows_across_groups=across,
+                    cross_group_duplicate_patterns=patterns))
+                self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                with self.assertRaisesRegex(ValueError, error):
+                    validate_evaluation_bundle(self.root)
+
+        # A real triple in one target/group cell permits odd totals and odd
+        # within-only counts; the validator must not impose blanket parity.
+        frame = pd.DataFrame({"g": list("aaabbccdd"), "x": list(range(9)),
+                              "y": [0, 0, 0, 1, 2, 3, 4, 5, 6]})
+        frame.loc[:2, "x"] = 0
+        benchmark(frame, target="y", group="g", baselines=("dummy",),
+                  outer_splits=2, inner_splits=2).write(self.root, overwrite=True)
+        audit = json.loads((self.root / "manifest.json").read_text())["data_diagnostics"]
+        self.assertEqual(audit["identical_feature_target_rows"], 3)
+        self.assertEqual(audit["identical_feature_target_rows_across_groups"], 0)
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 9)
+
     def test_cross_group_duplicate_rows_cannot_spread_one_pattern_across_targets(self):
         # Three same-target pairs from different groups. No target has
         # enough rows to explain three duplicated rows in one pattern.
