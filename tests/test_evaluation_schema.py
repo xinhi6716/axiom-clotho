@@ -1019,6 +1019,36 @@ class EvaluationSchemaTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "error magnitude sign or zero"):
                         validate_evaluation_bundle(self.root)
 
+    def test_v2_matching_numpy_does_not_accept_order_of_magnitude_error_edits(self):
+        units = 2.0 ** -50
+        frame = pd.DataFrame({"g": list("abcdef") * 2, "x": range(12),
+                              "y": [i * i * units for i in range(12)]})
+        result = benchmark(frame, target="y", group="g",
+                           baselines=("group_balanced_ridge", "dummy"), outer_splits=3, inner_splits=2)
+        result.write(self.root, overwrite=True)
+        self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
+        for score, factor in (("mae", 0.1), ("rmse", 10.0), ("group_mae", 0.1)):
+            with self.subTest(score=score, factor=factor):
+                result.write(self.root, overwrite=True)
+                def edit(summary):
+                    metrics = summary["models"]["dummy"]["overall"]
+                    self.assertGreater(metrics[score], 0)
+                    self.assertLess(metrics[score], 1e-13)
+                    metrics[score] *= factor
+                self.mutate_json("summary.json", edit)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                with self.assertRaisesRegex(ValueError, "positive error magnitude.*relative replay tolerance"):
+                    validate_evaluation_bundle(self.root)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+                self.mutate_json("manifest.json", lambda m: m["environment"].update(numpy="historical"))
+                self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
+
+        result.write(self.root, overwrite=True)
+        self.mutate_json("summary.json", lambda s: s["models"]["dummy"]["overall"].update(
+            mae=math.nextafter(s["models"]["dummy"]["overall"]["mae"], math.inf)))
+        self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
+
     def test_writer_one_sided_tiny_bias_cannot_reverse_or_disappear(self):
         units = 2.0 ** -50
         frame = pd.DataFrame({"g": list("abcd") * 2, "x": range(8),

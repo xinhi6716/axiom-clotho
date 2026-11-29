@@ -56,13 +56,13 @@ def _count(value, maximum, minimum=0):
 _NONNEGATIVE_ERROR_METRICS = frozenset({"mae", "rmse", "group_mae", "group_rmse", "worst_group_mae"})
 
 
-def _compare(actual, expected, *, field=None):
+def _compare(actual, expected, *, field=None, strict_error_scale=False):
     """Exact identities/counts/nulls; tolerant finite float64 metric comparison."""
     if isinstance(expected, dict):
         if not isinstance(actual, dict) or set(actual) != set(expected):
             _fail("metric fields or identities differ.")
         for key in expected:
-            _compare(actual[key], expected[key], field=key)
+            _compare(actual[key], expected[key], field=key, strict_error_scale=strict_error_scale)
         if "bias" in expected and "mae" in expected:
             # When the retained residuals yield |bias| == MAE to replay
             # precision, their direction is stable, even in tiny units.
@@ -75,13 +75,17 @@ def _compare(actual, expected, *, field=None):
         if not isinstance(actual, list) or len(actual) != len(expected):
             _fail("metric population differs.")
         for a, e in zip(actual, expected):
-            _compare(a, e)
+            _compare(a, e, strict_error_scale=strict_error_scale)
     elif isinstance(expected, float):
         if type(actual) not in (int, float) or not math.isfinite(actual) or not math.isclose(actual, expected, rel_tol=REL_TOL, abs_tol=ABS_TOL):
             _fail("saved metric differs from retained predictions.")
         if field in _NONNEGATIVE_ERROR_METRICS and (
                 actual < 0.0 or (actual == 0.0) != (expected == 0.0)):
             _fail("saved error magnitude sign or zero disagrees with retained predictions.")
+        if (strict_error_scale and field in _NONNEGATIVE_ERROR_METRICS and expected > 0
+                and not math.isclose(actual, expected, rel_tol=REL_TOL,
+                                     abs_tol=min(ABS_TOL, 4 * math.ulp(expected)))):
+            _fail("saved positive error magnitude exceeds relative replay tolerance.")
         if field == "r2" and actual > 1.0:
             _fail("saved R2 must not exceed one.")
     elif type(actual) is not type(expected) or actual != expected:
@@ -628,9 +632,13 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     if version in ("1.0", "1.1", "1.2", "1.4"):
         _check_seeded_inner_assignment(manifest, config, groups, membership, audits)
 
+    environment = manifest.get("environment")
+    strict_error_scale = (version == "1.4" and isinstance(environment, dict)
+                          and environment.get("numpy") == np.__version__)
     for name in names:
         _compare(summary["models"][name], _partitioned_metrics(
-            observed, predictions[name], group_rows, fold_rows, fold_groups))
+            observed, predictions[name], group_rows, fold_rows, fold_groups),
+            strict_error_scale=strict_error_scale)
     return version, n, ng, len(names)
 
 

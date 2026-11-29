@@ -44,7 +44,11 @@ Checks cover:
   folds follow writer order. Counts, identities, field sets and null R² are exact.
   Float scores use `math.isclose(rel_tol=1e-10, abs_tol=1e-12)` to accommodate CSV
   float round trips. MAE, RMSE and their group summaries must additionally be
-  nonnegative and agree on exact zero; signed zero counts as zero. This tolerance
+  nonnegative and agree on exact zero; signed zero counts as zero. When schema
+  1.4 declares the reader's NumPy version, positive error magnitudes also use
+  the replay value's scale: the absolute allowance is capped at four ULPs
+  (units in the last place). This prevents fixed-unit tolerance from hiding
+  large proportional discrepancies on tiny targets. This tolerance
   is not a scientific error bound, unit inference
   or guarantee of sensitivity to smaller edits. Constant observed targets require
   null R², not sklearn's substituted score. A nonzero CSV token that rounds to
