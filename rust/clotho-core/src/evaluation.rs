@@ -95,7 +95,15 @@ fn rmse_with_scale(
         return Ok(0.0);
     }
     let mut squares = CompensatedSum::default();
-    if factor == 1.0 {
+    if factor == 1.0 && scale == 1.0 {
+        // The scale pass proved these residuals finite. Division by an
+        // exact unit leaves every binary64 value (including signed zero)
+        // unchanged and cannot cause normalization underflow.
+        for (a, b) in pairs() {
+            let residual = a - b;
+            squares.add(residual * residual);
+        }
+    } else if factor == 1.0 {
         // The scale pass proved each direct subtraction finite. Two distinct
         // finite binary64 values cannot subtract to zero with gradual
         // underflow: their exact difference is at least one subnormal unit.

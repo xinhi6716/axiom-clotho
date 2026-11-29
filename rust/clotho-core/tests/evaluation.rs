@@ -537,3 +537,14 @@ fn equal_size_groups_use_lexical_round_robin_above_and_below_heap_cutoff() {
         }
     }
 }
+
+#[test]
+fn unit_residual_scale_rmse_matches_full_metric_at_signed_zero_and_subnormal() {
+    let y = [-0.0, 0.0, 0.0, 0.5, 0.125];
+    let predictions = [0.0, 1.0, f64::from_bits(1), -0.5, 0.25];
+    let expected = clotho_core::evaluation::regression_metrics(&y, &predictions).unwrap().rmse;
+    let actual = clotho_core::evaluation::regression_rmse(&y, &predictions).unwrap();
+    assert_eq!(actual.to_bits(), expected.to_bits());
+    let reversed = clotho_core::evaluation::regression_rmse(&predictions, &y).unwrap();
+    assert_eq!(reversed.to_bits(), expected.to_bits());
+}
