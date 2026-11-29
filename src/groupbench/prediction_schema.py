@@ -1082,7 +1082,7 @@ def _predictions(raw, n_predictions, *, selected_median=None, selected_dummy_mea
         raise ValueError("Prediction bundle schema: invalid bounded UTF-8 CSV.") from exc
 
 
-def _load_prediction_bundle(run_dir):
+def _load_prediction_bundle(run_dir, *, expected_checksums_sha256=None):
     """Check exact hashed bytes and a versioned prediction-metadata subset.
 
     Limits: 16 KiB checksums, 1 MiB manifest, 4 MiB CSV, 20,000 rows,
@@ -1090,8 +1090,14 @@ def _load_prediction_bundle(run_dir):
     files are not read or checked. This cannot establish scientific accuracy,
     source authenticity, full schema correctness, or an atomic snapshot.
     """
+    if expected_checksums_sha256 is not None and (
+            type(expected_checksums_sha256) is not str
+            or re.fullmatch(r"[0-9a-fA-F]{64}", expected_checksums_sha256) is None):
+        _fail("expected_checksums_sha256 must be null or exactly 64 hexadecimal SHA-256 characters.")
     with _open_run_directory(run_dir) as fd:
         checksum_digest, _, checksum_raw, signature = _read_file(fd, "checksums.json", MAX_CHECKSUM_BYTES, collect=True)
+        if expected_checksums_sha256 is not None and checksum_digest != expected_checksums_sha256.lower():
+            _fail("checksums.json SHA-256 differs from the independently recorded digest.")
         records = _checksum_records(checksum_raw)
         if set(records) != PREDICTION_FILES:
             _fail("evaluation bundles are not supported by this prediction-only check.")
@@ -1130,10 +1136,12 @@ def _load_prediction_bundle(run_dir):
     return result, manifest, payloads["predictions.csv"], hashes
 
 
-def validate_prediction_bundle_schema(run_dir) -> PredictionSchemaResult:
+def validate_prediction_bundle_schema(run_dir, *, expected_checksums_sha256=None) -> PredictionSchemaResult:
     """Validate exact saved bytes and bounded metadata; never prove execution.
 
     Additional extension details are checked for internal count/type consistency,
     not against authentic training data. See the internal loader for byte limits.
+    An independently recorded checksums.json digest binds the bundle bytes,
+    not the original source or executed fit.
     """
-    return _load_prediction_bundle(run_dir)[0]
+    return _load_prediction_bundle(run_dir, expected_checksums_sha256=expected_checksums_sha256)[0]

@@ -143,14 +143,20 @@ def _read_outcomes(path):
     return raw, hashlib.sha256(raw).hexdigest()
 
 
-def score_saved_predictions(run_dir, outcomes_csv):
+def score_saved_predictions(run_dir, outcomes_csv, *, expected_checksums_sha256=None):
     """Return complete descriptive JSON-ready scores, or reject the whole cohort.
 
     No writes or fits. Exact bundle bytes returned by the existing pinned-reader
     validator are scored; the prediction file is not reopened after validation.
+    An independently recorded prediction inventory digest may be required
+    before any outcome bytes are read.
     """
     try:
-        schema, _manifest, prediction_raw, hashes = _load_prediction_bundle(run_dir)
+        if expected_checksums_sha256 is None:
+            loaded = _load_prediction_bundle(run_dir)
+        else:
+            loaded = _load_prediction_bundle(run_dir, expected_checksums_sha256=expected_checksums_sha256)
+        schema, _manifest, prediction_raw, hashes = loaded
     except (OSError, ValueError):
         raise SavedScoringError("Prediction bundle failed bounded byte/schema verification; inspect it with validate-prediction-bundle. No scores were produced.") from None
     outcome_raw, outcomes_hash = _read_outcomes(outcomes_csv)

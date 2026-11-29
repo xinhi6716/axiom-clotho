@@ -61,6 +61,15 @@ validated or authenticated; see [observed package-source metadata](PACKAGE_SOURC
 `PredictionSchemaResult.checked_scope` and `.unchecked_metadata` state the scope;
 `.contract_version` is `1.0` for this consumer, not a new writer schema.
 
+## Pin an exact saved prediction inventory
+
+Python callers may pass `expected_checksums_sha256` to
+`validate_prediction_bundle_schema` or `score_saved_predictions`. Record the
+SHA-256 of the raw `checksums.json` independently before accepting replacements
+or reading later outcomes. The read-only check rejects a mismatched inventory
+before parsing the manifest or scoring. It binds retained bytes to the caller's
+expectation; it does not authenticate source data, fit, timing, or origin.
+
 ## Caller-declared source digests at creation
 
 Current-source regression and binary benchmark, prediction, and corresponding

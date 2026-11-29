@@ -93,6 +93,40 @@ class SavedPredictionScoringTests(unittest.TestCase):
         with self.assertRaises(scoring.SavedScoringError):
             self.score(text if isinstance(text, bytes) else text.encode())
 
+    def test_exact_frozen_prediction_inventory_preflight(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        frame = pd.DataFrame({"g": list("abcdef") * 2, "x": range(12), "y": range(12)})
+        opts = dict(target="y", group="g", baselines=("dummy",), inner_splits=2)
+        fit_predict(frame, frame[["x"]].head(3), **opts).write(self.bundle, overwrite=True)
+        frozen = digest((self.bundle / "checksums.json").read_bytes())
+        self.assertEqual(validate_prediction_bundle_schema(
+            self.bundle, expected_checksums_sha256=frozen.upper()).n_predictions, 3)
+        self.assertEqual(scoring.score_saved_predictions(
+            self.bundle, self.outcomes, expected_checksums_sha256=frozen), self.score())
+
+        revised = frame.assign(y=frame["y"] + 10)
+        fit_predict(revised, frame[["x"]].head(3), **opts).write(self.bundle, overwrite=True)
+        replacement = digest((self.bundle / "checksums.json").read_bytes())
+        self.assertNotEqual(replacement, frozen)
+        self.assertEqual(validate_prediction_bundle_schema(self.bundle).n_predictions, 3)
+        self.assertEqual(self.score()["n_rows"], 3)
+        before = snapshot(self.root)
+        with self.assertRaisesRegex(ValueError, "independently recorded digest"):
+            validate_prediction_bundle_schema(self.bundle, expected_checksums_sha256=frozen)
+        with patch.object(scoring, "_read_outcomes", side_effect=AssertionError("do not inspect outcomes")):
+            with self.assertRaises(scoring.SavedScoringError):
+                scoring.score_saved_predictions(self.bundle, self.outcomes, expected_checksums_sha256=frozen)
+        self.assertEqual(scoring.score_saved_predictions(
+            self.bundle, self.outcomes, expected_checksums_sha256=replacement), self.score())
+        self.assertEqual(before, snapshot(self.root))
+
+        for malformed in (True, [], "0" * 63, "x" * 64, " " + frozen):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(ValueError, "expected_checksums_sha256"):
+                    validate_prediction_bundle_schema(self.bundle, expected_checksums_sha256=malformed)
+
     def test_hand_calculated_unequal_groups_and_provenance(self):
         before = snapshot(self.root)
         result = self.score()
