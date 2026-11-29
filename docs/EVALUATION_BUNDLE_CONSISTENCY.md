@@ -43,6 +43,11 @@ Checks cover:
   randomized fold membership still requires a matching NumPy version;
   omitted seed fields in narrow historical receipts stay optional.
 - Summary schema, selection objective and primary entry consistency.
+- The sorted held-out row loads must match the greedy largest-group-first
+  schedule for outer folds and any retained grouped inner ledger, regardless
+  of NumPy version. Choosing any tied least-loaded fold gives the same load
+  multiset, not necessarily the same group membership or fold order. Domain
+  inner folds use a different schedule and are excluded from this check.
 - All overall, per-group and per-fold metrics, recomputed with the current shared
   `regression_metrics` arithmetic and group aggregation parity-tested against the
   writer's `grouped_metrics`. Group ordering follows first occurrence;

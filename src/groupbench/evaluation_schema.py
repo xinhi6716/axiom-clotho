@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import csv
+import heapq
 import io
 import math
 import os
@@ -178,6 +179,17 @@ def _check_declared_seed_schedule(config, n_folds):
     except ValueError:
         _fail("declared outer seed cannot produce a valid inner seed schedule.")
     return seed
+
+
+def _check_greedy_group_loads(group_sizes, saved_loads, *, partition):
+    # Largest groups are allocated to a lightest fold. A tie only changes
+    # fold identities, not the multiset: every choice removes one occurrence
+    # of the same minimum and adds that minimum plus the next group size.
+    expected = [0] * len(saved_loads)
+    for size in sorted(group_sizes, reverse=True):
+        heapq.heapreplace(expected, expected[0] + size)
+    if sorted(expected) != sorted(saved_loads):
+        _fail(f"{partition} held-out fold loads are impossible for the greedy grouped schedule.")
 
 
 def _check_seeded_outer_assignment(manifest, config, groups, fold_rows):
@@ -563,6 +575,9 @@ def _check(manifest, summary, raw, *, require_run_key=False):
         group_rows[group].append(position)
         fold_rows[fold].append(position)
     _check_seeded_outer_assignment(manifest, config, groups, fold_rows)
+    group_sizes = {group: len(rows) for group, rows in group_rows.items()}
+    _check_greedy_group_loads(group_sizes.values(), [len(rows) for rows in fold_rows],
+                              partition="outer")
     audits = manifest.get("outer_folds")
     if not isinstance(audits, list) or len(audits) != nf:
         _fail("outer fold audit coverage differs.")
@@ -579,7 +594,6 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     if "group_median" in baselines:
         median_folds = np.asarray(folds, dtype=int)
     if version == "1.3":
-        group_sizes = {group: len(rows) for group, rows in group_rows.items()}
         candidates = _domain_candidates(config)
         declared = config.get("candidates")
         if (not isinstance(declared, list) or len(declared) != len(candidates)
@@ -713,6 +727,11 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     # use a different protocol and must not be replayed with this splitter.
     if version in ("1.0", "1.1", "1.2", "1.4"):
         _check_seeded_inner_assignment(manifest, config, groups, membership, audits)
+        for audit in audits:
+            if "inner_folds" in audit:  # Narrow historical receipts can omit the ledger.
+                _check_greedy_group_loads((group_sizes[g] for g in audit["train_groups"]),
+                                          [record["test_rows"] for record in audit["inner_folds"]],
+                                          partition="inner")
 
     environment = manifest.get("environment")
     strict_error_scale = (version == "1.4" and isinstance(environment, dict)

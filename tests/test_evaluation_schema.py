@@ -1,4 +1,5 @@
 """Invented evidence only; saved evaluation checks never fit models."""
+import csv
 import hashlib
 import io
 import json
@@ -849,6 +850,80 @@ class EvaluationSchemaTests(unittest.TestCase):
         # ordering. Structural and metric checks still run in this branch.
         self.mutate_json("manifest.json", lambda m: m["environment"].update(numpy="historical"))
         self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
+
+    def test_foreign_environment_rejects_impossible_outer_loads(self):
+        from collections import Counter
+        from groupbench.evaluation import _score_outer_model
+
+        # All fold predictions and summaries remain genuine for the constant
+        # target; change the balanced 4/4/4 partition into 6/4/2 without leakage.
+        self.constant.write(self.root, overwrite=True)
+        payload = self.root / "predictions.csv"
+        rows = list(csv.reader(io.StringIO(payload.read_text())))
+        data = rows[1:]
+        names = sorted({row[1] for row in data})
+        membership = {g: 0 if i < 3 else 1 if i < 5 else 2
+                      for i, g in enumerate(names)}
+        fold_positions = [[] for _ in range(3)]
+        group_counts = Counter(row[1] for row in data)
+        groups = []
+        for pos, row in enumerate(data):
+            g = row[1]
+            groups.append(g)
+            fold = membership[g]
+            row[2] = str(fold)
+            fold_positions[fold].append(pos)
+        with payload.open("w", newline="") as target:
+            csv.writer(target).writerows(rows)
+
+        def change_partition(manifest):
+            manifest["environment"]["numpy"] = "historical"
+            audits = []
+            for fold in range(3):
+                train = [g for g in names if membership[g] != fold]
+                test = [g for g in names if membership[g] == fold]
+                audits.append(dict(fold=fold, train_groups=train, test_groups=test,
+                                   train_group_count=len(train), test_group_count=len(test),
+                                   train_rows=sum(group_counts[g] for g in train),
+                                   test_rows=sum(group_counts[g] for g in test),
+                                   overlap_count=0))
+            manifest["outer_folds"] = audits  # Narrow historical receipt.
+
+        self.mutate_json("manifest.json", change_partition)
+        import numpy as np
+        label = np.asarray([3.0] * len(data))
+        folds = [(np.asarray(positions), tuple(dict.fromkeys(groups[i] for i in positions)))
+                 for positions in fold_positions]
+        summary = _score_outer_model(label, label, np.asarray(groups, dtype=object), folds)
+        self.mutate_json("summary.json", lambda m: m.update(models={"dummy": summary, "selected": summary}))
+        self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+        with self.assertRaisesRegex(ValueError, "outer held-out fold loads are impossible"):
+            validate_evaluation_bundle(self.root)
+
+    def test_foreign_environment_rejects_impossible_retained_inner_loads(self):
+        for fit in self.results:
+            with self.subTest(schema=fit.manifest["schema_version"]):
+                fit.write(self.root, overwrite=True)
+
+                def change_partition(manifest):
+                    manifest["environment"]["numpy"] = "historical"
+                    manifest["environment"]["scikit_learn"] = "historical"
+                    audit = manifest["outer_folds"][0]
+                    audit.pop("inner_selection")
+                    groups = audit["train_groups"]
+                    audit["inner_folds"] = [
+                        dict(fold=fold, train_groups=train, test_groups=test,
+                             train_group_count=len(train), test_group_count=len(test),
+                             train_rows=2 * len(train), test_rows=2 * len(test),
+                             overlap_count=0)
+                        for fold, (train, test) in enumerate([
+                            (groups[:1], groups[1:]), (groups[1:], groups[:1])])
+                    ]
+
+                self.mutate_json("manifest.json", change_partition)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                with self.assertRaisesRegex(ValueError, "inner held-out fold loads are impossible"):
+                    validate_evaluation_bundle(self.root)
 
     def test_same_environment_rejects_renumbered_legacy_inner_folds(self):
         self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
