@@ -96,11 +96,16 @@ def _text(value):
     return isinstance(value, str) and bool(value) and "\0" not in value
 
 
+def _saved_feature_name(value):
+    # JSON escapes can retain a surrogate that cannot be encoded in the
+    # writer's UTF-8 feature fingerprint. Keep whitespace identities intact.
+    return _text(value) and (value.isascii() or re.search(r"[\ud800-\udfff]", value) is None)
+
+
 def _saved_group_identity(value):
     # Same final text identity guard as the writer, with no numeric coercion
-    # or trimming at replay. JSON escapes can otherwise retain surrogates.
-    return (_text(value) and bool(value.strip())
-            and (value.isascii() or re.search(r"[\ud800-\udfff]", value) is None))
+    # or trimming at replay.
+    return _saved_feature_name(value) and bool(value.strip())
 
 
 def _union(union, components, population):
@@ -1019,8 +1024,8 @@ def _metadata(manifest):
     names = []
     for record in features:
         record = _object(record)
-        if not _text(record.get("name")) or not _text(record.get("dtype")):
-            _fail("feature name/dtype must be nonempty strings without NUL.")
+        if not _saved_feature_name(record.get("name")) or not _text(record.get("dtype")):
+            _fail("feature name/dtype must be nonempty strings without NUL; names require Unicode scalar values.")
         names.append(record["name"])
     if len(set(names)) != len(names) or config.get("features") != names:
         _fail("feature names must be unique and match ordered config.features.")

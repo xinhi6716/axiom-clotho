@@ -313,6 +313,8 @@ def prepare_data(frame: pd.DataFrame, target: str, group: str, features=None):
     # standalone diagnostics and in-memory estimators have no bundle contract.
     if any(isinstance(c, str) and (not c or "\x00" in c) for c in names):
         raise ValueError("Selected feature names must be nonempty strings without NUL (U+0000) characters; explicitly rename the source columns before use.")
+    if any(isinstance(c, str) and not str.isascii(c) and _SURROGATE_CODE_POINT.search(c) for c in names):
+        raise ValueError("Selected feature names cannot contain Unicode surrogate code points; explicitly rename the source columns before use.")
     X = validate_features(frame[names])
     y = validate_target(frame[target], len(X))
     groups = validate_groups(frame[group], len(X))

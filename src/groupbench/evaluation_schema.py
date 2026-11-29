@@ -21,7 +21,7 @@ from .prediction_schema import (_manifest, _DECIMAL, _optional_selection_metadat
     _DOMAIN_FIELDS, _domain_config, _domain_selection, _reject_domain_audits, _domain_candidates,
     _same_declaration, _extension_families_v2, _extended_selection_v2, _reject_ridge_v2_markers,
     _EXTENDED_FAMILIES_V2, _GROUP_FIT_AUDIT_V2, _check_package_source_digest,
-    _check_extended_v1_selected_candidate)
+    _check_extended_v1_selected_candidate, _saved_feature_name)
 from .verification import (EVALUATION_FILES, MAX_CHECKSUM_BYTES, MAX_PAYLOAD_BYTES,
                            _checksum_records, _open_run_directory, _read_file, _signature)
 
@@ -309,7 +309,7 @@ def _check_declared_feature_order(manifest, config, n_rows):
     names = []
     for record in records:
         name = record.get("name") if isinstance(record, dict) else None
-        if type(name) is not str or not name or "\0" in name:
+        if not _saved_feature_name(name):
             _fail("ordered feature schema contains an invalid feature identity.")
         if "missing_count" in record:
             missing = record["missing_count"]

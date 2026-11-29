@@ -1,5 +1,6 @@
 """Workflow feature names must survive the existing saved-prediction reader."""
 from contextlib import ExitStack, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ import pandas as pd
 from groupbench import (GroupBenchRegressor, benchmark, benchmark_binary,
                         fit_predict, fit_predict_binary, plan_benchmark,
                         plan_binary_benchmark, plan_binary_prediction,
-                        plan_prediction, validate_prediction_bundle_schema)
+                        plan_prediction, validate_evaluation_bundle, validate_prediction_bundle_schema)
 from groupbench import cli
 from groupbench.binary.data import prepare_binary_data
 from groupbench.data import prepare_data, validate_features
@@ -131,6 +132,45 @@ class BundleFeatureNameTests(unittest.TestCase):
             estimator = GroupBenchRegressor(baselines=('dummy',), inner_splits=2)
             estimator.fit(X, source['y'], groups=source['g'])
             np.testing.assert_array_equal(estimator.predict(query), [0.5, 0.5])
+
+    def test_surrogate_feature_rejects_before_schedule_or_fit(self):
+        name = "bad\ud800field"
+        frame, query = fixture(name), pd.DataFrame({name: [1.0, 2.0]})
+        for route, predicts in WORKFLOWS:
+            with self.subTest(route=route.__name__), ExitStack() as stack:
+                for path in ("groupbench.splitting.pd.factorize", "groupbench.model.make_pipeline",
+                             "groupbench.binary.model.binary_pipeline", "groupbench.report.write_payloads"):
+                    stack.enter_context(patch(path, side_effect=AssertionError("unexpected work")))
+                with self.assertRaisesRegex(ValueError, "feature names.*Unicode surrogate"):
+                    if predicts:
+                        route(frame, query, **OPTIONS)
+                    else:
+                        route(frame, outer_splits=3, **OPTIONS)
+
+    def test_surrogate_feature_substitution_rejects_in_both_readers(self):
+        name = "製程𠮷"
+        frame, query = fixture(name), pd.DataFrame({name: [1.0, 2.0]})
+        for result, validate in ((fit_predict(frame, query, **OPTIONS), validate_prediction_bundle_schema),
+                                 (benchmark(frame, outer_splits=3, **OPTIONS), validate_evaluation_bundle)):
+            with self.subTest(validator=validate), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "bundle"
+                result.write(root)
+                validate(root)
+                manifest_path = root / "manifest.json"
+                manifest = json.loads(manifest_path.read_text())
+                impossible = "bad\ud800field"
+                manifest["feature_schema"][0]["name"] = impossible
+                manifest["config"]["features"] = [impossible]
+                if "input_support" in manifest:
+                    manifest["input_support"]["features"][0]["name"] = impossible
+                manifest_path.write_text(json.dumps(manifest))
+                inventory_path = root / "checksums.json"
+                inventory = json.loads(inventory_path.read_text())
+                inventory["files"]["manifest.json"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+                inventory_path.write_text(json.dumps(inventory))
+                verify_bundle(root)
+                with self.assertRaisesRegex(ValueError, "feature (name|identity)"):
+                    validate(root)
 
     def test_existing_duplicate_nonstring_and_missing_name_checks_remain(self):
         source = fixture()
