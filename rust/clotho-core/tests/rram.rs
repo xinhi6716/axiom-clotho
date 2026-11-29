@@ -606,3 +606,27 @@ fn per_group_medians_remain_independent_across_changing_cycle_counts() {
         ("c", 2, 6.0, 1.5, 5.0),
     ]);
 }
+
+#[test]
+fn cohort_keeps_literal_device_condition_order_with_reversed_cycle_acquisition_order() {
+    let mut branches = Vec::new();
+    for (i, (device, condition, cycle)) in [
+        ("b", "aqueous", "01"), ("a", "β", "02"), ("a", "aqueous", "01"),
+        ("a", "β", "03"),
+    ].into_iter().enumerate() {
+        for (side, current, offset) in [(State::Lrs, 0.5, 0), (State::Hrs, 0.25, 1)] {
+            let mut b = branch(side, cycle, current, i * 2 + offset + 2);
+            b.acquisition.device = device.into();
+            b.acquisition.condition = condition.into();
+            branches.push(b);
+        }
+    }
+    let p = Settings { by_condition: true, ..settings() };
+    let groups = extract_cohort(&branches, p).unwrap();
+    let keys: Vec<_> = groups.iter().map(|g| (g.device.as_str(), g.condition.as_str(), g.pairs.len())).collect();
+    assert_eq!(keys, [("a", "aqueous", 1), ("a", "β", 2), ("b", "aqueous", 1)]);
+    assert_eq!(groups[1].pairs[0].hrs.acquisition.cycle, "02");
+    assert_eq!(groups[1].pairs[1].hrs.acquisition.cycle, "03");
+    branches[3].acquisition.condition = "mismatch".into();
+    assert!(matches!(extract_cohort(&branches, p), Err(RramError::InvalidConditions)));
+}

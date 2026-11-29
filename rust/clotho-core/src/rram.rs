@@ -371,10 +371,10 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
         }
         let index = *pairs.entry((&a.device, &a.cycle)).or_insert_with(|| {
             let index = states.len();
-            states.push([None, None]);
+            states.push(([None, None], a.condition.as_str()));
             index
         });
-        let [hrs, lrs] = &mut states[index];
+        let [hrs, lrs] = &mut states[index].0;
         let slot = match a.state {
             State::Hrs => hrs,
             State::Lrs => lrs,
@@ -383,9 +383,12 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
             return Err(RramError::DuplicateState);
         }
     }
-    let mut groups: BTreeMap<(String, String), Vec<Pair>> = BTreeMap::new();
-    for (_, index) in pairs {
-        let [hrs, lrs] = std::mem::take(&mut states[index]);
+    // Device and condition strings remain borrowed from the declared
+    // branches until one owned output record is emitted for each group.
+    let mut groups: BTreeMap<(&str, &str), Vec<Pair>> = BTreeMap::new();
+    for ((device, _), index) in pairs {
+        let (slots, condition) = &mut states[index];
+        let [hrs, lrs] = std::mem::take(slots);
         let hrs = hrs.ok_or(RramError::MissingState)?;
         let lrs = lrs.ok_or(RramError::MissingState)?;
         if hrs.acquisition.replicate != lrs.acquisition.replicate {
@@ -404,10 +407,7 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
             return Err(RramError::NumericalRange);
         }
         groups
-            .entry((
-                hrs.acquisition.device.clone(),
-                hrs.acquisition.condition.clone(),
-            ))
+            .entry((device, *condition))
             .or_default()
             .push(Pair {
                 hrs,
@@ -425,8 +425,8 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
             Features {
                 batch: first.acquisition.batch.clone(),
                 wafer: first.acquisition.wafer.clone(),
-                device,
-                condition,
+                device: device.to_owned(),
+                condition: condition.to_owned(),
                 protocol: first.acquisition.protocol.clone(),
                 conditions: first.conditions,
                 hrs_resistance_median_ohm: pair_median(&pairs, &mut median_scratch, |p| p.hrs.resistance_ohm),
