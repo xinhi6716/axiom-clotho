@@ -315,6 +315,29 @@ class PolarityMirrorAudit:
     worst_relative_even_component: Fraction | None
 
 
+def _polarity_pair(block, amplitude):
+    if (type(block) is not str or not 1 <= len(block) <= 256 or block.strip() != block
+            or any(unicodedata.category(c) in ("Cc", "Cs") for c in block)):
+        raise ValueError("Polarity blocks require plain, nonblank string identifiers.")
+    v = _number(amplitude, "Positive voltage")
+    if v <= 0:
+        raise ValueError("A polarity pair requires a strictly positive amplitude.")
+    return block, v
+
+
+def _polarity_expected_pairs(expected_pairs):
+    _values(expected_pairs)
+    expected = set()
+    for spec in expected_pairs:
+        if type(spec) is not tuple or len(spec) != 2:
+            raise ValueError("Expected polarity roster requires block/amplitude pairs.")
+        key = _polarity_pair(*spec)
+        if key in expected:
+            raise ValueError("Duplicate expected polarity pair.")
+        expected.add(key)
+    return expected
+
+
 def audit_polarity_mirror(records, *, expected_pairs) -> PolarityMirrorAudit:
     """Check an odd current response at positive and negative matched voltages.
 
@@ -328,33 +351,18 @@ def audit_polarity_mirror(records, *, expected_pairs) -> PolarityMirrorAudit:
     component; joint zeros have no relative denominator. These are descriptive
     mismatches, not proof of contact mechanism, independence or transfer.
     """
+    return _audit_validated_polarity_pairs(records, _polarity_expected_pairs(expected_pairs))
+
+
+def _audit_validated_polarity_pairs(records, expected):
     _values(records)
-    _values(expected_pairs)
-
-    def pair(block, amplitude):
-        if (type(block) is not str or not 1 <= len(block) <= 256 or block.strip() != block
-                or any(unicodedata.category(c) in ("Cc", "Cs") for c in block)):
-            raise ValueError("Polarity blocks require plain, nonblank string identifiers.")
-        v = _number(amplitude, "Positive voltage")
-        if v <= 0:
-            raise ValueError("A polarity pair requires a strictly positive amplitude.")
-        return block, v
-
-    expected = set()
-    for spec in expected_pairs:
-        if type(spec) is not tuple or len(spec) != 2:
-            raise ValueError("Expected polarity roster requires block/amplitude pairs.")
-        key = pair(*spec)
-        if key in expected:
-            raise ValueError("Duplicate expected polarity pair.")
-        expected.add(key)
     seen, blocks = set(), {}
     worst, relative_worst, zeroes = Fraction(), None, 0
     for row in records:
         if type(row) is not tuple or len(row) != 5:
             raise ValueError("A polarity record requires a block and both voltage/current measurements.")
         block, pos_v, pos_i, neg_v, neg_i = row
-        key = pair(block, pos_v)
+        key = _polarity_pair(block, pos_v)
         if key not in expected or key in seen:
             raise ValueError("Polarity records must match the frozen pair roster exactly.")
         if _number(neg_v, "Negative voltage") != -key[1]:

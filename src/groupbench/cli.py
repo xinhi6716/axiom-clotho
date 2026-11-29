@@ -403,7 +403,11 @@ def _add_polarity_mirror_parser(sub):
         description="Descriptive matched-voltage polarity audit; exact aggregate JSON, no fitting.",
         epilog="Requires comparable current and voltage units within an independently frozen roster.",
     )
-    parser.add_argument("readings", type=Path, help="Local v1 JSON containing matched voltage/current readings")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("readings", type=Path, nargs="?",
+                        help="Local v1 JSON containing matched voltage/current readings")
+    source.add_argument("--stdin", action="store_true",
+                        help="Read bounded UTF-8 v1 measurement JSON from stdin")
     parser.add_argument("roster", type=Path, help="Separate local v1 JSON with the frozen block-amplitude pairs")
     return parser
 
@@ -411,15 +415,15 @@ def _add_polarity_mirror_parser(sub):
 def _audit_polarity_mirror_main(argv):
     from dataclasses import asdict
     from fractions import Fraction
+    from decimal import InvalidOperation
 
-    from .budget_comparison import _read_input, load_document
-    from .quantity_contract import MAX_VALUES, audit_polarity_mirror
+    from .budget_comparison import _read_input, _read_stdin, load_document
+    from .quantity_contract import MAX_VALUES, _audit_validated_polarity_pairs, _polarity_expected_pairs
 
     parser = _add_polarity_mirror_parser(argparse.ArgumentParser(prog="groupbench").add_subparsers())
     args = parser.parse_args(argv)
 
-    def exact_rows(path, key, width):
-        doc = load_document(_read_input(path))
+    def exact_rows(doc, key, width):
         if (type(doc) is not dict or set(doc) != {"schema_version", key}
                 or type(doc["schema_version"]) is not int or doc["schema_version"] != 1):
             raise ValueError("invalid polarity document shape")
@@ -430,9 +434,11 @@ def _audit_polarity_mirror_main(argv):
         return [tuple(row) for row in rows]
 
     try:
-        readings = exact_rows(args.readings, "rows", 5)
-        roster = exact_rows(args.roster, "expected_pairs", 2)
-        audit = audit_polarity_mirror(readings, expected_pairs=roster)
+        roster = exact_rows(load_document(_read_input(args.roster)), "expected_pairs", 2)
+        expected = _polarity_expected_pairs(roster)
+        doc = load_document(_read_stdin() if args.stdin else _read_input(args.readings))
+        readings = exact_rows(doc, "rows", 5)
+        audit = _audit_validated_polarity_pairs(readings, expected)
         report = {
             "schema_id": "mlcalc.polarity_mirror_audit", "schema_version": 1,
             "claim_scope": "descriptive_supplied_pairs_only",
@@ -440,7 +446,7 @@ def _audit_polarity_mirror_main(argv):
                for key, value in asdict(audit).items()},
         }
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
-    except (ValueError, OSError, TypeError):
+    except (ValueError, OSError, TypeError, InvalidOperation, RecursionError):
         print("polarity mirror audit rejected: invalid, unavailable or mismatched inputs",
               file=sys.stderr)
         return 2
