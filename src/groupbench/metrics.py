@@ -2517,3 +2517,75 @@ def summarize_coarsened_policy_evidence(
             "worst_resolved_pure_regret": pure, "worst_resolved_mixed_expected_regret": mixed,
             "pure_gain_net_of_cost": base[pure_key] - pure - cost,
             "mixed_gain_net_of_cost": base[mixed_key] - mixed - cost}
+
+
+def bound_paired_verifier_outcomes(rows, *, expected_roster):
+    """Bound B minus A verifier performance on the same frozen attempt traces.
+
+    An observed row is (attempt_id, a_accepted_by_deadline,
+    b_accepted_by_deadline, independently_valid_or_none). Both on-time
+    decisions must be known even when physical validity is unobserved.
+    Only compare shadow rules with an identical physical prefix and a common
+    independent binary endpoint. Not appropriate if a verifier changes
+    subsequent pulses or reads that may themselves change that endpoint.
+
+    Each rate uses every frozen attempt, not only accepted/audited attempts.
+    For a given missing shared endpoint, concordant decisions contribute
+    zero to both contrasts. A discordant decision may contribute to either
+    false or valid acceptance, never both. Contrast endpoints are sharp over
+    unrestricted missing binary labels, not confidence or population bounds.
+    """
+    if (not _bounded_paired_sequence(rows) or not _bounded_paired_sequence(expected_roster)
+            or len(rows) != len(expected_roster)):
+        raise ValueError("Supply complete bounded rows and a separately frozen attempt roster.")
+    if (not all(map(_paired_roster_id, expected_roster))
+            or len(set(expected_roster)) != len(expected_roster)):
+        raise ValueError("Frozen attempt IDs must be unique valid labels.")
+    remaining = set(expected_roster)
+    # Columns: known false accepts, known valid accepts, accepted with no label.
+    policy = {"A": [0, 0, 0], "B": [0, 0, 0]}
+    false_gap = valid_gap = a_only_missing = b_only_missing = concordant_missing = 0
+    for row in rows:
+        if type(row) is not tuple or len(row) != 4:
+            raise ValueError("Each attempt needs two on-time decisions and a common endpoint.")
+        key, a, b, valid = row
+        if not _paired_roster_id(key) or key not in remaining:
+            raise ValueError("Attempts must match the entire frozen roster exactly once.")
+        if type(a) is not bool or type(b) is not bool or (valid is not None and type(valid) is not bool):
+            raise ValueError("Decisions must be Boolean; an unaudited endpoint is None.")
+        remaining.remove(key)
+        column = 2 if valid is None else int(valid)
+        policy["A"][column] += a
+        policy["B"][column] += b
+        d = int(b) - int(a)
+        if valid is None:
+            a_only_missing += d == -1
+            b_only_missing += d == 1
+            concordant_missing += d == 0
+        elif valid:
+            valid_gap += d
+        else:
+            false_gap += d
+
+    n = len(rows)
+
+    def rate(k):
+        return Fraction(k, n)
+
+    def bounds(k, downside, upside):
+        return rate(k - downside), rate(k + upside)
+
+    return {
+        "attempt_count": n,
+        "missing_endpoint": {"a_only_accept": a_only_missing, "b_only_accept": b_only_missing,
+                             "concordant": concordant_missing},
+        "by_policy": {
+            name: {"accept_rate": rate(f + v + m),
+                   "false_accept_rate_bounds": bounds(f, 0, m),
+                   "valid_accept_rate_bounds": bounds(v, 0, m)}
+            for name, (f, v, m) in policy.items()
+        },
+        "b_minus_a_accept_rate": rate(false_gap + valid_gap + b_only_missing - a_only_missing),
+        "b_minus_a_false_accept_rate_bounds": bounds(false_gap, a_only_missing, b_only_missing),
+        "b_minus_a_valid_accept_rate_bounds": bounds(valid_gap, a_only_missing, b_only_missing),
+    }

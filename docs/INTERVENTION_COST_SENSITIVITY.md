@@ -86,3 +86,23 @@ causal or that blocks have no spillover between them. A prospective design
 should choose the physical isolation unit and endpoint first, assign the
 saturation across independent blocks, randomize assignment within each
 block, and quantify uncertainty using the actual randomization design.
+
+## Same-trace verifier comparison with selectively audited endpoints
+
+Use `bound_paired_verifier_outcomes` when two shadow verifier rules see the
+same fixed read prefix and a later independent binary measurement applies
+to both. Freeze attempt IDs first and retain both on-time acceptance flags
+even for timeouts. Use `None` only when the endpoint is unobserved; it is not
+a physical failure label. A later successful audit cannot change a timeout
+into an on-time acceptance.
+
+The false-accept rate and valid-accept rate both use all attempts, and sum
+to the on-time acceptance rate. Subtracting independent per-rule intervals
+is needlessly loose: unlabeled concordant attempts contribute exactly zero
+to the paired contrast, and only unlabeled discordant attempts widen it.
+The two contrast intervals are linked: their components sum to the fixed
+overall acceptance-rate contrast, so both lower or upper endpoints need not
+be jointly attainable. No missing-at-random premise is required. These are
+finite-roster bounds, not confidence intervals; they do not extrapolate to
+different traces or replace a randomized experiment when the verifier
+changes programming pulses, read history, or the physical outcome.
