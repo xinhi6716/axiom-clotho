@@ -86,12 +86,16 @@ pub fn extract_cohort(
         return Err(FetError::ResourceLimit);
     }
     let mut devices = BTreeSet::new();
+    // Many cohort exports concatenate branches in original acquisition-row
+    // order. Strict order proves global uniqueness, but a shuffled export
+    // is still legal: retain the per-branch duplicate checks in that case.
+    let ordered_rows = cohort_rows_strictly_ordered(branches);
     let mut source_rows = BTreeSet::new();
     for (a, s) in branches {
         if !devices.insert((&a.lot, &a.wafer, &a.device)) {
             return Err(FetError::DuplicateDevice);
         }
-        if s.iter().any(|p| !source_rows.insert(p.source_row)) {
+        if !ordered_rows && s.iter().any(|p| !source_rows.insert(p.source_row)) {
             return Err(FetError::InvalidSample);
         }
     }
@@ -100,6 +104,23 @@ pub fn extract_cohort(
         .map(|(a, s)| extract_branch(a, s, settings))
         .collect()
 }
+fn cohort_rows_strictly_ordered(branches: &[(Acquisition, Vec<Sample>)]) -> bool {
+    let mut rows = branches.iter().flat_map(|(_, samples)| samples.iter().map(|p| p.source_row));
+    let (Some(first), Some(second)) = (rows.next(), rows.next()) else {
+        return true;
+    };
+    if first == second {
+        return false;
+    }
+    let ascending = first < second;
+    let mut previous = second;
+    rows.all(|row| {
+        let continued = if ascending { previous < row } else { previous > row };
+        previous = row;
+        continued
+    })
+}
+
 /// Values and parameters must already be SI binary64. Exact original decimals,
 /// unit parsing, bundle provenance and train/endpoint joins are separate work.
 pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Features, FetError> {
@@ -387,6 +408,52 @@ fn validate_distinct_current_logs(logs: &[f64], current: impl Fn(usize) -> f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cohort_example(rows: &[[usize; 3]]) -> Vec<(Acquisition, Vec<Sample>)> {
+        rows.iter().enumerate().map(|(device, rows)| {
+            let a = Acquisition {
+                lot: "lot".into(), wafer: "wafer".into(), device: device.to_string(),
+                condition: "condition".into(), replicate: "replicate".into(), branch: "up".into(),
+            };
+            let samples = rows.iter().enumerate().map(|(i, &source_row)| Sample {
+                source_row, temperature_k: 300.0, drain_voltage_v: 1.0, body_voltage_v: 0.0,
+                gate_voltage_v: i as f64, drain_current_a: [1.0, 2.0, 4.0][i],
+            }).collect();
+            (a, samples)
+        }).collect()
+    }
+
+    #[test]
+    fn cohort_unique_source_rows_keep_original_provenance_in_either_direction_or_shuffled() {
+        let settings = Settings {
+            criterion_a: 2.0, positive_current: true, max_bracket_span_v: 1.0,
+            window_min_v: 0.0, window_max_v: 2.0, assumptions_accepted: true,
+        };
+        for (rows, ordered) in [
+            ([[2, 3, 4], [5, 6, 7]], true),
+            ([[7, 6, 5], [4, 3, 2]], true),
+            ([[2, 7, 4], [5, 6, 3]], false),
+        ] {
+            let branches = cohort_example(&rows);
+            assert_eq!(cohort_rows_strictly_ordered(&branches), ordered);
+            let result = extract_cohort(&branches, settings).unwrap();
+            for (i, features) in result.iter().enumerate() {
+                assert_eq!(features.all_source_rows, rows[i]);
+                assert_eq!(features.criterion_source_rows, [rows[i][1]]);
+                assert_eq!(features.criterion_gate_voltage_v.to_bits(), 1.0_f64.to_bits());
+            }
+            assert_eq!(result[0].log_slope_decades_per_v.to_bits(), result[1].log_slope_decades_per_v.to_bits());
+        }
+
+        let duplicates = [[2, 3, 4], [4, 6, 7]];
+        let mut branches = cohort_example(&duplicates);
+        assert!(matches!(extract_cohort(&branches, settings), Err(FetError::InvalidSample)));
+        branches[1].0.device = branches[0].0.device.clone();
+        assert!(matches!(extract_cohort(&branches, settings), Err(FetError::DuplicateDevice)));
+        let mut branches = cohort_example(&[[2, 3, 2], [5, 6, 7]]);
+        branches[1].0.device = branches[0].0.device.clone();
+        assert!(matches!(extract_cohort(&branches, settings), Err(FetError::InvalidSample)));
+    }
 
     #[test]
     fn rounded_log_collisions_are_rejected_in_ordered_and_unordered_sequences() {
