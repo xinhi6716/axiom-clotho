@@ -684,6 +684,66 @@ def bound_paired_interval_scores_common_offset(rows, *, expected_roster, alpha, 
     }
 
 
+def bound_paired_restricted_failure_time(rows, *, expected_roster, horizon):
+    """Exact finite-roster B-minus-A mean of min(first failure time, horizon).
+
+    Use the paired fixed-horizon risk input contract. Each arm needs its
+    own observation bracket on the same elapsed clock: last free means
+    strictly later, first failed means no later, and time is nonnegative.
+    An absent bound is not a measured event or confirmed coverage. The
+    event must be absorbing or separately logged. Restricting at the
+    horizon gives an exact value there if last free is at/after horizon.
+
+    Endpoints describe attainable values or sharp one-sided limits.
+    Brackets vary independently, even inside a pair; coupling/competing
+    risks require a different model. No population survival fit,
+    inspection-ignorability assertion, confidence interval or causal claim.
+    """
+    h = _number(horizon)
+    if h < 0:
+        raise ValueError("Failure horizon must be nonnegative.")
+    if type(rows) not in (list, tuple) or not 1 <= len(rows) <= MAX_ROWS:
+        raise ValueError("Failure rows must be a bounded nonempty sequence.")
+
+    def restricted(last, first):
+        last = None if last is None else _number(last)
+        first = None if first is None else _number(first)
+        if ((last is not None and last < 0) or (first is not None and first < 0)
+                or (last is not None and first is not None and first <= last)):
+            raise ValueError("Failure observation times must be nonnegative and strictly ordered.")
+        return (min(h, last) if last is not None else Fraction(),
+                min(h, first) if first is not None else h, last is not None and last < h)
+
+    wrapped = []
+    for row in rows:
+        if type(row) is not tuple or len(row) != 5:
+            raise ValueError("Each pair needs an ID and two last-free/first-failure time pairs.")
+        wrapped.append((row[0], 0, 0, 0, 0, 0, 0))
+
+    groups = {}
+    for (group, *_), (_, *brackets) in zip(
+            _paired_bounded_interval_rows(wrapped, expected_roster), rows, strict=True):
+        a0, a1, a_open = restricted(*brackets[:2])
+        b0, b1, b_open = restricted(*brackets[2:])
+        acc = groups.setdefault(group, [0, Fraction(), Fraction(), False, False])
+        acc[0] += 1
+        acc[1] += b0 - a1
+        acc[2] += b1 - a0
+        acc[3] |= b_open
+        acc[4] |= a_open
+
+    closeness = tuple(not any(g[i] for g in groups.values()) for i in (3, 4))
+
+    def summary(lo, hi):
+        return {"b_minus_a_bounds": (lo, hi), "b_minus_a_endpoints_attainable": closeness}
+
+    return {
+        "n_pairs": len(rows), "n_declared_groups": len(groups), "horizon_exact": h,
+        "row_weighted": summary(*(sum(g[i] for g in groups.values()) / len(rows) for i in (1, 2))),
+        "equal_group": summary(*(sum(g[i] / g[0] for g in groups.values()) / len(groups) for i in (1, 2))),
+    }
+
+
 def bound_paired_failure_risk_at_horizon(rows, *, expected_roster, horizon):
     """Sharp descriptive B-minus-A first-failure risk at a fixed horizon.
 
