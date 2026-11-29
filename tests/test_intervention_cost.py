@@ -1,8 +1,8 @@
 import unittest
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, product
 
-from groupbench.metrics import bound_monotone_selective_cost
+from groupbench.metrics import bound_monotone_selective_cost, bound_signed_selective_cost
 
 
 class InterventionCostTests(unittest.TestCase):
@@ -48,3 +48,49 @@ class InterventionCostTests(unittest.TestCase):
                         dict(failure_cost=0), dict(pooled_prevented=False)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 bound_monotone_selective_cost(**(defaults | changes))
+
+
+class SignedInterventionCostTests(unittest.TestCase):
+    def test_net_harm_support_differs_from_gross_prevention(self):
+        inputs = dict(cohort_size=32, selected_size=8, baseline_failures=9,
+                      selected_baseline_failures=6, action_cost=Fraction(1, 4))
+        unrestricted = bound_signed_selective_cost(**inputs, pooled_net_prevented=4)
+        cap1 = bound_signed_selective_cost(**inputs, pooled_net_prevented=4, max_induced_failures=1)
+        cap0 = bound_signed_selective_cost(**inputs, pooled_net_prevented=4, max_induced_failures=0)
+        self.assertEqual(unrestricted["selected_net_prevention"], (1, 6))
+        self.assertEqual(unrestricted["selective_minus_never"], (Fraction(-1, 8), Fraction(1, 32)))
+        self.assertEqual(cap1["selected_net_prevention"], (1, 5))
+        gross = bound_monotone_selective_cost(**inputs, pooled_prevented=4)
+        self.assertEqual(cap0.pop("selected_net_prevention"), gross.pop("selected_prevented"))
+        self.assertEqual(cap0, gross)
+
+    def test_sharp_against_binary_outcome_worlds_and_aggregate_cap(self):
+        for n in range(1, 7):
+            for k in range(n+1):
+                for f1 in range(k+1):
+                    for f0 in range(n-k+1):
+                        before = (1,)*f1 + (0,)*(k-f1) + (1,)*f0 + (0,)*(n-k-f0)
+                        worlds = [(sum(before) - sum(after), sum(before[:k]) - sum(after[:k]),
+                                   sum(b < a for b, a in zip(before, after)))
+                                  for after in product((0, 1), repeat=n)]
+                        for cap in range(n - sum(before)+1):
+                            for net in range(-cap, f1+f0+1):
+                                feasible = [x for t, x, h in worlds if t == net and h <= cap]
+                                observed = bound_signed_selective_cost(
+                                    cohort_size=n, selected_size=k, baseline_failures=f1+f0,
+                                    selected_baseline_failures=f1, pooled_net_prevented=net,
+                                    max_induced_failures=cap, action_cost=Fraction(1, 3))
+                                self.assertEqual(observed["selected_net_prevention"], (min(feasible), max(feasible)))
+                                self.assertEqual(observed["selective_minus_never"],
+                                                 (Fraction(k-3*max(feasible), 3*n), Fraction(k-3*min(feasible), 3*n)))
+
+    def test_refuses_inconsistent_signed_declarations(self):
+        inputs = dict(cohort_size=4, selected_size=2, baseline_failures=2,
+                      selected_baseline_failures=1, pooled_net_prevented=-1, action_cost=0)
+        self.assertEqual(bound_signed_selective_cost(**inputs)["blanket_minus_never"], Fraction(1, 4))
+        for changes in (dict(max_induced_failures=0), dict(max_induced_failures=3),
+                        dict(max_induced_failures=True), dict(pooled_net_prevented=3),
+                        dict(pooled_net_prevented=0.0), dict(pooled_net_prevented=True),
+                        dict(selected_baseline_failures=3), dict(cohort_size=0)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                bound_signed_selective_cost(**(inputs | changes))

@@ -1928,18 +1928,23 @@ def bound_monotone_selective_cost(
             or not 0 <= unselected_failures <= cohort_size - selected_size
             or pooled_prevented > baseline_failures):
         raise ValueError("Incompatible counts for the same frozen cohort.")
+    low = max(0, pooled_prevented - unselected_failures)
+    high = min(pooled_prevented, selected_baseline_failures)
+    return {"selected_prevented": (low, high), **_selective_cost_summary(
+        cohort_size, selected_size, pooled_prevented, low, high, action_cost, failure_cost)}
+
+
+def _selective_cost_summary(cohort_size, selected_size, pooled_prevented, low, high,
+                            action_cost, failure_cost):
     if (type(action_cost) not in (int, Fraction) or type(failure_cost) not in (int, Fraction)
             or action_cost < 0 or failure_cost <= 0):
         raise ValueError("Require exact nonnegative action cost and positive failure cost.")
-    low = max(0, pooled_prevented - unselected_failures)
-    high = min(pooled_prevented, selected_baseline_failures)
 
     def difference(n_action, n_prevented):
         return Fraction(n_action * action_cost - n_prevented * failure_cost, cohort_size)
 
     best, worst = difference(selected_size, high), difference(selected_size, low)
     return {
-        "selected_prevented": (low, high),
         "selective_minus_never": (best, worst),
         "blanket_minus_never": difference(cohort_size, pooled_prevented),
         "blind_same_budget_minus_never_expected": difference(
@@ -1950,3 +1955,46 @@ def bound_monotone_selective_cost(
             "lower_or_tie" if best < 0 else "higher_or_tie"
         ),
     }
+
+
+def bound_signed_selective_cost(
+    *, cohort_size: int, selected_size: int, baseline_failures: int,
+    selected_baseline_failures: int, pooled_net_prevented: int,
+    action_cost: Fraction | int, failure_cost: Fraction | int = 1,
+    max_induced_failures: int | None = None,
+) -> dict:
+    """Bound same-cohort selective policy cost when action may also harm.
+
+    The independently established pooled *net* prevented count under blanket
+    action may be negative. It equals gross prevented minus induced failures,
+    not a fitted risk or a population-average treatment effect. The optional
+    cap bounds the total number of induced failures in that exact cohort,
+    not its net loss. `None` imposes no cap beyond the binary outcome itself.
+    Without interference, subgroup net values sum to the pooled count and
+    each subgroup net is bounded by its untreated successes and failures.
+    Returned rational cost differences are sharp under these declarations,
+    are per cohort member, and do not provide sampling uncertainty.
+    """
+    counts = (cohort_size, selected_size, baseline_failures, selected_baseline_failures)
+    if any(type(value) is not int or value < 0 for value in counts) or cohort_size == 0:
+        raise ValueError("Counts must be nonnegative integers and the cohort must be nonempty.")
+    unsel_size = cohort_size - selected_size
+    unsel_fail = baseline_failures - selected_baseline_failures
+    if (selected_size > cohort_size or selected_baseline_failures > selected_size
+            or not 0 <= unsel_fail <= unsel_size):
+        raise ValueError("Incompatible counts for the same frozen cohort.")
+    sel_ok, unsel_ok = selected_size - selected_baseline_failures, unsel_size - unsel_fail
+    cap = sel_ok + unsel_ok if max_induced_failures is None else max_induced_failures
+    net = pooled_net_prevented
+    if type(cap) is not int or not 0 <= cap <= sel_ok + unsel_ok:
+        raise ValueError("Induced failure cap must be an integer within baseline successes.")
+    if type(net) is not int or not -cap <= net <= baseline_failures:
+        raise ValueError("Pooled net prevention is incompatible with baseline counts or harm cap.")
+
+    # For candidate subgroup net x, the least induced failures needed are
+    # max(0,-x) + max(0,x-net). Since net >= -cap, that sum <= cap iff
+    # -cap <= x <= net+cap. Intersect with both subgroup support intervals.
+    low = max(-sel_ok, net - unsel_fail, -cap)
+    high = min(selected_baseline_failures, net + unsel_ok, net + cap)
+    return {"selected_net_prevention": (low, high), **_selective_cost_summary(
+        cohort_size, selected_size, net, low, high, action_cost, failure_cost)}
