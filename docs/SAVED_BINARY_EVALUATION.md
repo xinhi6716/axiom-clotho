@@ -9,6 +9,16 @@ It does not change training workflows or existing evaluation bundles. The
 `mlcalc evaluate-binary` command below provides read-only JSON input and stdout
 output through the same strict loader and evaluator.
 
+
+To omit row IDs, labels, per-row probabilities, group labels and supplied
+free-text metadata from stdout, run
+`mlcalc evaluate-binary --aggregate-only frozen.json` (or the same option
+after `clotho tabular evaluate-binary`). The same full-cohort validation is
+required; metrics and support counts are unchanged. Its output has schema
+`mlcalc.saved_binary_probability_summary` v1.0. This option is not a privacy
+guarantee: aggregate values and small cell counts can still be sensitive.
+Default output remains the detailed report with row/group sections.
+
 ## Input contract
 
 Provide a plain Python dictionary with exactly these fields:

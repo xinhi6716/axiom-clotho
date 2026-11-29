@@ -253,14 +253,36 @@ class _SavedBinaryParser(argparse.ArgumentParser):
         self.exit(2, "error: invalid saved binary arguments; use --help. Supplied values are not echoed.\n")
 
 
+def _aggregate_summary(report):
+    # Allowlist only fixed aggregate sections. Do not export arbitrary report
+    # additions, supplied metadata, individual observations or group labels.
+    fields = ("claim_scope", "provenance_verified", "input_schema_version",
+              "numeric_semantics", "cohort", "label_contract", "metric_contract",
+              "metrics", "support")
+    return {
+        "schema_id": "mlcalc.saved_binary_probability_summary", "schema_version": "1.0",
+        "status": "complete_descriptive_binary_summary",
+        **{key: report[key] for key in fields},
+        "limitations": [
+            "Only aggregate metrics and counts are included; small cohort or group counts can still be sensitive.",
+            "No source authenticity, prediction freezing, timing, leakage or group independence is verified.",
+            "Descriptive supplied cohort only; no fitting, inference, threshold tuning or future-performance guarantee.",
+        ],
+    }
+
+
 def main(argv=None):
     parser = _SavedBinaryParser(prog="python -m groupbench.binary.saved_evaluation",
                                description=__doc__, allow_abbrev=False)
     parser.add_argument("input", type=Path, help="Regular local UTF-8 saved-binary JSON; complete report goes to stdout only")
+    parser.add_argument("--aggregate-only", action="store_true",
+                        help="Emit metrics and support without row/group sections or caller metadata")
     args = parser.parse_args(argv)
     try:
         document = load_saved_binary_document(_read_input(args.input))
         report = evaluate_saved_binary_probabilities(document)
+        if args.aggregate_only:
+            report = _aggregate_summary(report)
         output = json.dumps(report, sort_keys=True, indent=2, allow_nan=False, ensure_ascii=True)
     except (ValueError, TypeError, OSError, OverflowError):
         print("saved binary evaluation rejected: invalid or unavailable local input, unsupported numeric precision, or incomplete cohort; no scores were written.", file=sys.stderr)

@@ -102,6 +102,56 @@ class SavedBinaryDispatchTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (results[0].returncode, results[0].stdout, results[0].stderr))
 
+    def test_aggregate_only_actual_aliases_retain_metrics_without_identifiers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset = root / "private inputs.json"
+            declared = document()
+            declared["metadata"]["cohort_definition"] = "PRIVATE metadata"
+            for i, row in enumerate(declared["rows"]):
+                marker = f"PRIVATE-row-{i}"
+                declared["expected_row_ids"][i] = marker
+                row["row_id"] = marker
+                row["group"] = "PRIVATE-group-" + str(row["group"])
+            dataset.write_text(json.dumps(declared))
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+                       PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
+                       MKL_NUM_THREADS="1")
+            routes = (("groupbench.binary.saved_evaluation",),
+                      ("groupbench", "evaluate-binary"), ("mlworkflow", "tabular", "evaluate-binary"))
+            reference = None
+            for route in routes:
+                with self.subTest(route=route):
+                    def invoke(*args):
+                        return subprocess.run([sys.executable, "-m", *route, dataset.name, *args],
+                                              cwd=root, env=env, capture_output=True, timeout=20)
+                    dataset.write_text(json.dumps(declared))
+                    before = dataset.read_bytes()
+                    detail = invoke()
+                    self.assertEqual((detail.returncode, detail.stderr), (0, b""))
+                    self.assertIn(b"PRIVATE metadata", detail.stdout)
+                    self.assertIn(b"PRIVATE-group-", detail.stdout)
+                    self.assertIn(b"PRIVATE-row-", detail.stdout)
+                    summary = invoke("--aggregate-only")
+                    self.assertEqual((summary.returncode, summary.stderr), (0, b""))
+                    self.assertNotIn(b"PRIVATE", summary.stdout)
+                    if reference is None:
+                        reference = summary.stdout
+                    self.assertEqual(summary.stdout, reference)
+                    detailed = json.loads(detail.stdout)
+                    aggregate = json.loads(summary.stdout)
+                    self.assertEqual(aggregate["schema_id"], "mlcalc.saved_binary_probability_summary")
+                    self.assertTrue({"observations", "groups", "metadata"}.isdisjoint(aggregate))
+                    for field in ("metrics", "support", "cohort", "label_contract", "metric_contract"):
+                        self.assertEqual(aggregate[field], detailed[field])
+                    self.assertEqual(dataset.read_bytes(), before)
+                    self.assertEqual(list(root.iterdir()), [dataset])
+                    incomplete = dict(declared, rows=declared["rows"][:-1])
+                    dataset.write_text(json.dumps(incomplete))
+                    rejected = invoke("--aggregate-only")
+                    self.assertEqual((rejected.returncode, rejected.stdout), (2, b""))
+                    self.assertNotIn(b"PRIVATE", rejected.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
