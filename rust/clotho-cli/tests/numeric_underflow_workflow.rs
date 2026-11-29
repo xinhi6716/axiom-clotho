@@ -129,3 +129,83 @@ fn evaluation_and_selection_refuse_before_creating_output_directory() {
         "--out", "comparison",
     ]), "comparison");
 }
+
+fn model_option_arguments(command: &str, option: &str, token: &str) -> Vec<String> {
+    let base: &[&str] = match command {
+        "fit" => &[
+            "fit", "--csv", "train.csv", "--features", "x", "--target", "y",
+            "--model", "ridge", "--out", "result",
+        ],
+        "predict" => &[
+            "predict", "--artifact", "majority.json", "--csv", "query.csv", "--out", "result",
+        ],
+        "evaluate" => &[
+            "evaluate", "--csv", "train.csv", "--features", "x", "--target", "y",
+            "--group", "g", "--model", "majority", "--folds", "2", "--out", "result",
+        ],
+        "compare" => &[
+            "compare", "--csv", "train.csv", "--features", "x", "--target", "y",
+            "--group", "g", "--outer-folds", "2", "--inner-folds", "2", "--out", "result",
+        ],
+        _ => unreachable!(),
+    };
+    base.iter().map(|x| (*x).into()).chain([
+        option.into(), if option == "--candidates" { format!("ridge:{token}") } else { token.into() },
+    ]).collect()
+}
+
+fn modeling_workspace() -> Workspace {
+    let w = Workspace::new();
+    w.write("train.csv", "x,y,g\n1,0,a\n2,0,a\n3,0,b\n4,0,b\n5,0,c\n6,0,c\n7,0,d\n8,0,d\n");
+    w.write("query.csv", "x\n1\n");
+    let result = w.run(&[
+        "fit", "--csv", "train.csv", "--features", "x", "--target", "y",
+        "--model", "majority", "--out", "majority.json",
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    w
+}
+
+#[test]
+fn model_hyperparameters_cannot_become_undeclared_zero() {
+    for (command, option, diagnostic) in [
+        ("fit", "--alpha", "--alpha"),
+        ("evaluate", "--alpha", "--alpha"),
+        ("evaluate", "--threshold", "--threshold"),
+        ("predict", "--threshold", "--threshold"),
+        ("compare", "--candidates", "ridge candidate alpha"),
+    ] {
+        for token in ["1e-999", "-1E-999", "2e-324", "0.00001e-999"] {
+            let w = modeling_workspace();
+            let args = model_option_arguments(command, option, token);
+            let result = w.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            assert!(!result.status.success(), "{command} {option} {token}: {result:?}");
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stderr.contains(&format!("Nonzero numeric option underflows binary64: {diagnostic}")), "{stderr}");
+            assert!(!stderr.contains(token), "{stderr}");
+            assert!(!w.0.join("result").exists());
+        }
+    }
+}
+
+#[test]
+fn true_zero_and_nonzero_subnormal_thresholds_remain_distinct_in_predictions() {
+    for (token, row) in [("0e-999", "0,0,1"), ("-0.0E+999", "0,0,1"), ("5e-324", "0,0,0")] {
+        let w = modeling_workspace();
+        let args = model_option_arguments("predict", "--threshold", token);
+        let result = w.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(result.status.success(), "{token}: {result:?}");
+        let text = fs::read_to_string(w.0.join("result")).unwrap();
+        assert_eq!(text.lines().nth(1), Some(row));
+    }
+    for token in ["0e-999", "-0.0E+999", "5e-324"] {
+        let w = modeling_workspace();
+        let args = model_option_arguments("fit", "--alpha", token);
+        let result = w.run(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(result.status.success(), "{token}: {result:?}");
+        let value: serde_json::Value = serde_json::from_slice(
+            &fs::read(w.0.join("result")).unwrap(),
+        ).unwrap();
+        assert_eq!(value["alpha"].as_f64().unwrap().to_bits(), token.parse::<f64>().unwrap().to_bits());
+    }
+}

@@ -309,8 +309,15 @@ binary64 value is unchanged. Explicit categorical literals such as `1e-999`,
 mixed-mode empty cells, group IDs, and unused columns retain their existing
 meaning. Errors do not echo the offending private cell. This check concerns
 input conversion, not arithmetic underflow inside a fitted model. It does not
-retroactively recover precision already lost in legacy numeric JSON artifacts,
-or change CLI option parsing or the separate domain-extraction workflows.
+retroactively recover precision already lost in legacy numeric JSON artifacts.
+
+Native modeling options `--alpha`, `ridge:ALPHA` within `--candidates`, and
+`--threshold` also reject a nonzero decimal that parses to binary64 zero.
+A rounded-away penalty must not silently select the unregularized model, and
+a rounded-away positive threshold must not accept zero-probability predictions.
+The routine still accepts actual zero and representable subnormals subject to
+each option's existing range and the estimator's arithmetic limits. No output
+is created on refusal. The error identifies the option, not its supplied value.
 
 Imported `compare-saved` v1 and v2 JSON series also reject nonzero numeric
 literals that round to binary64 zero (for example `1e-999` or `2e-324`) before

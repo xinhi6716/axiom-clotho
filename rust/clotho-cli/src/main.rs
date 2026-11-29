@@ -463,11 +463,14 @@ fn preprocessing_options(
 // Called only after parsing a finite numeric cell. A mathematically nonzero
 // decimal must not silently become a zero feature, regression target, or label.
 // Exponent digits do not determine whether the significand is zero.
-fn reject_cell_underflow(text: &str, value: f64) -> Result<()> {
-    if value == 0.0
+fn token_underflows_to_zero(text: &str, value: f64) -> bool {
+    value == 0.0
         && text.split(['e', 'E']).next().unwrap_or("").bytes()
             .any(|byte| (b'1'..=b'9').contains(&byte))
-    {
+}
+
+fn reject_cell_underflow(text: &str, value: f64) -> Result<()> {
+    if token_underflows_to_zero(text, value) {
         return Err("Nonzero numeric cell underflows binary64".into());
     }
     Ok(())
@@ -530,6 +533,19 @@ fn number<T: std::str::FromStr>(
         .parse()
         .map_err(|_| format!("Invalid numeric option {key}").into())
 }
+// Validate decimal conversion before enforcing a model's semantic range.
+fn binary64_option(text: &str, name: &str) -> Result<f64> {
+    let value = text.parse().map_err(|_| format!("Invalid numeric option {name}"))?;
+    if token_underflows_to_zero(text, value) {
+        return Err(format!("Nonzero numeric option underflows binary64: {name}").into());
+    }
+    Ok(value)
+}
+
+fn floating_option(opts: &HashMap<String, String>, key: &str, default: &str) -> Result<f64> {
+    binary64_option(opts.get(key).map(String::as_str).unwrap_or(default), key)
+}
+
 fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -744,7 +760,7 @@ fn run() -> Result<()> {
         features: features.clone(),
         target: target.clone(),
         k: number(&opts, "--k", "5")?,
-        alpha: number(&opts, "--alpha", "1")?,
+        alpha: floating_option(&opts, "--alpha", "1")?,
         training_x: if mixed {
             Vec::new()
         } else {
@@ -884,7 +900,7 @@ fn main() {
 }
 
 fn threshold_option(opts: &HashMap<String, String>) -> Result<f64> {
-    let t: f64 = number(opts, "--threshold", "0.5")?;
+    let t = floating_option(opts, "--threshold", "0.5")?;
     if !t.is_finite() || !(0.0..=1.0).contains(&t) {
         return Err("threshold must be finite and between 0 and 1".into());
     }
@@ -1026,7 +1042,7 @@ fn compare_regression(output: &Path, data: &Table, opts: &HashMap<String, String
             RegressionCandidate::Mean
         } else if let Some(alpha) = token.strip_prefix("ridge:") {
             RegressionCandidate::Ridge {
-                alpha: alpha.parse().map_err(|_| "Invalid ridge candidate alpha")?,
+                alpha: binary64_option(alpha, "ridge candidate alpha")?,
             }
         } else if let Some(k) = token.strip_prefix("knn:") {
             RegressionCandidate::Knn {
