@@ -225,6 +225,12 @@ pub fn nested_grouped_regression(
     let mut out_of_fold_predictions = vec![0.0; x.len()];
     let mut outer_folds = Vec::with_capacity(outer_splits);
     let mut fit_count = 0;
+    // Keep one fold workspace for the entire study. Never truncate it when
+    // the next outer-training roster is smaller: an untouched suffix retains
+    // each owned row's allocation, and is excluded from every estimator.
+    let mut row_workspace = Vec::new();
+    let mut train_y = Vec::new();
+    let mut inner_predictions = Vec::new();
     for (outer_fold_index, (outer, inner_folds)) in
         outer_plan.into_iter().zip(inner_plans).enumerate()
     {
@@ -232,17 +238,13 @@ pub fn nested_grouped_regression(
         let start_fit_count = fit_count;
         let mut scores = Vec::with_capacity(candidates.len());
         let mut best: Option<(usize, f64)> = None;
-        // Borrow original rows through the outer-index roster. Materialize
-        // only the reusable estimator matrices, not a second outer copy.
-        let mut row_workspace = if uses_features {
-            vec![Vec::new(); outer.train_indices.len()]
-        } else {
-            Vec::new()
-        };
-        let mut train_y = Vec::new();
-        // A complete inner plan overwrites every position exactly once.
+        // A complete inner plan overwrites every active position exactly once.
         // An aborted candidate never scores, so stale scratch is unobservable.
-        let mut inner_predictions = vec![0.0; outer_y.len()];
+        inner_predictions.resize(outer_y.len(), 0.0);
+        let inner_rows = outer.train_indices.len();
+        if uses_features {
+            active_feature_workspace(&mut row_workspace, inner_rows);
+        }
         for (candidate_index, candidate) in candidates.iter().enumerate() {
             let mut score = InnerCandidateScore {
                 candidate_index,
@@ -260,7 +262,8 @@ pub fn nested_grouped_regression(
                     // and nonempty planned folds already establish its feature contract.
                     write_mean_predictions(&train_y, &inner.test_indices, &mut inner_predictions)
                 } else {
-                    let (train_x, test_x) = row_workspace.split_at_mut(inner.train_indices.len());
+                    let (train_x, test_x) = row_workspace[..inner_rows]
+                        .split_at_mut(inner.train_indices.len());
                     refill_feature_rows(train_x, x, inner.train_indices.iter().map(|&i| outer.train_indices[i]));
                     refill_feature_rows(test_x, x, inner.test_indices.iter().map(|&i| outer.train_indices[i]));
                     fit_feature_predict(*candidate, train_x, &train_y, test_x).map(|predictions| {
@@ -302,7 +305,6 @@ pub fn nested_grouped_regression(
             }
             scores.push(score);
         }
-        drop(train_y);
         let selected_candidate_index = match best {
             Some((index, _)) => index,
             None => {
@@ -318,8 +320,8 @@ pub fn nested_grouped_regression(
         if matches!(chosen, RegressionCandidate::Mean) {
             write_mean_predictions(&outer_y, &outer.test_indices, &mut out_of_fold_predictions)
         } else {
-            row_workspace.resize_with(x.len(), Vec::new);
-            let (train_x, test_x) = row_workspace.split_at_mut(outer.train_indices.len());
+            let (train_x, test_x) = active_feature_workspace(&mut row_workspace, x.len())
+                .split_at_mut(outer.train_indices.len());
             refill_feature_rows(train_x, x, outer.train_indices.iter().copied());
             refill_feature_rows(test_x, x, outer.test_indices.iter().copied());
             fit_feature_predict(chosen, train_x, &outer_y, test_x).map(|predictions| {
@@ -408,6 +410,13 @@ fn validate_inputs(
     Ok(())
 }
 
+fn active_feature_workspace(workspace: &mut Vec<Vec<f64>>, size: usize) -> &mut [Vec<f64>] {
+    if workspace.len() < size {
+        workspace.resize_with(size, Vec::new);
+    }
+    &mut workspace[..size]
+}
+
 fn refill_feature_rows(
     out: &mut [Vec<f64>],
     x: &[Vec<f64>],
@@ -453,7 +462,7 @@ fn fit_feature_predict(
 
 #[cfg(test)]
 mod scratch_tests {
-    use super::refill_feature_rows;
+    use super::{active_feature_workspace, refill_feature_rows};
 
     #[test]
     fn nested_refill_binds_inner_positions_to_outer_source_rows() {
@@ -468,6 +477,22 @@ mod scratch_tests {
         refill_feature_rows(&mut workspace, &x, [2, 0].into_iter());
         assert_eq!(workspace, [x[2].clone(), x[0].clone()]);
         assert_eq!(workspace[0].as_ptr(), old_allocation);
+    }
+
+    #[test]
+    fn smaller_active_roster_retains_but_never_reads_previous_fold_rows() {
+        let x = [[0.0, -0.0], [1.0, 2.0], [3.0, 4.0], [5.0, 6.0]].map(Vec::from);
+        let mut scratch = Vec::new();
+        let whole = active_feature_workspace(&mut scratch, 4);
+        refill_feature_rows(whole, &x, [0, 1, 2, 3].into_iter());
+        let addresses: Vec<_> = whole.iter().map(|row| row.as_ptr()).collect();
+        let smaller = active_feature_workspace(&mut scratch, 2);
+        refill_feature_rows(smaller, &x, [3, 0].into_iter());
+        assert_eq!(smaller, [x[3].clone(), x[0].clone()]);
+        let whole = active_feature_workspace(&mut scratch, 4);
+        refill_feature_rows(whole, &x, [2, 1, 3, 0].into_iter());
+        assert_eq!(whole, [x[2].clone(), x[1].clone(), x[3].clone(), x[0].clone()]);
+        assert!(whole.iter().map(|row| row.as_ptr()).eq(addresses));
     }
 
     #[test]
