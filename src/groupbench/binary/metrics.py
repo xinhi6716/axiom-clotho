@@ -344,7 +344,9 @@ def paired_auc_tie_audit(rows, *, expected_roster):
             "groups_without_comparable_classes": incomplete, "equal_group": balanced}
 
 
-def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_counts=None):
+def paired_brier_missing_label_bounds(
+    rows, *, expected_roster, group_event_counts=None, total_event_count=None
+):
     """Sharp B-minus-A Brier bounds on a fixed roster with unavailable labels.
 
     Each row is (row_id, 0/1/None, probability_a, probability_b); None labels
@@ -352,8 +354,10 @@ def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_coun
     roster and forecasts without using the scored truth. Optional
     group_event_counts maps declared group IDs to independently certified
     integer *total* positive counts (observed and missing) on that same
-    roster. Unspecified groups remain unconstrained. There are no cross-group
-    restrictions in this model. The output is descriptive sensitivity, not
+    roster. Optional total_event_count certifies the overall number on the
+    same roster, including known labels and any fixed group counts. It restricts
+    unallocated events to groups without individual totals. Without it those
+    groups remain unconstrained. The output is descriptive sensitivity, not
     a missingness correction, recorded label reconstruction or inference.
     """
     from fractions import Fraction
@@ -380,6 +384,10 @@ def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_coun
                    for g, v in declared.items())):
         raise ValueError("Event totals must be nonnegative integer counts for declared groups.")
 
+    if total_event_count is not None and (
+        type(total_event_count) is not int or not 0 <= total_event_count <= len(roster)
+    ):
+        raise ValueError("Overall event total must be a bounded nonnegative integer.")
     unit = _BINARY64_QUANTUM_DENOMINATOR
     seen, totals = set(), {}
     for row in rows:
@@ -408,6 +416,8 @@ def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_coun
         raise ValueError("Paired rows must match the frozen roster exactly.")
 
     bounds, n_missing = [], 0
+    assigned = 0
+    free_row, free_group = [], []
     for group, (n, positives_seen, baseline, increments) in totals.items():
         k = len(increments)
         n_missing += k
@@ -417,17 +427,40 @@ def paired_brier_missing_label_bounds(rows, *, expected_roster, group_event_coun
                 raise ValueError("A declared event total contradicts observed and missing labels.")
             ordered = sorted(increments)
             low, high = sum(ordered[:count]), sum(ordered[k-count:])
+            assigned += declared[group]
+        elif total_event_count is not None:
+            assigned += positives_seen
+            free_row.extend(increments)
+            free_group.extend(Fraction(d, n) for d in increments)
+            low = high = 0
         else:
             low, high = (sum(x for x in increments if x < 0),
                          sum(x for x in increments if x > 0))
         bounds.append((n, baseline + low, baseline + high))
 
+    row_extra = group_extra = (0, 0)
+    if total_event_count is not None:
+        remainder = total_event_count - assigned
+        if not 0 <= remainder <= len(free_row):
+            raise ValueError("Overall event total contradicts group totals or the observed labels.")
+        # Once explicitly restricted groups have been assigned, the remaining
+        # labels share just one discrete budget. Use separate cost orders:
+        # equal-group weights rescale each increment by its group's row count.
+        def extreme(values):
+            if remainder == 0:
+                return 0, 0
+            ordered = sorted(values)
+            return sum(ordered[:remainder]), sum(ordered[-remainder:])
+
+        row_extra, group_extra = extreme(free_row), extreme(free_group)
     square = unit**2
     return {
         "n_rows": len(rows), "n_declared_groups": len(groups),
         "n_missing_labels": n_missing, "n_groups_with_event_counts": len(declared),
         "row_weighted_b_minus_a_brier_bounds": tuple(
-            Fraction(sum(b[j] for b in bounds), len(rows)*square) for j in (1, 2)),
+            Fraction(sum(b[j] for b in bounds) + row_extra[j-1], len(rows)*square)
+            for j in (1, 2)),
         "equal_group_b_minus_a_brier_bounds": tuple(
-            sum(Fraction(b[j], b[0]*square) for b in bounds) / len(bounds) for j in (1, 2)),
+            (sum(Fraction(b[j], b[0]) for b in bounds) + group_extra[j-1]) / (len(bounds)*square)
+            for j in (1, 2)),
     }
