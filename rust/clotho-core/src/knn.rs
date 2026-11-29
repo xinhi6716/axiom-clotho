@@ -140,6 +140,16 @@ impl KnnRegressor {
         if self.k == 2 && self.targets.len() >= 8 {
             return self.predict_two(x);
         }
+        // Long 1D rosters favor a small, fixed-size selection over storing
+        // the entire distance list. Wider and short rosters use the existing
+        // general selector.
+        if self.scales.len() == 1 && self.targets.len() >= 64 {
+            match self.k {
+                3 => return self.predict_small::<3>(x),
+                4 => return self.predict_small::<4>(x),
+                _ => {}
+            }
+        }
         // Every query needs fresh distances, but their capacity depends only
         // on training size. Allocate lazily after the first scaling check.
         let mut distance_workspace = None;
@@ -176,6 +186,29 @@ impl KnnRegressor {
                     }
                 })?;
                 exact_mean::checked_mean([self.targets[first.1], self.targets[second.1]].into_iter(), 2)
+            })
+            .collect()
+    }
+
+    #[inline(never)]
+    fn predict_small<const K: usize>(&self, rows: &[Vec<f64>]) -> Result<Vec<f64>, KnnError> {
+        rows.iter()
+            .map(|row| {
+                self.validate_query_scaling(row)?;
+                let mut best = [(f64::INFINITY, 0); K];
+                self.visit_distances(row, |index, distance| {
+                    if distance < best[K - 1].0 {
+                        let mut slot = K - 1;
+                        while slot != 0 && distance < best[slot - 1].0 {
+                            best[slot] = best[slot - 1];
+                            slot -= 1;
+                        }
+                        // Strict insertion leaves equal distances in original
+                        // row order, even across a tie at the final position.
+                        best[slot] = (distance, index);
+                    }
+                })?;
+                exact_mean::checked_mean(best.into_iter().map(|(_, i)| self.targets[i]), K)
             })
             .collect()
     }
@@ -324,6 +357,50 @@ mod stable_two_tests {
         assert!(matches!(KnnRegressor::fit(&rows, &[0.0; 33], 2), Err(KnnError::NumericOverflow)));
         rows[32][0] = f64::from_bits(2);
         assert!(KnnRegressor::fit(&rows, &[0.0; 33], 2).is_ok());
+    }
+
+    #[test]
+    fn small_streaming_matches_full_stable_distance_sort_with_signed_ties() {
+        let mut state = 42263_u64;
+        for n in [64_usize, 65, 103, 1024] {
+            let train: Vec<_> = (0..n).map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                vec![((state >> 32) % 41) as f64 - 20.0]
+            }).collect();
+            let targets: Vec<_> = (0..n).map(|i| match i % 7 {
+                0 => -0.0,
+                1 => f64::MAX,
+                2 => -f64::MAX,
+                3 => f64::from_bits(3),
+                _ => i as f64,
+            }).collect();
+            let query: Vec<_> = (-52..=52).map(|i| vec![i as f64 / 2.0]).collect();
+            for k in [3, 4] {
+                let model = KnnRegressor::fit(&train, &targets, k).unwrap();
+                for row in &query {
+                    let mut all = Vec::new();
+                    model.visit_distances(row, |i, d| all.push((d.to_bits(), i))).unwrap();
+                    all.sort_unstable();
+                    let expected = exact_mean::checked_mean(
+                        all[..k].iter().map(|&(_, i)| targets[i]), k,
+                    ).map(f64::to_bits);
+                    assert_eq!(model.predict(&[row.clone()]).map(|v| v[0].to_bits()), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_streaming_checks_every_distance_even_after_perfect_matches() {
+        let query = 1e-23_f64;
+        let late = f64::from_bits(query.to_bits() + 1);
+        let mut training = vec![vec![query]; 64];
+        training[61][0] = 1e300;
+        training[63][0] = late;
+        for k in [3, 4] {
+            let model = KnnRegressor::fit(&training, &[1.0; 64], k).unwrap();
+            assert_eq!(model.predict(&[vec![query]]), Err(KnnError::NumericOverflow));
+        }
     }
 
     #[test]
