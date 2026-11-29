@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import stat
 
-from .data import MAX_FEATURES
+from . import _MAX_TABULAR_FEATURES as MAX_FEATURES
 from .verification import _signature
 
 

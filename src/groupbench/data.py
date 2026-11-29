@@ -14,8 +14,9 @@ import numpy as np
 import pandas as pd
 from pandas.api.types import is_bool_dtype, is_list_like, is_numeric_dtype
 
+from . import _MAX_TABULAR_FEATURES as MAX_FEATURES
+
 MAX_ROWS = 20_000
-MAX_FEATURES = 100
 _SURROGATE_CODE_POINT = re.compile("[\ud800-\udfff]")
 
 

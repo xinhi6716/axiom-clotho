@@ -9,6 +9,7 @@ __version__ = "0.3.0b7"
 _LEGACY_ENCODING = "legacy-v1"
 _DISTINCT_ENCODING = "distinct-v2"
 _CATEGORICAL_ENCODINGS = (_LEGACY_ENCODING, _DISTINCT_ENCODING)
+_MAX_TABULAR_FEATURES = 100
 _GROUP_STRATEGY = "group_kfold"
 _DOMAIN_STRATEGY = "leave_one_domain_out"
 

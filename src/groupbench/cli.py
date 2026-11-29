@@ -581,6 +581,25 @@ def _numeric_csv_audit_main(argv):
     return 0
 
 
+def _validate_feature_manifest_main(argv):
+    parser = argparse.ArgumentParser(prog="mlcalc validate-feature-manifest", allow_abbrev=False,
+        description="Check the standalone version-1 feature declaration without reading a training table.")
+    parser.add_argument("manifest", type=Path, help="Local feature_schema.json")
+    args = parser.parse_args(argv)
+    _load_dependencies("read_feature_manifest")
+    try:
+        features = read_feature_manifest(args.manifest)
+    except (ValueError, TypeError, OSError):
+        print("feature manifest rejected: unavailable local file or invalid version-1 feature declaration.",
+              file=sys.stderr)
+        return 2
+    print(json.dumps({"schema_id": "mlcalc.feature_manifest_preflight", "schema_version": 1,
+                      "feature_manifest_version": 1, "n_features": len(features),
+                      "claim_scope": "declaration_only", "training_columns_verified": False},
+                     sort_keys=True, allow_nan=False))
+    return 0
+
+
 def _validate_prediction_main(run_dir):
     # The prediction schema reader uses only the standard library; keep this
     # route outside the model-dependency and pandas-specific error boundary.
@@ -606,6 +625,8 @@ def _leaderboard_float(value):
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "validate-feature-manifest":
+        return _validate_feature_manifest_main(argv[1:])
     if argv and argv[0] == "verify":
         return _verify_main(argv[1:])
     if argv and argv[0] == "plan-group-forward-windows":
@@ -689,6 +710,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("validate-feature-manifest", add_help=False,
+                   help="Preflight a standalone feature declaration without reading training data")
     sub.add_parser("audit-numeric-csv", add_help=False,
                    help="Check frozen CSV row count, ordered header, and exact decimal fields")
     sub.add_parser("audit-zip-payloads", add_help=False,

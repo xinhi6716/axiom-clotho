@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +37,49 @@ class FeatureManifestTests(unittest.TestCase):
 
     def read_schema(self, schema):
         return self.read_raw(json.dumps(schema, ensure_ascii=False).encode("utf-8"))
+
+    def test_installed_route_preflights_manifest_without_loading_ml_dependencies(self):
+        from groupbench import cli
+        with tempfile.TemporaryDirectory() as temp:
+            valid, bad = Path(temp, "private-valid.json"), Path(temp, "private-invalid.json")
+            schema = schema_for(["private-name", "comma,column"])
+            valid.write_text(json.dumps(schema), encoding="utf-8")
+            bad.write_text(json.dumps({**schema, "target_columns": ["private-name"]}), encoding="utf-8")
+            before = {p.name: p.read_bytes() for p in (valid, bad)}
+            root = Path(cli.__file__).resolve().parents[1]
+            env = dict(os.environ, PYTHONPATH=str(root), PYTHONDONTWRITEBYTECODE="1")
+
+            # Startup -S blocks site packages in source tests and the guard explicitly
+            # forbids ML/data imports even if tests are run against installed packages.
+            guard = """
+import builtins, runpy, sys
+original = builtins.__import__
+def checked(name, globals=None, locals=None, fromlist=(), level=0):
+    if name.split('.')[0] in {'numpy','pandas','sklearn'}:
+        raise AssertionError('unexpected ML import')
+    return original(name, globals, locals, fromlist, level)
+builtins.__import__ = checked
+module = sys.argv.pop(1)
+runpy.run_module(module, run_name='__main__', alter_sys=True)
+"""
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                def invoke(*args):
+                    return subprocess.run(
+                        [sys.executable, "-S", "-c", guard, module, *prefix, *args],
+                        cwd=temp, env=env, capture_output=True, text=True, timeout=15)
+                with self.subTest(module=module):
+                    command = "validate-feature-manifest"
+                    accepted = invoke(command, str(valid))
+                    self.assertEqual((accepted.returncode, accepted.stderr), (0, ""), accepted.stderr)
+                    self.assertEqual(json.loads(accepted.stdout)["n_features"], 2)
+                    self.assertNotIn("private", accepted.stdout)
+                    self.assertIn(command, invoke("--help").stdout)
+                    for args in ((str(bad),), ("missing-private.json",), (str(valid), "--unsupported"), ()):
+                        failed = invoke(command, *args)
+                        self.assertEqual((failed.returncode, failed.stdout), (2, ""))
+                        self.assertNotIn("Traceback", failed.stderr)
+                    self.assertNotIn("private", invoke(command, str(bad)).stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in Path(temp).iterdir()}, before)
 
     def test_exact_schema_shape_returns_only_declared_names_in_original_order(self):
         schema = schema_for(["温度", "a,b"])
