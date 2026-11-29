@@ -211,7 +211,7 @@ associations per document. It does not score outcomes, verify actual control
 availability or show that an updated policy improves forecasts.
 
 
-### CLI: audit adjacent gaps against a frozen maximum
+### CLI: audit adjacent gaps against frozen cadence bounds
 
 ```sh
 mlcalc audit-schedule-gaps schedule.json frozen-contract.json
@@ -230,8 +230,13 @@ Sort within each group by exact timestamp; gaps are between consecutive
 observations. Distinct rows with identical timestamps contribute zero gaps;
 zero gaps also count as equal to the maximum if it is zero. Groups with only
 one timestamp are counted separately and supply no gap. A gap exactly at the
-maximum is not counted as above it. Output contains only aggregate counts.
-It does not infer missing observations, interpolate, or inspect outcomes.
+maximum is not counted as above it. To detect too-close observations as well,
+include an optional exact `"min_gap"` between zero and `"max_gap"`, inclusive.
+The report then adds counts for gaps strictly below the minimum, gaps equal
+to it, and groups with at least one short gap. Equal minimum and maximum are
+allowed; a gap at that value enters both equality counts and neither violation
+count. Omitting the minimum leaves the original report unchanged. Output
+contains only aggregate counts. It does not infer missing observations, interpolate, or inspect outcomes.
 Each file has at most 20,000 rows and must contain bounded local UTF-8 JSON.
 
 

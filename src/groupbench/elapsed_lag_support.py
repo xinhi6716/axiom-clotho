@@ -451,22 +451,30 @@ def control_availability_main(argv=None):
 
 
 def audit_schedule_gaps(schedule, contract):
-    """Count adjacent elapsed gaps above a frozen bound, without interpolation."""
-    associations = _document(contract, {"associations", "time_unit", "max_gap"}, "associations")
+    """Count adjacent elapsed gaps outside declared bounds, without interpolation."""
+    fields = {"associations", "time_unit", "max_gap"}
+    has_minimum = type(contract) is dict and "min_gap" in contract
+    if has_minimum:
+        fields.add("min_gap")
+    associations = _document(contract, fields, "associations")
     expected = _associations({"schema_version": 1, "associations": associations})
     expected_unit = _label(contract["time_unit"])
     maximum = _number(contract["max_gap"], "Maximum gap")
     if maximum < 0:
         raise ValueError("Maximum gap must be nonnegative")
+    minimum = _number(contract["min_gap"], "Minimum gap") if has_minimum else None
+    if minimum is not None and not 0 <= minimum <= maximum:
+        raise ValueError("Minimum gap must be nonnegative and not exceed the maximum")
 
     schedule_unit, grouped = _schedule(schedule, expected)
     if schedule_unit != expected_unit:
         raise ValueError("Time-unit declarations must match exactly")
 
     above = tied = zero = singleton = affected = 0
+    below = tied_minimum = short_groups = 0
     for timestamps in grouped.values():
         singleton += len(timestamps) == 1
-        exceeds = False
+        exceeds = too_short = False
         for left, right in pairwise(sorted(timestamps)):
             gap = right - left
             zero += gap == 0
@@ -474,9 +482,15 @@ def audit_schedule_gaps(schedule, contract):
             if gap > maximum:
                 above += 1
                 exceeds = True
+            if minimum is not None:
+                tied_minimum += gap == minimum
+                if gap < minimum:
+                    below += 1
+                    too_short = True
         affected += exceeds
+        short_groups += too_short
 
-    return {
+    report = {
         "schema_id": "mlcalc.schedule_gap_audit", "schema_version": 1,
         "claim_scope": "descriptive_declared_schedule_only",
         "n_rows": len(expected), "n_groups": len(grouped),
@@ -485,13 +499,17 @@ def audit_schedule_gaps(schedule, contract):
         "n_zero_gaps": zero, "n_gaps_equal_maximum": tied,
         "n_gaps_above_maximum": above, "n_groups_with_above_maximum_gaps": affected,
     }
+    if has_minimum:
+        report.update(n_gaps_below_minimum=below, n_gaps_equal_minimum=tied_minimum,
+                      n_groups_with_below_minimum_gaps=short_groups)
+    return report
 
 
 def schedule_gap_main(argv=None):
     parser = argparse.ArgumentParser(prog="mlcalc audit-schedule-gaps", allow_abbrev=False,
         description="Audit adjacent within-group schedule gaps; aggregate counts, no outcomes.")
     parser.add_argument("schedule", type=Path, help="Local v1 timestamp schedule JSON")
-    parser.add_argument("contract", type=Path, help="Separate frozen v1 associations, time unit, and maximum gap")
+    parser.add_argument("contract", type=Path, help="Separate frozen v1 associations, time unit, maximum gap and optional minimum gap")
     args = parser.parse_args(argv)
     try:
         report = audit_schedule_gaps(load_document(_read_input(args.schedule)),

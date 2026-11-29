@@ -47,10 +47,24 @@ class ScheduleGapsCliTests(unittest.TestCase):
                 self.assertEqual(summary["n_gaps_equal_maximum"], 1)
                 self.assertEqual(summary["n_gaps_above_maximum"], 1)
                 self.assertEqual(summary["n_zero_gaps"], 1)
+                self.assertNotIn("n_gaps_below_minimum", summary)
                 self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+                for literal, expected in (("0", (0, 1, 0)), ("1", (1, 1, 1)),
+                                          ("0.000000000000001", (1, 0, 1))):
+                    contract.write_text(valid_contract.replace('"max_gap":1', f'"max_gap":1,"min_gap":{literal}'))
+                    out = invoke(*args)
+                    self.assertEqual((out.returncode, out.stderr), (0, b""))
+                    self.assertNotIn(b"private", out.stdout)
+                    extended = json.loads(out.stdout)
+                    self.assertEqual(tuple(extended.pop(k) for k in (
+                        "n_gaps_below_minimum", "n_gaps_equal_minimum",
+                        "n_groups_with_below_minimum_gaps")), expected)
+                    self.assertEqual(extended, summary)
                 for bad_schedule, bad_contract in (
                     (good.replace('["private-e","private-Y",-999]', '["private-e","private-X",-999]'),
                      valid_contract),
+                    *( (good, valid_contract.replace('"max_gap":1', f'"max_gap":1,"min_gap":{v}'))
+                       for v in ("null", "true", "-1", "1.000000000000001") ),
                     (good, valid_contract.replace("private-tick", "other-unit")),
                     (good, valid_contract.replace('"max_gap":1', '"max_gap":true')),
                     (good, valid_contract.replace('"max_gap":1', '"max_gap":-1')),
