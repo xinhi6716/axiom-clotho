@@ -156,18 +156,25 @@ def _reject_stale_temporal(directory_fd):
         raise ValueError("Temporal bundle contains unverified legacy artifacts; use a separate run directory.")
 
 
-def verify_bundle(run_dir) -> VerificationResult:
+def verify_bundle(run_dir, *, expected_checksums_sha256=None) -> VerificationResult:
     """Verify exact writer file sets without loading models or reading sources.
 
     The checksum file is capped at 16 KiB, and each of at most four payloads at
     64 MiB. Unexpected files are neither opened nor verified. Prediction bundles
     must not contain stale report.html or summary.json entries. Temporal bundles
     reject all four known legacy payload names without parsing their own payload. No writes occur.
+    An optional independently recorded manifest digest pins its exact bytes.
     Directory/payload races detected by metadata checks fail, but this is not a
     lock or a guarantee of a filesystem-atomic snapshot under concurrent mutation.
     """
+    if expected_checksums_sha256 is not None and (
+            not isinstance(expected_checksums_sha256, str)
+            or re.fullmatch(r"[0-9a-fA-F]{64}", expected_checksums_sha256) is None):
+        raise ValueError("Expected checksum manifest digest must be exactly 64 hexadecimal SHA-256 characters.")
     with _open_run_directory(run_dir) as directory_fd:
-        _, _, raw, signature = _read_file(directory_fd, "checksums.json", MAX_CHECKSUM_BYTES, collect=True)
+        digest, _, raw, signature = _read_file(directory_fd, "checksums.json", MAX_CHECKSUM_BYTES, collect=True)
+        if expected_checksums_sha256 is not None and digest != expected_checksums_sha256.lower():
+            raise ValueError("checksums.json does not match the independently supplied SHA-256.")
         records = _checksum_records(raw)
         bundle_type = ("prediction" if set(records) == PREDICTION_FILES else
                        "temporal_evaluation" if set(records) == TEMPORAL_FILES else "evaluation")

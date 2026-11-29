@@ -283,6 +283,8 @@ def _add_verify_parser(sub):
                             epilog="Requires POSIX no-follow file access. Limits: 16 KiB checksums.json; 64 MiB per payload. Exit status: 0 verified, 2 failed.")
     verify.add_argument("run_dir", type=Path, help="Existing evaluation or prediction directory (no symlink components)")
     verify.add_argument("--json", action="store_true", help="Emit one versioned aggregate receipt on stdout")
+    verify.add_argument("--expected-checksums-sha256", metavar="HEX",
+                        help="Require checksums.json to match an independently recorded SHA-256")
     return verify
 
 
@@ -293,7 +295,9 @@ def _verify_main(argv):
     args = parser.parse_args(argv)
     _load_dependencies("verify_bundle")
     try:
-        result = verify_bundle(args.run_dir)
+        options = {} if args.expected_checksums_sha256 is None else {
+            "expected_checksums_sha256": args.expected_checksums_sha256}
+        result = verify_bundle(args.run_dir, **options)
         if args.json:
             document = {
                 "schema_id": "mlcalc.bundle_byte_verification",
@@ -307,9 +311,13 @@ def _verify_main(argv):
                 "execution_verified": False,
                 "atomic_snapshot": False,
             }
+            if options:
+                document["checksum_manifest_pin_matched"] = True
             print(json.dumps(document, sort_keys=True, allow_nan=False))
             return 0
         print(f"Verified {result.bundle_type} bundle: {len(result.files)} files, {result.total_bytes} payload bytes match checksums.json.")
+        if options:
+            print("Checksum manifest matches the independently supplied SHA-256.")
         print("Byte integrity only, not scientific/model correctness, authenticity, or proof of execution.")
         print("Unlisted files are not checked. This is not an atomic directory snapshot; verify an idle directory.")
         return 0

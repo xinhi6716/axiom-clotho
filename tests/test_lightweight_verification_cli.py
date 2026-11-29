@@ -11,8 +11,8 @@ import unittest
 from groupbench import verification
 
 SOURCE = str(Path(__file__).resolve().parents[1] / "src")
-# Exact shared verify help with the opt-in JSON receipt.
-HELP_SHA256 = "b4049dd61353c9d4565acd747765b55ce3f2df42bda65bac28ececb1987b8ea9"
+# Exact shared verify help with the opt-in JSON receipt and checksum manifest pin.
+HELP_SHA256 = "4033a55184f695017a0823547ff26a397611bd76e030c04c92a8fee1fe53e759"
 ROUTES = (
     ("console", "mlcalc", "groupbench.cli:main", []),
     ("console", "groupbench", "groupbench.cli:main", []),
@@ -115,6 +115,36 @@ class LightweightVerificationCLITests(unittest.TestCase):
             state[str(path.relative_to(self.root))] = (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns, value)
         return state
 
+    @unittest.skipUnless(verification._SAFE_OPEN_SUPPORTED, "Requires POSIX no-follow descriptor access")
+    def test_independent_manifest_pin_accepts_only_exact_bundle_and_retains_default(self):
+        folder, payloads = self.make_bundle("original")
+        replacement, _ = self.make_bundle("replacement")
+        manifest = folder / "checksums.json"
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        # A differing manifest can be internally consistent even for the same payload.
+        alternate = replacement / "checksums.json"
+        alternate.write_bytes(alternate.read_bytes() + b"\n")
+        before = self.snapshot()
+        for route in (ROUTES[0], ROUTES[2]):
+            self.assertEqual(self.invoke(route, [str(replacement)]).stdout,
+                             expected_stdout("prediction", payloads))
+            for args in ([str(folder), "--expected-checksums-sha256", digest.upper()],
+                         [str(folder), "--expected-checksums-sha256", digest, "--json"]):
+                accepted = self.invoke(route, args)
+                self.assertEqual((accepted.returncode, accepted.stderr), (0, b""))
+                if "--json" in args:
+                    self.assertIs(json.loads(accepted.stdout)["checksum_manifest_pin_matched"], True)
+            changed = self.invoke(route, [str(replacement), "--expected-checksums-sha256", digest])
+            self.assertEqual((changed.returncode, changed.stdout), (2, b""))
+            self.assertIn(b"does not match", changed.stderr)
+            malformed = self.invoke(route, [str(folder), "--expected-checksums-sha256", "short"])
+            self.assertEqual((malformed.returncode, malformed.stdout), (2, b""))
+            self.assertIn(b"64 hexadecimal", malformed.stderr)
+            unsupported = self.invoke(route, [str(folder), "--unsupported"])
+            self.assertEqual((unsupported.returncode, unsupported.stdout), (2, b""))
+            self.assertIn(b"unrecognized arguments", unsupported.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_console_entrypoint_targets_match_project_declaration(self):
         source = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
         for kind, label, target, _ in ROUTES:
@@ -184,7 +214,9 @@ class LightweightVerificationCLITests(unittest.TestCase):
                 with self.subTest(route=route[1], args=args):
                     result = self.invoke(route, args)
                     self.assertEqual((result.returncode, result.stdout), (2, b""))
-                    self.assertEqual(result.stderr, b"usage: groupbench verify [-h] [--json] run_dir\ngroupbench verify: error: " + error + b"\n")
+                    self.assertEqual(result.stderr, (
+                        b"usage: groupbench verify [-h] [--json] [--expected-checksums-sha256 HEX]\n"
+                        b"                         run_dir\ngroupbench verify: error: " + error + b"\n"))
         self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(verification._SAFE_OPEN_SUPPORTED, "Requires POSIX no-follow descriptor access")
