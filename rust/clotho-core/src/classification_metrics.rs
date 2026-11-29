@@ -415,6 +415,8 @@ fn ranked_auc(
         ordered_concordance(encoded.rev())
     } else if !descending && probability.windows(2).all(|w| w[0] <= w[1]) {
         ordered_concordance(encoded)
+    } else if let Some(concordance) = few_score_concordance(probability.len(), encoded.clone()) {
+        concordance
     } else {
         let mut ranked: Vec<u64> = encoded.collect();
         ranked.sort_unstable_by(|left, right| (left >> 1).cmp(&(right >> 1)));
@@ -422,6 +424,41 @@ fn ranked_auc(
     };
     let pairs = n_positive as f64 * n_negative as f64;
     Some((concordance / pairs).clamp(0.0, 1.0))
+}
+
+// Quantized scores can come in any acquisition order. Keep the fast path
+// bounded: on score nine, abandon it without consuming the rest of the rows.
+fn few_score_concordance(n: usize, ranked: impl Iterator<Item = u64>) -> Option<f64> {
+    const BINS: usize = 8;
+    if n < 256 {
+        return None;
+    }
+    let mut groups = [(0_u64, 0_usize, 0_usize); BINS];
+    let mut used = 0;
+    for row in ranked {
+        let key = row >> 1;
+        let i = match groups[..used].iter().position(|entry| entry.0 == key) {
+            Some(i) => i,
+            None if used < BINS => {
+                let i = used;
+                groups[i].0 = key;
+                used += 1;
+                i
+            }
+            None => return None,
+        };
+        let p = (row & 1) as usize;
+        groups[i].1 += p;
+        groups[i].2 += 1 - p;
+    }
+    groups[..used].sort_unstable_by_key(|entry| entry.0);
+    let mut sum = CompensatedSum::default();
+    let mut negatives_before = 0;
+    for &(_, p, n) in &groups[..used] {
+        add_tie_group(&mut sum, p, n, negatives_before);
+        negatives_before += n;
+    }
+    Some(sum.total())
 }
 
 // The same raw endpoint counts drive AUC for every decision threshold.
@@ -495,6 +532,48 @@ impl CompensatedSum {
 
     fn total(self) -> f64 {
         self.sum + self.correction
+    }
+}
+
+#[cfg(test)]
+mod quantized_auc_tests {
+    use super::*;
+
+    #[test]
+    fn quantized_auc_bitwise_matches_sorted_fallback() {
+        let scores = [-0.0_f64, 0.0, f64::from_bits(1), 0.05, 0.125, 0.25, 0.5, 0.875, 1.0];
+        for size in [255, 256, 511, 4096, 20_000] {
+            for seed in 1..12_u64 {
+                let mut state = seed;
+                let mut encoded = Vec::new();
+                for _ in 0..size {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let score = scores[((state >> 26) % scores.len() as u64) as usize];
+                    encoded.push((score.to_bits() << 1) | (state >> 57 & 1));
+                }
+                let got = few_score_concordance(size, encoded.iter().copied());
+                if size < 256 {
+                    assert!(got.is_none());
+                } else {
+                    encoded.sort_unstable_by_key(|row| row >> 1);
+                    assert_eq!(got.unwrap().to_bits(), ordered_concordance(encoded.into_iter()).to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ninth_score_abandons_bins_and_restarts_full_auc() {
+        let scores: Vec<f64> = (0..512).map(|i| f64::from(i * 613 % 101) / 100.0).collect();
+        let labels: Vec<f64> = (0..512).map(|i| f64::from(u8::from(i % 7 < 3))).collect();
+        let mut rows: Vec<_> = scores.iter().zip(&labels)
+            .map(|(&s, &y)| (s.to_bits() << 1) | u64::from(y == 1.0)).collect();
+        assert!(few_score_concordance(rows.len(), rows.iter().copied()).is_none());
+        rows.sort_unstable_by_key(|row| row >> 1);
+        let p = labels.iter().filter(|&&y| y == 1.0).count();
+        let n = labels.len() - p;
+        let expected = ordered_concordance(rows.into_iter()) / (p * n) as f64;
+        assert_eq!(ranked_auc(&labels, &scores, p, n, false).unwrap().to_bits(), expected.to_bits());
     }
 }
 
