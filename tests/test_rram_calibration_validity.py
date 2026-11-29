@@ -89,3 +89,21 @@ class CalibrationValidityTest(unittest.TestCase):
                          [2, 3, 1, 1])
         bad = evidence.replace("A,2000-01-01T00:00:01Z", "A,2000-01-01T00:00:05Z")
         self.assertEqual(self.run_audit(roster, bad, cert, by_interval=True, by_range=True).returncode, 2)
+
+    def test_unknown_scope_labels_do_not_form_calibration_matches(self):
+        roster = "A,meter,A,current\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:03Z,R1\n"
+        evidence = "A,2000-01-01T00:00:01Z,cert,R1\n"
+        for bad_roster, bad_scope, bad_read in (
+            (roster.replace("meter", "unknown"), scope.replace("meter", "unknown"), evidence),
+            (roster.replace("current", "UNKNOWN"), scope, evidence),
+            (roster, scope.replace("cert", "UNKNOWN"), evidence.replace("cert", "UNKNOWN")),
+            (roster, scope.replace("R1", "UNKNOWN"), evidence.replace("R1", "UNKNOWN")),
+        ):
+            with self.subTest(scope=bad_scope):
+                got = self.run_audit(bad_roster, bad_read, bad_scope, by_range=True)
+                self.assertEqual(got.returncode, 2)
+                self.assertEqual(got.stdout, "")
+        got = self.run_audit(roster, evidence.replace("R1", "UNKNOWN"), scope, by_range=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["reads_by_status"]["unknown_recorded_range"], 1)

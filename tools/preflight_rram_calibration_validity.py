@@ -28,6 +28,13 @@ def rows(path, fields):
             yield row
 
 
+def known_scope(row):
+    scope = tuple(row[field] for field in ("instrument", "channel", "measurand"))
+    if any(value.casefold() == "unknown" for value in scope):
+        raise ValueError
+    return scope
+
+
 def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False):
     range_field = ["range"] if require_range else []
     roster = {}
@@ -35,7 +42,7 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         key = row.pop("read_id")
         if key in roster:
             raise ValueError
-        roster[key] = tuple(row[field] for field in ("instrument", "channel", "measurand"))
+        roster[key] = known_scope(row)
     if not roster:
         raise ValueError
 
@@ -43,11 +50,13 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
     known_scopes = set()
     for row in rows(cert_path, ["certificate", "instrument", "channel", "measurand", "from_utc", "until_utc"] + range_field):
         start, end = instant(row["from_utc"]), instant(row["until_utc"])
-        scope = tuple(row[field] for field in ("instrument", "channel", "measurand"))
+        scope = known_scope(row)
+        if row["certificate"].casefold() == "unknown":
+            raise ValueError
         key = (row["certificate"], scope)
         known_scopes.add(key)
         if require_range:
-            if row["range"] == "unknown":
+            if row["range"].casefold() == "unknown":
                 raise ValueError
             key += (row["range"],)
         if key in certificates or start >= end:
@@ -83,7 +92,7 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                 status = "unknown_certificate"
             elif cert_scope not in known_scopes:
                 status = "scope_mismatch"
-            elif require_range and recorded_range == "unknown":
+            elif require_range and recorded_range.casefold() == "unknown":
                 status = "unknown_recorded_range"
             else:
                 scope_key = cert_scope + (recorded_range,) if require_range else cert_scope
@@ -107,6 +116,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Supply trusted scope rows and explicitly linked read metadata at exact UTC-second "
         "resolution. Validity uses [from_utc, until_utc); do not round ambiguous capture times. "
+        "The unknown marker is case-insensitive and cannot establish scope or certificate identity. "
         "This does not authenticate certificates or establish measurement accuracy."
     ))
     parser.add_argument("--roster", required=True, type=Path,
