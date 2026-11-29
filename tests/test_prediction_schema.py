@@ -146,6 +146,42 @@ class PredictionSchemaTests(unittest.TestCase):
         write_bundle(self.root, {k: v for k, v in original.items() if k not in cases}, csv=raw)
         self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
 
+    def test_real_writer_groups_cannot_be_replaced_with_lone_surrogates(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        names = ["a", "b", "c", "d", "e", "𠮷"]
+        frame = pd.DataFrame({"g": names * 2, "d": ["A", "A", "B", "B", "C", "C"] * 2,
+                              "x": range(12), "y": range(12)})
+        cases = (("1.1", ("dummy",), {}),
+                 ("1.2", ("dummy",), {"categorical_encoding": "distinct-v2"}),
+                 ("1.3", ("group_median",), {}),
+                 ("1.4", ("dummy",), {"domain": "d", "inner_strategy": "leave_one_domain_out", "inner_splits": None}),
+                 ("1.5", ("group_balanced_ridge",), {}))
+        for version, families, options in cases:
+            with self.subTest(version=version):
+                opts = {"target": "y", "group": "g", "features": ["x"], "baselines": families}
+                if version != "1.4":
+                    opts["inner_splits"] = 2
+                result = fit_predict(frame, frame[["x"]].head(2), **(opts | options))
+                result.write(self.root, overwrite=True)
+                self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+                raw = (self.root / "predictions.csv").read_bytes()
+                manifest = json.loads((self.root / "manifest.json").read_text())
+                invalid = "\ud800"
+                for fold in manifest["inner_folds"]:
+                    for field in ("train_groups", "test_groups"):
+                        fold[field] = sorted(invalid if group == names[-1] else group for group in fold[field])
+                if version == "1.4":
+                    domains = manifest["config"]["group_domains"]
+                    domains[invalid] = domains.pop(names[-1])
+                write_bundle(self.root, manifest, csv=raw)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                with self.assertRaisesRegex(ValueError, "group identities|group partition|mapping identity"):
+                    validate_prediction_bundle_schema(self.root)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
     def test_unknown_metadata_is_explicitly_not_validated_or_followed(self):
         value = manifest()
         value.update(private_source_path="/never/open/this", future_metadata={"opaque": [1, "label"]})

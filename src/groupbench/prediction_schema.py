@@ -96,6 +96,13 @@ def _text(value):
     return isinstance(value, str) and bool(value) and "\0" not in value
 
 
+def _saved_group_identity(value):
+    # Same final text identity guard as the writer, with no numeric coercion
+    # or trimming at replay. JSON escapes can otherwise retain surrogates.
+    return (_text(value) and bool(value.strip())
+            and (value.isascii() or re.search(r"[\ud800-\udfff]", value) is None))
+
+
 def _union(union, components, population):
     """Necessary bounds only. Overlap cannot be reconstructed from aggregates."""
     if not max(components, default=0) <= union <= min(population, sum(components)):
@@ -260,7 +267,7 @@ def _check_prediction_inner_group_identities(audits, prefix="extended"):
         train, test = fold.get("train_groups"), fold.get("test_groups")
         if (not isinstance(train, list) or not isinstance(test, list)
                 or len(train) != fold["train_group_count"] or len(test) != fold["test_group_count"]
-                or any(not _text(g) or not g.strip() for side in (train, test) for g in side)
+                or any(not _saved_group_identity(g) for side in (train, test) for g in side)
                 or type(fold.get("overlap_count")) is not int or fold["overlap_count"] != 0):
             _fail(error)
         train_set, test_set = set(train), set(test)
@@ -641,7 +648,7 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
             _fail("extended-families-v2 inner fold counts differ.")
         tr, te = audit["train_groups"], audit["test_groups"]
         if (not isinstance(tr, list) or not isinstance(te, list)
-                or any(not _text(g) or not g.strip() for g in tr + te)
+                or any(not _saved_group_identity(g) for g in tr + te)
                 or len(tr) != ng_train or len(te) != ng_test
                 or len(set(tr)) != len(tr) or len(set(te)) != len(te)
                 or tr != sorted(tr) or te != sorted(te) or set(tr) & set(te) or tested & set(te)):
@@ -814,7 +821,7 @@ def _domain_config(config, expected_groups):
         _fail("domain mapping group coverage differs.")
     def valid(v):
         return isinstance(v, str) and bool(v) and len(v) <= 128 and v == v.strip() and not any(ord(c)<32 or 127<=ord(c)<=159 for c in v)
-    if any(not isinstance(g, str) or not valid(d) for g, d in mapping.items()):
+    if any(not _saved_group_identity(g) or not valid(d) for g, d in mapping.items()):
         _fail("invalid domain mapping identity.")
     count = _count(config.get("n_domains"), expected_groups, positive=True)
     if count < 2 or count != len(set(mapping.values())):
