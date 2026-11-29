@@ -50,10 +50,11 @@ def condition_support(fit, evaluation, unit, minimum):
     }
 
 
-def lot_support(path, fit, evaluation):
+def lot_support(path, fit, evaluation, calibration=None):
     fit_chips = {key[0] for key in fit}
     eval_chips = {key[0] for key in evaluation}
-    chips = fit_chips | eval_chips
+    cal_chips = {key[0] for key in calibration} if calibration is not None else set()
+    chips = fit_chips | eval_chips | cal_chips
     lot_by_chip = {}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(stream, strict=True)
@@ -71,9 +72,28 @@ def lot_support(path, fit, evaluation):
     fit_lots = {lot_by_chip[chip] for chip in fit_chips}
     eval_lots = {lot_by_chip[chip] for chip in eval_chips}
     shared = fit_lots & eval_lots
-    return {"fit_distinct_lots": len(fit_lots), "evaluation_distinct_lots": len(eval_lots),
+    result = {"fit_distinct_lots": len(fit_lots), "evaluation_distinct_lots": len(eval_lots),
             "shared_declared_lots": len(shared),
             "evaluation_rows_on_fit_lot": sum(lot_by_chip[key[0]] in shared for key in evaluation)}
+    if calibration is not None:
+        cal_lots = {lot_by_chip[chip] for chip in cal_chips}
+        result.update(calibration_distinct_lots=len(cal_lots),
+                      shared_fit_calibration_lots=len(fit_lots & cal_lots),
+                      shared_calibration_evaluation_lots=len(cal_lots & eval_lots))
+    return result
+
+
+def calibration_support(fit, calibration, evaluation, unit):
+    depth = UNITS[unit]
+
+    def overlap(left, right):
+        left_units = {key[:depth] for key in left}
+        shared = left_units & {key[:depth] for key in right}
+        return {"shared_units": len(shared),
+                "right_rows_on_shared_units": sum(key[:depth] in shared for key in right)}
+
+    return {"fit_vs_calibration": overlap(fit, calibration),
+            "calibration_vs_evaluation": overlap(calibration, evaluation)}
 
 
 def main():
@@ -89,6 +109,8 @@ def main():
                         help="require this many distinct fit units at the chosen level for each evaluation condition")
     parser.add_argument("--require-disjoint-lots", type=Path,
                         help="independent chip,lot roster; lot labels must be globally scoped within the cohort")
+    parser.add_argument("--calibration-roster", type=Path,
+                        help="third roster; require all three splits to be pairwise disjoint at the declared unit")
     args = parser.parse_args()
     minimum = args.minimum_fit_units_per_condition
     if minimum is not None and minimum < 1:
@@ -97,8 +119,12 @@ def main():
         _, fit = roster(args.fit_roster)
         _, evaluation = roster(args.evaluation_roster)
         report = support(fit, evaluation, args.disjoint_at)
+        calibration = roster(args.calibration_roster)[1] if args.calibration_roster is not None else None
+        if calibration is not None:
+            report["declared_calibration_disjointness"] = calibration_support(
+                fit, calibration, evaluation, args.disjoint_at)
         if args.require_disjoint_lots is not None:
-            report["declared_lot_support"] = lot_support(args.require_disjoint_lots, fit, evaluation)
+            report["declared_lot_support"] = lot_support(args.require_disjoint_lots, fit, evaluation, calibration)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
@@ -109,8 +135,13 @@ def main():
         report["declared_fit_condition_support"] = fit_support
         failed_support = bool(fit_support["evaluation_conditions_below_minimum"])
     print(json.dumps(report, indent=2, sort_keys=True))
-    shared_lots = report.get("declared_lot_support", {}).get("shared_declared_lots", 0)
-    return int(not report["declared_split_disjoint_at_required_unit"] or failed_support or bool(shared_lots))
+    lot_report = report.get("declared_lot_support", {})
+    shared_lots = any(lot_report.get(key, 0) for key in (
+        "shared_declared_lots", "shared_fit_calibration_lots", "shared_calibration_evaluation_lots"))
+    shared_calibration = any(item["shared_units"]
+                             for item in report.get("declared_calibration_disjointness", {}).values())
+    return int(not report["declared_split_disjoint_at_required_unit"] or failed_support
+               or shared_lots or shared_calibration)
 
 
 if __name__ == "__main__":

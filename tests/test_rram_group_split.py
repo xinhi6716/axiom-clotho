@@ -10,7 +10,7 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_group_spl
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def cli(fit, evaluation, unit, *extra, lots=None):
+def cli(fit, evaluation, unit, *extra, lots=None, calibration=None):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("fit.csv", "eval.csv"))
         for path, rows in ((a, fit), (b, evaluation)):
@@ -20,6 +20,11 @@ def cli(fit, evaluation, unit, *extra, lots=None):
             lot_path = Path(directory) / "lots.csv"
             lot_path.write_text("chip,lot\n" + lots)
             extra += ("--require-disjoint-lots", str(lot_path))
+        if calibration is not None:
+            c = Path(directory) / "calibration.csv"
+            with c.open("w", newline="", encoding="utf-8") as file:
+                csv.writer(file).writerows((HEADER, *calibration))
+            extra += ("--calibration-roster", str(c))
         return subprocess.run([sys.executable, str(TOOL), "--fit-roster", str(a),
                                "--evaluation-roster", str(b), "--disjoint-at", unit, *extra],
                               text=True, capture_output=True, check=False)
@@ -82,3 +87,29 @@ class RramGroupSplit(unittest.TestCase):
         self.assertEqual(cli(fit, held, "chip", lots="A,M1\nB,M2\n").returncode, 0)
         for malformed in ("A,M1\n", "A,M1\nA,M2\nB,M2\n", "A,M1\nB,M2\nC,M3\n"):
             self.assertEqual(cli(fit, held, "chip", lots=malformed).returncode, 2)
+
+    def test_held_chips_must_also_be_disjoint_from_calibration(self):
+        fit = [("fit", 7, 0, "train", "p")]
+        evaluation = [("privateHeld", 7, 0, "test", "p")]
+        leaked = [("privateHeld", 8, 2, "calibration", "q")]
+        self.assertEqual(cli(fit, evaluation, "chip").returncode, 0)
+        run = cli(fit, evaluation, "chip", calibration=leaked)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        report = json.loads(run.stdout)["declared_calibration_disjointness"]
+        self.assertEqual(report["fit_vs_calibration"]["shared_units"], 0)
+        self.assertEqual(report["calibration_vs_evaluation"]["shared_units"], 1)
+        self.assertNotIn("privateHeld", run.stdout)
+        self.assertEqual(cli(fit, evaluation, "cell", calibration=leaked).returncode, 0)
+        self.assertEqual(cli(fit, evaluation, "chip", calibration=fit).returncode, 1)
+        self.assertEqual(cli(fit, evaluation, "chip", calibration=[]).returncode, 2)
+
+    def test_lot_and_calibration_options_check_all_three_rosters(self):
+        fit = [("A", 1, 0, "fit", "p")]
+        cal = [("B", 1, 0, "cal", "p")]
+        eval_ = [("C", 1, 0, "eval", "p")]
+        run = cli(fit, eval_, "chip", lots="A,X\nB,Y\nC,Y\n", calibration=cal)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["declared_lot_support"]["shared_calibration_evaluation_lots"], 1)
+        self.assertEqual(cli(fit, eval_, "chip", lots="A,X\nB,Y\nC,Z\n", calibration=cal).returncode, 0)
+        self.assertEqual(cli(fit, eval_, "chip", lots="A,X\nC,Z\n", calibration=cal).returncode, 2)
