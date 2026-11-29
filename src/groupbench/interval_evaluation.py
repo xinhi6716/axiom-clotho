@@ -944,14 +944,15 @@ def bound_paired_mse_affine_calibration(rows, *, expected_roster, calibration_po
     }
 
 
-def bound_paired_mse_epoch_offsets(rows, *, expected_roster, epoch_offsets):
+def bound_paired_mse_epoch_offsets(rows, *, expected_roster, epoch_offsets, offset_sum=None):
     """Sharp B-minus-A MSE with one independent target offset per epoch.
 
     Rows are (row_id, reported_target, forecast_A, forecast_B). Declare
     (row_id, score_group, calibration_epoch) independently of outcomes.
     Each (epoch, lower, upper) defines a closed additive offset interval
-    shared by all its rows; the Cartesian product across epochs is assumed.
-    Forecasts stay fixed. Score groups need not coincide with metrology epochs.
+    shared by all its rows. The optional offset_sum intersects the Cartesian
+    product with an independently established exact sum of offsets (one term
+    per epoch, not per row). Forecasts stay fixed. Score groups need not coincide with metrology epochs.
     This conditional sensitivity analysis does not estimate or validate setup.
     """
     if type(expected_roster) not in (list, tuple) or not 1 <= len(expected_roster) <= MAX_ROWS:
@@ -980,6 +981,11 @@ def bound_paired_mse_epoch_offsets(rows, *, expected_roster, epoch_offsets):
         support[epoch] = (lo, hi)
     if set(support) != set(epoch_by_id.values()):
         raise ValueError("Offset intervals must match the declared epochs exactly.")
+    required_sum = None if offset_sum is None else _number(offset_sum)
+    sum_lower = sum(lo for lo, _ in support.values())
+    sum_upper = sum(hi for _, hi in support.values())
+    if required_sum is not None and not sum_lower <= required_sum <= sum_upper:
+        raise ValueError("Offset sum lies outside the feasible support.")
 
     if type(rows) not in (tuple, list) or not 1 <= len(rows) <= MAX_ROWS:
         raise ValueError("Rows must be a bounded nonempty sequence.")
@@ -1002,6 +1008,26 @@ def bound_paired_mse_epoch_offsets(rows, *, expected_roster, epoch_offsets):
             slopes[k][epoch] += w * slope
 
     def bounds(total, coefficients):
+        if required_sum is not None:
+            # Start at all lower bounds; spend the remaining sum on slopes in
+            # increasing/decreasing order. Moving mass from a worse slope to
+            # a better one cannot hurt, so both feasible witnesses are sharp.
+            def witness(direction):
+                left = required_sum - sum_lower
+                shifts = {}
+                for epoch in sorted(support, key=lambda e: (direction * coefficients[e], e)):
+                    lo, hi = support[epoch]
+                    add = min(left, hi - lo)
+                    shifts[epoch] = lo + add
+                    left -= add
+                value = total + sum(coefficients[e] * d for e, d in shifts.items())
+                return value, tuple(sorted(shifts.items()))
+
+            lo, hi = witness(1), witness(-1)
+            return {
+                "b_minus_a_mse_bounds": (lo[0], hi[0]),
+                "attaining_epoch_offsets": (lo[1], hi[1]),
+            }
         lo_value = hi_value = total
         low_offsets, high_offsets = [], []
         for epoch, (lo, hi) in sorted(support.items()):
