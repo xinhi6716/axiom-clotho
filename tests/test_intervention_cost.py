@@ -3,7 +3,8 @@ from fractions import Fraction
 from itertools import combinations, product
 
 from groupbench.metrics import (bound_monotone_selective_cost, bound_signed_selective_cost,
-                                bound_paired_two_stage_policy_cost, diagnose_assignment_delivery_contrast)
+                                bound_paired_two_stage_policy_cost, diagnose_assignment_delivery_contrast,
+                                summarize_cluster_saturation_losses)
 
 
 class InterventionCostTests(unittest.TestCase):
@@ -177,3 +178,39 @@ class AssignmentDeliveryTests(unittest.TestCase):
                        dict(direct_loss_contrast_bounds=(0, True))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 diagnose_assignment_delivery_contrast(**(inputs | change))
+
+
+class ClusterSaturationTests(unittest.TestCase):
+    def test_local_contrast_hides_cross_saturation_difference(self):
+        # Per cell: loss = 2 - own + treated peers. Three cells per block.
+        # Low active loss=1, sham=3; high active loss=2, sham=4.
+        p = {"low": (3, 1), "high": (3, 2)}
+        out = summarize_cluster_saturation_losses([("low", 1, 2, 1, 6), ("high", 2, 1, 4, 4)],
+                                                expected_plan=p)
+        self.assertEqual(out["low"]["action_minus_sham"], -2)
+        self.assertEqual(out["high"]["action_minus_sham"], -2)
+        self.assertEqual(out["high_minus_low_sham"], 1)
+        self.assertEqual(out["high_minus_low_overall"], Fraction(1, 3))
+
+    def test_exact_equal_block_weighting_not_row_weighting(self):
+        plan = {"L1": (2, 1), "L2": (20, 10), "H": (3, 2)}
+        out = summarize_cluster_saturation_losses(
+            [("H", 2, 1, Fraction(1, 3), 1), ("L2", 10, 10, 0, 0), ("L1", 1, 1, 2, 2)], expected_plan=plan)
+        self.assertEqual(out["low"]["action_mean"], 1)
+        self.assertNotEqual(out["low"]["action_mean"], Fraction(2, 11))
+        self.assertEqual(out["high"]["action_mean"], Fraction(1, 6))
+        self.assertEqual(out["high"]["overall_mean"], Fraction(4, 9))
+        for result in (out["low"], out["high"]):
+            p = result["assignment_fraction"]
+            self.assertEqual(result["overall_mean"], p*result["action_mean"] + (1-p)*result["sham_mean"])
+
+    def test_rejects_inconsistent_or_ambiguous_denominators(self):
+        p = {"L": (3, 1), "H": (3, 2)}
+        rows = [("L", 1, 2, 1, 6), ("H", 2, 1, 4, 4)]
+        for observed, plan in ((rows[:1], p), (rows[:1]*2, p), (rows, {"L":(3,1),"X":(3,2)}),
+                               (rows, p | {"H":(6,2)}), (rows, p | {"H":(3,3)}),
+                               (rows, p | {"H":(3,True)}), (rows, p | {"H":(2,1.0)}),
+                               ([("L",1,2,1,6.0),rows[1]], p),
+                               ([("L",1,1,1,6),rows[1]], p)):
+            with self.subTest(observed=observed, plan=plan), self.assertRaises(ValueError):
+                summarize_cluster_saturation_losses(observed, expected_plan=plan)

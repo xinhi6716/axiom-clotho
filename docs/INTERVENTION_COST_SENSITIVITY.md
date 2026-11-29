@@ -69,3 +69,20 @@ Arm mixtures must refer to the same decision horizon and endpoint.
 This arithmetic neither certifies exclusion or monotonicity nor accounts
 for sampling variation. Do not replace assignment-based analyses with a
 comparison between delivered and undelivered attempts.
+
+## Different assignment saturation in physical blocks
+
+`summarize_cluster_saturation_losses` compares exactly two distinct
+interior assignment fractions using all attempted units, with a frozen
+block size and count assigned action. Declared observed counts by status
+must account for every planned attempt. Each saturation weights blocks
+equally, not all units equally. Report the action-minus-sham gap at each
+fraction, how loss among assigned sham units differs across fractions, and
+how overall loss differs. An unchanged within-fraction gap can coexist with
+worse overall loss at higher saturation.
+
+These are observed assignment summaries, not evidence that a difference is
+causal or that blocks have no spillover between them. A prospective design
+should choose the physical isolation unit and endpoint first, assign the
+saturation across independent blocks, randomize assignment within each
+block, and quantify uncertainty using the actual randomization design.

@@ -2098,3 +2098,57 @@ def diagnose_assignment_delivery_contrast(
     return {"assignment_loss_command_minus_sham": itt,
             "delivery_rate_command_minus_sham": delivery,
             "conditional_scaled_residual_bounds": sensitivity}
+
+
+def summarize_cluster_saturation_losses(blocks, *, expected_plan):
+    """Descriptive two-saturation comparison with equal physical-block weighting.
+
+    The independently frozen plan maps each block ID to (attempted size,
+    count assigned action). Observed entries are (block ID, observed action count,
+    observed sham count, action loss sum, sham loss sum), on a common endpoint. Exactly two distinct interior
+    assignment fractions are required so both statuses are observed in
+    every block. All attempts contribute; actual delivery is not a filter.
+    This verifies roster/assignment declarations, not randomization, physical
+    interference boundaries, causal effects, or standard errors.
+    """
+    if type(expected_plan) is not dict or not _bounded_paired_sequence(blocks):
+        raise ValueError("Supply bounded observations and an independent block plan.")
+    if len(expected_plan) != len(blocks) or not expected_plan:
+        raise ValueError("Observed blocks must match the complete frozen plan.")
+    planned = {}
+    for block, spec in expected_plan.items():
+        if (not _paired_roster_id(block) or type(spec) is not tuple or len(spec) != 2
+                or any(type(v) is not int for v in spec) or not 0 < spec[1] < spec[0]):
+            raise ValueError("Plan requires block IDs and two nonempty assignment statuses.")
+        planned[block] = spec
+    if len({Fraction(a, n) for n, a in planned.values()}) != 2:
+        raise ValueError("Plan requires exactly two distinct interior assignment fractions.")
+
+    seen, groups = set(), {}
+    for row in blocks:
+        if (type(row) is not tuple or len(row) != 5 or not _paired_roster_id(row[0])
+                or any(type(n) is not int for n in row[1:3])
+                or any(type(loss) not in (int, Fraction) for loss in row[3:])):
+            raise ValueError("Observed blocks require an ID, exact counts and exact loss sums.")
+        block, action_n, sham_n, action_sum, sham_sum = row
+        if block not in planned or block in seen:
+            raise ValueError("Observed blocks must match the complete frozen plan exactly.")
+        seen.add(block)
+        n, a = planned[block]
+        if (action_n, sham_n) != (a, n-a):
+            raise ValueError("Observed status counts must match all planned attempts.")
+        fraction = Fraction(a, n)
+        combined = (Fraction(action_sum, a), Fraction(sham_sum, n-a),
+                    Fraction(action_sum + sham_sum, n))
+        groups.setdefault(fraction, []).append(combined)
+
+    def summarize(fraction, rows):
+        a, b, total = (sum(values) / len(rows) for values in zip(*rows))
+        return {"assignment_fraction": fraction, "n_blocks": len(rows),
+                "action_mean": a, "sham_mean": b, "overall_mean": total,
+                "action_minus_sham": a - b}
+
+    low, high = [summarize(p, groups[p]) for p in sorted(groups)]
+    return {"low": low, "high": high,
+            "high_minus_low_sham": high["sham_mean"] - low["sham_mean"],
+            "high_minus_low_overall": high["overall_mean"] - low["overall_mean"]}
