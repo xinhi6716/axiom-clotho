@@ -182,6 +182,29 @@ class PredictionSchemaTests(unittest.TestCase):
                     validate_prediction_bundle_schema(self.root)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_domain_writer_and_reader_require_unicode_scalar_labels(self):
+        from groupbench import fit_predict
+        from test_domain_inner import fixture, ARGS
+
+        frame = fixture()
+        frame["d"] = frame["d"].replace({"C": "𠮷"})
+        result = fit_predict(frame, frame[["x"]].head(2), **ARGS)
+        result.write(self.root)
+        self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, "1.4")
+        raw = (self.root / "predictions.csv").read_bytes()
+        manifest = json.loads((self.root / "manifest.json").read_text())
+        replacement = "\ud800"
+        mapping = manifest["config"]["group_domains"]
+        for group in ("e", "f"):
+            mapping[group] = replacement
+        for fold in manifest["inner_folds"]:
+            for field in ("train_domains", "test_domains"):
+                fold[field] = [replacement if label == "𠮷" else label for label in fold[field]]
+        write_bundle(self.root, manifest, csv=raw)
+        self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+        with self.assertRaisesRegex(ValueError, "domain mapping identity"):
+            validate_prediction_bundle_schema(self.root)
+
     def test_ordinary_writer_requires_selected_winner_and_weighted_scores(self):
         import pandas as pd
         from groupbench import fit_predict

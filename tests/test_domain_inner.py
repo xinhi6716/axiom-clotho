@@ -18,6 +18,21 @@ ARGS=dict(target='y',group='g',domain='d',inner_strategy='leave_one_domain_out',
           inner_splits=None,baselines=('dummy','ridge'))
 
 class DomainInnerTests(unittest.TestCase):
+    def test_surrogate_domain_rejected_before_schedule_or_fit(self):
+        frame = fixture()
+        frame["d"] = ["A", "A", "B", "B", "bad\ud800", "bad\ud800"]
+        query = frame[["x"]]
+        calls = (lambda: plan_prediction(frame, query, **ARGS),
+                 lambda: plan_benchmark(frame, outer_splits=3, **ARGS),
+                 lambda: fit_predict(frame, query, **ARGS),
+                 lambda: benchmark(frame, outer_splits=3, **ARGS),
+                 lambda: GroupBenchRegressor(inner_splits=None, inner_strategy=ARGS["inner_strategy"])
+                 .fit(query, frame["y"], groups=frame["g"], domains=frame["d"]))
+        for call in calls:
+            with patch("groupbench.model.domain_splits", side_effect=AssertionError("reached scheduling")):
+                with self.assertRaisesRegex(ValueError, "Unicode scalar"):
+                    call()
+
     def test_plan_counts_and_actual_fits(self):
         f=fixture(); p=plan_benchmark(f,outer_splits=3,**ARGS)
         self.assertEqual(p['config']['inner_splits_per_outer'],[3,3,2])

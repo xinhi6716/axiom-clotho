@@ -3,7 +3,7 @@ import hashlib
 import json
 import numpy as np
 import pandas as pd
-from .data import _ordered_feature_names, prepare_data, validate_groups
+from .data import _SURROGATE_CODE_POINT, _ordered_feature_names, prepare_data, validate_groups
 
 from . import _DOMAIN_STRATEGY as DOMAIN, _GROUP_STRATEGY as GROUP
 
@@ -32,6 +32,8 @@ def domain_vector(domains, groups, n_rows):
     if any(not isinstance(v, str) or not v or len(v) > 128 or v != v.strip() or
            any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v) for v in values):
         raise ValueError("Domains must be nonempty unpadded exact strings without controls.")
+    if any(not str.isascii(v) and _SURROGATE_CODE_POINT.search(v) for v in values):
+        raise ValueError("Domains must contain only Unicode scalar characters for UTF-8 provenance.")
     groups = validate_groups(groups, n_rows)
     mapping = {}
     for group, domain in zip(groups, values):

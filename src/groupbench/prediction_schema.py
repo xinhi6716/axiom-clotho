@@ -854,7 +854,8 @@ def _domain_config(config, expected_groups):
     if len(mapping) != expected_groups or not mapping:
         _fail("domain mapping group coverage differs.")
     def valid(v):
-        return isinstance(v, str) and bool(v) and len(v) <= 128 and v == v.strip() and not any(ord(c)<32 or 127<=ord(c)<=159 for c in v)
+        return (_saved_feature_name(v) and len(v) <= 128 and v == v.strip()
+                and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v))
     if any(not _saved_group_identity(g) or not valid(d) for g, d in mapping.items()):
         _fail("invalid domain mapping identity.")
     count = _count(config.get("n_domains"), expected_groups, positive=True)
