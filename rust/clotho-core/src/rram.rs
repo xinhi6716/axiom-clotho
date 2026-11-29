@@ -282,13 +282,31 @@ pub fn extract_branch(b: &Branch, p: Settings) -> Result<Readpoint, RramError> {
     })
 }
 fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let mid = values.len() / 2;
-    if values.len() % 2 == 1 {
-        values[mid]
+    let even = values.len() % 2 == 0;
+    let (lo, hi) = if values.len() < 64 {
+        values.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+        (values[mid - usize::from(even)], values[mid])
+    } else if values[0] <= values[values.len() - 1] && values.is_sorted() {
+        (values[mid - usize::from(even)], values[mid])
+    } else if values[0] > values[values.len() - 1] && values.is_sorted_by(|a, b| a >= b) {
+        let upper_index = values.len() - 1 - mid;
+        (values[upper_index + usize::from(even)], values[upper_index])
     } else {
-        let lo = values[mid - 1];
-        let hi = values[mid];
+        // The values are finite, positive and have no stable tie identity.
+        // A single order-statistic partition suffices; for even lengths
+        // the largest value below the partition is the lower middle.
+        let (left, hi, _) = values.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap());
+        let lo = if even {
+            left.iter().copied().fold(0.0, f64::max)
+        } else {
+            *hi
+        };
+        (lo, *hi)
+    };
+    if !even {
+        hi
+    } else {
         // All admitted values are finite and positive. Sum first when safe
         // so halving a subnormal difference cannot round away a half-step.
         // At huge magnitudes, halve first to avoid overflowing the sum.
@@ -303,6 +321,37 @@ fn median(values: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::median;
+
+    #[test]
+    fn selection_median_matches_full_sort_for_both_parities_and_orderings() {
+        let mut seed = 37839_u64;
+        for len in [1, 2, 3, 63, 64, 65, 66, 127, 128, 255, 256, 499, 500] {
+            for variant in 0..64 {
+                let mut values: Vec<_> = (0..len).map(|i| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    match variant % 8 {
+                        0 => f64::from_bits(1 + seed % 32),
+                        1 => f64::from_bits(f64::MAX.to_bits() - seed % 32),
+                        2 => (i + 1) as f64,
+                        3 => (len - i) as f64,
+                        4 => 7.0,
+                        5 => 1.0 + (seed % 13) as f64,
+                        6 => if i % 2 == 0 { f64::MAX } else { f64::from_bits(1) },
+                        _ => f64::from_bits(1 + seed % f64::MAX.to_bits()),
+                    }
+                }).collect();
+                let mut ordered = values.clone();
+                ordered.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let mid = len / 2;
+                let b = ordered[mid];
+                let expected = if len % 2 == 1 { b } else {
+                    let a = ordered[mid - 1];
+                    if b <= f64::MAX / 2.0 { (a + b) / 2.0 } else { a / 2.0 + b / 2.0 }
+                };
+                assert_eq!(median(&mut values).to_bits(), expected.to_bits(), "len={len}, variant={variant}");
+            }
+        }
+    }
 
     #[test]
     fn positive_median_handles_subnormal_ties_and_overflowing_sums() {
