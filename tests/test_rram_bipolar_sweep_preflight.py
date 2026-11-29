@@ -217,3 +217,21 @@ class BipolarSweepPreflight(unittest.TestCase):
             "unique_measured_middle_zero": 1, "middle_zero_plateau": 1, "unresolved_geometry": 1,
         })
         self.assertEqual(check(rows, extra=("--maximum-middle-zero-bracket-v", "0")).returncode, 2)
+
+    def test_leg_row_counts_detect_redistribution_at_same_total(self):
+        good = [(0, 0), (1, .5), (2, 1), (0, 1), (1, 0),
+                (0, 0), (1, -1), (0, -1), (1, 0)]
+        moved = [(0, 0), (1, 1), (0, 1), (1, .5), (2, 0),
+                 (0, 0), (1, -1), (0, -1), (1, 0)]
+        rows = [(key, t, v) for key, values in (("a", good), ("b", moved)) for t, v in values]
+        rows += [("bad", 0, 0)]
+        options = ("--expected-local-leg-rows", "3", "2", "2", "2")
+        got = check(rows, local=True, extra=options)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["declared_local_leg_row_support"], {
+            "expected_rows_by_leg": [3, 2, 2, 2],
+            "all_legs_match": 1, "traces_with_leg_row_mismatch": 1, "unresolved_geometry": 1,
+            "too_few_by_leg": [1, 0, 0, 0], "too_many_by_leg": [0, 1, 0, 0],
+        })
+        self.assertEqual(check(rows, extra=options).returncode, 2)
+        self.assertEqual(check(rows, local=True, extra=(options[0], "1", "2", "2", "2")).returncode, 2)

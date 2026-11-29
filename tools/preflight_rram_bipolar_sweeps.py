@@ -209,9 +209,35 @@ def bracket_support(traces, outcomes, limit):
     return counts
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None):
+def local_leg_row_support(traces, outcomes, expected):
+    if len(expected) != 4 or any(type(n) is not int or n < 2 for n in expected) or sum(expected) > MAX_ROWS:
+        raise ValueError("expected local leg rows must be at least two per leg and within the input row limit")
+    result = {"expected_rows_by_leg": list(expected), "all_legs_match": 0,
+              "traces_with_leg_row_mismatch": 0, "unresolved_geometry": 0,
+              "too_few_by_leg": [0] * 4, "too_many_by_leg": [0] * 4}
+    for points, (status, _) in zip(traces.values(), outcomes):
+        if status != "four_local_clock_segments_with_matched_voltage_edges":
+            result["unresolved_geometry"] += 1
+            continue
+        sizes = [1]
+        for (prior, _), (time, _) in zip(points, points[1:]):
+            if time < prior:
+                sizes.append(0)
+            sizes[-1] += 1
+        mismatched = False
+        for leg, (target, size) in enumerate(zip(expected, sizes)):
+            if target != size:
+                mismatched = True
+                result["too_few_by_leg" if size < target else "too_many_by_leg"][leg] += 1
+        result["traces_with_leg_row_mismatch" if mismatched else "all_legs_match"] += 1
+    return result
+
+
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None):
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
+    if local_leg_rows is not None and not local_clocks:
+        raise ValueError("local leg row counts require confirmed local clocks")
     cadences = declared_cadences(cadence_spec)
     if cadences and not local_clocks:
         raise ValueError("local cadence requires confirmed local clocks")
@@ -274,6 +300,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         report["declared_voltage_apex_support"] = apex_support(traces, outcomes, apex_bands)
     if bracket_limit is not None:
         report["declared_middle_zero_bracket_support"] = bracket_support(traces, outcomes, bracket_limit)
+    if local_leg_rows is not None:
+        report["declared_local_leg_row_support"] = local_leg_row_support(traces, outcomes, local_leg_rows)
     return report
 
 
@@ -296,12 +324,14 @@ def main():
                         help="compare observed apices with declared closed voltage bands; diagnostic only")
     parser.add_argument("--maximum-middle-zero-bracket-v",
                         help="closed span cap for an observed direct zero bracket; global-clock diagnostic only")
+    parser.add_argument("--expected-local-leg-rows", nargs=4, type=int, metavar="N",
+                        help="expected rows on each of four confirmed local legs, including both endpoints")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
                        cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
-                       bracket_limit=args.maximum_middle_zero_bracket_v)
+                       bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
