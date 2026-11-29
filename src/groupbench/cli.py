@@ -581,6 +581,51 @@ def _numeric_csv_audit_main(argv):
     return 0
 
 
+def _pairing_envelope_main(argv):
+    from .budget_comparison import _read_input, load_document
+    from .quantity_contract import _PAIRING_MAX_BINS, PairingCertificate, certify_pairing_envelope
+
+    parser = argparse.ArgumentParser(prog="mlcalc certify-pairing-envelope", allow_abbrev=False,
+        description="Verify exact minimum and maximum costs over all couplings of supplied integer histograms.")
+    parser.add_argument("document", type=Path,
+                        help="V1 JSON: origin_counts, endpoint_counts, costs, minimum and maximum certificates")
+    args = parser.parse_args(argv)
+
+    def vector(value):
+        if type(value) is not list or not 1 <= len(value) <= _PAIRING_MAX_BINS:
+            raise ValueError("Expected a bounded JSON array")
+        return tuple(value)
+
+    def matrix(value):
+        return tuple(vector(row) for row in vector(value))
+
+    def certificate(value):
+        if type(value) is not dict or set(value) != {"flow", "origin_potential", "endpoint_potential"}:
+            raise ValueError("Expected one flow and both potential arrays")
+        return PairingCertificate(matrix(value["flow"]), vector(value["origin_potential"]),
+                                  vector(value["endpoint_potential"]))
+
+    try:
+        doc = load_document(_read_input(args.document))
+        if (type(doc) is not dict
+                or set(doc) != {"schema_version", "origin_counts", "endpoint_counts", "costs", "minimum", "maximum"}
+                or type(doc["schema_version"]) is not int or doc["schema_version"] != 1):
+            raise ValueError("Expected a version-1 pairing certificate document")
+        result = certify_pairing_envelope(vector(doc["origin_counts"]), vector(doc["endpoint_counts"]),
+                                          matrix(doc["costs"]), certificate(doc["minimum"]),
+                                          certificate(doc["maximum"]))
+    except (ValueError, TypeError, OSError):
+        print("pairing envelope rejected: invalid local document or inconsistent pairing certificates",
+              file=sys.stderr)
+        return 2
+    print(json.dumps({"schema_id": "mlcalc.pairing_envelope_certificate", "schema_version": 1,
+                      "pair_count": result.pair_count, "minimum_exact": str(result.minimum),
+                      "maximum_exact": str(result.maximum),
+                      "claim_scope": "supplied_histogram_cost_couplings_only",
+                      "measured_pairing_verified": False}, sort_keys=True, allow_nan=False))
+    return 0
+
+
 def _validate_feature_manifest_main(argv):
     parser = argparse.ArgumentParser(prog="mlcalc validate-feature-manifest", allow_abbrev=False,
         description="Check the standalone version-1 feature declaration without reading a training table.")
@@ -625,6 +670,8 @@ def _leaderboard_float(value):
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "certify-pairing-envelope":
+        return _pairing_envelope_main(argv[1:])
     if argv and argv[0] == "validate-feature-manifest":
         return _validate_feature_manifest_main(argv[1:])
     if argv and argv[0] == "verify":
@@ -716,6 +763,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("certify-pairing-envelope", add_help=False,
+                   help="Verify exact cost extrema over couplings of supplied histograms")
     sub.add_parser("validate-feature-manifest", add_help=False,
                    help="Preflight a standalone feature declaration without reading training data")
     sub.add_parser("audit-numeric-csv", add_help=False,

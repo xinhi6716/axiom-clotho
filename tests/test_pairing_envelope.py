@@ -44,3 +44,49 @@ class PairingEnvelopeTests(unittest.TestCase):
         for counts in ((2,2),(2,0),(True,2),(2.0,1),(2,1,1)):
             with self.subTest(counts=counts), self.assertRaises(ValueError):
                 p.certify_pairing_envelope(counts,self.r,self.cost,self.low,self.high)
+
+
+class PairingEnvelopeCliTests(unittest.TestCase):
+    def test_real_aliases_validate_integer_certificates(self):
+        from dataclasses import asdict
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        from groupbench import cli
+
+        lower = p.PairingCertificate(((1, 1), (0, 1)), (0, -3), (0, 4))
+        upper = p.PairingCertificate(((0, 2), (1, 0)), (0, 3), (0, 4))
+        valid = {"schema_version": 1, "origin_counts": [2, 1], "endpoint_counts": [1, 2],
+                 "costs": [[0, 4], [3, 1]], "minimum": asdict(lower), "maximum": asdict(upper)}
+        wrong = {**valid, "minimum": asdict(replace(lower, endpoint_potential=(-1, 4)))}
+        fractional = {**valid, "costs": [[0, 4.0], [3, 1]]}
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            files = {"good.json": valid, "bad.json": wrong, "fraction.json": fractional}
+            for name, doc in files.items():
+                (root / name).write_text(json.dumps(doc), encoding="utf-8")
+            before = {path.name: path.read_bytes() for path in root.iterdir()}
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                with self.subTest(module=module):
+                    def run(*args):
+                        return subprocess.run([sys.executable, "-S", "-m", module, *prefix, *args],
+                                              cwd=root, env=env, capture_output=True, text=True, timeout=15)
+                    command = "certify-pairing-envelope"
+                    passed = run(command, "good.json")
+                    self.assertEqual((passed.returncode, passed.stderr), (0, ""), passed.stderr)
+                    report = json.loads(passed.stdout)
+                    self.assertEqual((report["pair_count"], report["minimum_exact"], report["maximum_exact"]),
+                                     (3, "5", "11"))
+                    self.assertNotIn("costs", report)
+                    self.assertIs(report["measured_pairing_verified"], False)
+                    self.assertIn(command, run("--help").stdout)
+                    self.assertEqual(run("audit-physical-block-weights", "--help").returncode, 0)
+                    for options in (("bad.json",), ("fraction.json",), ("good.json", "--unknown"), ()):
+                        rejected = run(command, *options)
+                        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+                        self.assertNotIn("Traceback", rejected.stderr)
+            self.assertEqual({path.name: path.read_bytes() for path in root.iterdir()}, before)
