@@ -156,14 +156,14 @@ def _check_inner_constant_scores(audit, objective, replay_inputs, group_rows, fa
         _fail(f"inner {label} pooled score differs from retained holdout labels.")
 
 
-def _has_legacy_dummy_scores(audit):
+def _has_legacy_constant_scores(audit, family):
     # Some narrow 1.0–1.2 archives contain no complete selection ledger.
     # A score tied to a declared winner and full inner partitions is
     # replayable; missing optional historical evidence stays missing.
     if ("selected_candidate" not in audit or "inner_folds" not in audit
             or not isinstance(audit.get("inner_selection"), list)):
         return False
-    return any(isinstance(record, dict) and record.get("family") == "dummy"
+    return any(isinstance(record, dict) and record.get("family") == family
                and "inner_fold_scores" in record for record in audit["inner_selection"])
 
 
@@ -524,7 +524,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
         _fail("outer fold audit coverage differs.")
     sorted_groups = sorted(membership)
     replay_inner_dummy = "dummy" in baselines and _can_replay_dummy_mean(manifest)
-    legacy_dummy_work = n * nf
+    legacy_constant_work = n * nf
     if version == "1.4" and ("group_median" in baselines or replay_inner_dummy):
         # Follow the producer's global nested schedule work bound before
         # sorting any retained labels for inner constant-predictor replay.
@@ -562,7 +562,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
         inner_counts = config.get("inner_splits_per_outer")
         if not isinstance(inner_counts, list) or len(inner_counts) != nf:
             _fail("domain inner fold schedule coverage differs.")
-        if replay_inner_dummy:
+        if replay_inner_dummy or "group_median" in baselines:
             # Domain folds have an outer-window-dependent count. Charge the
             # exact declared nested schedule before any retained-label replay;
             # the audited partitions below must subsequently prove these counts.
@@ -630,18 +630,21 @@ def _check(manifest, summary, raw, *, require_run_key=False):
                 replay_inputs[0][train], replay_inputs[1][train])
             if constant != expected_constant:
                 _fail("group-median constant differs from retained training labels.")
-            if version == "1.4":
-                _check_inner_constant_scores(
-                    audit, config["selection_objective"], replay_inputs, group_rows, "group_median")
-        if replay_inner_dummy:
-            if version in ("1.3", "1.4"):
-                _check_inner_constant_scores(
-                    audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
-            elif _has_legacy_dummy_scores(audit):
-                legacy_dummy_work += (n - test_rows) * len(audit["inner_folds"])
-                _check_split_position_budget(legacy_dummy_work)
-                _check_inner_constant_scores(
-                    audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
+        inner_constants = []
+        if "group_median" in baselines and (version in ("1.3", "1.4")
+                                           or _has_legacy_constant_scores(audit, "group_median")):
+            inner_constants.append("group_median")
+        if replay_inner_dummy and (version in ("1.3", "1.4")
+                                   or _has_legacy_constant_scores(audit, "dummy")):
+            inner_constants.append("dummy")
+        if inner_constants and version in ("1.0", "1.1", "1.2"):
+            # As in the producer, charge each nested training/holdout
+            # partition once, not once per bounded constant family.
+            legacy_constant_work += (n - test_rows) * len(audit["inner_folds"])
+            _check_split_position_budget(legacy_constant_work)
+        for family in inner_constants:
+            _check_inner_constant_scores(
+                audit, config["selection_objective"], replay_inputs, group_rows, family)
         # Older narrow artifacts can omit selection metadata. Whenever the
         # family is declared, the selected entry must equal that fold's
         # family refit, not a separate vector with matching scalar metrics.

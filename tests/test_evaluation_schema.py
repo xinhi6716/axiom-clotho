@@ -270,6 +270,42 @@ class EvaluationSchemaTests(unittest.TestCase):
                         scikit_learn="historical"))
                     self.assertEqual(validate_evaluation_bundle(self.root).schema_version, version)
 
+    def test_complete_extended_v1_and_domain_replay_inner_group_median(self):
+        frame = pd.DataFrame({"g": list("abcdef") * 2 + ["a"],
+                              "d": list("uvwuvw") * 2 + ["u"], "x": range(13),
+                              "y": [1, 3, 2, 5, 4, 8, 7, 9, 6, 13, 21, 11, 15]})
+        for version, strategy in (("1.2", {"inner_splits": 2}), ("1.3", {
+                "inner_strategy": "leave_one_domain_out", "domain": "d", "inner_splits": None})):
+            for objective in ("mae", "group_mae"):
+                result = benchmark(frame, target="y", group="g", features=("x",),
+                                   baselines=("group_median",), outer_splits=2,
+                                   objective=objective, **strategy)
+                for field in ("constant", "score"):
+                    with self.subTest(version=version, objective=objective, field=field):
+                        result.write(self.root, overwrite=True)
+                        self.assertEqual(validate_evaluation_bundle(self.root).schema_version, version)
+
+                        def forge(manifest):
+                            record = manifest["outer_folds"][0]["inner_selection"][0]
+                            if field == "constant":
+                                record["inner_fit_details"][0]["details"]["constant"] += 0.25
+                            else:
+                                self.assertGreater(record["selection_score"], 0)
+                                record["selection_score"] *= 2
+                                record["inner_fold_scores"] = [2 * s for s in record["inner_fold_scores"]]
+
+                        self.mutate_json("manifest.json", forge)
+                        # The byte verifier and internally matching fold/pooled
+                        # claims cannot establish the true label-only statistic.
+                        self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                        with patch("groupbench.model.GroupBenchRegressor._fit_prepared",
+                                   side_effect=AssertionError("fit forbidden")):
+                            error = "constant" if field == "constant" else "fold score"
+                            with self.assertRaisesRegex(ValueError, "inner group-median " + error):
+                                validate_evaluation_bundle(self.root)
+                        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
     def test_extended_v2_replays_inner_group_median_constants(self):
         frame = pd.DataFrame({"g": ["a", "b", "b", "c", "d", "d", "e", "f", "f"],
                               "x": range(9), "y": [1, 3, 2, 5, 4, 8, 7, 9, 6]})
