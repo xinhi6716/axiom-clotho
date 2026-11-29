@@ -226,14 +226,30 @@ def _read_input(path):
         os.close(fd)
 
 
+def _read_stdin():
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:
+        raise ValueError("Binary standard input is unavailable")
+    raw = stream.read(8_000_001)
+    if len(raw) > 8_000_000:
+        raise ValueError("Standard input exceeds the 8,000,000-byte limit")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("Standard input must be UTF-8 JSON") from None
+
+
 def main(argv=None, *, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
-    parser.add_argument("input", type=Path, help="Local saved-comparison JSON; report is written to stdout")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("input", type=Path, nargs="?", help="Regular local saved-comparison JSON file")
+    source.add_argument("--stdin", action="store_true",
+                        help="Read saved-comparison UTF-8 JSON from stdin (at most 8,000,000 bytes)")
     parser.add_argument("--expected-roster", type=Path,
                         help="Optional separately frozen unit/repeat roster JSON")
     args = parser.parse_args(argv)
     try:
-        doc = load_document(_read_input(args.input))
+        doc = load_document(_read_stdin() if args.stdin else _read_input(args.input))
         roster = (_UNDECLARED_ROSTER if args.expected_roster is None
                   else load_document(_read_input(args.expected_roster)))
         report = compare_saved_budgets(doc, expected_roster=roster)

@@ -18,6 +18,14 @@ mlcalc compare-budgets examples/saved-budget-comparison/invented.json
 clotho tabular compare-budgets saved-metrics.json --expected-roster frozen-roster.json
 ```
 
+To pipe a complete, already prepared JSON document without writing a staging
+file, use `producer | mlcalc compare-budgets --stdin` (also accepted by
+`clotho tabular compare-budgets`). Standard input must be UTF-8 and at most
+8,000,000 bytes. The command reads until EOF or until the byte limit is
+exceeded, and cannot combine `--stdin` with a positional input file.
+A separately frozen `--expected-roster` remains a regular local file.
+A positional filename `-` still denotes that file, not standard input.
+
 The module entry point remains available:
 
 ```sh
