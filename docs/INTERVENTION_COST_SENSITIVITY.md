@@ -149,3 +149,18 @@ equivalence confidence interval from the assignment design if required.
 Do not infer no physical effect from a nonsignificant point comparison.
 Arithmetic bounds for unobserved labels are not sampling confidence
 intervals and do not establish that dispatch was independent.
+
+## Exact independent pair randomization
+
+`exact_matched_assignment_test` uses the assignment actually made to
+physical units. Freeze the pairs and attempted denominator before random
+assignment; independently flip a fair A/B label within each pair. Then
+compare the mean within-pair difference in observed fully adjudicated
+binary event rates. Equal pair weights are distinct from pooled event
+counts. Keep ties in each reference tail; repeated reads and zero-difference
+pairs cannot increase evidence as if they were randomized independent units.
+
+The reference fixes each unit's endpoint under Fisher's sharp null and is
+not valid for incomplete assays, adaptive removal of pairs, unequal or
+restricted allocation, interference, or an average-effect confidence
+interval. The function checks caller-supplied counts and roster only.

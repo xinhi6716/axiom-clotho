@@ -2779,3 +2779,80 @@ def summarize_factorial_read_dispatch(observations, *, expected_blocks):
             "by_regime": {arm: summary(tuple(int(i == j) for j in range(4)))
                           for i, arm in enumerate(arms)},
             "contrasts": {name: summary(weight) for name, weight in weights.items()}}
+
+
+def exact_matched_assignment_test(observed, *, expected_pairs):
+    """Exact paired-design Fisher test of no effect on any unit's endpoint.
+
+    The externally frozen plan maps pair IDs to (A_unit, B_unit, attempts).
+    Each unit's observed row is (unit_id, adjudicated_binary_events, attempts).
+    A and B within a pair must have the same positive attempted denominator;
+    pairs may differ in size but receive equal weight. Every attempted
+    endpoint must be adjudicated, and pairing must precede assignment.
+
+    The randomization reference independently swaps the A/B label in each
+    pair with probability 1/2, holding unit outcomes fixed under the sharp
+    null. It is not valid under nonuniform/conditioned assignments, adaptive
+    analysis, or cross-unit interference. This tests a sharp null, not an
+    average-effect confidence interval. The caller declares the assignment
+    actually used, complete outcomes, matched units, and endpoint.
+    """
+    from bisect import bisect_left, bisect_right
+    from math import lcm
+
+    if (type(expected_pairs) is not dict or not 1 <= len(expected_pairs) <= 32
+            or not _bounded_paired_sequence(observed) or len(observed) != 2 * len(expected_pairs)):
+        raise ValueError("Supply 1 to 32 frozen matched pairs and both observed units per pair.")
+    roster, plan = {}, []
+    for pair, spec in expected_pairs.items():
+        if not _paired_roster_id(pair) or type(spec) is not tuple or len(spec) != 3:
+            raise ValueError("Each pair requires an ID, two distinct units and a planned denominator.")
+        a, b, n = spec
+        if (not _paired_roster_id(a) or not _paired_roster_id(b) or a == b
+                or a in roster or b in roster or type(n) is not int or not 1 <= n <= 1_000_000):
+            raise ValueError("Physical units must be globally unique with valid planned counts.")
+        roster[a] = roster[b] = n
+        plan.append(spec)
+
+    values = {}
+    for row in observed:
+        if type(row) is not tuple or len(row) != 3:
+            raise ValueError("Each unit needs an ID, binary event count and observed denominator.")
+        unit, events, n = row
+        if (not _paired_roster_id(unit) or unit not in roster or unit in values
+                or type(n) is not int or n != roster[unit] or type(events) is not int
+                or not 0 <= events <= n):
+            raise ValueError("Observed counts must match the complete unique observed roster.")
+        values[unit] = events
+
+    raw = [Fraction(values[b] - values[a], n) for a, b, n in plan]
+    scale = lcm(*(v.denominator for v in raw))
+    deltas = [v.numerator * (scale // v.denominator) for v in raw if v]
+    observed_score = sum(deltas)
+    m = len(deltas)
+
+    def signed_sums(chunk):
+        sums = [0]
+        for delta in chunk:
+            sums = [s - delta for s in sums] + [s + delta for s in sums]
+        return sums
+
+    left = signed_sums(deltas[:m // 2])
+    right = sorted(signed_sums(deltas[m // 2:]))
+    absolute = abs(observed_score)
+    ge = le = extreme = 0
+    for x in left:
+        ge += len(right) - bisect_left(right, observed_score - x)
+        le += bisect_right(right, observed_score - x)
+        if absolute:
+            extreme += bisect_right(right, -absolute - x)
+            extreme += len(right) - bisect_left(right, absolute - x)
+
+    # Zero contrasts leave the full randomized design unchanged, but all
+    # their labels multiply each reference-tail count by the same factor.
+    effective_designs = 1 << m
+    return {"pairs": len(raw), "nonzero_pairs": m, "randomization_assignments": 1 << len(raw),
+            "observed_b_minus_a": Fraction(observed_score, scale * len(raw)),
+            "p_value_greater": Fraction(ge, effective_designs),
+            "p_value_less": Fraction(le, effective_designs),
+            "p_value_two_sided": Fraction(extreme, effective_designs) if absolute else Fraction(1)}
