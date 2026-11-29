@@ -827,15 +827,6 @@ The groupbench command is an alias for the same CLI.""",
             raise FileExistsError("Output already contains a report; choose a new --out or use --overwrite.")
         if args.command == "demo":
             frame = make_materials_fixture(args.groups, args.rows_per_group, args.seed)
-            if args.stdout:
-                # Match the UTF-8 file route without the terminal's locale or
-                # text newline translation. Keep text-only injected streams
-                # (such as redirect_stdout in library usage) usable too.
-                raw = getattr(sys.stdout, "buffer", None)
-                destination = codecs.getwriter("utf-8")(raw) if raw is not None else sys.stdout
-                frame.to_csv(destination, index=False)
-                destination.flush()
-                return 0
             target, group, features = "response", "batch", None
         else:
             frame, features, source_hash = _read_training(args)
