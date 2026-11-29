@@ -86,3 +86,43 @@ class ReadQualificationCliTests(unittest.TestCase):
                         self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
                         self.assertNotIn("Traceback", invalid.stderr)
             self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+
+    def test_stdin_matches_exact_file_report_without_replacing_frozen_contract(self):
+        import json, os, subprocess, sys, tempfile
+        from pathlib import Path
+        from groupbench import cli
+
+        data = b'{"schema_version":1,"value_unit":"V","episodes":[["episode",[0.1000000000000000001,0.1],0.1]]}'
+        frozen = b'{"schema_version":1,"value_unit":"V","expected_episodes":["episode"],"streak":2,"band":[0.1,0.1]}'
+        env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            # Literal dash remains a normal local path in file mode.
+            (root / "-").write_bytes(data)
+            (root / "contract.json").write_bytes(frozen)
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            for route in (("groupbench",), ("mlworkflow", "tabular")):
+                with self.subTest(route=route):
+                    def invoke(*args, payload=b""):
+                        return subprocess.run(
+                            [sys.executable, "-S", "-m", *route, "audit-read-qualification", *args],
+                            cwd=root, env=env, input=payload, capture_output=True, timeout=15)
+                    by_file = invoke("-", "contract.json")
+                    piped = invoke("--stdin", "contract.json", payload=data)
+                    self.assertEqual((piped.returncode, piped.stderr), (0, b""))
+                    self.assertEqual(piped.stdout, by_file.stdout)
+                    self.assertEqual(json.loads(piped.stdout)["streak_qualified"], 0)
+                    self.assertEqual(json.loads(piped.stdout)["last_qualified"], 1)
+                    for args, payload in (
+                        (("--stdin", "-", "contract.json"), data),
+                        (("--stdin",), data),
+                        (("--stdin", "missing.json"), data),
+                        (("--stdin", "contract.json"), b"\xff"),
+                        (("--stdin", "contract.json"), b" " * 8_000_001),
+                        (("--stdin", "contract.json"), data.replace(b'"episode"', b'"omitted"')),
+                    ):
+                        bad = invoke(*args, payload=payload)
+                        self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+                        self.assertNotIn(b"Traceback", bad.stderr)
+                        self.assertNotIn(b"omitted", bad.stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)

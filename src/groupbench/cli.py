@@ -583,14 +583,17 @@ def _numeric_csv_audit_main(argv):
 
 def _read_qualification_main(argv):
     from dataclasses import asdict
-    from .budget_comparison import _read_input, load_document
+    from .budget_comparison import _read_input, _read_stdin, load_document
     from .elapsed_lag_support import _label
     from .quantity_contract import audit_read_qualification
 
     parser = argparse.ArgumentParser(prog="mlcalc audit-read-qualification", allow_abbrev=False,
         description="Compare last-read and full-streak selection on a separately frozen episode roster.")
-    parser.add_argument("records", type=Path,
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("records", type=Path, nargs="?",
                         help="V1 JSON with value_unit and episodes: [ID, prior-read array, fresh follow-up]")
+    source.add_argument("--stdin", action="store_true",
+                        help="Read UTF-8 episode JSON from stdin (at most 8,000,000 bytes)")
     parser.add_argument("contract", type=Path,
                         help="Frozen v1 JSON with value_unit, expected_episodes, streak and closed band")
     args = parser.parse_args(argv)
@@ -602,8 +605,11 @@ def _read_qualification_main(argv):
         return _label(document["value_unit"])
 
     try:
-        records, contract = (load_document(_read_input(p)) for p in (args.records, args.contract))
-        if (check(records, {"episodes"}) != check(contract, {"expected_episodes", "streak", "band"})):
+        # Verify the separate local source exists and parses before consuming a pipe.
+        contract = load_document(_read_input(args.contract))
+        contract_unit = check(contract, {"expected_episodes", "streak", "band"})
+        records = load_document(_read_stdin() if args.stdin else _read_input(args.records))
+        if check(records, {"episodes"}) != contract_unit:
             raise ValueError("Declared value units disagree")
         episodes = records["episodes"]
         if type(episodes) is not list or any(type(row) is not list or len(row) != 3 for row in episodes):
