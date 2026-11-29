@@ -387,3 +387,24 @@ fn mean_and_ridge_preserve_checked_target_location_semantics() {
     assert_eq!(MeanRegressor::fit(&x, &too_wide).unwrap_err(), RegressionError::NumericFailure);
     assert_eq!(RidgeRegressor::fit(&x, &too_wide, 1.0).unwrap_err(), RegressionError::NumericFailure);
 }
+
+#[test]
+fn regression_validation_prioritizes_shape_then_capacity_then_finiteness() {
+    let model = MeanRegressor::from_mean(1, 0.0).unwrap();
+    let mut rows = vec![vec![0.0]; 20_001];
+    rows[0][0] = f64::INFINITY;
+    assert_eq!(model.predict(&rows), Err(RegressionError::Capacity));
+    rows.last_mut().unwrap().clear();
+    assert_eq!(model.predict(&rows), Err(RegressionError::Shape));
+    assert_eq!(model.predict(&rows[1..]), Err(RegressionError::Shape));
+    rows.pop();
+    assert_eq!(model.predict(&rows), Err(RegressionError::NonFinite));
+
+    let mut rows = vec![vec![0.0; 100]; 128];
+    rows[0][0] = f64::NAN;
+    rows[127].pop();
+    assert!(matches!(
+        RidgeRegressor::fit(&rows, &[0.0; 128], 1.0),
+        Err(RegressionError::Shape)
+    ));
+}

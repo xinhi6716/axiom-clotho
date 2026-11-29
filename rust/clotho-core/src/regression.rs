@@ -349,6 +349,25 @@ fn validate_features_with_limit(x: &[Vec<f64>], width: usize, row_limit: usize) 
     if x.is_empty() {
         return Err(RegressionError::Empty);
     }
+    if width == 1 && x.len() <= row_limit {
+        // One-column measurement batches can check shape and finiteness
+        // together without rereading the row descriptors. Keep the full
+        // shape check after an early nonfinite value to preserve precedence.
+        let mut rows = x.iter();
+        while let Some(row) = rows.next() {
+            let [value] = row.as_slice() else {
+                return Err(RegressionError::Shape);
+            };
+            if !value.is_finite() {
+                return if rows.any(|later| later.len() != 1) {
+                    Err(RegressionError::Shape)
+                } else {
+                    Err(RegressionError::NonFinite)
+                };
+            }
+        }
+        return Ok(());
+    }
     if width == 0 || x.iter().any(|row| row.len() != width) {
         return Err(RegressionError::Shape);
     }
