@@ -1,7 +1,10 @@
 """Compare declared schedule support and control availability without outcomes."""
 
 import argparse
+from bisect import bisect_left
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from decimal import InvalidOperation
 from itertools import combinations, pairwise
 import json
@@ -14,6 +17,109 @@ from .quantity_contract import _number
 
 MAX_ASSOCIATIONS = 20_000
 MAX_PAIRS_PER_SCHEDULE = 100_000
+
+
+@dataclass(frozen=True)
+class SourceEdition:
+    """Externally recorded version of one observation, on a common tick scale."""
+
+    observation_id: str
+    edition_id: str
+    released_tick: int
+
+
+@dataclass(frozen=True)
+class AsOfClaim:
+    """Independently rostered request; None claims no edition was available."""
+
+    request_id: str
+    observation_id: str
+    cutoff_tick: int
+    used_edition_id: str | None
+
+
+@dataclass(frozen=True)
+class AsOfFinding:
+    request_id: str
+    status: str
+    expected_edition_id: str | None
+
+
+def _id(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
+def audit_asof_editions(
+    editions: Iterable[SourceEdition], claims: Iterable[AsOfClaim]
+) -> tuple[AsOfFinding, ...]:
+    """Check claims against the newest edition released strictly before cutoff.
+
+    The input edition ledger must itself be complete for the intended scope,
+    with version IDs scoped to an observation and externally ordered integer
+    release ticks. Two editions at the same tick are ambiguous and rejected,
+    not ordered by their IDs. A missing ledger row is not proof that a release
+    never happened. This procedure checks declarations, not timestamps,
+    external custody, payload equality, or whether a model used the payload.
+    """
+    histories: dict[str, dict[str, int]] = {}
+    release_ticks: dict[str, set[int]] = {}
+    for row in editions:
+        if (
+            not isinstance(row, SourceEdition)
+            or not _id(row.observation_id)
+            or not _id(row.edition_id)
+            or type(row.released_tick) is not int
+        ):
+            raise ValueError("invalid edition record; use literal IDs and integer release ticks")
+        history = histories.setdefault(row.observation_id, {})
+        ticks = release_ticks.setdefault(row.observation_id, set())
+        if row.edition_id in history:
+            raise ValueError("duplicate edition identity within observation")
+        if row.released_tick in ticks:
+            raise ValueError("ambiguous release tick within observation")
+        history[row.edition_id] = row.released_tick
+        ticks.add(row.released_tick)
+
+    sorted_histories = {}
+    for observation_id, history in histories.items():
+        ordered = sorted(history, key=history.__getitem__)
+        sorted_histories[observation_id] = ([history[k] for k in ordered], ordered)
+
+    findings = []
+    request_ids = set()
+    for claim in claims:
+        if (
+            not isinstance(claim, AsOfClaim)
+            or not _id(claim.request_id)
+            or not _id(claim.observation_id)
+            or type(claim.cutoff_tick) is not int
+            or not (claim.used_edition_id is None or _id(claim.used_edition_id))
+        ):
+            raise ValueError("invalid claim record; use literal IDs and integer cutoff ticks")
+        if claim.request_id in request_ids:
+            raise ValueError("duplicate request identity")
+        request_ids.add(claim.request_id)
+
+        ticks, ordered = sorted_histories.get(claim.observation_id, ((), ()))
+        idx = bisect_left(ticks, claim.cutoff_tick) - 1
+        expected = ordered[idx] if idx >= 0 else None
+        used = claim.used_edition_id
+        if used == expected:
+            status = "consistent"
+        elif used is None:
+            status = "omitted_available_edition"
+        else:
+            release = histories.get(claim.observation_id, {}).get(used)
+            if release is None:
+                status = "unknown_edition"
+            elif release >= claim.cutoff_tick:
+                status = "edition_not_yet_available"
+            else:
+                status = "superseded_edition"
+        findings.append(AsOfFinding(claim.request_id, status, expected))
+    if not findings:
+        raise ValueError("claims must contain an independently defined request roster")
+    return tuple(findings)
 
 
 def _label(value):
