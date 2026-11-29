@@ -755,6 +755,52 @@ class RetentionAnchorAudit(unittest.TestCase):
         self.assertEqual(report, json.loads(ordinary.stdout))
         self.assertNotIn("privateA", result.stdout)
 
+    def test_reused_native_read_timestamps_need_one_common_absolute_marker(self):
+        keys = [(*BASE[:4], f"E{i:02}") for i in range(11)]
+        rows = sum((episode(key) for key in keys), [])
+        # Captured origin intervals: [98,102], [102,106], [103,107].
+        for index, clock, epoch, tick, error in (
+            (0, "C", "A", 100, 2), (1, "C", "A", 104, 2),
+            (2, "C", "A", 100, 2), (3, "C", "A", 104, 2),
+            (4, "C", "A", 105, 2), (5, "C", "A", "", ""),
+            (6, "C", "A", 100, 2), (7, "C", "B", 900, 2),
+            (8, "C", "A", 100, 2), (9, "D", "A", 900, 2),
+            (10, "D", "A", 900, 2),
+        ):
+            rows[index * 3] = [*keys[index], 0, clock, epoch, tick, error]
+        native = [
+            (*key, 0, "privateRun" if index != 10 else "otherRun", f"privateRead{group}")
+            for index, (key, group) in enumerate(zip(keys, (0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3)))
+        ]
+        flag = "--diagnose-native-read-timestamps"
+        plain = self.run_capture(keys, rows, native_reads=native)
+        result = self.run_capture(keys, rows, native_reads=list(reversed(native)), extra=(flag,))
+        self.assertEqual(result.returncode, plain.returncode)
+        report = json.loads(result.stdout)
+        self.assertEqual(report.pop("conditional_native_read_timestamp_support"), {
+            "reused_native_read_identities": 4,
+            "identities_by_status": {
+                "common_time_not_ruled_out": 1,
+                "no_common_time_on_a_declared_clock_epoch": 1,
+                "timestamps_not_fully_comparable": 2,
+            },
+        })
+        self.assertEqual(report, json.loads(plain.stdout))
+        self.assertNotIn("privateRead", result.stdout)
+        self.assertNotIn("privateRun", result.stdout)
+
+    def test_reused_native_read_timestamp_diagnosis_requires_identities(self):
+        flag = "--diagnose-native-read-timestamps"
+        missing = self.run_capture([BASE], episode(), extra=(flag,))
+        self.assertEqual(missing.returncode, 2)
+        self.assertFalse(missing.stdout)
+        self.assertIn("requires native read identities", missing.stderr)
+        empty = self.run_capture([BASE], episode(), native_reads=[], extra=(flag,))
+        self.assertEqual(empty.returncode, 0)
+        self.assertEqual(json.loads(empty.stdout)["conditional_native_read_timestamp_support"], {
+            "reused_native_read_identities": 0, "identities_by_status": {},
+        })
+
     def test_native_read_metadata_does_not_resolve_duplicate_capture(self):
         native = (*BASE, 0, "run", "read")
         for rows, metadata, diagnostic in (

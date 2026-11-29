@@ -385,6 +385,39 @@ def native_read_identity_statuses(path, roster):
     return statuses, reads_by_anchor
 
 
+def native_read_timestamp_support(assignments, roster):
+    """Check common absolute event-marker time for each reused native identity."""
+    aliases = defaultdict(list)
+    for (key, nominal), identity in assignments.items():
+        aliases[identity].append(roster[key][nominal][0])
+    support = Counter()
+    for stamps in aliases.values():
+        if len(stamps) < 2:
+            continue
+        intersection = {}
+        for stamp in stamps:
+            if stamp is None:
+                continue
+            clock, epoch, tick, error = stamp
+            lower, upper = tick - error, tick + error
+            label = (clock, epoch)
+            if label in intersection:
+                old_lower, old_upper = intersection[label]
+                lower, upper = max(lower, old_lower), min(upper, old_upper)
+            intersection[label] = lower, upper
+        if any(lower > upper for lower, upper in intersection.values()):
+            status = "no_common_time_on_a_declared_clock_epoch"
+        elif len(intersection) == 1 and None not in stamps:
+            status = "common_time_not_ruled_out"
+        else:
+            status = "timestamps_not_fully_comparable"
+        support[status] += 1
+    return {
+        "reused_native_read_identities": sum(support.values()),
+        "identities_by_status": dict(sorted(support.items())),
+    }
+
+
 def cross_episode_event_identity_support(orders, reads):
     """Compare counters only for independently identified distinct individual reads."""
     assignments = defaultdict(list)
@@ -896,7 +929,10 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
           planned_aperture_width_table=None, event_order_table=None,
           diagnose_individual_read_counters=False, native_timer_segment_table=None, timing_envelope_table=None, decimal_time_token_table=None,
           diagnose_decimal_elapsed=False, diagnose_early_route_terminal=False, repeat_request_table=None,
-          diagnose_cross_anchor_requests=False, terminal_potential_table=None):
+          diagnose_cross_anchor_requests=False, terminal_potential_table=None,
+          diagnose_native_read_timestamps=False):
+    if diagnose_native_read_timestamps and native_read_table is None:
+        raise ValueError("native read timestamp diagnosis requires native read identities")
     if terminal_potential_table is not None and read_bias_table is None:
         raise ValueError("terminal potentials require the logged read bias table")
     if diagnose_cross_anchor_requests and repeat_request_table is None:
@@ -1278,6 +1314,10 @@ def audit(roster_path, capture_path, *, diagnose_anchors=False, roster_sha256=No
             "frozen_attempted_by_status": dict(sorted(attempted_native_reads.items())),
             "timing_eligible_by_status": dict(sorted(eligible_native_reads.items())),
         }
+    if diagnose_native_read_timestamps:
+        report["conditional_native_read_timestamp_support"] = native_read_timestamp_support(
+            native_read_assignments, expected
+        )
     if event_orders is not None:
         report["logged_event_order_support"] = {
             "frozen_attempted_by_status": dict(sorted(attempted_event_orders.items())),
@@ -1420,6 +1460,8 @@ def main():
                         help="independently declared expected route for each frozen anchor")
     parser.add_argument("--native-read-identities", type=Path,
                         help="optional instrument-native individual read identity per captured anchor")
+    parser.add_argument("--diagnose-native-read-timestamps", action="store_true",
+                        help="check reused read identities assuming timestamps denote one event marker")
     parser.add_argument("--planned-read-bias", type=Path,
                         help="independent allowed signed bias window at each frozen anchor")
     parser.add_argument("--planned-event-roles", type=Path,
@@ -1479,7 +1521,8 @@ def main():
                        diagnose_early_route_terminal=args.diagnose_early_route_terminal,
                        repeat_request_table=args.repeat_request_keys,
                        diagnose_cross_anchor_requests=args.diagnose_cross_anchor_requests,
-                       terminal_potential_table=args.terminal_read_potentials)
+                       terminal_potential_table=args.terminal_read_potentials,
+                       diagnose_native_read_timestamps=args.diagnose_native_read_timestamps)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:

@@ -286,6 +286,18 @@ identifiers do not establish distinct acquisition. The output aggregates
 only timing-eligible and whole-roster counts; this check does not change
 the timing gate or prove independence of distinct readings.
 
+Add `--diagnose-native-read-timestamps` when all logged timestamps for one
+native read are intended to represent the same event marker, not mixed
+start, completion, and callback markers. The audit intersects the declared
+absolute tick-error envelopes separately within each clock and epoch.
+A disjoint intersection rules out one common event time even if some other
+timestamps are unresolved. A single shared boundary remains compatible.
+A missing stamp or a different clock or epoch cannot establish compatibility
+across the whole identity. Counts are per reused namespaced identity across
+the frozen capture, without selecting or merging aliases. Compatibility
+does not validate the timestamps or establish separate reads, and this
+diagnostic leaves the existing timing gate unchanged.
+
 Use `--planned-read-bias bias_plan.csv` with `--read-bias` to compare the
 reported applied-bias intervals against an independent frozen recipe. The
 exact sidecar columns are
