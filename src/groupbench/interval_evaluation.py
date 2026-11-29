@@ -944,6 +944,87 @@ def bound_paired_mse_affine_calibration(rows, *, expected_roster, calibration_po
     }
 
 
+def bound_paired_mse_epoch_offsets(rows, *, expected_roster, epoch_offsets):
+    """Sharp B-minus-A MSE with one independent target offset per epoch.
+
+    Rows are (row_id, reported_target, forecast_A, forecast_B). Declare
+    (row_id, score_group, calibration_epoch) independently of outcomes.
+    Each (epoch, lower, upper) defines a closed additive offset interval
+    shared by all its rows; the Cartesian product across epochs is assumed.
+    Forecasts stay fixed. Score groups need not coincide with metrology epochs.
+    This conditional sensitivity analysis does not estimate or validate setup.
+    """
+    if type(expected_roster) not in (list, tuple) or not 1 <= len(expected_roster) <= MAX_ROWS:
+        raise ValueError("Expected bounded nonempty row, group, epoch roster.")
+    legacy_roster, epoch_by_id, group_counts = [], {}, {}
+    for entry in expected_roster:
+        if type(entry) is not tuple or len(entry) != 3:
+            raise ValueError("Roster entries must be (row ID, group, epoch) tuples.")
+        row_id, group, epoch = map(_label, entry)
+        if row_id in epoch_by_id:
+            raise ValueError("Duplicate expected row ID.")
+        legacy_roster.append((row_id, group))
+        epoch_by_id[row_id] = epoch
+        group_counts[group] = group_counts.get(group, 0) + 1
+
+    if type(epoch_offsets) not in (list, tuple) or not 1 <= len(epoch_offsets) <= len(expected_roster):
+        raise ValueError("Expected bounded nonempty epoch offset intervals.")
+    support = {}
+    for entry in epoch_offsets:
+        if type(entry) is not tuple or len(entry) != 3:
+            raise ValueError("Offsets must be (epoch, lower, upper) tuples.")
+        epoch = _label(entry[0])
+        lo, hi = map(_number, entry[1:])
+        if epoch in support or hi < lo:
+            raise ValueError("Duplicate epoch or reversed offset interval.")
+        support[epoch] = (lo, hi)
+    if set(support) != set(epoch_by_id.values()):
+        raise ValueError("Offset intervals must match the declared epochs exactly.")
+
+    if type(rows) not in (tuple, list) or not 1 <= len(rows) <= MAX_ROWS:
+        raise ValueError("Rows must be a bounded nonempty sequence.")
+    wrapped = []
+    for row in rows:
+        if type(row) is not tuple or len(row) != 4:
+            raise ValueError("Each row needs one ID, a reported target and two forecasts.")
+        wrapped.append((row[0], 0, 0, 0, 0, 0, 0))
+
+    totals = [Fraction(), Fraction()]
+    slopes = [{epoch: Fraction() for epoch in support} for _ in totals]
+    for (group, *_), (row_id, y, a, b) in zip(
+            _paired_bounded_interval_rows(wrapped, legacy_roster), rows, strict=True):
+        y, a, b = map(_number, (y, a, b))
+        epoch = epoch_by_id[row_id]
+        term, slope = (b - a) * (a + b - 2 * y), -2 * (b - a)
+        weights = (Fraction(1, len(rows)), Fraction(1, len(group_counts) * group_counts[group]))
+        for k, w in enumerate(weights):
+            totals[k] += w * term
+            slopes[k][epoch] += w * slope
+
+    def bounds(total, coefficients):
+        lo_value = hi_value = total
+        low_offsets, high_offsets = [], []
+        for epoch, (lo, hi) in sorted(support.items()):
+            coef = coefficients[epoch]
+            low_at, high_at = (lo, hi) if coef > 0 else (hi, lo) if coef < 0 else (lo, lo)
+            lo_value += coef * low_at
+            hi_value += coef * high_at
+            low_offsets.append((epoch, low_at))
+            high_offsets.append((epoch, high_at))
+        return {
+            "b_minus_a_mse_bounds": (lo_value, hi_value),
+            "attaining_epoch_offsets": (tuple(low_offsets), tuple(high_offsets)),
+        }
+
+    return {
+        "n_rows": len(rows),
+        "n_declared_groups": len(group_counts),
+        "n_calibration_epochs": len(support),
+        "row_weighted": bounds(totals[0], slopes[0]),
+        "equal_group": bounds(totals[1], slopes[1]),
+    }
+
+
 def bound_paired_interval_coverage(rows, *, expected_roster):
     """Bound B-minus-A empirical coverage under a shared, bounded truth per row.
 
