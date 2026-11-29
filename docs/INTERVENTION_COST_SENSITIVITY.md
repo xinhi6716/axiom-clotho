@@ -106,3 +106,26 @@ be jointly attainable. No missing-at-random premise is required. These are
 finite-roster bounds, not confidence intervals; they do not extrapolate to
 different traces or replace a randomized experiment when the verifier
 changes programming pulses, read history, or the physical outcome.
+
+## Separate extra-read evidence from the read regimen
+
+`summarize_yoked_verifier_regimes` uses two physical arms per matched
+block: sparse readout and dense readout. On the dense trace, score the
+same sparse rule with extra samples masked and a second rule with the
+extra samples visible. Neither score may control subsequent hardware
+actions in this design; both score the same independently assessed
+endpoint. Freeze both physical-unit IDs and all attempt IDs per block.
+Attempts within two physical units must be equal in number; report the
+mean of block rates, not a pooled cell-weighted rate.
+
+The dense masked minus sparse contrast captures what changed when the
+physical schedule changed with the verifier rule otherwise fixed.
+The visible minus masked contrast is a paired comparison at the dense
+schedule. A better visible rule on dense traces need not make deploying
+dense reads worthwhile. Report dense visible minus sparse directly:
+adding separate identification intervals needlessly treats the same
+masked outcomes as independent. Unobserved endpoint labels do not remove
+attempts, and no interval is a confidence bound. Use a separate
+randomized deployment experiment if verifier decisions affect the writes
+or reads; reserve a distinct terminal-disturbance endpoint if the
+acceptance metrics do not measure that risk.

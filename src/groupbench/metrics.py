@@ -2589,3 +2589,97 @@ def bound_paired_verifier_outcomes(rows, *, expected_roster):
         "b_minus_a_false_accept_rate_bounds": bounds(false_gap, a_only_missing, b_only_missing),
         "b_minus_a_valid_accept_rate_bounds": bounds(valid_gap, a_only_missing, b_only_missing),
     }
+
+
+def summarize_yoked_verifier_regimes(rows_by_unit, *, expected_blocks):
+    """Separate read-schedule and evidence effects in a yoked verifier design.
+
+    Each frozen block maps to ((sparse_unit, sparse_attempt_ids),
+    (dense_unit, dense_attempt_ids)), where units and attempted IDs are
+    globally unique, and both physical units in a block have the same
+    number of planned attempts. Every block has equal weight.
+
+    Sparse rows are (id, accepted_by_deadline, valid_or_none). Dense rows
+    are (id, accepted_if_masked, accepted_if_visible, valid_or_none): both
+    decisions use the identical physically measured dense trace and an
+    independently observed common endpoint, with no feedback into reads.
+    Masking means the same rule sees only the sparse-scheduled positions
+    of the dense trace. All rates use the whole planned roster. The masked
+    vs. sparse contrast can include changed values at shared positions,
+    not only a change in failure counts.
+
+    Bounds are sharp over unrestricted missing labels. Dense visibility's
+    paired contrast cancels missing concordant endpoints. Estimate the net
+    dense-visible vs. sparse contrast directly, not by adding intervals
+    sharing dense-masked outcomes. Actual experimental isolation, common
+    deadline, rule and assignment, and sampling uncertainty are external.
+    """
+    if (type(expected_blocks) is not dict or not 1 <= len(expected_blocks) <= 10_000
+            or type(rows_by_unit) is not dict or len(rows_by_unit) != 2 * len(expected_blocks)):
+        raise ValueError("Supply exactly two observed physical units per frozen block.")
+    units, attempts = set(), set()
+    designs = []
+    for block, pair in expected_blocks.items():
+        if not _paired_roster_id(block) or type(pair) is not tuple or len(pair) != 2:
+            raise ValueError("Every block requires ordered sparse and dense physical units.")
+        design = []
+        for arm in pair:
+            if type(arm) is not tuple or len(arm) != 2:
+                raise ValueError("Each physical unit requires a frozen attempt roster.")
+            unit, roster = arm
+            if (not _paired_roster_id(unit) or unit in units or unit not in rows_by_unit
+                    or not _bounded_paired_sequence(roster)):
+                raise ValueError("Physical units must be unique with observed, bounded rosters.")
+            for attempt in roster:
+                if not _paired_roster_id(attempt) or attempt in attempts:
+                    raise ValueError("Frozen attempt IDs must be globally unique.")
+                attempts.add(attempt)
+                if len(attempts) > 200_000:
+                    raise ValueError("Combined frozen attempt rosters are too large.")
+            units.add(unit)
+            design.append(arm)
+        if len(design[0][1]) != len(design[1][1]):
+            raise ValueError("Sparse and dense units need equal planned attempts within each block.")
+        designs.append(design)
+
+    rate_keys = ("false_accept_rate_bounds", "valid_accept_rate_bounds")
+    a_b_c = ("sparse", "dense_masked", "dense_visible")
+    marginals = {k: [] for k in a_b_c}
+    masked_visibility = []
+    n_attempts = 0
+    for (u_a, ids_a), (u_d, ids_d) in designs:
+        sparse = rows_by_unit[u_a]
+        if not _bounded_paired_sequence(sparse) or any(type(r) is not tuple or len(r) != 3 for r in sparse):
+            raise ValueError("Sparse observations require an attempt, one decision and an endpoint.")
+        a = bound_paired_verifier_outcomes(
+            [(key, accept, accept, valid) for key, accept, valid in sparse],
+            expected_roster=ids_a)["by_policy"]["A"]
+        d = bound_paired_verifier_outcomes(rows_by_unit[u_d], expected_roster=ids_d)
+        marginals["sparse"].append(a)
+        marginals["dense_masked"].append(d["by_policy"]["A"])
+        marginals["dense_visible"].append(d["by_policy"]["B"])
+        masked_visibility.append({
+            "accept_rate": d["b_minus_a_accept_rate"],
+            **{key: d["b_minus_a_" + key] for key in rate_keys},
+        })
+        n_attempts += len(ids_a)
+
+    def average(rows):
+        n = len(rows)
+        return {"accept_rate": sum(r["accept_rate"] for r in rows) / n,
+                **{key: tuple(sum(r[key][i] for r in rows) / n for i in range(2))
+                   for key in rate_keys}}
+
+    result = {name: average(rows) for name, rows in marginals.items()}
+    a, b, c = (result[name] for name in a_b_c)
+
+    def subtract_across_units(later, earlier):
+        return {"accept_rate": later["accept_rate"] - earlier["accept_rate"],
+                **{key: (later[key][0] - earlier[key][1], later[key][1] - earlier[key][0])
+                   for key in rate_keys}}
+
+    return {"blocks": len(designs), "planned_attempts_per_regime": n_attempts,
+            "by_regime": result,
+            "schedule_dense_masked_minus_sparse": subtract_across_units(b, a),
+            "evidence_dense_visible_minus_dense_masked": average(masked_visibility),
+            "net_dense_visible_minus_sparse": subtract_across_units(c, a)}
