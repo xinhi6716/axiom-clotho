@@ -575,3 +575,34 @@ fn paired_state_slots_keep_cycle_order_and_duplicate_priority() {
         Err(RramError::MissingState)
     ));
 }
+
+#[test]
+fn per_group_medians_remain_independent_across_changing_cycle_counts() {
+    let mut branches = Vec::new();
+    let mut source = 2;
+    for (device, currents) in [
+        ("a", vec![(0.125, 0.5), (0.25, 1.0), (0.5, 0.5)]),
+        ("b", vec![(0.25, 0.5)]),
+        ("c", vec![(0.125, 1.0), (0.25, 0.5)]),
+    ] {
+        for (i, (hrs, lrs)) in currents.into_iter().enumerate() {
+            for (state, current) in [(State::Hrs, hrs), (State::Lrs, lrs)] {
+                let mut b = branch(state, &i.to_string(), current, source);
+                b.acquisition.device = device.into();
+                branches.push(b);
+                source += 1;
+            }
+        }
+    }
+    branches.reverse();
+    let features = extract_cohort(&branches, settings()).unwrap();
+    let actual: Vec<_> = features.iter().map(|f| (
+        f.device.as_str(), f.pairs.len(), f.hrs_resistance_median_ohm,
+        f.lrs_resistance_median_ohm, f.resistance_ratio_median,
+    )).collect();
+    assert_eq!(actual, [
+        ("a", 3, 4.0, 2.0, 4.0),
+        ("b", 1, 4.0, 2.0, 2.0),
+        ("c", 2, 6.0, 1.5, 5.0),
+    ]);
+}

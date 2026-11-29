@@ -281,7 +281,7 @@ pub fn extract_branch(b: &Branch, p: Settings) -> Result<Readpoint, RramError> {
         all_source_rows: s.iter().map(|q| q.source_row).collect(),
     })
 }
-fn median(mut values: Vec<f64>) -> f64 {
+fn median(values: &mut [f64]) -> f64 {
     values.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let mid = values.len() / 2;
     if values.len() % 2 == 1 {
@@ -307,11 +307,24 @@ mod tests {
     #[test]
     fn positive_median_handles_subnormal_ties_and_overflowing_sums() {
         let tiny = |bits| f64::from_bits(bits);
-        assert_eq!(median(vec![tiny(1), tiny(2)]).to_bits(), 2);
-        assert_eq!(median(vec![tiny(2), tiny(3)]).to_bits(), 2);
-        assert_eq!(median(vec![f64::MAX, f64::MAX]), f64::MAX);
-        assert_eq!(median(vec![tiny(1), f64::MAX]), f64::MAX / 2.0);
+        assert_eq!(median(&mut [tiny(1), tiny(2)]).to_bits(), 2);
+        assert_eq!(median(&mut [tiny(2), tiny(3)]).to_bits(), 2);
+        assert_eq!(median(&mut [f64::MAX, f64::MAX]), f64::MAX);
+        assert_eq!(median(&mut [tiny(1), f64::MAX]), f64::MAX / 2.0);
     }
+}
+
+fn pair_median(
+    pairs: &[Pair],
+    scratch: &mut Vec<f64>,
+    field: impl Fn(&Pair) -> f64,
+) -> f64 {
+    if let [pair] = pairs {
+        return field(pair);
+    }
+    scratch.clear();
+    scratch.extend(pairs.iter().map(field));
+    median(scratch)
 }
 
 /// Reject the entire cohort on invalid or incomplete acquisitions. Device IDs are
@@ -402,6 +415,9 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
                 resistance_ratio: ratio,
             });
     }
+    // The three medians use the same number of scalar values per group.
+    // Refill one workspace as needed instead of allocating per field.
+    let mut median_scratch = Vec::new();
     Ok(groups
         .into_iter()
         .map(|((device, condition), pairs)| {
@@ -413,13 +429,9 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
                 condition,
                 protocol: first.acquisition.protocol.clone(),
                 conditions: first.conditions,
-                hrs_resistance_median_ohm: median(
-                    pairs.iter().map(|p| p.hrs.resistance_ohm).collect(),
-                ),
-                lrs_resistance_median_ohm: median(
-                    pairs.iter().map(|p| p.lrs.resistance_ohm).collect(),
-                ),
-                resistance_ratio_median: median(pairs.iter().map(|p| p.resistance_ratio).collect()),
+                hrs_resistance_median_ohm: pair_median(&pairs, &mut median_scratch, |p| p.hrs.resistance_ohm),
+                lrs_resistance_median_ohm: pair_median(&pairs, &mut median_scratch, |p| p.lrs.resistance_ohm),
+                resistance_ratio_median: pair_median(&pairs, &mut median_scratch, |p| p.resistance_ratio),
                 ratio_below_one_cycle_count: pairs
                     .iter()
                     .filter(|p| p.resistance_ratio < 1.0)
