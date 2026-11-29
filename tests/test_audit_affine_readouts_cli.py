@@ -51,3 +51,49 @@ class AffineReadoutCliTests(unittest.TestCase):
                 self.assertIn(b"affine readout audit rejected", out.stderr)
                 self.assertNotIn(b"private", out.stderr)
                 self.assertNotIn(b"Traceback", out.stderr)
+
+    def test_frozen_protocol_cannot_be_overridden_by_measurement_document(self):
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        env = dict(os.environ, PYTHONPATH=source, PYTHONDONTWRITEBYTECODE="1")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            protocol = root / "private protocol.json"
+            readings = root / "private measurements.json"
+            inline = root / "inline.json"
+            p = ('{"schema_version":1,"standards":[0,1,3],'
+                 '"max_interior_error":0,"max_path_difference":0.01}')
+            r = ('{"schema_version":1,"reference":[0,1,3],'
+                 '"comparison":[0.01,1.01,3.01000000000000000001]}')
+            protocol.write_text(p, encoding="utf-8")
+            combined = p[:-1] + "," + r.split(",", 1)[1]
+            inline.write_text(combined, encoding="utf-8")
+            args = ("audit-affine-readouts", readings.name, "--frozen-protocol", protocol.name)
+
+            def invoke(route, *argv):
+                return subprocess.run([sys.executable, "-S", "-m", *route, *argv],
+                                      cwd=root, env=env, capture_output=True, timeout=15)
+
+            for route in (("groupbench",), ("mlworkflow", "tabular")):
+                with self.subTest(route=route):
+                    readings.write_text(r, encoding="utf-8")
+                    got = invoke(route, *args)
+                    legacy = invoke(route, "audit-affine-readouts", inline.name)
+                    self.assertEqual((got.returncode, got.stderr, got.stdout),
+                                     (0, b"", legacy.stdout))
+                    self.assertIs(json.loads(got.stdout)["shared_affine_pass"], False)
+                    for bad in (r[:-1] + ',"max_path_difference":100}',
+                                r[:-1] + ',"standards":[0,1,2]}', combined):
+                        readings.write_text(bad, encoding="utf-8")
+                        out = invoke(route, *args)
+                        self.assertEqual((out.returncode, out.stdout), (2, b""))
+                        self.assertNotIn(b"private", out.stderr)
+                    for bad_protocol in (p.replace("[0,1,3]", "[0,3,1]"),
+                                         p.replace("0.01", "-0.01"), p + "[]",
+                                         "[" * 2000 + "]" * 2000):
+                        protocol.write_text(bad_protocol, encoding="utf-8")
+                        readings.write_text(r, encoding="utf-8")
+                        out = invoke(route, *args)
+                        self.assertEqual((out.returncode, out.stdout), (2, b""))
+                        self.assertNotIn(b"Traceback", out.stderr)
+                    protocol.write_text(p, encoding="utf-8")
+            self.assertEqual(protocol.read_text(encoding="utf-8"), p)

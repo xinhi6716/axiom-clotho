@@ -195,6 +195,15 @@ class AffineReadoutComparison:
     shared_affine_pass: bool
 
 
+def _affine_readout_protocol(standards, max_interior_error, max_path_difference):
+    xs = _three(standards, "standards")
+    e = _number(max_interior_error, "max_interior_error")
+    d = _number(max_path_difference, "max_path_difference")
+    if not xs[0] < xs[1] < xs[2] or e < 0 or d < 0:
+        raise ValueError("Standards must strictly increase and tolerances must be nonnegative.")
+    return xs, e, d
+
+
 def compare_affine_readouts(standards, reference, comparison, *,
                             max_interior_error, max_path_difference):
     """Fit two endpoint lines, each with a reserved interior check.
@@ -205,13 +214,10 @@ def compare_affine_readouts(standards, reference, comparison, *,
     fixed before comparison, and expressed in response units. A bounded
     model-vs-model difference does not exclude unsampled nonlinearity.
     """
-    x0, x1, x2 = _three(standards, "standards")
+    (x0, x1, x2), e, d = _affine_readout_protocol(
+        standards, max_interior_error, max_path_difference)
     r0, r1, r2 = _three(reference, "reference")
     c0, c1, c2 = _three(comparison, "comparison")
-    e = _number(max_interior_error, "max_interior_error")
-    d = _number(max_path_difference, "max_path_difference")
-    if not x0 < x1 < x2 or e < 0 or d < 0:
-        raise ValueError("Standards must strictly increase and tolerances must be nonnegative.")
     if not r0 < r2 or not c0 < c2:
         raise ValueError("Each path needs a positive endpoint response slope.")
     t = (x1 - x0) / (x2 - x0)

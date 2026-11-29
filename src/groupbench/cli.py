@@ -454,7 +454,11 @@ def _add_affine_readouts_parser(sub):
         description="Descriptive exact affine-path audit with a reserved interior check; no model fit.",
         epilog="Standards must be ordered and units comparable; set both tolerances before comparison.",
     )
-    parser.add_argument("input", type=Path, help="Local v1 JSON with standards, readings and predeclared tolerances")
+    parser.add_argument("input", type=Path, help="Local v1 JSON with readings; include the protocol unless supplied separately")
+    parser.add_argument(
+        "--frozen-protocol", type=Path,
+        help="Separate v1 JSON with standards and tolerances; input must then contain only readings",
+    )
     return parser
 
 
@@ -464,17 +468,28 @@ def _audit_affine_readouts_main(argv):
     from fractions import Fraction
 
     from .budget_comparison import _read_input, load_document
-    from .quantity_contract import compare_affine_readouts
+    from .quantity_contract import _affine_readout_protocol, compare_affine_readouts
 
     parser = _add_affine_readouts_parser(argparse.ArgumentParser(prog="groupbench").add_subparsers())
     args = parser.parse_args(argv)
-    fields = {"standards", "reference", "comparison", "max_interior_error", "max_path_difference"}
-    try:
-        doc = load_document(_read_input(args.input))
+    protocol_fields = {"standards", "max_interior_error", "max_path_difference"}
+    readings_fields = {"reference", "comparison"}
+
+    def exact_document(path, fields):
+        doc = load_document(_read_input(path))
         if (type(doc) is not dict or set(doc) != fields | {"schema_version"}
                 or type(doc["schema_version"]) is not int or doc["schema_version"] != 1):
             raise ValueError("invalid affine readout document")
-        audit = compare_affine_readouts(**{key: doc[key] for key in fields})
+        return {key: doc[key] for key in fields}
+
+    try:
+        if args.frozen_protocol is None:
+            params = exact_document(args.input, protocol_fields | readings_fields)
+        else:
+            params = exact_document(args.frozen_protocol, protocol_fields)
+            _affine_readout_protocol(**params)
+            params.update(exact_document(args.input, readings_fields))
+        audit = compare_affine_readouts(**params)
         report = {
             "schema_id": "mlcalc.affine_readout_audit", "schema_version": 1,
             "claim_scope": "descriptive_supplied_standards_only",
@@ -482,7 +497,7 @@ def _audit_affine_readouts_main(argv):
                for key, value in asdict(audit).items()},
         }
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
-    except (ValueError, OSError, TypeError, InvalidOperation):
+    except (ValueError, OSError, TypeError, InvalidOperation, RecursionError):
         print("affine readout audit rejected: invalid or unavailable input", file=sys.stderr)
         return 2
     return 0
