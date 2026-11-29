@@ -562,6 +562,41 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "final training population extrema"):
             _metadata(pred)
 
+    def test_v2_real_writer_cannot_omit_same_global_extremum_from_two_inner_fits(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        cases = (
+            ([1] + [3] * 8, "min_training_group_size", "max_row_weight", 2),
+            ([4] + [2] * 8, "max_training_group_size", "min_row_weight", 3),
+        )
+        for sizes, field, weight, replacement in cases:
+            with self.subTest(field=field):
+                groups = [chr(97 + group) for group, size in enumerate(sizes) for _ in range(size)]
+                frame = pd.DataFrame({"g": groups, "x": range(len(groups)), "y": range(len(groups))})
+                result = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                                     baselines=(FAMILY,), inner_splits=3, random_state=0)
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    result.write(root)
+                    self.assertEqual(validate_prediction_bundle_schema(root).schema_version, "1.5")
+                    manifest = json.loads((root / "manifest.json").read_text())
+                    raw = (root / "predictions.csv").read_bytes()
+                    full = manifest["family_fit_details"][FAMILY][field]
+                    fits = manifest["inner_selection"][0]["inner_fit_details"]
+                    contains = [i for i, fit in enumerate(fits) if fit["details"][field] == full]
+                    self.assertEqual(len(contains), 2)
+                    for record in manifest["inner_selection"]:
+                        changed = record["inner_fit_details"][contains[0]]["details"]
+                        changed[field] = replacement
+                        changed[weight] = changed["training_rows"] / (changed["training_groups"] * replacement)
+                    write_bundle(root, manifest, raw=raw)
+                    verify_bundle(root)
+                    before = {path.name: path.read_bytes() for path in root.iterdir()}
+                    with self.assertRaisesRegex(ValueError, "omit the same global group-size extremum"):
+                        validate_prediction_bundle_schema(root)
+                    self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
+
     def test_coherent_alternate_prediction_extrema_remain_unverifiable(self):
         pred = prediction_fixture(sizes={"a": 2, "b": 3, "c": 4, "d": 2, "e": 3, "f": 4})
         self.assertEqual(_metadata(pred)[0], "1.5")

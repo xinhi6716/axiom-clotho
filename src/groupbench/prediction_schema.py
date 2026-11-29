@@ -763,6 +763,12 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
     if (min(s["min_training_group_size"] for s in ridge_summaries.values()) != full["min_training_group_size"]
             or max(s["max_training_group_size"] for s in ridge_summaries.values()) != full["max_training_group_size"]):
         _fail("group-balanced Ridge inner extrema do not cover the final training population extrema.")
+    # All groups attaining any full-population extremum can be absent
+    # only in the one training fold (if any) whose disjoint holdout contains
+    # every such group. Envelope equality alone misses repeated omissions.
+    for field in ("min_training_group_size", "max_training_group_size"):
+        if sum(summary[field] != full[field] for summary in ridge_summaries.values()) > 1:
+            _fail("group-balanced Ridge inner fits cannot omit the same global group-size extremum twice.")
 
 
 def _extended_details_v2(family, value, rows, groups, seed, params, sizes):
