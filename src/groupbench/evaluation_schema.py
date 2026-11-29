@@ -321,8 +321,11 @@ def _check_dummy_fold_predictions(manifest, observed, folds, fold_rows, predicti
 
 
 def _check_declared_feature_order(manifest, config, n_rows):
+    normalized_roster_required = manifest["schema_version"] == "1.4"
     if "feature_schema" not in manifest:
-        # Narrow historical schemas need not retain a feature roster.
+        # Narrow receipts without a writer run key can lack a roster.
+        if normalized_roster_required and "run_key" in manifest:
+            _fail("evaluation schema 1.4 requires its ordered normalized feature roster.")
         return
     records = manifest["feature_schema"]
     if not isinstance(records, list) or not 1 <= len(records) <= MAX_FEATURES:
@@ -332,6 +335,11 @@ def _check_declared_feature_order(manifest, config, n_rows):
         name = record.get("name") if isinstance(record, dict) else None
         if not _saved_feature_name(name):
             _fail("ordered feature schema contains an invalid feature identity.")
+        if normalized_roster_required:
+            dtype = record.get("dtype")
+            # The extended v2 writer records normalized, not source, dtypes.
+            if type(dtype) is not str or dtype not in ("float64", "object"):
+                _fail("evaluation schema 1.4 feature dtype must be a normalized float64 or object declaration.")
         if "missing_count" in record:
             missing = record["missing_count"]
             if type(missing) is not int or not 0 <= missing <= n_rows:

@@ -710,6 +710,44 @@ class EvaluationSchemaTests(unittest.TestCase):
         self.assertFalse(reply.stdout)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_extended_v2_requires_writer_normalized_feature_types(self):
+        frame = pd.DataFrame({"g": ["a", "b", "c", "d"] * 2,
+                              "x": range(8), "c": [False, True] * 4, "y": range(8)})
+        fit = benchmark(frame, target="y", group="g", features=("x", "c"),
+                        baselines=("group_balanced_ridge",),
+                        outer_splits=2, inner_splits=2)
+        fit.write(self.root, overwrite=True)
+        original = json.loads((self.root / "manifest.json").read_text())
+        self.assertEqual([r["dtype"] for r in original["feature_schema"]], ["float64", "object"])
+        self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
+
+        mutations = [
+            ("missing roster", lambda m: m.pop("feature_schema"), "ordered normalized feature roster"),
+            ("missing dtype", lambda m: m["feature_schema"][0].pop("dtype"), "feature dtype"),
+        ] + [
+            (repr(dtype), lambda m, d=dtype: m["feature_schema"][0].update(dtype=d), "feature dtype")
+            for dtype in ("int64", "string", "FLOAT64", "", None, True, ["float64"], {"dtype": "object"})
+        ]
+        for name, mutate, error in mutations:
+            with self.subTest(name=name):
+                def rewrite(m):
+                    m.clear()
+                    m.update(json.loads(json.dumps(original)))
+                    mutate(m)
+                self.mutate_json("manifest.json", rewrite)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                with patch("groupbench.model.GroupBenchRegressor._fit_prepared",
+                           side_effect=AssertionError("fit forbidden")):
+                    with self.assertRaisesRegex(ValueError, error):
+                        validate_evaluation_bundle(self.root)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+        # Older receipts without the normalized roster remain readable.
+        self.results[0].write(self.root, overwrite=True)
+        self.mutate_json("manifest.json", lambda m: m.pop("feature_schema"))
+        self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.0")
+
     def test_same_environment_rejects_coherently_reordered_v2_inner_receipts(self):
         frame = pd.DataFrame({"g": ["c", "a", "d", "f", "e", "b"] * 2,
                               "x": range(12), "y": [i * i for i in range(12)]})
