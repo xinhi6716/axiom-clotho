@@ -1,7 +1,7 @@
 //! Explicit SI/binary64 RRAM readpoints and paired descriptive features.
 //! State is declared, never inferred; cycles are not independent devices.
 use crate::interval_width::width_at_most;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -332,10 +332,11 @@ fn pair_median(
 /// devices or conditions. Output is sorted by device and condition, then cycle.
 pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>, RramError> {
     settings(p)?;
-    if branches.is_empty()
-        || branches.len() > 1000
-        || branches.iter().map(|b| b.samples.len()).sum::<usize>() > 10000
-    {
+    if branches.is_empty() || branches.len() > 1000 {
+        return Err(RramError::ResourceLimit);
+    }
+    let sample_count = branches.iter().map(|b| b.samples.len()).sum::<usize>();
+    if sample_count > 10000 {
         return Err(RramError::ResourceLimit);
     }
     let mut devices = BTreeMap::new();
@@ -343,6 +344,7 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
     let mut repeats = BTreeMap::new();
     let mut acquisitions = BTreeSet::new();
     let mut rows = BTreeSet::new();
+    let mut indexed_rows = None::<HashSet<usize>>;
     // Compact keys keep canonical device/cycle order. Fixed state slots
     // share one allocation rather than putting a separate tree on each cycle.
     let mut pairs: BTreeMap<(&str, &str), usize> = BTreeMap::new();
@@ -366,8 +368,22 @@ pub fn extract_cohort(branches: &[Branch], p: Settings) -> Result<Vec<Features>,
         if !acquisitions.insert((&a.device, &a.cycle, &a.branch)) {
             return Err(RramError::DuplicateAcquisition);
         }
-        if b.samples.iter().any(|q| !rows.insert(q.source_row)) {
-            return Err(RramError::InvalidSample);
+        // Source identity is checked in the original acquisition order.
+        // Only switch indexes once enough distinct samples have been seen
+        // to amortize hashing; never iterate this index to produce output.
+        if let Some(index) = &mut indexed_rows {
+            if b.samples.iter().any(|q| !index.insert(q.source_row)) {
+                return Err(RramError::InvalidSample);
+            }
+        } else {
+            if b.samples.iter().any(|q| !rows.insert(q.source_row)) {
+                return Err(RramError::InvalidSample);
+            }
+            if rows.len() >= 256 && sample_count.saturating_sub(rows.len()) >= 768 {
+                let mut index = HashSet::with_capacity(sample_count);
+                index.extend(std::mem::take(&mut rows));
+                indexed_rows = Some(index);
+            }
         }
         let index = *pairs.entry((&a.device, &a.cycle)).or_insert_with(|| {
             let index = states.len();

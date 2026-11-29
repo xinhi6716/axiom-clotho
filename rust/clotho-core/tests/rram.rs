@@ -630,3 +630,24 @@ fn cohort_keeps_literal_device_condition_order_with_reversed_cycle_acquisition_o
     branches[3].acquisition.condition = "mismatch".into();
     assert!(matches!(extract_cohort(&branches, p), Err(RramError::InvalidConditions)));
 }
+
+#[test]
+fn cohort_source_index_promotion_keeps_cross_branch_duplicates_and_error_order() {
+    let mut cohort = Vec::new();
+    for i in 0..4 {
+        let state = if i % 2 == 0 { State::Hrs } else { State::Lrs };
+        let mut b = branch(state, &(i / 2).to_string(), 1.0 + i as f64, 2);
+        b.samples = (0..256).map(|j| Sample {
+            source_row: 2 + 256 * i + j,
+            voltage_v: 0.5 + j as f64 / 255.0,
+            current_a: 1.0 + i as f64,
+        }).collect();
+        cohort.push(b);
+    }
+    let valid = extract_cohort(&cohort, settings()).unwrap();
+    assert_eq!(valid[0].pairs.len(), 2);
+    cohort[3].samples[0].source_row = cohort[0].samples[1].source_row;
+    assert!(matches!(extract_cohort(&cohort, settings()), Err(RramError::InvalidSample)));
+    cohort[3].conditions.temperature_k = -1.0;
+    assert!(matches!(extract_cohort(&cohort, settings()), Err(RramError::InvalidConditions)));
+}
