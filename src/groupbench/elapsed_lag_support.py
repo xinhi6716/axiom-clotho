@@ -122,6 +122,66 @@ def audit_asof_editions(
     return tuple(findings)
 
 
+@dataclass(frozen=True)
+class EditionReleaseWindow:
+    """One observation edition with independently supplied, closed tick bounds."""
+
+    edition_id: str
+    earliest_tick: int
+    latest_tick: int
+
+
+def possible_asof_editions(
+    history: Iterable[EditionReleaseWindow], cutoff_tick: int
+) -> tuple[str | None, ...]:
+    """List possible newest editions released strictly before the cutoff.
+
+    Each input row is one edition of the same observation, in externally
+    declared, strictly increasing release order. Ticks are integers on a common
+    unit and epoch. The returned sequence is in order, with None if no release
+    is possible before the cutoff in at least one feasible timeline. A singleton
+    result is forced by these assumptions, not proof of actual release or
+    completeness. An infeasible history is rejected rather than adjudicated.
+    """
+    if type(cutoff_tick) is not int:
+        raise ValueError("cutoff must be an integer tick")
+    rows = tuple(history)
+    seen = set()
+    earliest = []
+    for row in rows:
+        if (
+            not isinstance(row, EditionReleaseWindow)
+            or not _id(row.edition_id)
+            or type(row.earliest_tick) is not int
+            or type(row.latest_tick) is not int
+            or row.earliest_tick > row.latest_tick
+        ):
+            raise ValueError("invalid edition release window")
+        if row.edition_id in seen:
+            raise ValueError("duplicate edition identity")
+        seen.add(row.edition_id)
+        tick = max(row.earliest_tick, earliest[-1] + 1) if earliest else row.earliest_tick
+        if tick > row.latest_tick:
+            raise ValueError("release windows cannot realize strict order")
+        earliest.append(tick)
+
+    latest = []
+    for row in reversed(rows):
+        tick = min(row.latest_tick, latest[-1] - 1) if latest else row.latest_tick
+        latest.append(tick)
+    latest.reverse()
+
+    # The two extremal schedules bracket every feasible schedule componentwise.
+    # Raising timestamps from earliest to latest, rightmost first and one tick
+    # at a time, preserves strict order and changes the visible count by at most
+    # one per step. Hence every count between these bounds is attained.
+    low_count = bisect_left(latest, cutoff_tick)
+    high_count = bisect_left(earliest, cutoff_tick)
+    return ((None,) if low_count == 0 else ()) + tuple(
+        row.edition_id for row in rows[max(0, low_count - 1) : high_count]
+    )
+
+
 def _label(value):
     if (type(value) is not str or not 1 <= len(value) <= 256 or value != value.strip()
             or any(unicodedata.category(c) in ("Cc", "Cs") for c in value)):
