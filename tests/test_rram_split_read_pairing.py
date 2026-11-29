@@ -10,7 +10,7 @@ TOOL = Path(__file__).resolve().parents[1] / "tools" / "preflight_rram_split_rea
 HEADER = ("chip", "address", "lane", "episode", "condition")
 
 
-def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, timed=False):
+def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, timed=False, extra=()):
     with tempfile.TemporaryDirectory() as directory:
         a, b = (Path(directory) / name for name in ("pre.csv", "post.csv"))
         for path, header, rows in ((a, post_header if timed else HEADER, pre_rows), (b, post_header, post_rows)):
@@ -19,7 +19,7 @@ def run(pre_rows, post_rows, post_header=HEADER, *, alias=False, plan=None, time
             else:
                 with path.open("w", newline="", encoding="utf-8") as stream:
                     csv.writer(stream).writerows((header, *rows))
-        command = [sys.executable, str(TOOL), "--pre-roster", str(a), "--post-roster", str(b)]
+        command = [sys.executable, str(TOOL), "--pre-roster", str(a), "--post-roster", str(b), *extra]
         if timed:
             command.append("--check-declared-timing")
         if plan is not None:
@@ -103,3 +103,22 @@ class SplitReadPairing(unittest.TestCase):
         })
         self.assertEqual(run(pre[:1], post[:1], header, timed=True).returncode, 0)
         self.assertEqual(run(pre[:1], [(*post[0][:-1], 1)], header, timed=True).returncode, 2)
+
+    def test_forward_order_is_not_a_declared_delay_window(self):
+        keys = [("chip", 7, i, "ep", "cond") for i in range(5)]
+        pre = [(*key, "clock", "a", 10, 11) for key in keys]
+        post = [(*key, "clock", epoch, lo, hi) for key, (epoch, lo, hi) in zip(keys, [
+            ("a", 16, 17), ("a", 13, 14), ("a", 19, 20), ("a", 15, 16), ("b", 16, 17),
+        ])]
+        header = (*HEADER, "clock", "epoch", "earliest_tick", "latest_tick")
+        band = ("--declared-delay-ticks", "5", "7")
+        got = run(pre, post, header, timed=True, extra=band)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["declared_pair_delay_support"], {
+            "within_window": 1, "below_window": 1, "above_window": 1,
+            "partially_overlaps_window": 1, "unresolved_clock_or_order": 1,
+        })
+        self.assertEqual(run(pre[:1], post[:1], header, timed=True, extra=band).returncode, 0)
+        self.assertEqual(run(pre[:1], post[:1], header, timed=True,
+                             extra=(band[0], "7", "5")).returncode, 2)
+        self.assertEqual(run(keys, keys, extra=band).returncode, 2)
