@@ -597,6 +597,46 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
                         validate_prediction_bundle_schema(root)
                     self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
 
+    def test_v2_writer_holdout_counts_fit_global_and_required_extrema(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        sizes = (2, 3, 3, 3, 3, 3, 4, 4, 5)
+        groups = [chr(97 + index) for index, size in enumerate(sizes) for _ in range(size)]
+        frame = pd.DataFrame({"g": groups, "x": range(len(groups)), "y": range(len(groups))})
+        result = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                             baselines=(FAMILY,), inner_splits=3, objective="group_mae")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result.write(root)
+            self.assertEqual(validate_prediction_bundle_schema(root).schema_version, "1.5")
+            manifest = json.loads((root / "manifest.json").read_text())
+            raw = (root / "predictions.csv").read_bytes()
+            self.assertEqual([fold["test_rows"] for fold in manifest["inner_folds"]], [10] * 3)
+            for counts in ((5, 10, 15), (8, 8, 14), (9, 10, 11)):
+                with self.subTest(counts=counts):
+                    candidate = deepcopy(manifest)
+                    for index, test_rows in enumerate(counts):
+                        train_rows = len(groups) - test_rows
+                        candidate["inner_folds"][index].update(train_rows=train_rows, test_rows=test_rows)
+                        for record in candidate["inner_selection"]:
+                            fit = record["inner_fit_details"][index]
+                            fit.update(train_rows=train_rows, test_rows=test_rows)
+                            detail = fit["details"]
+                            n = detail["training_groups"]
+                            detail.update(training_rows=train_rows, sum_row_weights=float(train_rows),
+                                          min_row_weight=train_rows / (n * detail["max_training_group_size"]),
+                                          max_row_weight=train_rows / (n * detail["min_training_group_size"]))
+                    write_bundle(root, candidate, raw=raw)
+                    verify_bundle(root)
+                    if counts == (9, 10, 11):  # feasible declarations, not independently verified
+                        self.assertEqual(validate_prediction_bundle_schema(root).schema_version, "1.5")
+                        continue
+                    before = {path.name: path.read_bytes() for path in root.iterdir()}
+                    with self.assertRaisesRegex(ValueError, "held-out row counts.*group-size extrema"):
+                        validate_prediction_bundle_schema(root)
+                    self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
+
     def test_coherent_alternate_prediction_extrema_remain_unverifiable(self):
         pred = prediction_fixture(sizes={"a": 2, "b": 3, "c": 4, "d": 2, "e": 3, "f": 4})
         self.assertEqual(_metadata(pred)[0], "1.5")
