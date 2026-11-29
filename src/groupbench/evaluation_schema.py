@@ -155,6 +155,18 @@ def _check_inner_constant_scores(audit, objective, replay_inputs, group_rows, fa
     if not math.isclose(record["selection_score"], scores[objective], rel_tol=REL_TOL, abs_tol=0.0):
         _fail(f"inner {label} pooled score differs from retained holdout labels.")
 
+
+def _has_legacy_dummy_scores(audit):
+    # Some narrow 1.0–1.2 archives contain no complete selection ledger.
+    # A score tied to a declared winner and full inner partitions is
+    # replayable; missing optional historical evidence stays missing.
+    if ("selected_candidate" not in audit or "inner_folds" not in audit
+            or not isinstance(audit.get("inner_selection"), list)):
+        return False
+    return any(isinstance(record, dict) and record.get("family") == "dummy"
+               and "inner_fold_scores" in record for record in audit["inner_selection"])
+
+
 def _check_seeded_outer_assignment(manifest, config, groups, fold_rows):
     environment = manifest.get("environment")
     if ("random_state" not in config or not isinstance(environment, dict)
@@ -511,7 +523,8 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     if not isinstance(audits, list) or len(audits) != nf:
         _fail("outer fold audit coverage differs.")
     sorted_groups = sorted(membership)
-    replay_inner_dummy = version in ("1.3", "1.4") and "dummy" in baselines and _can_replay_dummy_mean(manifest)
+    replay_inner_dummy = "dummy" in baselines and _can_replay_dummy_mean(manifest)
+    legacy_dummy_work = n * nf
     if version == "1.4" and ("group_median" in baselines or replay_inner_dummy):
         # Follow the producer's global nested schedule work bound before
         # sorting any retained labels for inner constant-predictor replay.
@@ -621,8 +634,14 @@ def _check(manifest, summary, raw, *, require_run_key=False):
                 _check_inner_constant_scores(
                     audit, config["selection_objective"], replay_inputs, group_rows, "group_median")
         if replay_inner_dummy:
-            _check_inner_constant_scores(
-                audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
+            if version in ("1.3", "1.4"):
+                _check_inner_constant_scores(
+                    audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
+            elif _has_legacy_dummy_scores(audit):
+                legacy_dummy_work += (n - test_rows) * len(audit["inner_folds"])
+                _check_split_position_budget(legacy_dummy_work)
+                _check_inner_constant_scores(
+                    audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
         # Older narrow artifacts can omit selection metadata. Whenever the
         # family is declared, the selected entry must equal that fold's
         # family refit, not a separate vector with matching scalar metrics.

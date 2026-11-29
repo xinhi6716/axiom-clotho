@@ -235,6 +235,41 @@ class EvaluationSchemaTests(unittest.TestCase):
                 self.mutate_json("manifest.json", lambda m: m["environment"].update(scikit_learn="historical"))
                 self.assertEqual(validate_evaluation_bundle(self.root).schema_version, "1.4")
 
+    def test_complete_legacy_ledgers_replay_inner_dummy_scores_without_fitting(self):
+        frame = pd.DataFrame({"g": ["c", "b", "a", "c", "d", "e", "b", "f", "f"],
+                              "x": range(9), "y": [20, 3, 2, 5, 4, 8, 7, 9, 6]})
+        for version, families, encoding in (
+                ("1.0", ("dummy", "ridge"), "legacy-v1"),
+                ("1.1", ("dummy", "ridge"), "distinct-v2"),
+                ("1.2", ("dummy", "ridge", "group_median"), "legacy-v1")):
+            for objective in ("mae", "group_mae"):
+                with self.subTest(version=version, objective=objective):
+                    result = benchmark(frame, target="y", group="g", baselines=families,
+                                       categorical_encoding=encoding, outer_splits=3,
+                                       inner_splits=2, objective=objective)
+                    result.write(self.root, overwrite=True)
+                    self.assertEqual(validate_evaluation_bundle(self.root).schema_version, version)
+
+                    def rescale(manifest):
+                        outer = manifest["outer_folds"][0]
+                        record = next(r for r in outer["inner_selection"] if r["family"] == "dummy")
+                        self.assertGreater(record["selection_score"], 0)
+                        factor = 0.5 if outer["selected_family"] == "dummy" else 2
+                        record["selection_score"] *= factor
+                        record["inner_fold_scores"] = [x * factor for x in record["inner_fold_scores"]]
+
+                    self.mutate_json("manifest.json", rescale)
+                    self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+                    before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                    with patch("groupbench.model.GroupBenchRegressor._fit_prepared",
+                               side_effect=AssertionError("fit forbidden")):
+                        with self.assertRaisesRegex(ValueError, "inner Dummy mean fold score"):
+                            validate_evaluation_bundle(self.root)
+                    self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+                    self.mutate_json("manifest.json", lambda m: m["environment"].update(
+                        scikit_learn="historical"))
+                    self.assertEqual(validate_evaluation_bundle(self.root).schema_version, version)
+
     def test_extended_v2_replays_inner_group_median_constants(self):
         frame = pd.DataFrame({"g": ["a", "b", "b", "c", "d", "d", "e", "f", "f"],
                               "x": range(9), "y": [1, 3, 2, 5, 4, 8, 7, 9, 6]})
