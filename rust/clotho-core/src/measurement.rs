@@ -54,13 +54,24 @@ impl fmt::Display for JoinError {
 }
 impl std::error::Error for JoinError {}
 fn valid_id(key: &[String], width: usize) -> bool {
-    key.len() == width
-        && key.iter().all(|s| {
-            !s.is_empty()
-                && s.trim() == s
-                && s.chars().count() <= 128
-                && !s.chars().any(char::is_control)
-        })
+    key.len() == width && key.iter().all(|s| valid_id_part(s))
+}
+
+fn valid_id_part(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if s.is_ascii() {
+        // ASCII scalars and bytes agree in length. Among non-control
+        // ASCII bytes, only the space is trimmed by str::trim.
+        bytes.len() <= 128
+            && bytes[0] != b' '
+            && bytes[bytes.len() - 1] != b' '
+            && !bytes.iter().any(u8::is_ascii_control)
+    } else {
+        s.trim() == s && s.chars().count() <= 128 && !s.chars().any(char::is_control)
+    }
 }
 enum OrderedRoster<'a, T> {
     Borrowed(&'a [T], bool),
@@ -307,4 +318,30 @@ pub fn prepare_named_measurements(
         });
     }
     prepare_measurements(&aligned, partitions, endpoints, group_prefix)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn ascii_and_unicode_identity_parts_match_original_scalar_rule() {
+        let reference = |s: &str| !s.is_empty()
+            && s.trim() == s
+            && s.chars().count() <= 128
+            && !s.chars().any(char::is_control);
+        for c in (0..=255).filter_map(char::from_u32).chain([
+            '\u{202f}', '\u{3000}', '\u{200b}', '\u{1f680}', '晶',
+        ]) {
+            for s in [c.to_string(), format!("{c}x"), format!("x{c}"), format!("x{c}x")] {
+                assert_eq!(valid_id_part(&s), reference(&s), "{s:?}");
+            }
+        }
+        for length in [0, 127, 128, 129] {
+            for scalar in ['A', '晶', '\u{1f680}'] {
+                let s = scalar.to_string().repeat(length);
+                assert_eq!(valid_id_part(&s), reference(&s));
+            }
+        }
+    }
 }
