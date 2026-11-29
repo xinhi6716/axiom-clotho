@@ -88,3 +88,23 @@ It is not a provenance receipt or evidence that any model was executed.
 
 See the [RRAM](CLOTHO_CSV_BETA.md) and [FET](FET_DEVICE_REGRESSION.md)
 contracts for valid measurements, grouping and target separation.
+
+## Keep execution pinned to the preparation you previewed
+
+Full `clotho plan` JSON includes `prepared_receipt_sha256`. Save that
+value when you review the plan, then use it to pin an RRAM or FET run:
+
+```sh
+clotho run --prepared my-prepared-bundle --output-dir my-run \
+  --expected-prepared-receipt-sha256 "$reviewed_receipt_sha256"
+```
+
+The option checks the SHA-256 of the exact `COMPLETE.json` bytes used to
+validate the in-memory prepared payloads. Copy the value from a trusted
+earlier plan, not from the bundle at execution time. If another valid
+preparation now occupies the same path, a mismatch exits 2 before ML
+loading, planning, fitting or output creation. A matching digest does
+not waive checks on member bytes, the data contract, or the fit budget.
+It pins the input receipt, not the Python environment or fitting outcome,
+and it does not independently authenticate those inputs. The optional
+budget-summary JSON does not provide this receipt value.

@@ -264,8 +264,15 @@ def _prepared(path):
     return config, training, future, payloads, receipt_sha
 
 
-def _plans(prepared_dir, *, enforce_budget=True):
+def _plans(prepared_dir, *, enforce_budget=True, expected_prepared_receipt_sha256=None):
+    expected = expected_prepared_receipt_sha256
+    if expected is not None and (type(expected) is not str or re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None):
+        raise WorkflowError("expected prepared receipt SHA-256 must have exactly 64 hexadecimal characters")
     config, train, future, payloads, receipt_sha = _prepared(prepared_dir)
+    # The verified prepared loader already returns the digest of the exact
+    # receipt used for these in-memory payloads. Do not reread the pathname.
+    if expected is not None and receipt_sha != expected.lower():
+        raise WorkflowError("prepared receipt SHA-256 differs from the expected plan; no fitting was performed")
     # This is the sole transition to the existing ML stack.
     import pandas as pd
     from groupbench import plan_benchmark, plan_prediction
@@ -340,13 +347,15 @@ def _report(title, config, paragraphs, links, limitations=None):
             + "</ul></section></main></html>\n").encode()
 
 
-def run(prepared_dir, output_dir):
+def run(prepared_dir, output_dir, *, expected_prepared_receipt_sha256=None):
+    """Fit against the validated prepared snapshot, optionally pinned to a full plan's input digest."""
     protect_output(output_dir, prepared_dir)
-    from .adapters import is_v2_bundle
-    if is_v2_bundle(prepared_dir):
-        from .adapters.fet_transfer import run as run_fet
-        return run_fet(prepared_dir, output_dir)
-    config, train, future, payloads, receipt_sha, frame, new, options, planned = _plans(prepared_dir)
+    from .adapters import is_v2_config
+    state = _plans(prepared_dir, expected_prepared_receipt_sha256=expected_prepared_receipt_sha256)
+    if is_v2_config(state[0]):
+        from .adapters.fet_transfer import _run_from_plan
+        return _run_from_plan(state, output_dir)
+    config, train, future, payloads, receipt_sha, frame, new, options, planned = state
     from groupbench import benchmark, fit_predict
     try:
         comparison = benchmark(frame, outer_splits=config["outer_splits"], **options)

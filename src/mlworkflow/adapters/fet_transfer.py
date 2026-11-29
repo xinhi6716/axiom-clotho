@@ -409,7 +409,15 @@ def prepared(path):
 def run(prepared_dir, output_dir):
     c.protect_output(output_dir, prepared_dir)
     from .. import regression as flow
-    config, train, future, payloads, receipt_sha, frame, new, options, planned = flow._plans(prepared_dir)
+    state = flow._plans(prepared_dir)
+    if state[0]["schema_version"] != "measurement-regression-v2":
+        raise c.WorkflowError("FET run requires a validated measurement-regression-v2 preparation")
+    return _run_from_plan(state, output_dir)
+
+
+def _run_from_plan(state, output_dir):
+    from .. import regression as flow
+    config, train, future, payloads, receipt_sha, frame, new, options, planned = state
     from groupbench import benchmark, fit_predict
     try:
         comparison = benchmark(frame, outer_splits=config["outer_splits"], **options)

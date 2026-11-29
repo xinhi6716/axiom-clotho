@@ -216,6 +216,9 @@ def regression_main(arguments):
         if command == "plan":
             parser.add_argument("--budget-summary", action=StoreOnce, nargs=0, const=True,
                                 help="Print fit-count JSON only, including above max_fits (exit 2); no fitting, writes or cap changes")
+        else:
+            parser.add_argument("--expected-prepared-receipt-sha256", action=StoreOnce, metavar="HEX",
+                                help="Require the prepared receipt SHA-256 from a trusted saved full plan before fitting")
     else:
         parser.add_argument("--run-dir", action=StoreOnce, required=True)
         parser.add_argument("--outcomes", action=StoreOnce, required=True)
@@ -233,7 +236,8 @@ def regression_main(arguments):
             print(json.dumps(regression.plan(args.prepared), indent=2, sort_keys=True, allow_nan=False))
             return 0
         elif command == "run":
-            regression.run(args.prepared, args.output_dir)
+            regression.run(args.prepared, args.output_dir,
+                           expected_prepared_receipt_sha256=getattr(args, "expected_prepared_receipt_sha256", None))
         else:
             regression.score(args.run_dir, args.outcomes, args.output_dir)
         print("Completed " + command + ". Keep the complete bundle together; checksums are not scientific validation.")
