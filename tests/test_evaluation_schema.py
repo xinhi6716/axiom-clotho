@@ -56,6 +56,35 @@ class EvaluationSchemaTests(unittest.TestCase):
                 self.assertEqual((checked.n_rows, checked.n_groups, checked.n_models), (12, 6, 2))
                 self.assertEqual(before, {p.name: p.read_bytes() for p in Path(temp).iterdir()})
 
+    def test_extended_nonselected_family_refit_must_match_saved_scores(self):
+        # Constant target forces stable ties. Ridge is not selected because
+        # its family follows Dummy in the frozen candidate order.
+        frame = pd.DataFrame({"g": list("abcdef") * 2, "x": range(12), "y": 3.0})
+        fit = benchmark(frame, target="y", group="g",
+                        baselines=("dummy", "ridge", "group_median"),
+                        outer_splits=3, inner_splits=2)
+        fit.write(self.root, overwrite=True)
+        original = json.loads((self.root / "manifest.json").read_text())
+        self.assertEqual(original["schema_version"], "1.2")
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+        audit = original["outer_folds"][0]
+        self.assertEqual(audit["selected_family"], "dummy")
+        ridge = [r for r in audit["inner_selection"] if r["family"] == "ridge"]
+        self.assertGreater(len(ridge), 1)
+        self.assertTrue(all(r["selection_score"] == ridge[0]["selection_score"] for r in ridge))
+        self.assertEqual(audit["family_candidates"]["ridge"], ridge[0]["candidate"])
+
+        self.mutate_json("manifest.json", lambda m: m["outer_folds"][0]["family_candidates"].update(
+            ridge=ridge[1]["candidate"]))
+        self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        with self.assertRaisesRegex(ValueError, "extended evaluation family winners"):
+            validate_evaluation_bundle(self.root)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+        self.mutate_json("manifest.json", lambda m: m["outer_folds"][0].pop("family_candidates"))
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+
     def test_rehashed_evaluation_package_source_map_must_match_declared_aggregate(self):
         from groupbench.package_source import _source_map_digest
 

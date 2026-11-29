@@ -243,6 +243,22 @@ def _check_standard_candidate_winners(audit, config, baselines):
         _fail("standard candidate winners differ from saved scores and candidate tie order.")
 
 
+def _check_extended_v1_family_winners(audit, baselines):
+    if "selected_candidate" not in audit or "family_candidates" not in audit:
+        return  # Narrow v1.2 receipts may omit these declarations.
+    # The selected-candidate check already reconciles this ordered ledger
+    # to the frozen grid. Reconcile every additionally declared refit, not
+    # just the globally selected family or optional kernel fit details.
+    records = audit["inner_selection"]
+    expected = {
+        family: min((record for record in records if record["family"] == family),
+                    key=lambda record: record["selection_score"])["candidate"]
+        for family in baselines
+    }
+    if audit["family_candidates"] != expected:
+        _fail("extended evaluation family winners differ from saved scores and candidate tie order.")
+
+
 def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     if "data_diagnostics" not in manifest:
         return
@@ -629,6 +645,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
                 _optional_selection_metadata(audit, n-test_rows, len(train_groups), inner, expected_seed, optional)
                 if version == "1.2":
                     _check_extended_v1_selected_candidate(audit, config)
+                    _check_extended_v1_family_winners(audit, baselines)
             if version == "1.3":
                 if not isinstance(audit.get("family_candidates"), dict):
                     _fail("domain family winner declaration is missing.")
