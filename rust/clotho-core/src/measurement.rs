@@ -1,5 +1,6 @@
 //! Exact composite-identity joins for measurement features and separately
 //! supplied training endpoints. No model fitting or inferred/missing labels.
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
@@ -169,13 +170,33 @@ pub fn prepare_measurements(
         }
         Ok(())
     })?;
+    join_measurements(
+        &by_feature,
+        |row| &row.identity,
+        |row| row.values.clone(),
+        partitions,
+        endpoints,
+        width,
+        group_prefix,
+    )
+}
+
+fn join_measurements<T>(
+    by_feature: &OrderedRoster<'_, T>,
+    identity: impl Fn(&T) -> &[String],
+    values: impl Fn(&T) -> Vec<f64>,
+    partitions: &[DevicePartition],
+    endpoints: &[TrainingEndpoint],
+    width: usize,
+    group_prefix: usize,
+) -> Result<PreparedMeasurements, JoinError> {
     let by_partition = checked_roster(partitions, |row| &row.identity, |row| {
         if !valid_id(&row.identity, width) {
             return Err(JoinError::InvalidIdentity);
         }
         Ok(())
     })?;
-    if by_partition.iter().map(|r| &r.identity).ne(by_feature.iter().map(|r| &r.identity)) {
+    if by_partition.iter().map(|r| r.identity.as_slice()).ne(by_feature.iter().map(&identity)) {
         return Err(JoinError::PartitionMismatch);
     }
     let training_keys = || {
@@ -216,21 +237,21 @@ pub fn prepare_measurements(
     // The validated targets contain exactly the ordered train subsequence.
     let mut target_rows = targets.iter();
     for (row, partition) in by_feature.iter().zip(by_partition.iter()) {
-        let key = &row.identity;
-        debug_assert_eq!(key, &partition.identity);
+        let key = identity(row);
+        debug_assert_eq!(key, partition.identity.as_slice());
         let target = match partition.partition {
             Partition::Train => {
                 let target = target_rows.next().ok_or(JoinError::EndpointMismatch)?;
-                debug_assert_eq!(key, &target.identity);
+                debug_assert_eq!(key, target.identity.as_slice());
                 Some(target.target)
             }
             Partition::Predict => None,
         };
         let prepared = PreparedRow {
             group: key[..group_prefix].to_vec(),
-            values: row.values.clone(),
+            values: values(row),
             target,
-            identity: key.clone(),
+            identity: key.to_vec(),
         };
         match partition.partition {
             Partition::Train => training.push(prepared),
@@ -286,6 +307,11 @@ pub fn prepare_named_measurements(
     {
         return Err(JoinError::InvalidGrouping);
     }
+    struct AlignedNamed<'a> {
+        identity: &'a [String],
+        values: Cell<Vec<f64>>,
+    }
+
     let mut aligned = Vec::with_capacity(features.len());
     for row in features {
         if !valid_id(&row.identity, identity_width) {
@@ -312,12 +338,25 @@ pub fn prepare_named_measurements(
             values[i] = *value;
         }
         // Exactly width distinct assignments into width slots cover all slots.
-        aligned.push(DeviceFeatures {
-            identity: row.identity.clone(),
-            values,
+        aligned.push(AlignedNamed {
+            identity: &row.identity,
+            values: Cell::new(values),
         });
     }
-    prepare_measurements(&aligned, partitions, endpoints, group_prefix)
+    // Until all named rows pass validation, do not report a duplicate key.
+    // The positional join must do its own value checks, but these aligned
+    // inputs are already checked. After the rosters are matched, each row
+    // is emitted exactly once; transfer the owned aligned values to it.
+    let by_feature = checked_roster(&aligned, |row| row.identity, |_| Ok(()))?;
+    join_measurements(
+        &by_feature,
+        |row| row.identity,
+        |row| row.values.take(),
+        partitions,
+        endpoints,
+        identity_width,
+        group_prefix,
+    )
 }
 
 #[cfg(test)]

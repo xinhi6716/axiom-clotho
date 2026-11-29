@@ -480,3 +480,87 @@ fn ordered_rosters_and_indexed_fallback_keep_duplicate_precedence() {
         Err(JoinError::DuplicateIdentity)
     );
 }
+
+#[test]
+fn named_join_matches_positional_output_for_independently_ordered_rosters() {
+    let schema: Vec<_> = ["v", "i", "t"].into_iter().map(String::from).collect();
+    let check = |rows: &[PreparedRow]| {
+        rows.iter().map(|r| {
+            (
+                r.identity.clone(),
+                r.group.clone(),
+                r.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                r.target.map(f64::to_bits),
+            )
+        }).collect::<Vec<_>>()
+    };
+    for count in [2, 9, 31, 128] {
+        let identity = |i| vec![if i % 2 == 0 { "批次甲" } else { "批次乙" }.into(), format!("D{i:05}")];
+        let values = |i| vec![if i % 3 == 0 { -0.0 } else { 0.0 }, i as f64, f64::from_bits(1)];
+        let positional: Vec<_> = (0..count).map(|i| DeviceFeatures {
+            identity: identity(i),
+            values: values(i),
+        }).collect();
+        let mut named: Vec<_> = (0..count).map(|i| NamedDeviceFeatures {
+            identity: identity(i),
+            values: schema.iter().cloned().zip(values(i)).collect(),
+        }).collect();
+        for (i, row) in named.iter_mut().enumerate() {
+            row.values.rotate_left(i % schema.len());
+        }
+        let mut partitions: Vec<_> = (0..count).rev().map(|i| DevicePartition {
+            identity: identity(i),
+            partition: if i % 2 == 0 { Partition::Train } else { Partition::Predict },
+        }).collect();
+        let mut endpoints: Vec<_> = (0..count).step_by(2).map(|i| TrainingEndpoint {
+            identity: identity(i),
+            target: -(i as f64),
+        }).collect();
+        for shift in 0..count {
+            named.rotate_left(shift);
+            partitions.rotate_right((shift + 1) % count);
+            let endpoint_count = endpoints.len();
+            endpoints.rotate_right(shift % endpoint_count);
+            let actual = prepare_named_measurements(&schema, &named, &partitions, &endpoints, 1)
+                .unwrap();
+            let reference = prepare_measurements(&positional, &partitions, &endpoints, 1).unwrap();
+            assert_eq!(check(&actual.training), check(&reference.training));
+            assert_eq!(check(&actual.prediction), check(&reference.prediction));
+        }
+    }
+}
+
+#[test]
+fn named_join_preserves_validation_before_duplicate_and_cross_roster_errors() {
+    let (features, mut partitions, mut endpoints) = fixture();
+    let schema = vec!["feature".into()];
+    let mut named: Vec<_> = features.into_iter().map(|r| NamedDeviceFeatures {
+        identity: r.identity,
+        values: vec![("feature".into(), r.values[0])],
+    }).collect();
+    named.push(named[0].clone());
+    let mut invalid = named[1].clone();
+    invalid.values[0].1 = f64::INFINITY;
+    named.push(invalid);
+    assert_eq!(
+        prepare_named_measurements(&schema, &named, &partitions, &endpoints, 1),
+        Err(JoinError::InvalidFeatures),
+    );
+    named[3].identity[0] = " bad".into();
+    assert_eq!(
+        prepare_named_measurements(&schema, &named, &partitions, &endpoints, 1),
+        Err(JoinError::InvalidIdentity),
+    );
+    named.pop();
+    partitions[0].identity[0] = " bad".into();
+    endpoints[0].target = f64::NAN;
+    assert_eq!(
+        prepare_named_measurements(&schema, &named, &partitions, &endpoints, 1),
+        Err(JoinError::DuplicateIdentity),
+    );
+    named.pop();
+    assert_eq!(
+        prepare_named_measurements(&schema, &named, &partitions, &endpoints, 1),
+        Err(JoinError::InvalidIdentity),
+    );
+}
