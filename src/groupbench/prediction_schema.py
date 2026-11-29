@@ -407,16 +407,17 @@ def _domain_candidates(config):
             for family in config["baselines"] for name, params in _DOMAIN_GRID_V1[family]]
 
 
-def _check_extended_v1_selected_candidate(manifest, config):
+def _check_extended_v1_selected_candidate(manifest, config, *, receipt_kind="extended"):
     if "selected_candidate" not in manifest:
         return  # Historical narrow receipts can retain extension-only evidence.
     # Both frozen v1 protocols use the same candidate grid/order; their
     # difference is which groups are held out, not the available recipes.
     candidates = _domain_candidates(config)
     records = manifest["inner_selection"]
-    if len(records) != len(candidates):
-        _fail("selected extended candidate requires the complete frozen score ledger.")
+    if not isinstance(records, list) or len(records) != len(candidates):
+        _fail(f"selected {receipt_kind} candidate requires the complete frozen score ledger.")
     for record, candidate in zip(records, candidates):
+        record = _object(record)
         score = record.get("selection_score")
         if (record.get("candidate") != candidate["name"] or record.get("family") != candidate["family"]
                 or not _same_declaration(record.get("params"), candidate["params"])
@@ -424,10 +425,10 @@ def _check_extended_v1_selected_candidate(manifest, config):
                 or record.get("objective") not in ("mae", "group_mae")
                 or type(score) not in (int, float) or score < 0
                 or (type(score) is float and not math.isfinite(score))):
-            _fail("selected extended candidate ledger differs from the frozen grid or objective.")
+            _fail(f"selected {receipt_kind} candidate ledger differs from the frozen grid or objective.")
     winner = min(records, key=lambda record: record["selection_score"])
     if (manifest["selected_candidate"], manifest["selected_family"]) != (winner["candidate"], winner["family"]):
-        _fail("selected extended candidate differs from saved scores and candidate tie order.")
+        _fail(f"selected {receipt_kind} candidate differs from saved scores and candidate tie order.")
 
     # Earlier checks already bind these positive held-out counts to the
     # complete grouped-validation schedule. True inner predictions are absent.
@@ -439,14 +440,14 @@ def _check_extended_v1_selected_candidate(manifest, config):
         if (not isinstance(scores, list) or len(scores) != len(weights)
                 or any(type(x) not in (int, float) or x < 0
                        or (type(x) is float and not math.isfinite(x)) for x in scores)):
-            _fail("pooled extended inner selection score requires finite nonnegative scores for all folds.")
+            _fail(f"pooled {receipt_kind} inner selection score requires finite nonnegative scores for all folds.")
         maximum = max(scores)
         pooled = 0.0 if maximum == 0 else maximum * math.fsum(
             (x / maximum) * (weight / total) for x, weight in zip(scores, weights))
         saved = record["selection_score"]
         if ((saved == 0) != (maximum == 0) or not math.isfinite(pooled)
                 or not math.isclose(saved, pooled, rel_tol=1e-10, abs_tol=0.0)):
-            _fail("pooled extended inner selection score differs from retained weighted fold scores.")
+            _fail(f"pooled {receipt_kind} inner selection score differs from retained weighted fold scores.")
 
 
 def _same_declaration(actual, expected):
@@ -966,6 +967,17 @@ def _metadata(manifest):
             _fail("prediction inner fold count is missing or invalid.")
         _check_prediction_inner_fold_counts(audits, n_train, n_groups, inner, "prediction")
         _check_prediction_inner_group_identities(audits, "prediction")
+        # Narrow historical artifacts can omit all or part of this receipt.
+        # A complete writer declaration can be ranked without loading a fit.
+        if ({"inner_selection", "selected_candidate", "selected_family"} <= manifest.keys()
+                and {"baselines", "selection_objective"} <= config.keys()):
+            ordinary = config["baselines"]
+            if (not isinstance(ordinary, list) or not ordinary
+                    or any(type(family) is not str or family not in ("dummy", "ridge", "extra_trees")
+                           for family in ordinary)
+                    or len(set(ordinary)) != len(ordinary)):
+                _fail("ordinary selection baseline families are invalid.")
+            _check_extended_v1_selected_candidate(manifest, config, receipt_kind="ordinary")
     if version in ("1.3", "1.4", "1.5"):
         inner = _count(config.get("inner_splits"), manifest["n_training_groups"], positive=True)
         if inner < 2:

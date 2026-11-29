@@ -182,6 +182,42 @@ class PredictionSchemaTests(unittest.TestCase):
                     validate_prediction_bundle_schema(self.root)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_ordinary_writer_requires_selected_winner_and_weighted_scores(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        frame = pd.DataFrame({"g": ["a", "a", "a", "b", "b", "c", "d", "e", "f"],
+                              "x": range(9), "y": [i * i for i in range(9)]})
+        for encoding, version in (("legacy-v1", "1.1"), ("distinct-v2", "1.2")):
+            for objective in ("mae", "group_mae"):
+                with self.subTest(version=version, objective=objective):
+                    run = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                                      baselines=("ridge",), inner_splits=2, objective=objective,
+                                      categorical_encoding=encoding)
+                    run.write(self.root, overwrite=True)
+                    self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+                    raw = (self.root / "predictions.csv").read_bytes()
+                    manifest = json.loads((self.root / "manifest.json").read_text())
+                    for mode in ("winner", "pool"):
+                        with self.subTest(mode=mode):
+                            changed = copy.deepcopy(manifest)
+                            wrong = max(changed["inner_selection"], key=lambda record: record["selection_score"])
+                            self.assertGreater(wrong["selection_score"],
+                                               min(r["selection_score"] for r in changed["inner_selection"]))
+                            if mode == "winner":
+                                changed["selected_candidate"] = wrong["candidate"]
+                            else:
+                                wrong["selection_score"] *= 2
+                            write_bundle(self.root, changed, csv=raw)
+                            self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                            before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                            with self.assertRaisesRegex(ValueError, "selected ordinary candidate|pooled ordinary inner"):
+                                validate_prediction_bundle_schema(self.root)
+                            self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+                            changed.pop("inner_selection")
+                            write_bundle(self.root, changed, csv=raw)
+                            self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+
     def test_unknown_metadata_is_explicitly_not_validated_or_followed(self):
         value = manifest()
         value.update(private_source_path="/never/open/this", future_metadata={"opaque": [1, "label"]})
