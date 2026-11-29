@@ -60,6 +60,32 @@ class SavedIntervalMainCliTests(unittest.TestCase):
         self.assertEqual(alias, direct)
         return alias
 
+    def test_tail_diagnostic_exact_weightings_and_default_report_unchanged(self):
+        source = fixture()
+        source["rows"][0]["observed"] = -1
+        self.input.write_text(json.dumps(source), encoding="utf-8")
+        before = self.input.read_bytes()
+        code, out, err = self.both([str(self.input)])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(json.loads(out)["observations"]), 3)
+        code, out, err = self.both([str(self.input), "--diagnostic", "tails"])
+        self.assertEqual((code, err), (0, ""))
+        report = json.loads(out)
+        self.assertEqual(report["schema_id"], "mlcalc.saved_interval_tail_diagnostic")
+        self.assertEqual(report["row_weighted"], {
+            "n_rows": 3, "below_lower_count": 1, "above_upper_count": 2,
+            "below_lower_rate_exact": "1/3", "above_upper_rate_exact": "2/3"})
+        self.assertEqual(report["equal_group"], {
+            "n_groups": 2, "below_lower_rate_exact": "1/4", "above_upper_rate_exact": "3/4"})
+        for sensitive in ("unit-A", "invented response", "observations", "expected_row_ids"):
+            self.assertNotIn(sensitive, out)
+        self.assertEqual(self.input.read_bytes(), before)
+        source["rows"].pop()
+        self.input.write_text(json.dumps(source), encoding="utf-8")
+        code, out, err = self.both([str(self.input), "--diagnostic", "tails"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("expected_row_ids cohort", err)
+
     def test_main_help_discovers_operation(self):
         code, stdout, stderr = invoke(cli.main, ["--help"])
         self.assertEqual((code, stderr), (0, ""))

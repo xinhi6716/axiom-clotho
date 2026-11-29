@@ -1328,17 +1328,46 @@ def diagnose_saved_interval_whole_group_coverage(document):
     }
 
 
+def diagnose_saved_interval_tails(document):
+    """Describe lower and upper misses for the same fully validated cohort."""
+    report = evaluate_saved_intervals(document)
+    tails = report["tail_misses"]
+    total, groups = tails["row_weighted"], tails["groups"]
+    keys = ("below_lower", "above_upper")
+    return {
+        "schema_id": "mlcalc.saved_interval_tail_diagnostic",
+        "schema_version": "1.0",
+        "claim_scope": "descriptive_supplied_cohort_only",
+        "provenance_verified": False,
+        "boundary_rule": report["boundary_rule"],
+        "tail_rule": tails["rule"],
+        "row_weighted": {
+            "n_rows": total["n_rows"],
+            **{key + "_count": total[key] for key in keys},
+            **{key + "_rate_exact": str(Fraction(total[key], total["n_rows"])) for key in keys},
+        },
+        "equal_group": {
+            "n_groups": len(groups),
+            **{key + "_rate_exact": str(_mean([Fraction(row[key], row["n_rows"]) for row in groups]))
+               for key in keys},
+        },
+        "interpretation": tails["interpretation"],
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="mlcalc evaluate-intervals", description=__doc__)
     parser.add_argument("input", type=Path, help="Regular local saved-interval JSON; report goes to stdout only")
     diagnostics = {
         "reference": diagnose_saved_interval_reference,
         "whole-group": diagnose_saved_interval_whole_group_coverage,
+        "tails": diagnose_saved_interval_tails,
     }
     parser.add_argument("--diagnostic", choices=diagnostics,
                         help="Emit an opt-in diagnostic instead of the default report: "
                              "reference compares observed rates with declared alpha; "
-                             "whole-group counts groups whose every supplied row is covered.")
+                             "whole-group counts groups whose every supplied row is covered; "
+                             "tails gives exact aggregate lower and upper miss rates.")
     args = parser.parse_args(argv)
     try:
         evaluator = evaluate_saved_intervals if args.diagnostic is None else diagnostics[args.diagnostic]
