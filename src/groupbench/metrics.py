@@ -2460,3 +2460,60 @@ def summarize_two_policy_minimax_regret(loss_b_minus_a_bounds, *, fixed_b_premiu
             "minimax_pure_policies": pure, "minimax_pure_regret": best,
             "minimax_mixed_b_probability_bounds": mix,
             "minimax_mixed_expected_regret": mixed_risk}
+
+
+def summarize_coarsened_policy_evidence(
+    base_loss_bounds, *, outcome_loss_sets, fixed_acquisition_cost=0,
+):
+    """Worst-case two-policy regret after any declared observable report.
+
+    Each outcome maps to a nonempty sequence of exact closed B-minus-A loss
+    intervals, possibly disconnected. Outcomes can overlap (the same loss
+    can produce different reports) but their union must cover the whole
+    frozen base interval. Include acquisition failures as observable outcomes;
+    an uninformative failure carries the full base. Fixed nonnegative cost is
+    in the endpoint units and counted once regardless of the chosen policy.
+    The admissible loss sets are input premises, not inferred from retention
+    rates. Results are worst case, not expected over the unknown outcomes.
+    """
+    base = summarize_two_policy_minimax_regret(base_loss_bounds)
+    exact = (int, Fraction)
+    if (type(fixed_acquisition_cost) not in exact or fixed_acquisition_cost < 0
+            or type(outcome_loss_sets) is not dict or not 1 <= len(outcome_loss_sets) <= 10000):
+        raise ValueError("Supply bounded observable outcomes and an exact nonnegative cost.")
+    left, right = base["cost_adjusted_b_minus_a_bounds"]
+    all_intervals = []
+    outcomes = {}
+    for name, loss_set in outcome_loss_sets.items():
+        if not _paired_roster_id(name) or not _bounded_paired_sequence(loss_set):
+            raise ValueError("Every observable outcome needs named closed loss intervals.")
+        if len(all_intervals) + len(loss_set) > 100000:
+            raise ValueError("The combined outcome loss sets are too large.")
+        parts = []
+        for interval in loss_set:
+            if (type(interval) is not tuple or len(interval) != 2
+                    or any(type(v) not in exact for v in interval)
+                    or not left <= interval[0] <= interval[1] <= right):
+                raise ValueError("All outcome intervals must be exact subsets of frozen loss support.")
+            parts.append(interval)
+        all_intervals.extend(parts)
+        lo = min(p[0] for p in parts)
+        hi = max(p[1] for p in parts)
+        # The loss-regret function depends on extremal states, not on gaps
+        # between them. Coverage, separately, must use every interval.
+        outcomes[name] = summarize_two_policy_minimax_regret((lo, hi))
+    merged = left
+    for lo, hi in sorted(all_intervals):
+        if lo > merged:
+            raise ValueError("The observable outcomes leave a gap in frozen loss support.")
+        merged = max(merged, hi)
+    if merged != right:
+        raise ValueError("The observable outcomes do not cover the full frozen loss support.")
+    pure_key, mixed_key = "minimax_pure_regret", "minimax_mixed_expected_regret"
+    pure = max(v[pure_key] for v in outcomes.values())
+    mixed = max(v[mixed_key] for v in outcomes.values())
+    cost = Fraction(fixed_acquisition_cost)
+    return {"base": base, "outcomes": outcomes, "fixed_acquisition_cost": cost,
+            "worst_resolved_pure_regret": pure, "worst_resolved_mixed_expected_regret": mixed,
+            "pure_gain_net_of_cost": base[pure_key] - pure - cost,
+            "mixed_gain_net_of_cost": base[mixed_key] - mixed - cost}
