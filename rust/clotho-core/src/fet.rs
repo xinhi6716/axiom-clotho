@@ -207,30 +207,7 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
     }) {
         return Err(FetError::InvalidGateOrder);
     }
-    let mut exact = s.iter().filter(|q| q.drain_current_a == p.criterion_a);
-    let measured = exact.next();
-    if exact.next().is_some() {
-        return Err(FetError::NonUniqueCriterion);
-    }
-    let mut crossings = s.windows(2).filter(|w| {
-        p.criterion_a > w[0].drain_current_a.min(w[1].drain_current_a)
-            && p.criterion_a < w[0].drain_current_a.max(w[1].drain_current_a)
-    });
-    let crossing = crossings.next();
-    match (measured, crossing) {
-        (None, None) => return Err(FetError::CriterionNotBracketed),
-        (Some(_), Some(_)) => return Err(FetError::NonUniqueCriterion),
-        _ if crossings.next().is_some() => return Err(FetError::NonUniqueCriterion),
-        _ => {}
-    }
-    if !(s
-        .windows(2)
-        .all(|w| w[1].drain_current_a >= w[0].drain_current_a)
-        || s.windows(2)
-            .all(|w| w[1].drain_current_a <= w[0].drain_current_a))
-    {
-        return Err(FetError::NonMonotonicCurrent);
-    }
+    let (measured, crossing) = validate_criterion(s, p.criterion_a)?;
     let (criterion, span, criterion_rows) = if let Some(sample) = measured {
         (sample.gate_voltage_v, 0.0, vec![sample.source_row])
     } else {
@@ -378,6 +355,61 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
     })
 }
 
+// Called only after all samples and criterion have been validated as finite.
+fn validate_criterion(
+    s: &[Sample],
+    criterion: f64,
+) -> Result<(Option<&Sample>, Option<&[Sample]>), FetError> {
+    // Large physical sweeps normally keep monotone current. Once verified,
+    // binary search locates both exact and strictly interior crossings.
+    // An unordered sweep retains the reference's error precedence.
+    if s.len() >= 32 {
+        let ascending = s[0].drain_current_a <= s[s.len() - 1].drain_current_a;
+        let before = |a: f64, b: f64| if ascending { a < b } else { a > b };
+        if s.windows(2).all(|w| !before(w[1].drain_current_a, w[0].drain_current_a)) {
+            let index = s.partition_point(|row| before(row.drain_current_a, criterion));
+            let Some(row) = s.get(index) else {
+                return Err(FetError::CriterionNotBracketed);
+            };
+            if row.drain_current_a == criterion {
+                if s.get(index + 1).is_some_and(|next| next.drain_current_a == criterion) {
+                    return Err(FetError::NonUniqueCriterion);
+                }
+                return Ok((Some(row), None));
+            }
+            return match index {
+                0 => Err(FetError::CriterionNotBracketed),
+                _ => Ok((None, Some(&s[index - 1..=index]))),
+            };
+        }
+    }
+    let mut exact = s.iter().filter(|q| q.drain_current_a == criterion);
+    let measured = exact.next();
+    if exact.next().is_some() {
+        return Err(FetError::NonUniqueCriterion);
+    }
+    let mut crossings = s.windows(2).filter(|w| {
+        criterion > w[0].drain_current_a.min(w[1].drain_current_a)
+            && criterion < w[0].drain_current_a.max(w[1].drain_current_a)
+    });
+    let crossing = crossings.next();
+    match (measured, crossing) {
+        (None, None) => return Err(FetError::CriterionNotBracketed),
+        (Some(_), Some(_)) => return Err(FetError::NonUniqueCriterion),
+        _ if crossings.next().is_some() => return Err(FetError::NonUniqueCriterion),
+        _ => {}
+    }
+    if !(s
+        .windows(2)
+        .all(|w| w[1].drain_current_a >= w[0].drain_current_a)
+        || s.windows(2)
+            .all(|w| w[1].drain_current_a <= w[0].drain_current_a))
+    {
+        return Err(FetError::NonMonotonicCurrent);
+    }
+    Ok((measured, crossing))
+}
+
 fn validate_distinct_current_logs(logs: &[f64], current: impl Fn(usize) -> f64) -> Result<(), FetError> {
     // Check that the rounded logarithms themselves are ordered, rather
     // than relying on the platform's libm to preserve monotonicity. Equal
@@ -408,6 +440,78 @@ fn validate_distinct_current_logs(logs: &[f64], current: impl Fn(usize) -> f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn criterion_scan_preserves_brackets_and_error_order_on_small_sweeps() {
+        let levels = [-2.0, -0.0, 0.0, 1.0, 2.0];
+        for n in 3..=6 {
+            let mut rows = cohort_example(&[[2, 3, 4]]).pop().unwrap().1;
+            rows.resize(n, rows[0].clone());
+            for mut code in 0..levels.len().pow(n as u32) {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    row.source_row = i + 2;
+                    row.drain_current_a = levels[code % levels.len()];
+                    code /= levels.len();
+                }
+                for criterion in [-2.0, -1.0, 0.0, 0.5, 1.0, 2.0, 3.0] {
+                    let exact: Vec<_> = rows.iter().filter(|r| r.drain_current_a == criterion).collect();
+                    let brackets: Vec<_> = rows.windows(2).filter(|w| {
+                        let a = w[0].drain_current_a;
+                        let b = w[1].drain_current_a;
+                        a.min(b) < criterion && criterion < a.max(b)
+                    }).collect();
+                    let expected = match exact.len() + brackets.len() {
+                        0 => Err(FetError::CriterionNotBracketed),
+                        1 if !rows.windows(2).all(|w| w[0].drain_current_a <= w[1].drain_current_a)
+                          && !rows.windows(2).all(|w| w[0].drain_current_a >= w[1].drain_current_a) =>
+                            Err(FetError::NonMonotonicCurrent),
+                        1 => Ok((exact.first().map(|r| r.source_row),
+                                 brackets.first().map(|w| [w[0].source_row, w[1].source_row]))),
+                        _ => Err(FetError::NonUniqueCriterion),
+                    };
+                    let actual = validate_criterion(&rows, criterion).map(|(r, w)|
+                        (r.map(|r| r.source_row), w.map(|w| [w[0].source_row, w[1].source_row])));
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_monotone_search_matches_exhaustive_linear_reference() {
+        for n in [31_usize, 32, 33, 64, 999, 1000] {
+            let mut rows = cohort_example(&[[2, 3, 4]]).pop().unwrap().1;
+            rows.resize(n, rows[0]);
+            for plateau in [1, 2, 3, n] {
+                for reverse in [false, true] {
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        let source = if reverse { n - i - 1 } else { i };
+                        row.source_row = i + 2;
+                        let value = (source / plateau) as f64;
+                        row.drain_current_a = if source % 2 == 0 && value == 0.0 { -0.0 } else { value };
+                    }
+                    for cutoff in -1..=2*(n / plateau) as i64 {
+                        let criterion = cutoff as f64 * 0.5;
+                        let exact: Vec<_> = rows.iter().filter(|r| r.drain_current_a == criterion).collect();
+                        let brackets: Vec<_> = rows.windows(2).filter(|w| {
+                            let a = w[0].drain_current_a;
+                            let b = w[1].drain_current_a;
+                            a.min(b) < criterion && criterion < a.max(b)
+                        }).collect();
+                        let expected = match exact.len() + brackets.len() {
+                            0 => Err(FetError::CriterionNotBracketed),
+                            1 => Ok((exact.first().map(|r| r.source_row),
+                                     brackets.first().map(|w| [w[0].source_row, w[1].source_row]))),
+                            _ => Err(FetError::NonUniqueCriterion),
+                        };
+                        let actual = validate_criterion(&rows, criterion).map(|(r, w)|
+                            (r.map(|r| r.source_row), w.map(|w| [w[0].source_row, w[1].source_row])));
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+    }
 
     fn cohort_example(rows: &[[usize; 3]]) -> Vec<(Acquisition, Vec<Sample>)> {
         rows.iter().enumerate().map(|(device, rows)| {
