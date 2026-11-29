@@ -911,15 +911,17 @@ The groupbench command is an alias for the same CLI.""",
                    help="Score saved regression predictions against complete later outcomes; stdout JSON, no fitting")
     sub.add_parser("evaluate-intervals", add_help=False,
                    help="Score saved interval coverage, width and interval score; no fitting or calibration")
-    demo = sub.add_parser("demo", help="Evaluate the wholly synthetic materials-process fixture")
+    # A partial switch such as --over must never authorize replacing files.
+    # Keep execution and its no-fit preview on the same exact-option contract.
+    demo = sub.add_parser("demo", allow_abbrev=False, help="Evaluate the wholly synthetic materials-process fixture")
     _add_protocol(demo)
     demo.add_argument("--groups", type=int, default=24)
     demo.add_argument("--rows-per-group", type=int, default=12)
-    run = sub.add_parser("run", help="Evaluate a local CSV; target and group are never features")
+    run = sub.add_parser("run", allow_abbrev=False, help="Evaluate a local CSV; target and group are never features")
     run.add_argument("csv_path", type=Path)
     _add_columns(run)
     _add_protocol(run, domain_selection=True)
-    predict = sub.add_parser("predict", help="Fit a local model on training CSV and predict feature-only new CSV")
+    predict = sub.add_parser("predict", allow_abbrev=False, help="Fit a local model on training CSV and predict feature-only new CSV")
     predict.add_argument("csv_path", type=Path, help="Labeled training CSV")
     predict.add_argument("new_csv_path", type=Path, help="New rows: exactly the feature columns")
     _add_columns(predict)
@@ -951,7 +953,7 @@ The groupbench command is an alias for the same CLI.""",
                                    help="Require a consistent declared data/config run key in every schema")
     evaluation_schema.add_argument("--expected-checksums-sha256", metavar="HEX",
                                    help="Require checksums.json to match an independently recorded SHA-256")
-    fixture = sub.add_parser("fixture", help="Write a wholly synthetic materials-process CSV")
+    fixture = sub.add_parser("fixture", allow_abbrev=False, help="Write a wholly synthetic materials-process CSV")
     destination = fixture.add_mutually_exclusive_group(required=True)
     destination.add_argument("--out", type=Path, help="Create a new CSV file; never overwrite an existing path")
     destination.add_argument("--stdout", action="store_true", help="Write only the synthetic UTF-8 CSV to stdout")
