@@ -232,6 +232,49 @@ class SavedPredictionComparisonTests(unittest.TestCase):
                 self.assertEqual(result.manifest["input_support"]["rows_with_any_flag"], count)
                 self.assertEqual(self.score()["n_rows"], 3)
 
+    def test_normalized_query_replays_singleton_numeric_training_support(self):
+        import math
+        import pandas as pd
+        from groupbench import fit_predict, validate_prediction_bundle_schema
+
+        adjacent = math.nextafter(1.0, math.inf)
+        two_ulps = math.nextafter(adjacent, math.inf)
+        cases = (
+            ("wide in-range band", (1., 2., 3.), 2., (0, 0), False),
+            ("empty representable gap", (1., adjacent, 2.), 1., (1, 2), False),
+            ("one representable value", (1., two_ulps, 2.), adjacent, (1, 2), True),
+        )
+        flag = "numeric_outside_training_range"
+        for name, values, reference, (below, above), valid in cases:
+            with self.subTest(name=name):
+                self.query.write_text("x,z,response\n" + "".join(f"{x!r},1,99\n" for x in values))
+                incoming, query_digest = cli._read_csv_with_hash(self.query)
+                train = pd.DataFrame({"x": [reference] + [None] * 5,
+                                      "g": "A A B B C C".split(), "response": range(6)})
+                result = fit_predict(train, incoming[["x"]], target="response", group="g",
+                                     baselines=("dummy",), inner_splits=2, prediction_source_sha256=query_digest)
+                result.write(self.b, overwrite=True)
+                self.build(self.a, (0, 0, 0))
+                self.assertEqual(self.score()["n_rows"], 3)
+                self.assertEqual(result.manifest["input_support"]["features"][0]["training_missing_count"], 5)
+
+                def alter(manifest):
+                    support = manifest["input_support"]
+                    support["features"][0].update(below_training_min_count=below, above_training_max_count=above)
+                    support["row_flag_counts"][flag] = support["rows_with_any_flag"] = below + above
+
+                amend(self.b, alter)
+                validate_prediction_bundle_schema(self.b)
+                if valid:
+                    self.assertEqual(self.score()["n_rows"], 3)
+                    continue
+                before = snapshot(self.root)
+                with self.assertRaisesRegex(scoring.SavedScoringError, "single observed training value"):
+                    self.score()
+                self.assertEqual(before, snapshot(self.root))
+                amend(self.b, lambda m: m.pop("new_features_sha256"))
+                self.assertEqual(self.score()["n_rows"], 3)
+
     def test_method_labels_have_distinct_unicode_scalar_identity(self):
         bad = dict(self.contract, method_a='\ud83d\ude00', method_b='\U0001f600')
         with self.assertRaisesRegex(scoring.SavedScoringError, 'Unicode scalar'):

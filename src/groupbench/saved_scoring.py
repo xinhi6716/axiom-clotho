@@ -307,7 +307,8 @@ def _check_query_support_missingness(manifest, query, normalized=None):
             below = feature["below_training_min_count"]
             above = feature["above_training_max_count"]
             count = below + above
-            if normalized is not None and count:
+            single_value = support["n_training_rows"] - feature["training_missing_count"] == 1
+            if normalized is not None and (count or (single_value and present.any())):
                 # Strict min/max flags are ordered prefixes/suffixes of
                 # present query values: a fixed threshold cannot split ties.
                 values = normalized[feature["name"]].to_numpy()
@@ -317,6 +318,19 @@ def _check_query_support_missingness(manifest, query, normalized=None):
                 for cut in (below, high):
                     if 0 < cut < len(order) and values[order[cut - 1]] == values[order[cut]]:
                         raise SavedScoringError("Saved numeric range support splits ties in the retained query.")
+                if single_value:
+                    if below < high:
+                        # All in-range queries must equal the same observed
+                        # training value when minimum and maximum coincide.
+                        possible = values[order[below]] == values[order[high - 1]]
+                    else:
+                        lower = float(values[order[below - 1]]) if below else -math.inf
+                        upper = float(values[order[high]]) if above else math.inf
+                        # With no in-range query, the shared finite boundary
+                        # must fit strictly between the two tails in binary64.
+                        possible = math.nextafter(lower, math.inf) < upper
+                    if not possible:
+                        raise SavedScoringError("Saved numeric support cannot arise from a single observed training value.")
                 # The counts, if feasible, identify the rows exactly. They
                 # do not identify the original training min/max themselves.
                 for mask in (eligible[flag], required[flag]):
