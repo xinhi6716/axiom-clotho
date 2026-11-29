@@ -201,3 +201,39 @@ class TwoReadCapturePreflight(unittest.TestCase):
                 self.assertEqual(bad.returncode, 2)
                 self.assertFalse(bad.stdout)
                 self.assertIn(error, bad.stderr)
+
+    def test_adc_profile_reuse_keeps_address_lane_and_read_direction_but_ignores_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, c = (Path(tmp) / name for name in ("a.csv", "b.csv", "c.csv"))
+            capture(a, group(7) + group(11))
+            modified = group(11, "1.005")
+            modified[0][5] = 18
+            capture(b, list(reversed(group(7, "1.01"))) + modified + group(12))
+            swapped = [[addr, lane, nominal, elapsed, final, initial, extra]
+                       for addr, lane, nominal, elapsed, initial, final, extra in group(7, "0.99")]
+            capture(c, swapped + group(99))
+            args = ("--capture", "a", "chip1", str(a), "--capture", "b", "chip1", str(b),
+                    "--capture", "c", "chip2", str(c))
+            default = cli(*args)
+            checked = cli(*args, "--diagnose-adc-profile-reuse")
+            self.assertEqual((default.returncode, checked.returncode), (0, 0), checked.stderr)
+            actual = json.loads(checked.stdout)
+            diagnostic = actual.pop("adc_profile_reuse")
+            self.assertEqual(actual, json.loads(default.stdout))
+            self.assertEqual(diagnostic["comparable_address_groups"], 5)
+            self.assertEqual(diagnostic["repeated_address_profile_keys"], 1)
+            self.assertEqual(diagnostic["address_groups_in_repeated_profiles"], 2)
+            self.assertEqual(diagnostic["addresses_with_repeated_profiles"], 1)
+            self.assertNotIn("chip1", json.dumps(diagnostic))
+            self.assertIs(actual["retention_gate_eligible"], False)
+
+    def test_adc_profile_reuse_does_not_relax_existing_duplicate_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = (Path(tmp) / name for name in ("a.csv", "b.csv"))
+            capture(a, group(7))
+            capture(b, list(reversed(group(7, "1"))))
+            checked = cli("--capture", "a", "chip1", str(a), "--capture", "b", "chip2", str(b),
+                          "--diagnose-adc-profile-reuse")
+            self.assertEqual(checked.returncode, 2)
+            self.assertFalse(checked.stdout)
+            self.assertIn("identical required capture observables", checked.stderr)

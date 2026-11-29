@@ -1,5 +1,6 @@
 """Check a PBA-like nominal-one-second ADC-code capture, not retention eligibility."""
 import argparse
+from collections import Counter
 import csv
 from decimal import Decimal
 import hashlib
@@ -55,7 +56,39 @@ def planned_addresses(specs):
     return plan
 
 
-def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None, expected_addresses=None):
+class ADCProfileReuse:
+    """Count repeated ordered code vectors, without time or provenance claims."""
+
+    def __init__(self):
+        self.address_counts = Counter()
+        self.profile_counts = Counter()
+
+    def observe(self, groups):
+        for address, (_, pairs) in groups.items():
+            # Each audited capture has exactly one group per address. Packing
+            # lane-ordered unsigned ADC codes preserves identity without hashes.
+            codes = bytes(code for lane in range(16) for code in pairs[lane])
+            self.address_counts[address] += 1
+            self.profile_counts[address, codes] += 1
+
+    def report(self):
+        repeated = [(address, count)
+                    for (address, _), count in self.profile_counts.items() if count > 1]
+        return {
+            "captures_compared_by_address_only": True,
+            "comparable_address_groups": sum(n for n in self.address_counts.values() if n > 1),
+            "repeated_address_profile_keys": len(repeated),
+            "address_groups_in_repeated_profiles": sum(n for _, n in repeated),
+            "addresses_with_repeated_profiles": len({address for address, _ in repeated}),
+            "interpretation": (
+                "Exact ordered ADC repetition excluding elapsed time is a review signal; "
+                "quantized codes alone cannot establish capture dependence or independence."
+            ),
+        }
+
+
+def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
+          expected_addresses=None, *, reuse_audit=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -108,6 +141,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
     if semantics in seen_observables:
         raise ValueError("identical required capture observables cannot support separate capture/chip identities")
     seen_observables.add(semantics)
+    if reuse_audit is not None:
+        reuse_audit.observe(groups)
     return {
         "complete_address_groups": len(groups),
         "native_paired_rows": len(groups) * len(LANES),
@@ -126,7 +161,10 @@ def main():
     expected_group.add_argument("--expected-addresses", action="append", nargs=3,
                                 metavar=("CAPTURE_ID", "CHIP_ID", "ADDR,ADDR,..."),
                                 help="exact independently declared sparse addresses, one option per capture")
+    parser.add_argument("--diagnose-adc-profile-reuse", action="store_true",
+                        help="count exact lane-paired ADC repetitions at shared native addresses, ignoring time")
     args = parser.parse_args()
+    reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     expected = None
     if args.expected_address_range is not None:
         first, last = args.expected_address_range
@@ -150,7 +188,8 @@ def main():
                 raise ValueError("duplicate capture/chip identity")
             seen.add(key)
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
-                            **audit(Path(filename), files, payloads, observables, expected, plans.get(key))})
+                            **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
+                                    reuse_audit=reuse)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -166,6 +205,8 @@ def main():
     }
     if expected is not None:
         report["matched_declared_address_range"] = list(expected)
+    if reuse is not None:
+        report["adc_profile_reuse"] = reuse.report()
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 
