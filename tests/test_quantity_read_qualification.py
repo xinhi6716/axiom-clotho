@@ -42,3 +42,47 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual(result.roster_rate, 1)
         self.assertIsNone(result.last_selected_rate)
         self.assertIsNone(result.streak_selected_rate)
+
+
+class ReadQualificationCliTests(unittest.TestCase):
+    def test_real_aliases_report_exact_rates_on_frozen_episodes(self):
+        import json, os, subprocess, sys, tempfile
+        from pathlib import Path
+        from groupbench import cli
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            files = {
+                "data": {"schema_version": 1, "value_unit": "V", "episodes": [
+                    ["private-a", [0, 1], 1], ["private-b", [2, 1], 2], ["private-c", [1, 2], 1]]},
+                "control": {"schema_version": 1, "value_unit": "V",
+                            "expected_episodes": ["private-a", "private-b", "private-c"],
+                            "streak": 2, "band": [0, 1]},
+            }
+            files["bad"] = {**files["control"], "value_unit": "mV"}
+            files["absent"] = {**files["control"], "expected_episodes": ["private-a"]}
+            for name, item in files.items():
+                (root / name).write_text(json.dumps(item), encoding="utf-8")
+            before = {p.name: p.read_bytes() for p in root.iterdir()}
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                with self.subTest(module=module):
+                    def invoke(*args):
+                        return subprocess.run([sys.executable, "-S", "-m", module, *prefix, *args],
+                            cwd=root, env=env, text=True, capture_output=True, timeout=15)
+                    command = "audit-read-qualification"
+                    good = invoke(command, "data", "control")
+                    self.assertEqual((good.returncode, good.stderr), (0, ""), good.stderr)
+                    result = json.loads(good.stdout)
+                    for key, expected in (("roster_rate_exact", "2/3"),
+                                          ("last_selected_rate_exact", "1/2"),
+                                          ("streak_selected_rate_exact", "1")):
+                        self.assertEqual(result[key], expected)
+                    self.assertNotIn("private-", good.stdout)
+                    self.assertIn(command, invoke("--help").stdout)
+                    self.assertEqual(invoke("audit-anchor-change-controls", "--help").returncode, 0)
+                    for args in (("data", "bad"), ("data", "absent"), ("data", "control", "--unsupported"), ()):
+                        invalid = invoke(command, *args)
+                        self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+                        self.assertNotIn("Traceback", invalid.stderr)
+            self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)

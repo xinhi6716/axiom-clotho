@@ -581,6 +581,51 @@ def _numeric_csv_audit_main(argv):
     return 0
 
 
+def _read_qualification_main(argv):
+    from dataclasses import asdict
+    from .budget_comparison import _read_input, load_document
+    from .elapsed_lag_support import _label
+    from .quantity_contract import audit_read_qualification
+
+    parser = argparse.ArgumentParser(prog="mlcalc audit-read-qualification", allow_abbrev=False,
+        description="Compare last-read and full-streak selection on a separately frozen episode roster.")
+    parser.add_argument("records", type=Path,
+                        help="V1 JSON with value_unit and episodes: [ID, prior-read array, fresh follow-up]")
+    parser.add_argument("contract", type=Path,
+                        help="Frozen v1 JSON with value_unit, expected_episodes, streak and closed band")
+    args = parser.parse_args(argv)
+
+    def check(document, fields):
+        if (type(document) is not dict or set(document) != fields | {"schema_version", "value_unit"}
+                or type(document["schema_version"]) is not int or document["schema_version"] != 1):
+            raise ValueError("Expected exact version-1 declarations")
+        return _label(document["value_unit"])
+
+    try:
+        records, contract = (load_document(_read_input(p)) for p in (args.records, args.contract))
+        if (check(records, {"episodes"}) != check(contract, {"expected_episodes", "streak", "band"})):
+            raise ValueError("Declared value units disagree")
+        episodes = records["episodes"]
+        if type(episodes) is not list or any(type(row) is not list or len(row) != 3 for row in episodes):
+            raise ValueError("Expected an array of episode triples")
+        result = asdict(audit_read_qualification(
+            [tuple(row) for row in episodes], expected_episodes=contract["expected_episodes"],
+            streak=contract["streak"], band=contract["band"]))
+        for key in ("roster_rate", "last_selected_rate", "streak_selected_rate"):
+            value = result.pop(key)
+            result[key + "_exact"] = None if value is None else str(value)
+    except (ValueError, OSError, TypeError, OverflowError):
+        print("read qualification audit rejected: invalid, unavailable or mismatched inputs", file=sys.stderr)
+        return 2
+    print(json.dumps({
+        "schema_id": "mlcalc.read_qualification_audit", "schema_version": 1,
+        "claim_scope": "descriptive_supplied_episodes_only",
+        "band_rule": "closed", "chronology_verified": False, "identical_exposure_verified": False,
+        **result,
+    }, sort_keys=True, allow_nan=False))
+    return 0
+
+
 def _inspect_package_source_main(argv):
     from .package_source import observe_package_source
 
@@ -691,6 +736,8 @@ def _leaderboard_float(value):
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "audit-read-qualification":
+        return _read_qualification_main(argv[1:])
     if argv and argv[0] == "inspect-package-source":
         return _inspect_package_source_main(argv[1:])
     if argv and argv[0] == "certify-pairing-envelope":
@@ -786,6 +833,8 @@ The groupbench command is an alias for the same CLI.""",
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("plan-group-forward-windows", add_help=False,
                    help="Plan declared whole-group forward windows; strict metadata JSON, stdout JSON, zero fits")
+    sub.add_parser("audit-read-qualification", add_help=False,
+                   help="Compare last-read and full-streak qualification on a frozen episode roster")
     sub.add_parser("inspect-package-source", add_help=False,
                    help="Observe a fingerprint of the fixed GroupBench Python source inventory")
     sub.add_parser("certify-pairing-envelope", add_help=False,
