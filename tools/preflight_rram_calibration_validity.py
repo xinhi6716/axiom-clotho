@@ -35,7 +35,8 @@ def known_scope(row):
     return scope
 
 
-def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False):
+def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False,
+          withdrawals_path=None):
     range_field = ["range"] if require_range else []
     roster = {}
     for row in rows(roster_path, ["read_id", "instrument", "channel", "measurand"]):
@@ -64,6 +65,14 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         certificates[key] = start, end
     known_ids = {cert for cert, _ in known_scopes}
 
+    withdrawals = {}
+    if withdrawals_path is not None:
+        for row in rows(withdrawals_path, ["certificate", "withdrawn_from_utc"]):
+            cert = row["certificate"]
+            if cert not in known_ids or cert in withdrawals:
+                raise ValueError
+            withdrawals[cert] = instant(row["withdrawn_from_utc"])
+
     evidence = {}
     time_fields = ["capture_earliest_utc", "capture_latest_utc"] if capture_bounds else ["capture_utc"]
     for row in rows(evidence_path, ["read_id", *time_fields, "certificate"] + range_field):
@@ -82,6 +91,10 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         reasons.update(unknown_recorded_range=0, range_outside_scope=0)
     if capture_bounds:
         reasons["straddles_validity"] = 0
+    if withdrawals_path is not None:
+        reasons["withdrawn"] = 0
+        if capture_bounds:
+            reasons["straddles_withdrawal"] = 0
     for key, scope in roster.items():
         if key not in evidence:
             status = "missing_read_metadata"
@@ -100,10 +113,17 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                     reasons["range_outside_scope"] += 1
                     continue
                 start, end = certificates[scope_key]
+                withdrawal = withdrawals.get(cert)
                 if latest < start:
                     status = "before_validity"
                 elif earliest >= end:
                     status = "expired"
+                elif withdrawal is not None and withdrawal < end and (
+                    withdrawal <= start or earliest >= withdrawal
+                ):
+                    status = "withdrawn"
+                elif withdrawal is not None and withdrawal <= latest and withdrawal < end:
+                    status = "straddles_withdrawal"
                 elif earliest < start or latest >= end:
                     status = "straddles_validity"
                 else:
@@ -131,10 +151,14 @@ def main():
     parser.add_argument("--capture-time-bounds", action="store_true",
                         help="replace capture_utc with capture_earliest_utc,capture_latest_utc; "
                              "use independently established closed UTC bounds, not rounded point times")
+    parser.add_argument("--withdrawals", type=Path,
+                        help="independent whole-certificate withdrawal CSV: certificate,withdrawn_from_utc; "
+                             "one effective UTC instant per known certificate, applying to every scope and range")
     args = parser.parse_args()
     try:
         result = audit(args.roster, args.evidence, args.certificates,
-                       require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds)
+                       require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds,
+                       withdrawals_path=args.withdrawals)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))

@@ -7,7 +7,8 @@ import unittest
 
 
 class CalibrationValidityTest(unittest.TestCase):
-    def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False):
+    def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False,
+                  withdrawals=None):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
@@ -25,6 +26,10 @@ class CalibrationValidityTest(unittest.TestCase):
                 path = Path(directory) / (option + ".csv")
                 path.write_text(fields + "\n" + data)
                 command.extend(("--" + option, str(path)))
+            if withdrawals is not None:
+                path = Path(directory) / "withdrawals.csv"
+                path.write_text("certificate,withdrawn_from_utc\n" + withdrawals)
+                command.extend(("--withdrawals", str(path)))
             return subprocess.run(command, capture_output=True, text=True)
 
     def test_scope_and_half_open_boundaries_hold_fixed_roster(self):
@@ -107,3 +112,41 @@ class CalibrationValidityTest(unittest.TestCase):
         got = self.run_audit(roster, evidence.replace("R1", "UNKNOWN"), scope, by_range=True)
         self.assertEqual(got.returncode, 1, got.stderr)
         self.assertEqual(json.loads(got.stdout)["reads_by_status"]["unknown_recorded_range"], 1)
+
+    def test_global_effective_withdrawal_clips_all_scopes_and_preserves_denominator(self):
+        reads = ("A,meter,A,current\nB,meter,A,current\nC,meter,B,current\n"
+                 "D,meter,A,current\nE,meter,A,current\nF,meter,A,current\n")
+        scope = ("cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:06Z,R1\n"
+                 "cert,meter,B,current,2000-01-01T00:00:01Z,2000-01-01T00:00:04Z,R2\n")
+        cases = [("A", 2, 2, "R1"), ("B", 2, 3, "R1"), ("C", 3, 3, "R2"),
+                 ("D", 6, 7, "R1"), ("E", 0, 0, "R1")]
+        captures = "".join(f"{r},2000-01-01T00:00:0{a}Z,2000-01-01T00:00:0{b}Z,cert,{g}\n"
+                           for r, a, b, g in cases)
+        got = self.run_audit(reads, captures, scope, by_interval=True, by_range=True,
+                             withdrawals="cert,2000-01-01T00:00:03Z\n")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["planned_reads"], 6)
+        statuses = report["reads_by_status"]
+        self.assertEqual(sum(statuses.values()), 6)
+        self.assertEqual([statuses[k] for k in ("valid", "straddles_withdrawal", "withdrawn",
+                                                "expired", "before_validity", "missing_read_metadata")],
+                         [1, 1, 1, 1, 1, 1])
+
+    def test_effective_withdrawal_before_start_and_after_natural_expiry(self):
+        roster = "A,meter,A,current\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:03Z\n"
+        evidence = "A,2000-01-01T00:00:01Z,cert\n"
+        for t, expected in [(0, "withdrawn"), (1, "withdrawn"), (2, "valid"),
+                            (3, "valid"), (4, "valid")]:
+            with self.subTest(t=t):
+                got = self.run_audit(roster, evidence, scope,
+                                     withdrawals=f"cert,2000-01-01T00:00:0{t}Z\n")
+                self.assertEqual(got.returncode, int(expected != "valid"), got.stderr)
+                self.assertEqual(json.loads(got.stdout)["reads_by_status"][expected], 1)
+        for data in ("UNKNOWN,2000-01-01T00:00:00Z\n", "cert,2000-01-01T00:00:00.1Z\n",
+                     "cert,2000-01-01T00:00:00Z\ncert,2000-01-01T00:00:02Z\n"):
+            got = self.run_audit(roster, evidence, scope, withdrawals=data)
+            self.assertEqual(got.returncode, 2)
+            self.assertEqual(got.stdout, "")
+            self.assertEqual(got.stderr, "invalid calibration metadata: check input schemas and declarations\n")
