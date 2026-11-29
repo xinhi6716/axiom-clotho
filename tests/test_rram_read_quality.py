@@ -7,15 +7,16 @@ import unittest
 
 
 class ReadQualityTest(unittest.TestCase):
-    def run_audit(self, plan, measured):
+    def run_audit(self, plan, measured, *, profiles=False):
         with tempfile.TemporaryDirectory() as directory:
             plan_path, reads_path = (Path(directory) / name for name in ("plan.csv", "reads.csv"))
-            plan_path.write_text("pair,expected_range\n" + plan)
-            reads_path.write_text("pair,role,status,range\n" + measured)
+            suffix = ",profile" if profiles else ""
+            plan_path.write_text("pair,expected_range" + suffix + "\n" + plan)
+            reads_path.write_text("pair,role,status,range" + suffix + "\n" + measured)
             return subprocess.run(
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_read_quality.py"), "--plan", str(plan_path),
-                 "--quality", str(reads_path)], text=True, capture_output=True)
+                 "--quality", str(reads_path), *(["--require-profile"] if profiles else [])], text=True, capture_output=True)
 
     def test_fixed_denominator_and_nonexclusive_flags(self):
         got = self.run_audit(
@@ -61,3 +62,20 @@ class ReadQualityTest(unittest.TestCase):
         for invalid in ("settled+compliance", "unknown+compliance", "compliance+compliance", "overrange+"):
             bad = evidence.replace("compliance+overrange", invalid)
             self.assertEqual(self.run_audit(plan, bad).returncode, 2)
+
+    def test_matching_range_and_status_do_not_prove_read_profile(self):
+        plan = "A,R1,fast\nB,R1,fast\nC,R1,fast\nD,R1,fast\n"
+        trace = ("A,early,settled,R1,fast\nA,late,settled,R1,fast\n"
+                 "B,early,settled,R1,fast\nB,late,settled,R1,slow\n"
+                 "C,early,settled,R1,UNKNOWN\nC,late,settled,R1,fast\n"
+                 "D,early,settled,R1,fast\n")
+        got = self.run_audit(plan, trace, profiles=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["pairs_matching_status_and_range"], 3)
+        self.assertEqual(report["pairs_matching_status_range_and_profile"], 1)
+        self.assertEqual(report["pairs_by_profile_status"],
+                         {"complete": 1, "missing_read": 1, "unknown_profile": 1, "different_profile": 1})
+        self.assertNotIn("slow", got.stdout)
+        self.assertEqual(self.run_audit("A,R1,fast\n", "".join(trace.splitlines(True)[:2]),
+                                        profiles=True).returncode, 0)
