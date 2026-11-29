@@ -85,6 +85,12 @@ pub fn calibrate_group_max(
     let order = match_roster(roster, rows, first_difference).ok_or(GroupMaxError::RosterMismatch)?;
     let (groups, rank, maxima) = match order {
         RosterMatch::InGroupOrder => {
+            // Whole-key order has already been proved. The same endpoint
+            // group means every row belongs to that one group, so neither
+            // run comparisons nor an order-statistic buffer are needed.
+            if rows[0].key.group == rows[rows.len() - 1].key.group {
+                return single_group_cutoff(rows, numerator, denominator);
+            }
             let maxima = ordered_group_maxima(rows)?;
             let groups = maxima.len();
             let rank = cutoff_rank(groups, numerator, denominator);
@@ -175,6 +181,24 @@ fn residual(row: &CalibrationRow<'_>) -> Result<f64, GroupMaxError> {
     Ok(score)
 }
 
+#[inline(never)]
+fn single_group_cutoff(
+    rows: &[CalibrationRow<'_>],
+    numerator: u64,
+    denominator: u64,
+) -> Result<GroupMaxCutoff, GroupMaxError> {
+    let rank = cutoff_rank(1, numerator, denominator);
+    let mut maximum = 0.0_f64;
+    for row in rows {
+        maximum = maximum.max(residual(row)?);
+    }
+    Ok(if rank == 1 {
+        GroupMaxCutoff::Finite { groups: 1, rank, radius: maximum }
+    } else {
+        GroupMaxCutoff::InsufficientFinite { groups: 1, rank }
+    })
+}
+
 fn ordered_group_maxima(rows: &[CalibrationRow<'_>]) -> Result<Vec<f64>, GroupMaxError> {
     let mut maxima = Vec::new();
     let Some(first) = rows.first() else {
@@ -253,6 +277,20 @@ fn match_roster(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_one_group_keeps_maximum_and_validates_insufficient_input() {
+        let ids: Vec<_> = (0..200).map(|i| format!("r:{i:03}")).collect();
+        let keys: Vec<_> = ids.iter().map(|r| key("cohort", r)).collect();
+        let mut rows: Vec<_> = keys.iter().enumerate().map(|(i, &k)| obs(k, (i % 67) as f64)).collect();
+        let finite = GroupMaxCutoff::Finite { groups: 1, rank: 1, radius: 66.0 };
+        assert_eq!(calibrate_group_max(&keys, &rows, 1, 2), Ok(finite));
+        rows.reverse();
+        assert_eq!(calibrate_group_max(&keys, &rows, 1, 2), Ok(finite));
+        assert_eq!(calibrate_group_max(&keys, &rows, 9, 10), Ok(GroupMaxCutoff::InsufficientFinite { groups: 1, rank: 2 }));
+        rows.last_mut().unwrap().observed = f64::INFINITY;
+        assert_eq!(calibrate_group_max(&keys, &rows, 9, 10), Err(GroupMaxError::NonfiniteResidual));
+    }
 
     fn key<'a>(group: &'a str, row: &'a str) -> RowKey<'a> {
         RowKey { group, row }
