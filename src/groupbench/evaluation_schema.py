@@ -119,7 +119,7 @@ def _partitioned_metrics(observed, predicted, group_rows, fold_rows, fold_groups
 
 
 def _check_inner_constant_scores(audit, objective, replay_inputs, group_rows, family):
-    """Reconstruct a v1.4 constant predictor and scores without model or features."""
+    """Reconstruct a constant predictor and scores without model or features."""
     observed, groups = replay_inputs
     record = next(record for record in audit["inner_selection"] if record["family"] == family)
     use_median = family == "group_median"
@@ -511,13 +511,13 @@ def _check(manifest, summary, raw, *, require_run_key=False):
     if not isinstance(audits, list) or len(audits) != nf:
         _fail("outer fold audit coverage differs.")
     sorted_groups = sorted(membership)
-    replay_v2_dummy = version == "1.4" and "dummy" in baselines and _can_replay_dummy_mean(manifest)
-    if version == "1.4" and ("group_median" in baselines or replay_v2_dummy):
+    replay_inner_dummy = version in ("1.3", "1.4") and "dummy" in baselines and _can_replay_dummy_mean(manifest)
+    if version == "1.4" and ("group_median" in baselines or replay_inner_dummy):
         # Follow the producer's global nested schedule work bound before
         # sorting any retained labels for inner constant-predictor replay.
         inner_limit = _count(config.get("inner_splits"), ng, 2)
         _check_split_position_budget(n * nf + n * (nf - 1) * inner_limit)
-    if "group_median" in baselines or replay_v2_dummy:
+    if "group_median" in baselines or replay_inner_dummy:
         replay_inputs = (np.asarray(observed, dtype=float), np.asarray(groups, dtype=object))
     if "group_median" in baselines:
         median_folds = np.asarray(folds, dtype=int)
@@ -549,6 +549,13 @@ def _check(manifest, summary, raw, *, require_run_key=False):
         inner_counts = config.get("inner_splits_per_outer")
         if not isinstance(inner_counts, list) or len(inner_counts) != nf:
             _fail("domain inner fold schedule coverage differs.")
+        if replay_inner_dummy:
+            # Domain folds have an outer-window-dependent count. Charge the
+            # exact declared nested schedule before any retained-label replay;
+            # the audited partitions below must subsequently prove these counts.
+            widths = [_count(count, ng, 2) for count in inner_counts]
+            _check_split_position_budget(n * nf + sum(
+                (n - len(rows)) * width for rows, width in zip(fold_rows, widths, strict=True)))
     if require_run_key and version != "1.3":
         # Reconcile declarations without rereading original features or labels.
         data_digest = manifest.get("data_sha256")
@@ -613,7 +620,7 @@ def _check(manifest, summary, raw, *, require_run_key=False):
             if version == "1.4":
                 _check_inner_constant_scores(
                     audit, config["selection_objective"], replay_inputs, group_rows, "group_median")
-        if replay_v2_dummy:
+        if replay_inner_dummy:
             _check_inner_constant_scores(
                 audit, config["selection_objective"], replay_inputs, group_rows, "dummy")
         # Older narrow artifacts can omit selection metadata. Whenever the

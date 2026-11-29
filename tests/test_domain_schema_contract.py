@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from groupbench import benchmark, fit_predict
-from groupbench.evaluation_schema import _check
+from groupbench.evaluation_schema import _check, validate_evaluation_bundle
 from groupbench.prediction_schema import _metadata, _DOMAIN_FIELDS, _DOMAIN_AUDIT_FIELDS, validate_prediction_bundle_schema
 from groupbench.verification import verify_bundle
 from test_prediction_schema import write_bundle
@@ -140,6 +140,36 @@ class DomainSchemaContractTests(unittest.TestCase):
                     self.assertIn("pooled fold scores", reply.stderr)
                     self.assertFalse(reply.stdout)
                     self.assertEqual({p.name: p.read_bytes() for p in path.iterdir()}, before)
+
+    def test_same_version_domain_dummy_inner_scores_replay_from_retained_targets(self):
+        for objective in ("mae", "group_mae"):
+            with self.subTest(objective=objective), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                result = benchmark(fixture(), outer_splits=3,
+                                   **(ARGS | {"baselines": ("dummy",), "objective": objective}))
+                result.write(root)
+                self.assertEqual(validate_evaluation_bundle(root).schema_version, "1.3")
+                path = root / "manifest.json"
+                manifest = json.loads(path.read_text())
+                record = manifest["outer_folds"][0]["inner_selection"][0]
+                self.assertGreater(record["selection_score"], 0)
+                record["inner_fold_scores"] = [v * 2 for v in record["inner_fold_scores"]]
+                record["selection_score"] *= 2
+                receipts = root / "checksums.json"
+
+                def install():
+                    path.write_text(json.dumps(manifest))
+                    checksums = json.loads(receipts.read_text())
+                    checksums["files"]["manifest.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    receipts.write_text(json.dumps(checksums))
+
+                install()
+                self.assertEqual(verify_bundle(root).bundle_type, "evaluation")
+                with self.assertRaisesRegex(ValueError, "inner Dummy mean fold score"):
+                    validate_evaluation_bundle(root)
+                manifest["environment"]["numpy"] = "different-producer-version"
+                install()
+                self.assertEqual(validate_evaluation_bundle(root).schema_version, "1.3")
 
     def test_cli_domain_inner_counts_match_retained_group_sizes(self):
         import pandas as pd
