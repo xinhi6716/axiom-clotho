@@ -2356,3 +2356,73 @@ def bound_standardized_assignment_loss(
         upper += w * u
         reports[s] = {"target_weight": w, **summary}
     return {"strata": reports, "standardized_b_minus_a_bounds": (lower, upper)}
+
+
+def compare_missing_loss_evidence_options(
+    rows, *, expected_assignment, loss_support_by_stratum, target_weights,
+    recover_units, narrower_supports,
+):
+    """Compare single evidence options by exact removal of bound width.
+
+    All design inputs use the frozen contract of
+    bound_standardized_assignment_loss. A recover option is one named
+    presently missing unit, with its eventual value assumed observable in
+    the frozen support. A narrower-support option is a candidate independent
+    certified subset for both arms of a stratum, compatible with currently
+    observed outcomes. The return only quantifies interval width changes.
+    Validity of the narrower premise, direction, value of information or
+    ability to perform recovery are not established here. Options are evaluated
+    separately, never added across overlapping missing outcomes.
+    """
+    if ((not _bounded_paired_sequence(recover_units) and not (
+            type(recover_units) in (list, tuple) and len(recover_units) == 0))
+            or type(narrower_supports) is not dict
+            or len(narrower_supports) > 10000):
+        raise ValueError("Supply bounded recovery and support options.")
+    summary = bound_standardized_assignment_loss(
+        rows, expected_assignment=expected_assignment,
+        loss_support_by_stratum=loss_support_by_stratum, target_weights=target_weights)
+    lower, upper = summary["standardized_b_minus_a_bounds"]
+    width = upper - lower
+    values = dict(rows)
+    observed_by_stratum = {}
+    for unit, v in values.items():
+        if v is not None:
+            s, _ = expected_assignment[unit]
+            if s not in observed_by_stratum:
+                observed_by_stratum[s] = (v, v)
+            else:
+                a, b = observed_by_stratum[s]
+                observed_by_stratum[s] = (min(a, v), max(b, v))
+
+    recovery = {}
+    for unit in recover_units:
+        if (not _paired_roster_id(unit) or unit in recovery or unit not in values
+                or values[unit] is not None):
+            raise ValueError("Recovery options must be unique frozen units with missing loss.")
+        s, arm = expected_assignment[unit]
+        lo, hi = loss_support_by_stratum[s]
+        group = summary["strata"][s]
+        gain = group["target_weight"] * (hi - lo) / group["arms"][arm]["attempted"]
+        recovery[unit] = {"width_removed": gain, "remaining_width": width-gain}
+    support_options = {}
+    exact = (int, Fraction)
+    for s, p in narrower_supports.items():
+        if (not _paired_roster_id(s) or s not in summary["strata"] or type(p) is not tuple
+                or len(p) != 2 or any(type(t) not in exact for t in p)):
+            raise ValueError("Support options require one exact interval for a known stratum.")
+        lo, hi = loss_support_by_stratum[s]
+        a, b = p
+        if not lo <= a <= b <= hi:
+            raise ValueError("A support option must be a subset of the frozen support.")
+        if s in observed_by_stratum:
+            obs_lo, obs_hi = observed_by_stratum[s]
+            if not a <= obs_lo <= obs_hi <= b:
+                raise ValueError("A support option conflicts with an observed outcome.")
+        group = summary["strata"][s]
+        missing_mass = sum(Fraction(t["missing"], t["attempted"])
+                           for t in group["arms"].values())
+        gain = group["target_weight"] * missing_mass * ((hi-lo)-(b-a))
+        support_options[s] = {"width_removed": gain, "remaining_width": width-gain}
+
+    return {"current_width": width, "recover_one": recovery, "narrow_one_stratum": support_options}
