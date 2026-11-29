@@ -7,11 +7,14 @@ import unittest
 
 
 class ThermalCoverageTest(unittest.TestCase):
-    def run_audit(self, plan, monitor, *extra):
+    def run_audit(self, plan, monitor, *extra, source=False):
         with tempfile.TemporaryDirectory() as tmp:
             plan_path, monitor_path = (Path(tmp) / name for name in ("plan.csv", "monitor.csv"))
-            plan_path.write_text("episode,start_s,end_s,min_c,max_c\n" + plan)
-            monitor_path.write_text("episode,start_s,end_s,observed_min_c,observed_max_c\n" + monitor)
+            suffix = ",monitor_id" if source else ""
+            plan_path.write_text("episode,start_s,end_s,min_c,max_c" + suffix + "\n" + plan)
+            monitor_path.write_text("episode,start_s,end_s,observed_min_c,observed_max_c" + suffix + "\n" + monitor)
+            if source:
+                extra += ("--require-monitor-identity",)
             return subprocess.run(
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_thermal_coverage.py"), "--plan", str(plan_path),
@@ -70,3 +73,18 @@ class ThermalCoverageTest(unittest.TestCase):
                               "--sensor-error-bound-c", "1e-30")
         self.assertEqual(json.loads(tiny.stdout)["by_monitor_status"]["uncertain_band"], 1)
         self.assertEqual(self.run_audit(plan, monitor, "--sensor-error-bound-c", "-0.1").returncode, 2)
+
+    def test_wrong_chamber_monitor_does_not_fill_a_gap(self):
+        plan = "A,0,1,20,24,plannedMonitor\nB,0,1,20,24,plannedMonitor\n"
+        monitor = ("A,0,0.5,21,23,plannedMonitor\nA,0.5,1,21,23,otherMonitor\n"
+                   "B,0,1,21,23,plannedMonitor\nB,0,1,0,2,otherMonitor\n"
+                   "A,1,2,21,23,otherMonitor\n")
+        got = self.run_audit(plan, monitor, source=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report["by_monitor_status"]["unobserved_gap"], 1)
+        self.assertEqual(report["by_monitor_status"]["complete_in_band"], 1)
+        self.assertEqual(report["wrong_monitor_intersecting_blocks"], 2)
+        self.assertNotIn("otherMonitor", got.stdout)
+        self.assertEqual(self.run_audit(plan.replace("plannedMonitor", "unknown"),
+                                        monitor, source=True).returncode, 2)

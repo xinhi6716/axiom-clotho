@@ -5,6 +5,9 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import json
 from pathlib import Path
+import re
+
+MONITOR_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 
 
 def read_csv(path, fields):
@@ -32,13 +35,15 @@ def exact_celsius(value):
     return Fraction(value)
 
 
-def audit(plan_path, monitor_path, *, sensor_error=None):
+def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False):
+    source_field = ("monitor_id",) if require_monitor_identity else ()
     if sensor_error is not None:
         sensor_error = exact_celsius(number(sensor_error))
         if sensor_error < 0:
             raise ValueError("sensor error bound must be nonnegative")
     plan = {}
-    for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c")):
+    planned_monitor = {}
+    for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c") + source_field):
         name = row["episode"]
         start, end, low, high = map(number, (row["start_s"], row["end_s"], row["min_c"], row["max_c"]))
         if name in plan or start < 0 or not start < end or low > high:
@@ -46,10 +51,16 @@ def audit(plan_path, monitor_path, *, sensor_error=None):
         if sensor_error is not None:
             low, high = map(exact_celsius, (low, high))
         plan[name] = (start, end, low, high)
+        if require_monitor_identity:
+            monitor_id = row["monitor_id"]
+            if not MONITOR_ID.fullmatch(monitor_id) or monitor_id.lower() == "unknown":
+                raise ValueError("expected monitor identity must be known")
+            planned_monitor[name] = monitor_id
     if not plan:
         raise ValueError("plan must name at least one episode")
     windows = {name: [] for name in plan}
-    for row in read_csv(monitor_path, ("episode", "start_s", "end_s", "observed_min_c", "observed_max_c")):
+    wrong_monitor = 0
+    for row in read_csv(monitor_path, ("episode", "start_s", "end_s", "observed_min_c", "observed_max_c") + source_field):
         name = row["episode"]
         start, end, low, high = map(number, (
             row["start_s"], row["end_s"], row["observed_min_c"], row["observed_max_c"]
@@ -58,6 +69,14 @@ def audit(plan_path, monitor_path, *, sensor_error=None):
             raise ValueError("invalid monitor interval or unplanned episode")
         if sensor_error is not None:
             low, high = map(exact_celsius, (low, high))
+        if require_monitor_identity:
+            monitor_id = row["monitor_id"]
+            if not MONITOR_ID.fullmatch(monitor_id):
+                raise ValueError("malformed logged monitor identity")
+            if monitor_id != planned_monitor[name]:
+                planned_start, planned_end = plan[name][:2]
+                wrong_monitor += start < planned_end and end > planned_start
+                continue
         windows[name].append((start, end, low, high))
     counts = {"complete_in_band": 0, "unobserved_gap": 0, "out_of_band": 0, "gap_and_out_of_band": 0}
     if sensor_error is not None:
@@ -87,7 +106,10 @@ def audit(plan_path, monitor_path, *, sensor_error=None):
         if uncertain and not outside_band:
             key = "gap_and_uncertain_band" if gap else "uncertain_band"
         counts[key] += 1
-    return {"planned_episodes": len(plan), "by_monitor_status": counts}
+    result = {"planned_episodes": len(plan), "by_monitor_status": counts}
+    if require_monitor_identity:
+        result["wrong_monitor_intersecting_blocks"] = wrong_monitor
+    return result
 
 
 def main():
@@ -98,9 +120,12 @@ def main():
     parser.add_argument("--sensor-error-bound-c",
                         help="certified uniform absolute Celsius error bound on monitored extrema; "
                              "ambiguous bands are not counted as complete in-band")
+    parser.add_argument("--require-monitor-identity", action="store_true",
+                        help="require a final monitor_id column in both files; only the planned monitor covers an episode")
     args = parser.parse_args()
     try:
-        result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c)
+        result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
+                       require_monitor_identity=args.require_monitor_identity)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))
