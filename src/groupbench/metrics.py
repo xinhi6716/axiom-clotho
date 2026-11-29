@@ -1898,3 +1898,55 @@ def paired_fixed_lower_cutoff_tie_audit(rows, *, expected_roster, cutoff_a, cuto
         "pooled": report([sum(table[k] for table in cells.values()) for k in range(9)]),
         "per_group": {group: report(cells[group]) for group in sorted(cells)},
     }
+
+
+def bound_monotone_selective_cost(
+    *, cohort_size: int, selected_size: int, baseline_failures: int,
+    selected_baseline_failures: int, pooled_prevented: int,
+    action_cost: Fraction | int, failure_cost: Fraction | int = 1,
+) -> dict:
+    """Return exact finite-cohort policy cost differences relative to no action.
+
+    All counts describe the same roster and endpoint. The selected subset is
+    fixed before outcomes. The pooled count means failures prevented on that
+    roster by acting on everyone, not a different sample's observed count or a
+    randomized trial's effect estimate. Assume action cannot cause a failure
+    and one unit's outcome does not depend on actions assigned to others.
+    These inputs/assumptions are supplied, not estimated or verified here.
+
+    Costs are exact integers/rationals per action and per failure. Negative
+    differences favor the policy over never acting. Bounds are sharp under
+    the stated assumptions, with ties reported separately. This is neither
+    a confidence interval nor evidence that intervention works.
+    """
+    counts = (cohort_size, selected_size, baseline_failures,
+              selected_baseline_failures, pooled_prevented)
+    if any(type(value) is not int or value < 0 for value in counts) or cohort_size == 0:
+        raise ValueError("Counts must be nonnegative integers and the cohort must be nonempty.")
+    unselected_failures = baseline_failures - selected_baseline_failures
+    if (selected_size > cohort_size or selected_baseline_failures > selected_size
+            or not 0 <= unselected_failures <= cohort_size - selected_size
+            or pooled_prevented > baseline_failures):
+        raise ValueError("Incompatible counts for the same frozen cohort.")
+    if (type(action_cost) not in (int, Fraction) or type(failure_cost) not in (int, Fraction)
+            or action_cost < 0 or failure_cost <= 0):
+        raise ValueError("Require exact nonnegative action cost and positive failure cost.")
+    low = max(0, pooled_prevented - unselected_failures)
+    high = min(pooled_prevented, selected_baseline_failures)
+
+    def difference(n_action, n_prevented):
+        return Fraction(n_action * action_cost - n_prevented * failure_cost, cohort_size)
+
+    best, worst = difference(selected_size, high), difference(selected_size, low)
+    return {
+        "selected_prevented": (low, high),
+        "selective_minus_never": (best, worst),
+        "blanket_minus_never": difference(cohort_size, pooled_prevented),
+        "blind_same_budget_minus_never_expected": difference(
+            selected_size, Fraction(selected_size * pooled_prevented, cohort_size)),
+        "selective_ranking": (
+            "always_lower" if worst < 0 else "always_higher" if best > 0 else
+            "tie" if best == worst == 0 else "strict_reversal_possible" if best < 0 < worst else
+            "lower_or_tie" if best < 0 else "higher_or_tie"
+        ),
+    }
