@@ -136,7 +136,8 @@ exact retained bytes, not a reserialization.
 4. **Tested records.** Require exactly one record for every globally ordered
    tested row, with its exact typed group and unique rebuilt window index. Check
    finite observed/predicted binary64 values and bitwise-constant Dummy
-   predictions within each window. Untested predictions are prohibited.
+   predictions within each window and across windows sharing the exact ordered
+   training rows. Untested predictions are prohibited.
 5. **Metrics from retained values.** Recompute pooled metrics directly across
    tested rows, per-window scores in window order, and per-group scores in first
    tested-row encounter order, preserving typed IDs. Group RMSE is the arithmetic

@@ -8,7 +8,11 @@ from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, fields, is_dataclass, replace
+import hashlib
+import json
 import math
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -164,6 +168,51 @@ class TemporalContractTestCase(unittest.TestCase):
 
 
 class ForwardEvaluationAcceptanceTests(TemporalContractTestCase):
+    def test_saved_dummy_mean_reuses_identical_training_roster_across_windows(self):
+        from test_group_time_saved import canonical, exact_result, refresh_metrics
+        from groupbench.group_time_saved import (
+            GroupForwardBundleError, validate_group_forward_evaluation_bundle,
+            write_group_forward_evaluation_bundle,
+        )
+        from groupbench.verification import verify_bundle
+
+        fixture = handwritten_fixture()
+        plan = fixture["plan"]
+        # The first test window's labels are late; the same warm-up rows are
+        # still the only training data at the second window.
+        spans = [GroupSpan(span.group, span.start, span.end, 30)
+                 if span.label_available_at == 12 else span
+                 for span in plan.group_spans]
+        fixture["plan"] = changed_plan(plan, group_spans=spans)
+        first, second = fixture["plan"].folds
+        self.assertEqual(first.train.rows, second.train.rows)
+        fitted = evaluate(fixture)
+        means = {r["prediction_dummy_mean"] for r in fitted.to_dict()["predictions"]}
+        self.assertEqual(len(means), 1)
+
+        with tempfile.TemporaryDirectory() as work:
+            raw = write_group_forward_evaluation_bundle(fitted, Path(work) / "real")
+            self.assertEqual(validate_group_forward_evaluation_bundle(raw.parent).n_windows, 2)
+            envelope = json.loads(raw.read_bytes())
+            document = envelope["result"]
+            for row in document["predictions"]:
+                if row["window_index"] == 1:
+                    row["prediction_dummy_mean"] += 0.25
+            refresh_metrics(document)
+            payload = canonical(envelope)
+            raw.write_bytes(payload)
+            checksum = raw.parent / "checksums.json"
+            preserved = json.loads(checksum.read_bytes())
+            preserved["files"][raw.name] = hashlib.sha256(payload).hexdigest()
+            checksum.write_bytes(canonical(preserved))
+            self.assertEqual(verify_bundle(raw.parent).bundle_type, "temporal_evaluation")
+            with self.assertRaises(GroupForwardBundleError):
+                validate_group_forward_evaluation_bundle(raw.parent)
+            with self.assertRaises(GroupForwardBundleError):
+                write_group_forward_evaluation_bundle(
+                    exact_result(document), Path(work) / "invalid")
+
+
     def test_preview_has_zero_fits_and_is_bound_without_rng_or_writes(self):
         arguments = handwritten_fixture()
         with ExitStack() as stack:

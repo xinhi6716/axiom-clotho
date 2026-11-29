@@ -57,7 +57,7 @@ _CHECKED = (
     "Strict typed v1 bundle and result documents.",
     "Complete reconstructed declared temporal plan and partial test coverage.",
     "Fixed recipe, resource-limit and fit-count declarations.",
-    "Tested row/group/window identities and finite observations/predictions.",
+    "Tested row/group/window identities, finite observations/predictions and fixed Dummy means by training roster.",
     "Retained-prediction metrics within rel_tol=1e-10 and abs_tol=1e-12; nonnegative error sign and zero/nonzero agreement.",
     "Plan/execution binding recomputation and saved source-map internal digest.",
 )
@@ -621,6 +621,13 @@ def _check_document(document):
         bits = struct.pack("<d", record["prediction_dummy_mean"])
         if dummy_by_window.setdefault(window, bits) != bits:
             _reject("Saved Dummy predictions are not constant within their window.")
+    dummy_by_training_rows = {}
+    for fold in plan.folds:
+        # The canonical plan preserves source order within a roster. The
+        # fixed mean uses the same ordered target vector on every refit.
+        bits = dummy_by_window[fold.index]
+        if dummy_by_training_rows.setdefault(fold.train.rows, bits) != bits:
+            _reject("Saved Dummy means differ for the same ordered training rows.")
     # Verify declaration bindings before metric arithmetic. Input binding remains
     # opaque: retained fields cannot reconstruct original features/full targets.
     if bindings["plan_sha256"] != _digest("plan", _document(plan)):
