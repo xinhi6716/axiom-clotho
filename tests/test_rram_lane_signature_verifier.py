@@ -14,7 +14,7 @@ def patterns(route):
     return [(slot, f"{lane:04b}{lane ^ 15:04b}") for slot, lane in enumerate(route)]
 
 
-def run(early, late, *, late_header=HEADER, alias=False):
+def run(early, late, *, late_header=HEADER, alias=False, extra=()):
     with tempfile.TemporaryDirectory() as tmp:
         a, b = (Path(tmp) / name for name in ("early.csv", "late.csv"))
         for path, header, rows in ((a, HEADER, early), (b, late_header, late)):
@@ -24,7 +24,7 @@ def run(early, late, *, late_header=HEADER, alias=False):
                 with path.open("w", newline="", encoding="utf-8") as stream:
                     csv.writer(stream).writerows((header, *rows))
         return subprocess.run([sys.executable, str(TOOL), "--early-signatures", str(a),
-                               "--late-signatures", str(b)], capture_output=True, text=True, check=False)
+                               "--late-signatures", str(b), *extra], capture_output=True, text=True, check=False)
 
 
 class LaneSignatureVerifier(unittest.TestCase):
@@ -60,3 +60,22 @@ class LaneSignatureVerifier(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
             self.assertIn(error, result.stderr)
+
+    def test_expected_nonidentity_routes_are_not_misclassified(self):
+        early = [*range(1, 16), 0]
+        late = list(reversed(range(16)))
+        token = lambda route: ",".join(map(str, route))
+        args = ("--expected-routes", token(early), token(late))
+        correct = run(patterns(early), patterns(late), extra=args)
+        self.assertEqual(correct.returncode, 0, correct.stderr)
+        self.assertEqual(json.loads(correct.stdout)["declared_route_mismatches"],
+                         {"early": 0, "late": 0})
+        swapped = [late[1], late[0], *late[2:]]
+        wrong = run(patterns(early), patterns(swapped), extra=args)
+        self.assertEqual(wrong.returncode, 1, wrong.stderr)
+        self.assertEqual(json.loads(wrong.stdout)["declared_route_mismatches"],
+                         {"early": 0, "late": 2})
+        for malformed in (late[:-1], [late[0], *late[:-1]], [16, *late[1:]]):
+            got = run(patterns(early), patterns(late), extra=(args[0], args[1], token(malformed)))
+            self.assertEqual(got.returncode, 2)
+            self.assertEqual(got.stdout, "")

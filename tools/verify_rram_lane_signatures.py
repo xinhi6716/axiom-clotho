@@ -67,6 +67,16 @@ def compare(early, late):
     }
 
 
+def expected_route(spec):
+    tokens = spec.split(",")
+    if len(tokens) != len(LANES) or not all(re.fullmatch(r"[0-9]{1,2}", token) for token in tokens):
+        raise ValueError("expected route must list sixteen unsigned lane indices")
+    route = list(map(int, tokens))
+    if set(route) != LANES:
+        raise ValueError("expected route must be a permutation of lanes 0–15")
+    return route
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "The caller must establish an independent lane reference. Bit order is MSB-first lane, "
@@ -75,8 +85,12 @@ def main():
     ))
     parser.add_argument("--early-signatures", type=Path, required=True)
     parser.add_argument("--late-signatures", type=Path, required=True)
+    parser.add_argument("--expected-routes", nargs=2, metavar=("EARLY", "LATE"),
+                        help="independently established comma-separated reference lane maps in slot order; "
+                             "defaults to identity on both routes")
     args = parser.parse_args()
     try:
+        expected = [expected_route(token) for token in args.expected_routes] if args.expected_routes else None
         early_file, early = decode_route(args.early_signatures)
         late_file, late = decode_route(args.late_signatures)
         if early_file == late_file:
@@ -86,8 +100,17 @@ def main():
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
     report = compare(early, late)
+    if expected is None:
+        failed = report["early_nonidentity_lanes"] or report["late_nonidentity_lanes"]
+    else:
+        mismatches = {
+            name: sum(observed != target for observed, target in zip(route, declared))
+            for name, route, declared in zip(("early", "late"), (early, late), expected)
+        }
+        report["declared_route_mismatches"] = mismatches
+        failed = any(mismatches.values())
     print(json.dumps(report, indent=2, sort_keys=True))
-    return int(bool(report["early_nonidentity_lanes"] or report["late_nonidentity_lanes"]))
+    return int(bool(failed))
 
 
 if __name__ == "__main__":
