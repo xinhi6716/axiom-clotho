@@ -2152,3 +2152,82 @@ def summarize_cluster_saturation_losses(blocks, *, expected_plan):
     return {"low": low, "high": high,
             "high_minus_low_sham": high["sham_mean"] - low["sham_mean"],
             "high_minus_low_overall": high["overall_mean"] - low["overall_mean"]}
+
+
+def audit_fixed_budget_joint_allocations(observations, *, expected_roster):
+    """Describe spread and concentrated policies in independent physical units.
+
+    The frozen roster maps unit IDs to (policy, {block: (attempts, actions)}).
+    Policies use one common sorted *attempted-size* shape; the spread vector
+    must be more even in terms of cumulative assignment counts, after sorting
+    counts descending. All units must share the same attempt and action totals.
+    Unlike comparison by a block's own arm, the whole unit's loss includes all
+    blocks and all attempts. The result does not establish independent physical
+    units, randomization, delivery, or a causal estimate.
+    """
+    if (type(expected_roster) is not dict or not _bounded_paired_sequence(observations)
+            or not expected_roster or len(expected_roster) != len(observations)):
+        raise ValueError("Observed units must match a bounded nonempty frozen roster.")
+    from itertools import accumulate
+
+    plan = {}
+    vectors = {}
+    sizes, budget = None, None
+    seen_blocks = set()
+    for unit, design in expected_roster.items():
+        if (not _paired_roster_id(unit) or type(design) is not tuple or len(design) != 2
+                or type(design[0]) is not str or design[0] not in ("spread", "concentrated")
+                or type(design[1]) is not dict or not 2 <= len(design[1]) <= 10000
+                or len(seen_blocks) + len(design[1]) > 100000):
+            raise ValueError("Frozen units require a known policy and bounded physical blocks.")
+        policy, blocks = design
+        for block, counts in blocks.items():
+            if (not _paired_roster_id(block) or block in seen_blocks
+                    or type(counts) is not tuple or len(counts) != 2
+                    or any(type(v) is not int for v in counts)
+                    or not 1 <= counts[0] <= 1000000 or not 0 <= counts[1] <= counts[0]):
+                raise ValueError("Frozen physical blocks must be unique with valid all-attempt counts.")
+            seen_blocks.add(block)
+        shape = tuple(sorted(v[0] for v in blocks.values()))
+        if shape[0] != shape[-1]:
+            raise ValueError("Equal-size blocks are required for comparing counts rather than rates.")
+        actions = tuple(sorted((v[1] for v in blocks.values()), reverse=True))
+        this_budget = sum(actions)
+        if sizes is None:
+            sizes, budget = shape, this_budget
+        if shape != sizes or this_budget != budget or not 0 < this_budget < sum(shape):
+            raise ValueError("Both policies require matching block shape and a common interior budget.")
+        if vectors.setdefault(policy, actions) != actions:
+            raise ValueError("Every unit in a policy must follow its frozen allocation shape.")
+        plan[unit] = (policy, dict(blocks))
+    if set(vectors) != {"spread", "concentrated"}:
+        raise ValueError("Both joint allocation policies must be observed.")
+    gaps = tuple(c - s for s, c in zip(accumulate(vectors["spread"]),
+                                       accumulate(vectors["concentrated"])))
+    if min(gaps) < 0 or max(gaps) <= 0:
+        raise ValueError("Concentrated allocation must strictly majorize spread allocation.")
+
+    seen = set()
+    sums = {"spread": [], "concentrated": []}
+    for row in observations:
+        if (type(row) is not tuple or len(row) != 2 or not _paired_roster_id(row[0])
+                or row[0] not in plan or row[0] in seen or type(row[1]) is not dict):
+            raise ValueError("Observed units must match the frozen roster exactly.")
+        unit, blocks = row
+        seen.add(unit)
+        policy, expected = plan[unit]
+        if len(blocks) != len(expected) or any(type(b) is not str or b not in expected for b in blocks):
+            raise ValueError("Observed physical blocks must match all frozen blocks.")
+        total = Fraction(0)
+        for b, result in blocks.items():
+            if (type(result) is not tuple or len(result) != 3
+                    or any(type(n) is not int for n in result[:2])
+                    or result[:2] != expected[b] or type(result[2]) not in (int, Fraction)):
+                raise ValueError("Observed block counts must include all intended attempts and actions.")
+            total += result[2]
+        sums[policy].append(total)
+    means = {p: sum(losses) / len(losses) for p, losses in sums.items()}
+    return {"actions_per_unit": budget, "attempts_per_unit": sum(sizes),
+            "n_units": {p: len(losses) for p, losses in sums.items()},
+            "mean_unit_loss": means,
+            "spread_minus_concentrated_mean_unit_loss": means["spread"] - means["concentrated"]}
