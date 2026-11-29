@@ -59,9 +59,12 @@ def run_features(arguments):
     """Delegate the documented CSV contract unchanged to the stdlib extractor."""
     verify_components()
     script = RESOURCE_ROOT / "semiconductor/examples/measurement-to-features/build_features.py"
-    # -S makes the promised standard-library boundary executable, not aspirational.
-    return subprocess.run([sys.executable, "-S", str(script), *arguments],
-                          env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), check=False).returncode
+    # -S alone still searches the caller's PYTHONPATH. The extractor loads
+    # its pinned sibling tools by absolute path, so no ambient Python paths,
+    # site hooks or Python environment settings are needed by this child.
+    # Use -B explicitly: isolated mode ignores PYTHONDONTWRITEBYTECODE.
+    return subprocess.run([sys.executable, "-I", "-S", "-B", str(script), *arguments],
+                          check=False).returncode
 
 
 def _snapshot_calculator(destination):

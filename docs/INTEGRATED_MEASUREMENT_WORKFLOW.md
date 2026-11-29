@@ -71,6 +71,12 @@ pairs, stable physical device identity and the existing extraction bounds are
 required. No state or physical identity is inferred. Review the full pinned
 [measurement contract](../src/mlworkflow/_vendor/semiconductor/examples/measurement-to-features/README.md)
 before adapting the format; `features --help` exposes all existing options.
+The installed wrapper runs this extractor in a separate standard-library
+Python process that ignores caller Python environment settings (including
+`PYTHONPATH`) and site initialization. The bundled tools are loaded by their
+verified distribution paths. This stabilizes extraction across Python project
+environments; it is not a sandbox for the wrapper or an authenticity check
+on measurements.
 
 ### Feature export files
 
