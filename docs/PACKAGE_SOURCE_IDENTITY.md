@@ -14,7 +14,7 @@ safety. No commit, release or trusted origin is inferred from the digest.
 ## What is observed
 
 The helper anchors reads to its own imported module's package directory, not the
-current working directory. It reads a fixed allowlist of 40 owned `.py` files,
+current working directory. It reads a fixed allowlist of 42 owned `.py` files,
 including itself and both report renderers, once when assembling each result
 manifest after fitting. No directory scan, Git command, `.git`, dependency file,
 user dataset, model file, bytecode or network access is involved. No absolute
@@ -44,7 +44,7 @@ do not contribute. This is not a whole-repository or wheel fingerprint.
 ## Availability and limits
 
 Source access reuses the byte verifier's POSIX descriptor-relative, no-follow
-regular-file reader. Each file is capped at 256 KiB (40 files, at most 10 MiB
+regular-file reader. Each file is capped at 256 KiB (42 files, at most 10.5 MiB
 total); data is streamed and only digests are retained. Detected file changes,
 symlinks in the source path, missing or oversized files and I/O errors return
 `status: "unavailable"` with a fixed reason, no partial digest or local path.
@@ -59,12 +59,13 @@ under its existing contract. Missing metadata does not imply a particular
 release. The HTML uses the saved record, not a fresh filesystem observation.
 Reports do not authenticate or fully validate arbitrary supplied metadata.
 Synthetic read-only compatibility tests retain all prior inventories of 28
-through 39 files with their exact historical memberships and the current 40-file
+through 41 files with their exact historical memberships and the current 42-file
 inventory, including the standalone `group_time_plan.py` helper, strict metadata
 adapter `group_time_json.py`, separate `group_time_evaluation.py` evaluator, and
 saved temporal result module `group_time_saved.py`, opt-in ALD declaration
 checker `process_contract.py`, and the declared as-of ancestry audit
-`group_time_lineage.py`. The separate four-route
+`group_time_lineage.py`, elapsed support helper `elapsed_lag_support.py`, and
+frozen-role data integrity helper `phase_integrity.py`. The separate four-route
 28-file fixture remains fixed. Absent-source legacy cases remain supported. That compatibility does not
 validate the recorded source claims or compare them with the installed package.
 
