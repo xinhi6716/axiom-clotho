@@ -86,6 +86,27 @@ def exact_action_cell_depth(entries, chips, minimum, *, planned_actions=()):
     }
 
 
+def same_cell_contrast_depth(entries, chips, contrast, minimum):
+    """Count declared cells sharing both frozen write actions within the chip."""
+    a, b = contrast
+    a_cells, b_cells = set(), set()
+    for signature, cell in entries:
+        if signature == a:
+            a_cells.add(cell)
+        elif signature == b:
+            b_cells.add(cell)
+    overlap = Counter(chip for chip, _ in a_cells & b_cells)
+    depths = Counter(overlap[chip] for chip in chips)
+    bottleneck = min(depths, default=0)
+    return {
+        "declared_chip_denominator": len(chips),
+        "minimum_paired_cells_per_chip": minimum,
+        "chips_by_paired_cell_count": {str(n): count for n, count in sorted(depths.items())},
+        "minimum_observed_paired_cells_across_chips": bottleneck,
+        "every_chip_meets_minimum": bool(chips) and bottleneck >= minimum,
+    }
+
+
 def _csv_reader(path):
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("input must be a regular file")
@@ -96,6 +117,30 @@ def _csv_reader(path):
     if b"\x00" in raw:
         raise ValueError("input contains NUL")
     return csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+
+
+def _parse_action(parts):
+    protocol, read, write, width = parts
+    if (not IDENTIFIER.fullmatch(protocol) or number(read) is None
+            or number(write) is None or number(width, positive=True) is None):
+        raise ValueError("invalid declared action in frozen roster")
+    return protocol, Decimal(read), Decimal(write), Decimal(width)
+
+
+def _frozen_contrast(path):
+    reader = _csv_reader(path)
+    header = next(reader, [])
+    if len(header) != len(ACTION_FIELDS) or set(header) != set(ACTION_FIELDS):
+        raise ValueError("contrast requires exactly its four action columns")
+    indices = [header.index(name) for name in ACTION_FIELDS]
+    actions = []
+    for row in reader:
+        if len(actions) == 2 or len(row) != len(ACTION_FIELDS):
+            raise ValueError("contrast requires exactly two complete actions")
+        actions.append(_parse_action(tuple(row[i] for i in indices)))
+    if len(actions) != 2 or actions[0] == actions[1] or actions[0][:2] != actions[1][:2]:
+        raise ValueError("contrast requires two different writes with the same protocol and read voltage")
+    return tuple(actions)
 
 
 def _expected_transitions(path, *, bind_actions=False):
@@ -117,11 +162,7 @@ def _expected_transitions(path, *, bind_actions=False):
         if key in keys:
             raise ValueError("duplicate roster transition identity")
         if bind_actions:
-            protocol, read, write, width = parts[4:]
-            if (not IDENTIFIER.fullmatch(protocol) or number(read) is None
-                    or number(write) is None or number(width, positive=True) is None):
-                raise ValueError("invalid declared action in frozen roster")
-            keys[key] = (protocol, Decimal(read), Decimal(write), Decimal(width))
+            keys[key] = _parse_action(parts[4:])
         else:
             keys[key] = None
     if not keys:
@@ -130,13 +171,23 @@ def _expected_transitions(path, *, bind_actions=False):
 
 
 def audit(path, *, expected_path=None, expected_actions_path=None,
-          diagnose_joint_chip_support=False, minimum_cells_per_chip=None):
+          diagnose_joint_chip_support=False, minimum_cells_per_chip=None,
+          contrast_path=None, minimum_paired_cells_per_chip=None):
     """Return redacted counts, rejecting invalid identities and local timelines."""
     if expected_path is not None and expected_actions_path is not None:
         raise ValueError("supply either a transition roster or an action roster, not both")
     if (minimum_cells_per_chip is not None
             and (type(minimum_cells_per_chip) is not int or not 1 <= minimum_cells_per_chip <= MAX_ROWS)):
         raise ValueError(f"minimum cells per chip must be an integer from 1 to {MAX_ROWS}")
+    if contrast_path is not None or minimum_paired_cells_per_chip is not None:
+        if contrast_path is None or expected_actions_path is None:
+            raise ValueError("same-cell contrast requires the contrast CSV and --expected-actions")
+        if minimum_paired_cells_per_chip is None:
+            minimum_paired_cells_per_chip = 1
+        if (type(minimum_paired_cells_per_chip) is not int
+                or not 1 <= minimum_paired_cells_per_chip <= MAX_ROWS):
+            raise ValueError(f"minimum paired cells per chip must be an integer from 1 to {MAX_ROWS}")
+    contrast = _frozen_contrast(contrast_path) if contrast_path is not None else None
     actions = (_expected_transitions(expected_actions_path, bind_actions=True)
                if expected_actions_path is not None else None)
     expected = (set(actions) if actions is not None else
@@ -224,7 +275,7 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
                     planned = actions[key]
                     if action_signature == planned:
                         matched_action_coverage.append((action_signature, key[0]))
-                        if minimum_cells_per_chip is not None:
+                        if minimum_cells_per_chip is not None or contrast is not None:
                             matched_action_cells.append((action_signature, key[:2]))
                     else:
                         action_mismatches += 1
@@ -288,6 +339,17 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
                 planned_actions=actions.values(),
             )
         report["declared_exact_action_cell_depth"] = depth
+    if contrast is not None:
+        planned_chips = {key[0] for key in actions}
+        report["frozen_same_cell_action_contrast"] = {
+            "planned": same_cell_contrast_depth(
+                ((action, key[:2]) for key, action in actions.items()),
+                planned_chips, contrast, minimum_paired_cells_per_chip,
+            ),
+            "eligible_and_plan_matched": same_cell_contrast_depth(
+                matched_action_cells, planned_chips, contrast, minimum_paired_cells_per_chip,
+            ),
+        }
     return report
 
 
@@ -315,12 +377,18 @@ def main():
     parser.add_argument("--require-action-cells-per-chip", type=_minimum_arg,
                         help="require one exact action on at least N distinct declared cells per chip; "
                              "use only eligible roster-matched transitions when a roster is supplied")
+    parser.add_argument("--require-same-cell-action-contrast", type=Path,
+                        help="frozen two-action contrast CSV; requires --expected-actions")
+    parser.add_argument("--minimum-paired-cells-per-chip", type=_minimum_arg,
+                        help="paired-cell floor for every planned chip (default: 1)")
     args = parser.parse_args()
     try:
         report = audit(args.csv, expected_path=args.expected_transitions,
                        expected_actions_path=args.expected_actions,
                        diagnose_joint_chip_support=args.diagnose_joint_chip_support,
-                       minimum_cells_per_chip=args.require_action_cells_per_chip)
+                       minimum_cells_per_chip=args.require_action_cells_per_chip,
+                       contrast_path=args.require_same_cell_action_contrast,
+                       minimum_paired_cells_per_chip=args.minimum_paired_cells_per_chip)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -346,6 +414,9 @@ def main():
                   else "all_captured_chips")
         if not depth[cohort]["exact_action_strata_meeting_depth_on_every_declared_chip"]:
             return 1
+    contrast = report.get("frozen_same_cell_action_contrast")
+    if contrast is not None and not contrast["eligible_and_plan_matched"]["every_chip_meets_minimum"]:
+        return 1
     return 0
 
 

@@ -90,3 +90,29 @@ supply `--require-shared-action` in this mode. Optional joint-chip diagnostics
 compare matched support with all frozen chips, including missing ones. Any
 missing, unexpected, ineligible, or mismatched transition produces exit 1;
 malformed input produces exit 2 without an aggregate report.
+
+## Require both planned writes on the same declared cells
+
+Shared action depth can pass with one set of cells receiving action A and a
+disjoint set receiving action B. For a same-cell comparison, predeclare a
+separate two-row contrast CSV containing exactly the four action columns
+`protocol,read_voltage_V,write_voltage_V,write_width_s`. Both rows must
+have the same protocol and exact decimal read voltage but differ in signed
+write voltage or positive write width. List the intended transitions in the
+frozen assignment roster independently of the contrast definition.
+
+```shell
+python tools/audit_rram_write_pairs.py mapped_events.csv \
+  --expected-actions assigned.csv \
+  --require-same-cell-action-contrast contrast.csv --minimum-paired-cells-per-chip 2
+```
+
+The redacted `frozen_same_cell_action_contrast` report gives planned and
+eligible-and-plan-matched paired-cell counts by chip as histograms, including
+zero-support chips from the frozen roster. A cell counts once per chip even
+when it matches both actions in multiple episodes; an unexpected, rejected or
+assignment-mismatched transition cannot add a paired cell. The default floor
+is one, and the gate returns exit 1 if any frozen chip has fewer qualifying
+cells than the floor. These are label-matched support counts, not verification
+of device provenance, episode reset, order balance, carryover control, pulse
+delivery or a causal effect. The gate does not compare measured conductances.
