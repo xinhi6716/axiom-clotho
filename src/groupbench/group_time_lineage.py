@@ -853,3 +853,106 @@ def audit_split_native_row_ranges(assets, *, assignments):
         "cross_role_native_rows_present": any(counts[m] for m in (3, 5, 6, 7)),
         "independent_ancestry_verified": False,
     }
+
+
+@dataclass(frozen=True, slots=True)
+class CoordinateAxis:
+    """Exact caller-declared quantity, coordinate system and integer tick unit."""
+    quantity: str
+    unit: str
+    coordinate_system: str
+
+
+@dataclass(frozen=True, slots=True)
+class CoordinateWindow:
+    """Native recorded tick and independently declared closed reference window."""
+    observed: int
+    lower: int
+    upper: int
+
+
+def audit_ordered_coordinate_association(
+    reference, observations, *, reference_axis, observation_axis,
+    association_authority, optionally_unmatched=(),
+):
+    """Audit ambiguity under frozen coordinate windows, not response similarity.
+
+    Both axes must name the same exact lattice, including the case-sensitive
+    unit. No scale or conversion is inferred. Recorded and reference ticks
+    must be strictly increasing independently; a window may encode an
+    externally certified offset, so it need not contain the recorded tick.
+    All observations and all reference slots except explicitly optional
+    zero-based indices must be matched, injectively and in order. Optional
+    indices may also be matched. Windows are closed signed-64-bit tick bounds.
+
+    The caller supplies authority for each window and the allowed missing
+    slots; the label is required but not authenticated or echoed. Even a
+    unique admissible association does not verify true frequency, hardware,
+    measurement identity, independence, or the correctness of those bounds.
+    The diagnostic returns counts only; it does not resample or score data.
+    """
+    for axis in (reference_axis, observation_axis):
+        if type(axis) is not CoordinateAxis:
+            _fail("Coordinate axes require explicit CoordinateAxis records.")
+        for field in fields(CoordinateAxis):
+            _name(getattr(axis, field.name), "Coordinate axis field")
+    if reference_axis != observation_axis:
+        _fail("Coordinate axes differ; no unit or coordinate conversion is inferred.")
+    _name(association_authority, "Coordinate association authority")
+    reference = _items(reference, name="Reference grid", maximum=_MAX_ROWS)
+    observations = _items(observations, name="Observed grid", maximum=_MAX_ROWS)
+    optional_indices = _items(optionally_unmatched, name="Optional reference positions",
+                              maximum=len(reference), minimum=0)
+    for tick in reference:
+        _tick(tick)
+    if any(a >= b for a, b in zip(reference, reference[1:])):
+        _fail("Reference grid ticks must be strictly increasing.")
+    for row in observations:
+        if type(row) is not CoordinateWindow:
+            _fail("Observed grid requires explicit CoordinateWindow records.")
+        for tick in (row.observed, row.lower, row.upper):
+            _tick(tick)
+        if row.lower > row.upper:
+            _fail("Coordinate windows require ordered closed bounds.")
+    if any(a.observed >= b.observed for a, b in zip(observations, observations[1:])):
+        _fail("Observed grid ticks must be strictly increasing.")
+    optional = set()
+    for index in optional_indices:
+        if type(index) is not int or not 0 <= index < len(reference) or index in optional:
+            _fail("Optional reference positions require unique in-range integer indices.")
+        optional.add(index)
+
+    n, m = len(reference), len(observations)
+    count = 0
+    if n - len(optional) <= m <= n:
+        if n == m:
+            # An ordered bijection has exactly one possible index map.
+            count = int(all(window.lower <= tick <= window.upper
+                            for tick, window in zip(reference, observations)))
+        else:
+            if n * m > _MAX_CHECKS:
+                _fail("Coordinate association exceeds the bounded comparison budget.")
+            # dp[j] counts admissible associations that consumed j observations
+            # and the processed reference prefix. Skipping and matching the
+            # current slot make disjoint sets; cap at two to retain ambiguity.
+            dp = [1] + [0] * m
+            for i, tick in enumerate(reference):
+                next_dp = dp.copy() if i in optional else [0] * (m + 1)
+                for j in range(min(i + 1, m)):
+                    window = observations[j]
+                    if dp[j] and window.lower <= tick <= window.upper:
+                        next_dp[j + 1] = min(2, next_dp[j + 1] + dp[j])
+                dp = next_dp
+                if not any(dp):
+                    break
+            count = dp[m]
+    return {
+        "protocol": "ordered-coordinate-association-v1",
+        "status": ("impossible", "unique", "ambiguous")[count],
+        "association_count_capped_at_two": count,
+        "reference_count": n,
+        "observed_count": m,
+        "optional_reference_count": len(optional),
+        "unmatched_reference_count": n - m if count else None,
+        "association_authority_independently_verified": False,
+    }

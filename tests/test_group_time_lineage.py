@@ -503,3 +503,86 @@ class NativeRowRangeTests(TestCase):
         with patch("groupbench.group_time_lineage._MAX_CHECKS", 0):
             with self.assertRaisesRegex(GroupTimeLineageError, "work budget"):
                 audit_split_native_row_ranges((source, mapped), assignments=(train, eval_row))
+
+
+class OrderedCoordinateAssociationTests(TestCase):
+    def setUp(self):
+        from groupbench.group_time_lineage import (
+            CoordinateAxis, CoordinateWindow, audit_ordered_coordinate_association,
+        )
+        self.axis = CoordinateAxis("frequency", "mHz", "declared VNA lattice")
+        self.window = CoordinateWindow
+        self.audit = audit_ordered_coordinate_association
+
+    def check_grid(self, reference, observations, optional=(), **updates):
+        assumptions = dict(reference_axis=self.axis, observation_axis=self.axis,
+                           association_authority="frozen external mapping",
+                           optionally_unmatched=optional)
+        return self.audit(reference, observations, **(assumptions | updates))
+
+    def test_equal_endpoints_and_size_do_not_cure_wrong_interior(self):
+        expected = (0, 10, 20)
+        wrong = [self.window(x, x, x) for x in (0, 11, 20)]
+        self.assertEqual(self.check_grid(expected, wrong)["status"], "impossible")
+        exact = [self.window(x, x, x) for x in expected]
+        self.assertEqual(self.check_grid(expected, exact)["status"], "unique")
+
+    def test_optional_ambiguity_and_required_slots(self):
+        reference = (0, 10, 20, 30)
+        windows = [self.window(0, 0, 0), self.window(15, 10, 20), self.window(30, 30, 30)]
+        ambiguous = self.check_grid(reference, windows, (1, 2))
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertEqual(ambiguous["association_count_capped_at_two"], 2)
+        self.assertEqual(ambiguous["unmatched_reference_count"], 1)
+        self.assertFalse(ambiguous["association_authority_independently_verified"])
+        self.assertNotIn("association_authority", ambiguous)
+        self.assertEqual(self.check_grid(reference, windows, (1,))["status"], "unique")
+        self.assertEqual(self.check_grid(reference, windows)["status"], "impossible")
+
+    def test_invalid_declarations_and_resource_limit(self):
+        from groupbench.group_time_lineage import CoordinateAxis, GroupTimeLineageError
+        reference = (0, 5)
+        windows = (self.window(0, 0, 0),)
+        cases = [
+            ((0, 0), windows, (), {}),
+            ((True, 5), windows, (), {}),
+            (reference, (self.window(1, 0, 0), self.window(1, 5, 5)), (), {}),
+            (reference, (self.window(1, 5, 0),), (), {}),
+            (reference, (self.window(1, 5, 1 << 63),), (), {}),
+            (reference, windows, (1, 1), {}),
+            (reference, windows, (True,), {}),
+            (reference, windows, (2,), {}),
+            (reference, windows, (), {"association_authority": None}),
+            (reference, windows, (), {"observation_axis": CoordinateAxis(
+                "frequency", "MHz", "declared VNA lattice")}),
+            (reference, windows, (), {"observation_axis": CoordinateAxis(
+                "frequency", "mHz", "different origin")}),
+            (tuple(range(1001)), tuple(self.window(i, i, i) for i in range(1000)),
+             (1000,), {}),
+        ]
+        for a, b, optional, updates in cases:
+            with self.subTest(updates=updates, n=len(a)):
+                with self.assertRaises(GroupTimeLineageError):
+                    self.check_grid(a, b, optional, **updates)
+
+    def test_exhaustive_increasing_injection_oracle(self):
+        from itertools import combinations, product
+        reference = (0, 2, 4)
+        bounds = ((-1, -1), (0, 0), (0, 2), (0, 4), (1, 3), (2, 4), (4, 4), (5, 7))
+        cases = 0
+        for m in (1, 2, 3):
+            for spec in product(bounds, repeat=m):
+                windows = tuple(self.window(i, *bound) for i, bound in enumerate(spec))
+                for mask in product((False, True), repeat=len(reference)):
+                    optional = tuple(i for i, allowed in enumerate(mask) if allowed)
+                    result = self.check_grid(reference, windows, optional)
+                    valid = [
+                        mapping for mapping in combinations(range(len(reference)), m)
+                        if all(allowed or i in mapping for i, allowed in enumerate(mask))
+                        and all(lo <= reference[i] <= hi for i, (lo, hi) in zip(mapping, spec))
+                    ]
+                    self.assertEqual(result["association_count_capped_at_two"], min(len(valid), 2))
+                    self.assertEqual(result["unmatched_reference_count"], len(reference) - m
+                                     if valid else None)
+                    cases += 1
+        self.assertEqual(cases, 4672)
