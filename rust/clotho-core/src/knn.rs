@@ -6,7 +6,7 @@ use std::fmt;
 const MAX_FEATURES: usize = 100;
 
 #[path = "knn_exact_mean.rs"]
-mod exact_mean;
+pub(crate) mod exact_mean;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KnnError {

@@ -178,7 +178,7 @@ struct TargetScaler {
 impl TargetScaler {
     fn fit(y: &[f64]) -> Result<Self, RegressionError> {
         // The caller already validated the full feature and target tables.
-        let (origin, magnitude) = checked_target_location(y)?;
+        let (origin, magnitude) = checked_target_location(y, false)?;
         let magnitude = if magnitude == 0.0 { 1.0 } else { magnitude };
         let mut deviation = 0.0_f64;
         for value in y {
@@ -410,12 +410,15 @@ fn checked_mul(a: f64, b: f64) -> Result<f64, RegressionError> {
 // constructs nonempty disjoint folds before evaluating any candidates.
 pub(crate) fn validated_target_mean(y: &[f64]) -> Result<f64, RegressionError> {
     debug_assert!(!y.is_empty());
-    Ok(checked_target_location(y)?.0)
+    Ok(checked_target_location(y, true)?.0)
 }
 
 // Inputs were validated by the estimator. Sharing the scale with TargetScaler
 // avoids reading the targets again merely to recover their magnitude.
-fn checked_target_location(y: &[f64]) -> Result<(f64, f64), RegressionError> {
+fn checked_target_location(
+    y: &[f64],
+    exact_subnormal_mean: bool,
+) -> Result<(f64, f64), RegressionError> {
     let first = y[0];
     let mut remaining = y;
     let mut magnitude = 0.0;
@@ -434,8 +437,23 @@ fn checked_target_location(y: &[f64]) -> Result<(f64, f64), RegressionError> {
     if scale == 0.0 {
         return Ok((0.0, 0.0));
     }
-    let normalized = y.iter().map(|&value| checked_div(value, scale));
-    let average = checked_div(compensated_checked_sum(normalized)?, y.len() as f64)?.clamp(-1.0, 1.0);
+    let mut subnormal = false;
+    let normalized = y.iter().map(|&value| {
+        let normalized = checked_div(value, scale)?;
+        subnormal |= exact_subnormal_mean && normalized.is_subnormal();
+        Ok(normalized)
+    });
+    let sum = compensated_checked_sum(normalized)?;
+    if subnormal {
+        // A normalized nonzero subnormal is already on a coarse grid.
+        // Dividing again by the row count can lose most or all of a
+        // finite original-unit cancellation residual. Reuse exact
+        // represented-target arithmetic before rounding in output units.
+        let mean = crate::knn::exact_mean::checked_regression_mean(y, scale)
+            .map_err(|_| RegressionError::NumericFailure)?;
+        return Ok((mean, scale));
+    }
+    let average = checked_div(sum, y.len() as f64)?.clamp(-1.0, 1.0);
     Ok((checked_mul(average, scale)?, scale))
 }
 

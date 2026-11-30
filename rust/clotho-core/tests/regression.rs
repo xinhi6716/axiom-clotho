@@ -346,10 +346,16 @@ fn destructive_underflow_is_rejected_independent_of_row_order() {
         MeanRegressor::fit(&[vec![0.0], vec![1.0]], &[least_subnormal, 0.0]).unwrap_err(),
         RegressionError::NumericFailure
     );
-    assert_eq!(
-        MeanRegressor::fit(&vec![vec![0.0]; 3], &[f64::MAX, -f64::MAX, 1e-15]).unwrap_err(),
-        RegressionError::NumericFailure
-    );
+    // A genuinely lost input remains unsupported in either order. By
+    // contrast, a nonzero subnormal *normalized result* may be recoverable
+    // in original units; see the finite cancellation regressions.
+    for y in [[f64::MAX, -f64::MAX, least_subnormal],
+              [least_subnormal, f64::MAX, -f64::MAX]] {
+        assert_eq!(
+            MeanRegressor::fit(&vec![vec![0.0]; 3], &y).unwrap_err(),
+            RegressionError::NumericFailure
+        );
+    }
 }
 
 

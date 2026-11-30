@@ -1,10 +1,10 @@
-//! Fixed-cost exact averaging for the bounded kNN target roster.
+//! Fixed-cost exact averaging for bounded finite target rosters.
 use super::KnnError;
 use std::cmp::Ordering;
 
 // Every finite binary64 number is an integer multiple of 2^-1074.
 // MAX uses 2098 magnitude bits in these units. Each of the separate
-// positive and negative sums of at most 20,000 terms fits in 2113 bits.
+// positive and negative sums of at most 32,768 terms fits in 2113 bits.
 const LIMBS: usize = 34;
 const FRACTION_BITS: usize = 52;
 const FRACTION_MASK: u64 = (1 << FRACTION_BITS) - 1;
@@ -161,7 +161,7 @@ pub(crate) fn checked_mean(
         return Ok(if first == 0.0 { 0.0 } else { first });
     }
     let scale = values.clone().map(f64::abs).fold(0.0_f64, f64::max);
-    accumulated_mean(values, count, scale)
+    accumulated_mean(values, count, scale, false)
 }
 
 fn mean_pair(a: f64, b: f64, scale: f64) -> Result<f64, KnnError> {
@@ -182,10 +182,18 @@ fn mean_pair(a: f64, b: f64, scale: f64) -> Result<f64, KnnError> {
     }
 }
 
+/// Used by the regression baseline only when scale normalization is lossy
+/// in the subnormal lattice. Retain its nonzero-to-zero range errors.
+pub(crate) fn checked_regression_mean(values: &[f64], scale: f64) -> Result<f64, KnnError> {
+    debug_assert!((1..=32_768).contains(&values.len()));
+    accumulated_mean(values.iter().copied(), values.len(), scale, true)
+}
+
 fn accumulated_mean(
     values: impl Iterator<Item = f64>,
     count: usize,
     scale: f64,
+    reject_underflow: bool,
 ) -> Result<f64, KnnError> {
     let mut positive = Magnitude::default();
     let mut negative = Magnitude::default();
@@ -207,6 +215,9 @@ fn accumulated_mean(
     };
     larger.subtract(&smaller);
     let magnitude = larger.rounded_mean_bits(count as u64);
+    if reject_underflow && magnitude == 0 {
+        return Err(KnnError::NumericOverflow);
+    }
     debug_assert!(magnitude <= f64::MAX.to_bits());
     Ok(f64::from_bits(sign | magnitude))
 }
@@ -228,7 +239,7 @@ mod tests {
         let compare = |a: f64, b: f64| {
             let scale = a.abs().max(b.abs());
             let expected = if scale == 0.0 { Ok(0.0) } else {
-                accumulated_mean([a, b].into_iter(), 2, scale)
+                accumulated_mean([a, b].into_iter(), 2, scale, false)
             };
             assert_eq!(
                 checked_mean([a, b].into_iter(), 2).map(f64::to_bits),
