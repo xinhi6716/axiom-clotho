@@ -45,3 +45,30 @@ effective withdrawal does not. With capture bounds, the full closed
 interval must fit inside the half-open validity period. Pass the reported
 precision or independently certified bounds; this option does not assign
 more precision to the source clock or certify its agreement with UTC.
+
+### Keep retrospective validity separate from decision-time availability
+
+A certificate can cover the physical capture window but only reach the
+evaluation process later. Opt in with both `--certificate-receipts` and
+`--decision-receipts`, using independent records from the actual receiving
+process, not a certificate's valid-from date or file modification time:
+
+- certificate receipt CSV: `certificate,available_earliest_utc,available_latest_utc`
+- evaluation decision CSV: `read_id,decision_earliest_utc,decision_latest_utc`
+
+Receipt and decision intervals are closed. Availability is proven only
+when the receipt's latest time is strictly before the decision's earliest
+time. If receipt's earliest time is at or after decision's latest time,
+availability is ruled out. Otherwise ordering is ambiguous. An exact tie
+is not evidence that the decision had the certificate. Use `--subsecond-utc`
+for fractional seconds in either manifest. The original validity counts
+remain unchanged; the opt-in report also counts availability statuses
+and the intersection of time-valid and guaranteed-available reads. An
+incomplete intersection produces exit status 1, while a malformed or
+unpaired declaration is status 2. Without these options the original
+behavior and report shape are unchanged.
+
+This gate only tests a declared certificate artifact's availability.
+It does not establish use, receipt authenticity, or when an eventual
+withdrawal was learned; the original effective-withdrawal rules continue
+to govern retrospective validity.

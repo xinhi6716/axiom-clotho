@@ -47,8 +47,33 @@ def known_scope(row):
     return scope
 
 
+def closed_receipts(path, key_field, time_prefix, expected, *, subsecond):
+    time_fields = [f"{time_prefix}_earliest_utc", f"{time_prefix}_latest_utc"]
+    received = {}
+    for row in rows(path, [key_field, *time_fields]):
+        key = row[key_field]
+        lo, hi = (instant(row[name], subsecond=subsecond) for name in time_fields)
+        if key not in expected or key in received or lo > hi:
+            raise ValueError
+        received[key] = lo, hi
+    return received
+
+
+def certificate_asof(available, decision):
+    """Strict availability before a decision for every feasible pair of instants."""
+    if available[1] < decision[0]:
+        return "available_before_decision"
+    if available[0] >= decision[1]:
+        return "not_available_before_decision"
+    return "ambiguous_availability"
+
+
 def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False,
-          withdrawals_path=None, require_planned_range=False, subsecond_utc=False):
+          withdrawals_path=None, require_planned_range=False, subsecond_utc=False,
+          certificate_receipts_path=None, decision_receipts_path=None):
+    if (certificate_receipts_path is None) != (decision_receipts_path is None):
+        raise ValueError
+    asof_gate = certificate_receipts_path is not None
     require_range = require_range or require_planned_range
     range_field = ["range"] if require_range else []
     roster = {}
@@ -83,6 +108,12 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         certificates[key] = start, end
     known_ids = {cert for cert, _ in known_scopes}
 
+    if asof_gate:
+        certificate_receipts = closed_receipts(
+            certificate_receipts_path, "certificate", "available", known_ids, subsecond=subsecond_utc)
+        decision_receipts = closed_receipts(
+            decision_receipts_path, "read_id", "decision", roster, subsecond=subsecond_utc)
+
     withdrawals = {}
     if withdrawals_path is not None:
         for row in rows(withdrawals_path, ["certificate", "withdrawn_from_utc"]):
@@ -115,7 +146,25 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         reasons["withdrawn"] = 0
         if capture_bounds:
             reasons["straddles_withdrawal"] = 0
+    asof_reasons = dict.fromkeys(("available_before_decision", "not_available_before_decision",
+                                  "ambiguous_availability", "missing_read_metadata",
+                                  "unknown_certificate", "missing_decision_receipt",
+                                  "missing_certificate_receipt"), 0)
+    combined_eligible = 0
     for key, (scope, expected_range) in roster.items():
+        if asof_gate:
+            if key not in evidence:
+                availability = "missing_read_metadata"
+            elif evidence[key][2] not in known_ids:
+                availability = "unknown_certificate"
+            elif key not in decision_receipts:
+                availability = "missing_decision_receipt"
+            elif evidence[key][2] not in certificate_receipts:
+                availability = "missing_certificate_receipt"
+            else:
+                availability = certificate_asof(
+                    certificate_receipts[evidence[key][2]], decision_receipts[key])
+            asof_reasons[availability] += 1
         if key not in evidence:
             status = "missing_read_metadata"
         else:
@@ -151,7 +200,13 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                 else:
                     status = "valid"
         reasons[status] += 1
-    return {"planned_reads": len(roster), "reads_by_status": reasons}
+        if asof_gate and status == "valid" and availability == "available_before_decision":
+            combined_eligible += 1
+    result = {"planned_reads": len(roster), "reads_by_status": reasons}
+    if asof_gate:
+        result.update(certificate_availability_by_status=asof_reasons,
+                      valid_and_available_reads=combined_eligible)
+    return result
 
 
 def main():
@@ -182,16 +237,25 @@ def main():
     parser.add_argument("--withdrawals", type=Path,
                         help="independent whole-certificate withdrawal CSV: certificate,withdrawn_from_utc; "
                              "one effective UTC instant per known certificate, applying to every scope and range")
+    parser.add_argument("--certificate-receipts", type=Path,
+                        help="CSV: certificate,available_earliest_utc,available_latest_utc; "
+                             "closed bounds on independent first availability to the frozen decision process")
+    parser.add_argument("--decision-receipts", type=Path,
+                        help="CSV: read_id,decision_earliest_utc,decision_latest_utc; "
+                             "closed bounds, certificate must be available strictly earlier")
     args = parser.parse_args()
     try:
         result = audit(args.roster, args.evidence, args.certificates,
                        require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds,
                        withdrawals_path=args.withdrawals, require_planned_range=args.require_planned_range,
-                       subsecond_utc=args.subsecond_utc)
+                       subsecond_utc=args.subsecond_utc,
+                       certificate_receipts_path=args.certificate_receipts,
+                       decision_receipts_path=args.decision_receipts)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))
-    return int(result["reads_by_status"]["valid"] != result["planned_reads"])
+    eligible = result.get("valid_and_available_reads", result["reads_by_status"]["valid"])
+    return int(eligible != result["planned_reads"])
 
 
 if __name__ == "__main__":

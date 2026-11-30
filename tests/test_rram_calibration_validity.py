@@ -1,4 +1,6 @@
 import json
+from itertools import product
+from runpy import run_path
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +10,8 @@ import unittest
 
 class CalibrationValidityTest(unittest.TestCase):
     def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False,
-                  withdrawals=None, by_plan_range=False, subsecond=False):
+                  withdrawals=None, by_plan_range=False, subsecond=False,
+                  certificate_receipts=None, decision_receipts=None):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
@@ -35,6 +38,16 @@ class CalibrationValidityTest(unittest.TestCase):
                 path = Path(directory) / "withdrawals.csv"
                 path.write_text("certificate,withdrawn_from_utc\n" + withdrawals)
                 command.extend(("--withdrawals", str(path)))
+            for option, fields, data in (
+                ("certificate-receipts", "certificate,available_earliest_utc,available_latest_utc",
+                 certificate_receipts),
+                ("decision-receipts", "read_id,decision_earliest_utc,decision_latest_utc",
+                 decision_receipts),
+            ):
+                if data is not None:
+                    path = Path(directory) / (option + ".csv")
+                    path.write_text(fields + "\n" + data)
+                    command.extend(("--" + option, str(path)))
             return subprocess.run(command, capture_output=True, text=True)
 
     def test_scope_and_half_open_boundaries_hold_fixed_roster(self):
@@ -272,3 +285,91 @@ class CalibrationValidityTest(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual((second.returncode, second.stdout, second.stderr),
                          (first.returncode, first.stdout, first.stderr))
+
+
+    def test_receipt_gate_preserves_capture_status_and_handles_exact_tie(self):
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:09Z\n"
+        roster = "".join(f"{read},meter,A,current\n" for read in "ABCD")
+        evidence = "".join(f"{read},2000-01-01T00:00:03Z,cert\n" for read in "ABCD")
+        # Valid-from day/second is not the time evidence reached evaluation.
+        baseline = self.run_audit(roster, evidence, scope, subsecond=True)
+        self.assertEqual(baseline.returncode, 0)
+        arrivals = "cert,2000-01-01T00:00:05.000000001Z,2000-01-01T00:00:05.000000002Z\n"
+        decisions = (
+            "A,2000-01-01T00:00:04Z,2000-01-01T00:00:05.000000001Z\n"
+            "B,2000-01-01T00:00:05.000000003Z,2000-01-01T00:00:05.000000003Z\n"
+            "C,2000-01-01T00:00:05.000000002Z,2000-01-01T00:00:05.000000003Z\n"
+        )
+        checked = self.run_audit(roster, evidence, scope, subsecond=True,
+                                 certificate_receipts=arrivals, decision_receipts=decisions)
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        report = json.loads(checked.stdout)
+        self.assertEqual(report["reads_by_status"], json.loads(baseline.stdout)["reads_by_status"])
+        self.assertEqual(report["valid_and_available_reads"], 1)
+        self.assertEqual(report["certificate_availability_by_status"], {
+            "available_before_decision": 1, "not_available_before_decision": 1,
+            "ambiguous_availability": 1, "missing_read_metadata": 0,
+            "unknown_certificate": 0, "missing_decision_receipt": 1,
+            "missing_certificate_receipt": 0,
+        })
+        all_late = "".join(f"{read},2000-01-01T00:00:06Z,2000-01-01T00:00:06Z\n"
+                           for read in "ABCD")
+        qualified = self.run_audit(roster, evidence, scope, subsecond=True,
+                                   certificate_receipts=arrivals, decision_receipts=all_late)
+        self.assertEqual(qualified.returncode, 0, qualified.stderr)
+
+    def test_receipt_gate_distinguishes_missing_irrelevant_and_withdrawn(self):
+        roster = "".join(f"{read},meter,A,current\n" for read in "ABCD")
+        evidence = ("A,2000-01-01T00:00:03Z,cert\nB,2000-01-01T00:00:03Z,cert2\n"
+                    "C,2000-01-01T00:00:03Z,unknown_cert\n")
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:09Z\n"
+        decision = "".join(f"{read},2000-01-01T00:00:06Z,2000-01-01T00:00:06Z\n"
+                           for read in "ABCD")
+        received = "cert,2000-01-01T00:00:05Z,2000-01-01T00:00:05Z\n"
+        checked = self.run_audit(roster, evidence, scope + scope.replace("cert,", "cert2,"),
+                                 certificate_receipts=received, decision_receipts=decision,
+                                 withdrawals="cert,2000-01-01T00:00:02Z\n")
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        report = json.loads(checked.stdout)
+        self.assertEqual(report["reads_by_status"]["valid"], 1)
+        self.assertEqual(report["reads_by_status"]["withdrawn"], 1)
+        self.assertEqual(report["valid_and_available_reads"], 0)
+        for status in ("available_before_decision", "missing_certificate_receipt",
+                       "unknown_certificate", "missing_read_metadata"):
+            self.assertEqual(report["certificate_availability_by_status"][status], 1)
+
+    def test_receipt_schema_rejects_unpaired_duplicate_unknown_and_reversed(self):
+        roster = "A,meter,A,current\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:09Z\n"
+        evidence = "A,2000-01-01T00:00:03Z,cert\n"
+        decision = "A,2000-01-01T00:00:06Z,2000-01-01T00:00:06Z\n"
+        received = "cert,2000-01-01T00:00:05Z,2000-01-01T00:00:05Z\n"
+        for c, d in (
+            (None, decision), (received, None), (received * 2, decision),
+            (received, decision * 2), (received.replace("cert,", "unknown,"), decision),
+            (received, decision.replace("A,", "B,")),
+            (received.replace("05Z,", "07Z,"), decision),
+            (received, decision.replace("06Z,", "07Z,")),
+        ):
+            checked = self.run_audit(roster, evidence, scope, certificate_receipts=c,
+                                     decision_receipts=d)
+            self.assertEqual(checked.returncode, 2, checked.stderr)
+            self.assertEqual(checked.stdout, "")
+
+    def test_interval_classifier_matches_every_feasible_integer_pair(self):
+        module = run_path(str(Path(__file__).resolve().parents[1] /
+                          "tools/preflight_rram_calibration_validity.py"))
+        classify = module["certificate_asof"]
+        intervals = [(x, y) for x in range(10) for y in range(x, 10)]
+        count = 0
+        for a, d in product(intervals, repeat=2):
+            feasible = {i < j for i, j in product(range(a[0], a[1] + 1),
+                                                  range(d[0], d[1] + 1))}
+            expected = ({
+                frozenset({True}): "available_before_decision",
+                frozenset({False}): "not_available_before_decision",
+                frozenset({True, False}): "ambiguous_availability",
+            })[frozenset(feasible)]
+            self.assertEqual(classify(a, d), expected)
+            count += 1
+        self.assertEqual(count, 3025)
