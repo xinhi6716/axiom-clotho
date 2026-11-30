@@ -5,6 +5,9 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -676,6 +679,52 @@ class GroupBalancedRidgeSchemaTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "held-out row counts.*group-size extrema"):
                         validate_prediction_bundle_schema(root)
                     self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
+
+    def test_v2_writer_rejects_cross_fold_impossible_ridge_extrema(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        size_by_group = dict(zip("abcdef", (6, 1, 4, 9, 6, 8)))
+        labels = [group for group, size in size_by_group.items() for _ in range(size)]
+        frame = pd.DataFrame({"g": labels, "x": range(len(labels)), "y": range(len(labels))})
+        result = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                             baselines=(FAMILY,), inner_splits=3, objective="group_mae")
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            result.write(root)
+            check = lambda: subprocess.run(
+                [sys.executable, "-m", "groupbench", "validate-prediction-bundle", str(root)],
+                env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+                capture_output=True, text=True, check=False, timeout=30,
+            )
+            self.assertEqual(check().returncode, 0)
+            manifest = json.loads((root / "manifest.json").read_text())
+            raw = (root / "predictions.csv").read_bytes()
+            extrema_by_holdout = {(1, 9): (2, 9), (4, 8): (1, 7), (6, 6): (1, 9)}
+            roster = manifest["inner_folds"]
+            self.assertEqual(sorted(f["test_rows"] for f in roster), [10, 12, 12])
+            for fold, audit in enumerate(roster):
+                held = tuple(sorted(size_by_group[g] for g in audit["test_groups"]))
+                a, b = extrema_by_holdout[held]
+                rows, groups = audit["train_rows"], audit["train_group_count"]
+                for record in manifest["inner_selection"]:
+                    record["inner_fit_details"][fold]["details"].update(
+                        min_training_group_size=a, max_training_group_size=b,
+                        min_row_weight=rows / (groups * b), max_row_weight=rows / (groups * a))
+            # The 10-row holdout contains two groups. Its own fit omits
+            # global minimum 1, so the held sizes must be 1 + 9. Another
+            # fit trains on both these groups but claims a maximum of 7.
+            # No individual fit or aggregate global-envelope check spots it.
+            write_bundle(root, manifest, raw=raw)
+            self.assertEqual(verify_bundle(root).bundle_type, "prediction")
+            before = {path.name: path.read_bytes() for path in root.iterdir()}
+            with self.assertRaisesRegex(ValueError, "cross-fold group-size extrema"):
+                validate_prediction_bundle_schema(root)
+            failed = check()
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertEqual(failed.stdout, "")
+            self.assertIn("cross-fold group-size extrema", failed.stderr)
+            self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir()})
 
     def test_coherent_alternate_prediction_extrema_remain_unverifiable(self):
         pred = prediction_fixture(sizes={"a": 2, "b": 3, "c": 4, "d": 2, "e": 3, "f": 4})

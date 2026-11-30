@@ -837,6 +837,11 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
         if sum(summary[field] != full[field] for summary in ridge_summaries.values()) > 1:
             _fail("group-balanced Ridge inner fits cannot omit the same global group-size extremum twice.")
     smallest, largest = full["min_training_group_size"], full["max_training_group_size"]
+    raised_minimum = next(((f, fit["min_training_group_size"]) for f, fit in ridge_summaries.items()
+                           if fit["min_training_group_size"] > smallest), None)
+    lowered_maximum = next(((f, fit["max_training_group_size"]) for f, fit in ridge_summaries.items()
+                            if fit["max_training_group_size"] < largest), None)
+    cross_infeasible = False
     for fold, summary in ridge_summaries.items():
         # Complementary held groups obey the full-population bounds. If a
         # full extremum is absent from training, reserve one held group of
@@ -848,8 +853,20 @@ def _extended_selection_v2(value, rows, groups, inner, seed, config, *, group_si
             required.append(largest)
         free = audits[fold]["test_group_count"] - len(required)
         minimum, maximum = (sum(required) + free * size for size in (smallest, largest))
-        if free < 0 or not minimum <= audits[fold]["test_rows"] <= maximum:
+        held_rows = audits[fold]["test_rows"]
+        if free < 0 or not minimum <= held_rows <= maximum:
             _fail("group-balanced Ridge held-out row counts cannot satisfy the declared group-size extrema.")
+        # A held group is in every OTHER fold's training roster. Only
+        # the unique exceptions above can tighten the global bounds;
+        # do not apply a fold's own *training* extrema to its held groups.
+        lower = raised_minimum[1] if raised_minimum and raised_minimum[0] != fold else smallest
+        upper = lowered_maximum[1] if lowered_maximum and lowered_maximum[0] != fold else largest
+        reserved = sum(required)
+        if (lower > upper or any(not lower <= size <= upper for size in required)
+                or not reserved + free * lower <= held_rows <= reserved + free * upper):
+            cross_infeasible = True
+    if cross_infeasible:
+        _fail("group-balanced Ridge held-out rows cannot satisfy the cross-fold group-size extrema.")
 
 
 def _extended_details_v2(family, value, rows, groups, seed, params, sizes):
