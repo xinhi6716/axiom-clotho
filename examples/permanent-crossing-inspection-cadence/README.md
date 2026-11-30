@@ -25,3 +25,29 @@ itself be a legitimate outcome, but it is not the time of latent failure.
 See [Turnbull's original interval-censoring paper](https://doi.org/10.1111/j.2517-6161.1976.tb01597.x)
 for the distribution-estimation setting; this example only computes the
 finite-roster contrast support.
+
+## Matched-pair order, rather than a difference of means
+
+When A and B have independently assigned pair identities, bound the
+fraction of the frozen pairs in which A has earlier, equal, or later
+**restricted time**. For each pair, compare the actual feasible intervals
+`(last stable, first failed]` or the singleton horizon for a trace that
+was still stable then. If A's open lower endpoint equals B's upper
+endpoint, A must be later: the equality itself is unattainable. If both
+remain stable at the horizon, their *restricted times* tie; this is not
+evidence that their eventual failure times coincide.
+
+For example, save `{"horizon":10,"pairs":[["p1",[4,8],[0,4]],
+["p2",[10,null],[10,null]],["p3",[0,4],[0,4]]]}` as `pairs.json`:
+
+```sh
+python examples/permanent-crossing-inspection-cadence/run.py --paired-order-json pairs.json
+```
+
+The fraction with A later ranges from 1/3 to 2/3; the tied fraction also
+ranges from 1/3 to 2/3. The bounds are sharp for each category separately
+because choices can vary across pairs. Do not combine all endpoints into
+one joint table or treat them as confidence intervals, a survival model,
+or evidence of a causal difference. No result is supplied for unqualified
+or missing observations; in particular, a row without failure is accepted
+only with a qualified stable read through the stated horizon.
