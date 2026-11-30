@@ -42,6 +42,7 @@ pub enum GroupIntervalDiagnostic {
 
 pub(crate) struct IntervalRoster<'a, 's> {
     pub(crate) observed: Cow<'s, [IntervalObservation<'a>]>,
+    descending: bool,
 }
 
 pub(crate) enum ValidatedBounds<'a, 's> {
@@ -65,13 +66,13 @@ fn ordered_rows<'a, 's, T: Clone>(
 }
 
 // A strictly increasing declared roster proves unique group/row pairs.
-fn strictly_aligned(roster: &[RowKey<'_>], observations: &[IntervalObservation<'_>]) -> bool {
+fn strictly_aligned<const DESCENDING: bool>(roster: &[RowKey<'_>], observations: &[IntervalObservation<'_>]) -> bool {
     if roster.last() != observations.last().map(|row| &row.key) {
         return false;
     }
     let mut previous = None;
     for (&key, observed) in roster.iter().zip(observations) {
-        if key != observed.key || previous.is_some_and(|prev| prev >= key) {
+        if key != observed.key || previous.is_some_and(|prev| if DESCENDING { prev <= key } else { prev >= key }) {
             return false;
         }
         previous = Some(key);
@@ -79,10 +80,31 @@ fn strictly_aligned(roster: &[RowKey<'_>], observations: &[IntervalObservation<'
     true
 }
 
+// Only prefer descending storage when all provided finite predictions share
+// those endpoints. Otherwise retain the ordinary ascending route and its
+// borrowing behavior on mixed-orientation inputs.
+pub(crate) fn matching_descending_endpoints(
+    roster: &[RowKey<'_>],
+    predictions: &[&GroupMaxIntervals<'_>],
+) -> bool {
+    let (Some(first), Some(last)) = (roster.first(), roster.last()) else {
+        return false;
+    };
+    first > last && predictions.iter().all(|prediction| match prediction {
+        GroupMaxIntervals::Finite { intervals, .. } => {
+            intervals.len() == roster.len()
+                && intervals.first().is_some_and(|r| &r.key == first)
+                && intervals.last().is_some_and(|r| &r.key == last)
+        }
+        GroupMaxIntervals::InsufficientFinite { .. } => true,
+    })
+}
+
 impl<'a, 's> IntervalRoster<'a, 's> {
     pub(crate) fn new(
         roster: &[RowKey<'a>],
         observations: &'s [IntervalObservation<'a>],
+        allow_descending: bool,
     ) -> Result<Self, IntervalDiagnosticError> {
         use IntervalDiagnosticError as Error;
         if roster.len() > MAX_CALIBRATION_ROWS || observations.len() > MAX_CALIBRATION_ROWS {
@@ -92,7 +114,12 @@ impl<'a, 's> IntervalRoster<'a, 's> {
             return Err(Error::EmptyRoster);
         }
         let same_length = roster.len() == observations.len();
-        let aligned = same_length && strictly_aligned(roster, observations);
+        let descending = allow_descending && roster.first() > roster.last();
+        let aligned = same_length && if descending {
+            strictly_aligned::<true>(roster, observations)
+        } else {
+            strictly_aligned::<false>(roster, observations)
+        };
         // String validity is a property of the key bytes. A strictly
         // aligned observation repeats keys already checked by the roster.
         if !roster.iter().copied().all(valid_key)
@@ -118,7 +145,7 @@ impl<'a, 's> IntervalRoster<'a, 's> {
         if !observed.iter().all(|r| r.value.is_finite()) {
             return Err(Error::NonfiniteObservation);
         }
-        Ok(Self { observed })
+        Ok(Self { observed, descending: aligned && descending })
     }
 
     // Carry the same bound checks into either single-arm scoring or paired
@@ -144,7 +171,7 @@ impl<'a, 's> IntervalRoster<'a, 's> {
         let predicted = if same_length && self.observed.last().map(|r| r.key) == intervals.last().map(|r| r.key)
             && same_keys(intervals)
         {
-            // Observed keys are already valid, sorted, and unique.
+            // Observed keys are already valid, ordered, and unique.
             Cow::Borrowed(intervals.as_slice())
         } else {
             // Unaligned keys still get validated before any mismatch error.
@@ -154,7 +181,13 @@ impl<'a, 's> IntervalRoster<'a, 's> {
             if !same_length {
                 return Err(Error::RosterMismatch);
             }
-            let sorted = ordered_rows(intervals, |r| r.key);
+            let sorted = if self.descending {
+                let mut sorted = intervals.clone();
+                sorted.sort_unstable_by(|a, b| b.key.cmp(&a.key));
+                Cow::Owned(sorted)
+            } else {
+                ordered_rows(intervals, |r| r.key)
+            };
             if !same_keys(&sorted) {
                 return Err(Error::RosterMismatch);
             }
@@ -186,7 +219,9 @@ pub(crate) fn evaluate_group_intervals_by_group(
     observations: &[IntervalObservation<'_>],
     mut visit_group: impl FnMut(usize, usize),
 ) -> Result<GroupIntervalDiagnostic, IntervalDiagnosticError> {
-    let matched = IntervalRoster::new(roster, observations)?;
+    let matched = IntervalRoster::new(
+        roster, observations, matching_descending_endpoints(roster, &[prediction]),
+    )?;
     let predicted = match matched.bounds(prediction)? {
         ValidatedBounds::Finite(predicted) => predicted,
         ValidatedBounds::Insufficient { groups, rank } => {
@@ -257,6 +292,32 @@ mod tests {
     const B: RowKey<'static> = RowKey { group: "A", row: "two" };
     const C: RowKey<'static> = RowKey { group: "B", row: "one" };
 
+    #[test]
+    fn descending_exact_rows_are_borrowed_and_mixed_order_bounds_align() {
+        let roster = [C, B, A];
+        let observations = [obs(C, 3.0), obs(B, 2.0), obs(A, 1.0)];
+        let matched = IntervalRoster::new(&roster, &observations, true).unwrap();
+        assert!(matches!(matched.observed, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(matched.observed.as_ptr(), observations.as_ptr()));
+        for keys in [[C, B, A], [A, B, C], [B, A, C]] {
+            let prediction = GroupMaxIntervals::Finite {
+                groups: 1, rank: 1, radius: 0.0,
+                intervals: keys.into_iter().map(|key| {
+                    let val = if key == A { 1.0 } else if key == B { 2.0 } else { 3.0 };
+                    QueryInterval { key, lower: val, upper: val }
+                }).collect(),
+            };
+            let ValidatedBounds::Finite(bounds) = matched.bounds(&prediction).unwrap() else {
+                panic!("expected finite");
+            };
+            assert_eq!(bounds.iter().map(|b| b.key).collect::<Vec<_>>(), roster);
+            assert_eq!(matches!(bounds, Cow::Borrowed(_)), keys == roster);
+            assert_eq!(evaluate_group_intervals(&roster, &prediction, &observations).unwrap(),
+                       GroupIntervalDiagnostic::Scored { rows: 3, rows_covered: 3, groups: 2,
+                           groups_fully_covered: 2, below_rows: 0, above_rows: 0 });
+        }
+    }
+
     fn obs(key: RowKey<'static>, value: f64) -> IntervalObservation<'static> {
         IntervalObservation { key, value }
     }
@@ -273,10 +334,10 @@ mod tests {
         let malformed = RowKey { group: "Z", row: "bad\u{7f}" };
         let roster = [A, B, malformed];
         let observations = [obs(A, 0.0), obs(B, 0.0), obs(malformed, f64::NAN)];
-        assert!(strictly_aligned(&roster, &observations));
-        assert!(matches!(IntervalRoster::new(&roster, &observations), Err(IntervalDiagnosticError::InvalidKey)));
-        assert!(matches!(IntervalRoster::new(&[A, B], &observations), Err(IntervalDiagnosticError::InvalidKey)));
-        let matched = IntervalRoster::new(&[A, B], &observations[..2]).unwrap();
+        assert!(strictly_aligned::<false>(&roster, &observations));
+        assert!(matches!(IntervalRoster::new(&roster, &observations, false), Err(IntervalDiagnosticError::InvalidKey)));
+        assert!(matches!(IntervalRoster::new(&[A, B], &observations, false), Err(IntervalDiagnosticError::InvalidKey)));
+        let matched = IntervalRoster::new(&[A, B], &observations[..2], false).unwrap();
         assert!(matches!(matched.bounds(&bounds(&[A, B, malformed])), Err(IntervalDiagnosticError::InvalidKey)));
         assert!(matches!(matched.bounds(&bounds(&[A])), Err(IntervalDiagnosticError::RosterMismatch)));
     }
@@ -285,15 +346,15 @@ mod tests {
     fn aligned_pairs_prove_uniqueness_but_do_not_skip_numeric_validation() {
         let roster = [A, B, C];
         let observations = [obs(A, 0.0), obs(B, 0.5), obs(C, -0.5)];
-        assert!(strictly_aligned(&roster, &observations));
+        assert!(strictly_aligned::<false>(&roster, &observations));
         let duplicate_roster = [A, A, C];
         let duplicates = [obs(A, 0.0), obs(A, 0.5), obs(C, -0.5)];
-        assert!(!strictly_aligned(&duplicate_roster, &duplicates));
-        assert!(matches!(IntervalRoster::new(&duplicate_roster, &duplicates), Err(IntervalDiagnosticError::RosterMismatch)));
+        assert!(!strictly_aligned::<false>(&duplicate_roster, &duplicates));
+        assert!(matches!(IntervalRoster::new(&duplicate_roster, &duplicates, false), Err(IntervalDiagnosticError::RosterMismatch)));
         let invalid = [observations[0], observations[1], obs(C, f64::NAN)];
-        assert!(matches!(IntervalRoster::new(&roster, &invalid), Err(IntervalDiagnosticError::NonfiniteObservation)));
+        assert!(matches!(IntervalRoster::new(&roster, &invalid, false), Err(IntervalDiagnosticError::NonfiniteObservation)));
 
-        let matched = IntervalRoster::new(&roster, &observations).unwrap();
+        let matched = IntervalRoster::new(&roster, &observations, false).unwrap();
         let mut invalid_prediction = bounds(&roster);
         let GroupMaxIntervals::Finite { intervals, .. } = &mut invalid_prediction else { unreachable!() };
         intervals[2].upper = f64::INFINITY;
@@ -332,14 +393,14 @@ mod tests {
     fn sorted_rosters_borrow_rows_and_shuffled_inputs_use_the_same_order() {
         let observations = [obs(A, -1.0), obs(B, 1.0), obs(C, 2.0)];
         let prediction = bounds(&[A, B, C]);
-        let ordered = IntervalRoster::new(&[A, B, C], &observations).unwrap();
+        let ordered = IntervalRoster::new(&[A, B, C], &observations, false).unwrap();
         assert!(matches!(ordered.observed, Cow::Borrowed(_)));
         assert!(matches!(
             ordered.bounds(&prediction),
             Ok(ValidatedBounds::Finite(Cow::Borrowed(_)))
         ));
         let reversed = [observations[2], observations[1], observations[0]];
-        let unordered = IntervalRoster::new(&[B, C, A], &reversed).unwrap();
+        let unordered = IntervalRoster::new(&[B, C, A], &reversed, false).unwrap();
         assert!(matches!(unordered.observed, Cow::Owned(_)));
         assert_eq!(
             unordered.observed.iter().map(|r| r.key).collect::<Vec<_>>(),

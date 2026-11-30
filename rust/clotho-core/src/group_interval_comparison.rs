@@ -1,7 +1,7 @@
 //! Paired descriptive coverage transitions on one complete interval roster.
 //! Not a statistical test, a calibration procedure, or a claim of independence.
 use crate::group_interval_diagnostics::{
-    IntervalDiagnosticError, IntervalObservation, IntervalRoster, ValidatedBounds,
+    matching_descending_endpoints, IntervalDiagnosticError, IntervalObservation, IntervalRoster, ValidatedBounds,
 };
 use crate::group_max_calibration::RowKey;
 use crate::group_max_intervals::GroupMaxIntervals;
@@ -50,7 +50,9 @@ pub fn compare_interval_coverage(
     // Both arms use the same observation validation. Preserve left-first
     // error precedence, including validating the right arm when the left
     // arm has an insufficient (but otherwise valid) cutoff.
-    let matched = IntervalRoster::new(roster, observations).map_err(IntervalComparisonError::Left)?;
+    let matched = IntervalRoster::new(
+        roster, observations, matching_descending_endpoints(roster, &[left, right]),
+    ).map_err(IntervalComparisonError::Left)?;
     let left = matched.bounds(left).map_err(IntervalComparisonError::Left)?;
     let right = matched.bounds(right).map_err(IntervalComparisonError::Right)?;
     let (left_bounds, right_bounds) = match (left, right) {
