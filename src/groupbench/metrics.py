@@ -1868,7 +1868,8 @@ def paired_window_slope_mae(rows, *, expected_roster, expected_times=None):
     }
 
 
-def paired_fixed_lower_cutoff_tie_audit(rows, *, expected_roster, cutoff_a, cutoff_b):
+def paired_fixed_lower_cutoff_tie_audit(rows, *, expected_roster, cutoff_a, cutoff_b,
+                                        report_disagreement=False):
     """Audit outcome-free boundary sensitivity at two externally fixed cutoffs.
 
     Records are (row ID, score A, score B) with a separately frozen (row ID,
@@ -1877,7 +1878,14 @@ def paired_fixed_lower_cutoff_tie_audit(rows, *, expected_roster, cutoff_a, cuto
     Neither outcomes nor calibration inputs are accepted. The two policies
     are descriptive counterfactuals, not estimated alert accuracy or a
     recommendation to change the cutoff or its operational policy.
+
+    Opt in to exact paired disagreement rates for all four choices of
+    one global tie policy per model. Equal-group rates give each group
+    the same weight under each common scenario, then take extrema over
+    scenarios; they do not allow the policy to vary across groups.
     """
+    if type(report_disagreement) is not bool:
+        raise ValueError("report_disagreement must be boolean.")
     if (not _bounded_paired_sequence(rows)
             or any(type(row) is not tuple or len(row) != 3 for row in rows)):
         raise ValueError("Rows require an ID and two finite scores on a bounded nonempty roster.")
@@ -1893,33 +1901,55 @@ def paired_fixed_lower_cutoff_tie_audit(rows, *, expected_roster, cutoff_a, cuto
 
     def report(table):
         n = sum(table)
-        def policy(bound):
+        def policy(bound_a, bound_b):
             binary = dict.fromkeys(("00", "01", "10", "11"), 0)
             for k, count in enumerate(table):
                 i, j = divmod(k, 3)
-                binary[f"{int(i <= bound)}{int(j <= bound)}"] += count
+                binary[f"{int(i <= bound_a)}{int(j <= bound_b)}"] += count
             return {"cells": binary,
                     "alert_rate_b_minus_a": Fraction(binary["01"] - binary["10"], n)}
 
         a_tied, b_tied = sum(table[3:6]), sum(table[1::3])
-        strict = policy(0)
+        strict = policy(0, 0)
         strict_net = strict["alert_rate_b_minus_a"]
-        return {
+        result = {
             "n_rows": n,
             "below_equal_above_table": tuple(tuple(table[k:k + 3]) for k in (0, 3, 6)),
             "a_tie_fraction": Fraction(a_tied, n),
             "b_tie_fraction": Fraction(b_tied, n),
             "strict": strict,
-            "inclusive": policy(1),
+            "inclusive": policy(1, 1),
             "separate_tie_policy_alert_rate_b_minus_a_bounds": (
                 strict_net - Fraction(a_tied, n), strict_net + Fraction(b_tied, n)),
         }
+        if report_disagreement:
+            scenarios = {}
+            for ai, a_name in enumerate(("strict", "inclusive")):
+                for bi, b_name in enumerate(("strict", "inclusive")):
+                    binary = policy(ai, bi)["cells"]
+                    scenarios[f"a_{a_name}_b_{b_name}"] = Fraction(binary["10"] + binary["01"], n)
+            result["disagreement"] = summarize(scenarios)
+        return result
 
-    return {
+    def summarize(scenarios):
+        return {
+            "rates_by_global_policy": scenarios,
+            "sharp_rate_bounds": (min(scenarios.values()), max(scenarios.values())),
+        }
+
+    per_group = {group: report(cells[group]) for group in sorted(cells)}
+    result = {
         "n_rows": len(rows), "n_groups": len(cells),
         "pooled": report([sum(table[k] for table in cells.values()) for k in range(9)]),
-        "per_group": {group: report(cells[group]) for group in sorted(cells)},
+        "per_group": per_group,
     }
+    if report_disagreement:
+        rates = [group["disagreement"]["rates_by_global_policy"] for group in per_group.values()]
+        result["equal_group_disagreement"] = summarize({
+            scenario: sum(group[scenario] for group in rates) / len(rates)
+            for scenario in rates[0]
+        })
+    return result
 
 
 def bound_monotone_selective_cost(
