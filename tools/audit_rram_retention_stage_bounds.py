@@ -5,8 +5,13 @@ from math import lcm
 
 
 def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, later_unknown,
-                      later_failures_with_unknown_ramp=0, later_clear_with_unknown_ramp=0):
-    """Return sharp rational interval endpoints over all admissible stage completions."""
+                      later_failures_with_unknown_ramp=0, later_clear_with_unknown_ramp=0,
+                      *, verified_ramp_survivors=None):
+    """Return sharp rational interval endpoints over admissible stage completions.
+
+    An optional verified survivor total constrains the same attempted cohort
+    without attributing survival to individual unknown-ramp records.
+    """
     counts = (attempted, ramp_failures, ramp_unknown, later_failures, later_unknown,
               later_failures_with_unknown_ramp, later_clear_with_unknown_ramp)
     if any(type(value) is not int or value < 0 for value in counts) or not attempted:
@@ -68,6 +73,31 @@ def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, la
             "at_lower_bound_witness": min_risk_survivors,
             "at_upper_bound_witness": max_risk_survivors,
         }
+    if verified_ramp_survivors is not None:
+        if (type(verified_ramp_survivors) is not int
+                or not survivors <= verified_ramp_survivors <= survivors + ramp_unknown):
+            raise ValueError("verified ramp survivor total conflicts with documented ramp outcomes")
+        new_survivors = verified_ramp_survivors - survivors
+        # Assign the subset slots to nonfailures whenever possible to minimize
+        # later failures, and to anything but the later-clear subset to maximize.
+        # Both endpoints can be attained without assigning any individual ID.
+        new_late_min = max(0, new_survivors - (ramp_unknown - later_failures_with_unknown_ramp))
+        new_late_max = min(new_survivors, ramp_unknown - later_clear_with_unknown_ramp)
+        late_min = later_failures + new_late_min
+        late_max = later_failures + later_unknown + new_late_max
+        actual_ramp_failures = ramp_failures + ramp_unknown - new_survivors
+        report["verified_ramp_survivors"] = verified_ramp_survivors
+        report["attempted_cohort_bounds"] = interval(
+            actual_ramp_failures + late_min, actual_ramp_failures + late_max, attempted)
+        report["conditional_on_actual_ramp_survival_bounds"] = (
+            interval(late_min, late_max, verified_ramp_survivors) if verified_ramp_survivors else None)
+        report["conditional_status"] = ("defined_with_verified_ramp_survivors" if verified_ramp_survivors
+                                        else "verified_empty_survivor_cohort")
+        if verified_ramp_survivors and (later_failures_with_unknown_ramp or later_clear_with_unknown_ramp):
+            report["conditional_bound_extremizing_survivor_counts"] = {
+                "at_lower_bound_witness": verified_ramp_survivors,
+                "at_upper_bound_witness": verified_ramp_survivors,
+            }
     return report
 
 
@@ -83,6 +113,8 @@ def main():
     parser.add_argument("--later-clear-with-unknown-ramp", type=int, default=0,
                         help=("disjoint subset of ramp unknowns with a resolved clear later-stage disposition; "
                               "a clear later disposition does not establish ramp survival"))
+    parser.add_argument("--verified-ramp-survivors", type=int,
+                        help="independently verified total ramp survivors in the same attempted cohort (including documented survivors)")
     args = parser.parse_args()
     try:
         report = identified_bounds(**vars(args))
