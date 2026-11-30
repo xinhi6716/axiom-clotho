@@ -679,3 +679,46 @@ def bound_paired_interval_score_difference(first, second, *, target_cell, alpha)
     probes = {lo, hi, *(x for x in a + b if lo <= x <= hi)}
     deltas = tuple(score(x, a) - score(x, b) for x in probes)
     return PairedIntervalScoreBounds(min(deltas), max(deltas))
+
+
+@dataclass(frozen=True)
+class SharedOffsetRatioOrder:
+    """Rank possibilities for a pair of positive-denominator ratios."""
+
+    possible_relations: tuple[str, ...]
+    # The sole equality offset, if it exists inside the frozen range.
+    equality_offset: Fraction | None
+
+
+def audit_shared_offset_ratio_order(first, second, *, offset_bounds) -> SharedOffsetRatioOrder:
+    """Check a pair of ratios under one independently declared additive zero.
+
+    The four readings must use the same units, readout scale, and one common
+    offset realization. The model is (numerator + offset)/(denominator +
+    offset) for both pairs. The full closed offset range must preserve
+    nonnegative numerators and strictly positive denominators; an invalid
+    portion is never silently removed. Relations compare first to second.
+    This checks exact sensitivity, not calibration, independence or causality.
+    """
+    if any(type(x) not in (tuple, list) or len(x) != 2
+           for x in (first, second, offset_bounds)):
+        raise ValueError("Two ratios and ordered offset bounds each need two values.")
+    a, b = (_number(x, "first ratio") for x in first)
+    c, d = (_number(x, "second ratio") for x in second)
+    lo, hi = (_number(x, "offset bound") for x in offset_bounds)
+    if lo > hi or min(a, c) + lo < 0 or min(b, d) + lo <= 0:
+        raise ValueError("Full offset range must keep numerators nonnegative and denominators positive.")
+
+    # Positive denominator product preserves sign. The shared offset
+    # cancels the quadratic term in both cross-products.
+    intercept = a*d - c*b
+    slope = a + d - b - c
+    endpoints = (intercept + slope*lo, intercept + slope*hi)
+    lower, upper = min(endpoints), max(endpoints)
+    relations = tuple(name for name, possible in (
+        ("first_smaller", lower < 0),
+        ("equal", lower <= 0 <= upper),
+        ("first_larger", upper > 0),
+    ) if possible)
+    root = -intercept / slope if slope else None
+    return SharedOffsetRatioOrder(relations, root if root is not None and lo <= root <= hi else None)

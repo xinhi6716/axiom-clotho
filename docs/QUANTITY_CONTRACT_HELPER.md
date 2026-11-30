@@ -292,3 +292,14 @@ decoded CSV cells without numeric or whitespace normalization. File and
 roster order can differ. Missing, extra or repeated keys reject; success
 adds a roster-check status but reports no IDs. The command cannot verify
 how the roster was generated or that values belong to a particular ID.
+
+### Compare ratios under one uncertain common zero
+
+`audit_shared_offset_ratio_order((num_a, den_a), (num_b, den_b),
+offset_bounds=(low, high))` checks exact rank possibilities when all four
+readings share one declared additive offset in the same unit. For example,
+4/2 exceeds 7/4 at zero offset but the order reverses above +2, with a tie
+at +2. The method returns all possible relations and the unique tie offset
+if present; an everywhere tie has no unique offset. Bounds must preserve
+both denominator signs and nonnegative numerators throughout. It does not
+estimate the offset, assume independent errors, or verify meter provenance.
