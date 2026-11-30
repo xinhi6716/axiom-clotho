@@ -602,3 +602,41 @@ fn near_zero_criterion_preserves_opposite_gate_product_residual() {
         }
     }
 }
+
+#[test]
+fn flat_log_current_window_does_not_invent_slope_or_residual() {
+    for count in [7, 39] {
+        for sign in [1.0, -1.0] {
+            let flat = 3e-8_f64;
+            let mut branch: Vec<_> = (0..=count)
+                .map(|i| Sample {
+                    source_row: i + 2,
+                    temperature_k: 300.0,
+                    drain_voltage_v: 1.0,
+                    body_voltage_v: 0.0,
+                    gate_voltage_v: (i * i) as f64,
+                    drain_current_a: if i == 0 { sign * 1e-8 } else { sign * flat },
+                })
+                .collect();
+            let mut cfg = settings();
+            cfg.criterion_a = sign * 1e-8;
+            cfg.positive_current = sign > 0.0;
+            cfg.window_min_v = 1.0;
+            cfg.window_max_v = (count * count) as f64;
+            for sweep in 0..2 {
+                let result = extract_branch(&acquisition(), &branch, cfg).unwrap();
+                assert_eq!(result.criterion_source_rows, [2]);
+                let expected_rows: Vec<_> = if sweep == 0 {
+                    (3..=count + 2).collect()
+                } else {
+                    (3..=count + 2).rev().collect()
+                };
+                assert_eq!(result.log_selected_source_rows, expected_rows);
+                assert_eq!(result.log_intercept.to_bits(), flat.log10().to_bits());
+                assert_eq!(result.log_slope_decades_per_v, 0.0);
+                assert_eq!(result.log_rmse_decades.to_bits(), 0.0_f64.to_bits());
+                branch.reverse();
+            }
+        }
+    }
+}

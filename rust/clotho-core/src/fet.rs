@@ -355,7 +355,14 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
         }
     }
     let xm = xs.iter().sum::<f64>() / n;
-    let ym = logs.iter().sum::<f64>() / n;
+    // A flat measured window has exactly zero centered response and
+    // residual. Repeated addition followed by division can move its mean
+    // by ulps, inventing a slope and RMSE even when every log is identical.
+    let ym = if logs.iter().all(|&y| y == logs[0]) {
+        logs[0]
+    } else {
+        logs.iter().sum::<f64>() / n
+    };
     let xx = xs.iter().map(|x| (x - xm).powi(2)).sum::<f64>();
     let b = xs
         .iter()
