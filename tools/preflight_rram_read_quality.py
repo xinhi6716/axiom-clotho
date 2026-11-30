@@ -89,11 +89,28 @@ def aperture_reasons(aperture, windows):
     return flags
 
 
+def aperture_order(early, late):
+    """Check chronology only within one native clock and epoch."""
+    if early is None or late is None:
+        return "missing_aperture"
+    early_source, start_early, end_early = early
+    late_source, start_late, end_late = late
+    if early_source != late_source:
+        return "incomparable_aperture_timebases"
+    if end_early <= start_late:
+        return "ordered_nonoverlapping"
+    if end_late <= start_early:
+        return "reversed_order"
+    return "overlapping_apertures"
+
+
 def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
-          status_path=None):
+          status_path=None, require_ordered_apertures=False):
     if (aperture_path is None) != (status_path is None):
         raise ValueError
     check_aperture = aperture_path is not None
+    if require_ordered_apertures and not check_aperture:
+        raise ValueError("ordered aperture check requires both aperture sidecars")
     profile_field = ("profile",) if require_profile else ()
     plan = {}
     for row in records(plan_path, ("pair", "expected_range") + profile_field):
@@ -118,7 +135,10 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
     aperture_counts = dict.fromkeys(("missing_aperture", "incompatible_timebase", "unobserved_aperture",
                                     "overlapping_status_windows", "unknown_status", "compliance",
                                     "overrange", "settling"), 0)
-    complete_with_aperture = 0
+    complete_with_aperture = complete_with_order = 0
+    order_counts = dict.fromkeys(("ordered_nonoverlapping", "missing_aperture",
+                                 "incomparable_aperture_timebases", "reversed_order",
+                                 "overlapping_apertures"), 0)
     reasons = dict.fromkeys(("missing_read", "unknown_status", "compliance", "overrange",
                              "settling", "unknown_range", "unexpected_range", "range_changed"), 0)
     complete = complete_with_profile = 0
@@ -161,7 +181,12 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
                 interval_flags.update(aperture_reasons(apertures.get(key), windows.get(key, ())))
             for flag in interval_flags:
                 aperture_counts[flag] += 1
-            complete_with_aperture += not flags and profile_status == "complete" and not interval_flags
+            full_status = not flags and profile_status == "complete" and not interval_flags
+            complete_with_aperture += full_status
+            if require_ordered_apertures:
+                order = aperture_order(apertures.get((pair, "early")), apertures.get((pair, "late")))
+                order_counts[order] += 1
+                complete_with_order += full_status and order == "ordered_nonoverlapping"
     result = {"planned_pairs": len(plan), "pairs_matching_status_and_range": complete,
               "pairs_by_reason_nonexclusive": reasons}
     if require_profile:
@@ -170,6 +195,9 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
     if check_aperture:
         result.update(pairs_by_aperture_reason_nonexclusive=aperture_counts,
                       pairs_matching_with_full_aperture_status=complete_with_aperture)
+    if require_ordered_apertures:
+        result.update(pairs_by_aperture_order=order_counts,
+                      pairs_matching_with_ordered_aperture_status=complete_with_order)
     return result
 
 
@@ -192,12 +220,17 @@ def main():
                         help="CSV: pair,role,clock,epoch,start_tick,end_tick; ADC integration apertures")
     parser.add_argument("--status-windows", type=Path,
                         help="CSV: same columns as apertures plus status; native interval diagnostics")
+    parser.add_argument("--require-ordered-apertures", action="store_true",
+                        help="also require matching clock/epoch and early aperture ending no later than late starts")
     args = parser.parse_args()
     if (args.apertures is None) != (args.status_windows is None):
         parser.error("--apertures and --status-windows must be supplied together")
+    if args.require_ordered_apertures and args.apertures is None:
+        parser.error("--require-ordered-apertures requires --apertures and --status-windows")
     try:
         result = audit(args.plan, args.quality, require_profile=args.require_profile,
-                       aperture_path=args.apertures, status_path=args.status_windows)
+                       aperture_path=args.apertures, status_path=args.status_windows,
+                       require_ordered_apertures=args.require_ordered_apertures)
     except (ValueError, OSError, csv.Error):
         parser.exit(2, "invalid read-quality metadata: check input schemas and pair declarations\n")
     print(json.dumps(result, sort_keys=True))
@@ -205,6 +238,8 @@ def main():
             else "pairs_matching_status_and_range")
     if args.apertures is not None:
         gate = "pairs_matching_with_full_aperture_status"
+    if args.require_ordered_apertures:
+        gate = "pairs_matching_with_ordered_aperture_status"
     return int(result["planned_pairs"] != result[gate])
 
 

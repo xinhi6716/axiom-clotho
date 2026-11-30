@@ -7,7 +7,7 @@ import unittest
 
 
 class ReadQualityTest(unittest.TestCase):
-    def run_audit(self, plan, measured, *, profiles=False, apertures=None, windows=None):
+    def run_audit(self, plan, measured, *, profiles=False, apertures=None, windows=None, ordered=False):
         with tempfile.TemporaryDirectory() as directory:
             plan_path, reads_path = (Path(directory) / name for name in ("plan.csv", "reads.csv"))
             suffix = ",profile" if profiles else ""
@@ -24,7 +24,7 @@ class ReadQualityTest(unittest.TestCase):
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_read_quality.py"), "--plan", str(plan_path),
                  "--quality", str(reads_path), *(["--require-profile"] if profiles else []),
-                 *options], text=True, capture_output=True)
+                 *(["--require-ordered-apertures"] if ordered else []), *options], text=True, capture_output=True)
 
     def test_fixed_denominator_and_nonexclusive_flags(self):
         got = self.run_audit(
@@ -151,3 +151,63 @@ class ReadQualityTest(unittest.TestCase):
             with self.subTest(apertures=apertures, windows=windows):
                 got = self.run_audit(plan, reads, apertures=apertures, windows=windows)
                 self.assertEqual((got.returncode, got.stdout), (2, ""))
+
+
+    def test_ordered_aperture_gate_distinguishes_native_timing_from_coverage(self):
+        a = 2**53 + 1
+        fixtures = {
+            "touch": (("c", "e", a, a+2), ("c", "e", a+2, a+4)),
+            "gap": (("c", "e", a, a+2), ("c", "e", a+3, a+5)),
+            "overlap": (("c", "e", a, a+2), ("c", "e", a+1, a+4)),
+            "duplicate": (("c", "e", a, a+2), ("c", "e", a, a+2)),
+            "reverse": (("c", "e", a+2, a+4), ("c", "e", a, a+2)),
+            "other_clock": (("c", "e", a, a+2), ("d", "e", a+2, a+4)),
+            "other_epoch": (("c", "e", a, a+2), ("c", "old", a+2, a+4)),
+            "missing": (("c", "e", a, a+2), None),
+            "fault": (("c", "e", a, a+2), ("c", "e", a+2, a+4)),
+            "profile": (("c", "e", a, a+2), ("c", "e", a+2, a+4)),
+        }
+        plan, reads, apertures, windows = [], [], [], []
+        for key, timing in fixtures.items():
+            plan.append(f"{key},R1,fast\n")
+            for role, stamp in zip(("early", "late"), timing):
+                profile = "slow" if key == "profile" and role == "late" else "fast"
+                reads.append(f"{key},{role},settled,R1,{profile}\n")
+                if stamp is None:
+                    continue
+                clock, epoch, start, end = stamp
+                row = f"{key},{role},{clock},{epoch},{start},{end}"
+                apertures.append(row + "\n")
+                status = "overrange" if key == "fault" and role == "late" else "settled"
+                windows.append(row + f",{status}\n")
+        inputs = {"profiles": True, "apertures": "".join(reversed(apertures)),
+                  "windows": "".join(windows)}
+        prior = self.run_audit("".join(plan), "".join(reads), **inputs)
+        got = self.run_audit("".join(plan), "".join(reads), ordered=True, **inputs)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        report = json.loads(got.stdout)
+        self.assertEqual(report.pop("pairs_by_aperture_order"), {
+            "ordered_nonoverlapping": 4, "missing_aperture": 1,
+            "incomparable_aperture_timebases": 2, "reversed_order": 1,
+            "overlapping_apertures": 2,
+        })
+        self.assertEqual(report.pop("pairs_matching_with_ordered_aperture_status"), 2)
+        self.assertEqual(report["pairs_matching_with_full_aperture_status"], 7)
+        self.assertEqual(report, json.loads(prior.stdout))
+        self.assertNotIn(str(a), got.stdout)
+        self.assertNotIn("other_epoch", got.stdout)
+
+    def test_ordered_aperture_gate_exit_status_and_dependency(self):
+        plan = "P,R1\n"
+        reads = "P,early,settled,R1\nP,late,settled,R1\n"
+        for late, expected in (("20,21", 0), ("19,21", 1)):
+            early_row = "P,early,c,e,10,20"
+            late_row = "P,late,c,e," + late
+            apertures = f"{early_row}\n{late_row}\n"
+            windows = f"{early_row},settled\n{late_row},settled\n"
+            self.assertEqual(self.run_audit(plan, reads, apertures=apertures, windows=windows).returncode, 0)
+            result = self.run_audit(plan, reads, apertures=apertures, windows=windows, ordered=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+        missed = self.run_audit(plan, reads, ordered=True)
+        self.assertEqual((missed.returncode, missed.stdout), (2, ""))
+        self.assertIn("requires --apertures and --status-windows", missed.stderr)

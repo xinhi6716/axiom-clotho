@@ -34,3 +34,20 @@ This check does not establish timestamp calibration, continuous coverage
 from point samples, actual effect size, or retention eligibility. It
 checks declared native interval evidence only. Legacy invocation and
 output remain unchanged when the two sidecars are omitted.
+
+## Optional early/late chronology gate
+
+Add `--require-ordered-apertures` when the early and late integration windows
+are meant to be separate, sequential samples measured in the same native
+clock and epoch. This requires both sidecars. For half-open windows, the early
+window may end exactly when the late window begins. Partial overlap, identical
+windows, reversed non-overlapping windows, a missing sidecar row, or a different
+clock or epoch cannot establish the required order. The tool does not compare
+ticks across clocks or infer a synchronization transform.
+
+The report adds a mutually exclusive `pairs_by_aperture_order` breakdown over
+all planned pairs and one intersection count,
+`pairs_matching_with_ordered_aperture_status`. The latter requires the existing
+full-aperture status gate, including any required profile, **and** verified
+native order. With the new option, exit 0 requires every planned pair to pass
+that intersection. Without it, the report and exit rule do not change.
