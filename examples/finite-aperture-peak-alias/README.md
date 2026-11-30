@@ -23,3 +23,34 @@ treat shorter-aperture agreement as proof of a peak unless the reference
 can resolve it. If the available measurements cannot separate candidate
 traces, report only aperture-level agreement and hold the peak or
 threshold-exceedance claim.
+
+## Exact per-bin envelope from overlapping aperture evidence
+
+Use this only for an explicit idealized nonnegative, piecewise-constant grid
+with a justified common amplitude cap. A captured mean over (m) same-duration
+bins must be converted to an interval for the sum by multiplying by (m).
+All aperture indices are zero-based and half-open. Overlap is constrained
+jointly: an amplitude assignment must satisfy every independently qualified
+aperture, not one aperture in isolation.
+
+For example, write `{"bin_count":3,"amplitude_cap":4,"aperture_sums":[[0,2,3,3],
+[1,3,1,1]]}` (without a line break inside a number) to `apertures.json`, then run:
+
+```sh
+python examples/finite-aperture-peak-alias/run.py --grid-aperture-json apertures.json
+```
+
+The feasible amplitudes are `[2,3]`, `[0,1]`, and `[0,1]`. The highest possible
+grid peak is 3; looking only at the overall cap would allow 4. Arguments
+are JSON integers or exact rational strings like `"3/2"` for amplitudes
+and sums. Bin indices and count must be integers. A contradiction produces
+an error rather than a narrowed interval.
+
+For prefix sums (P_i), each aperture bound supplies two constraints on
+(P_j-P_i). All-pairs shortest paths determine both extremes of each bin;
+the observed per-bin endpoints can require different feasible waveforms.
+The maximum of the upper endpoints is a sharp upper bound on the grid
+peak only. This does not identify the smallest jointly feasible peak or a
+true analogue peak inside a bin, and is not appropriate if aperture
+weights, their alignment, bandwidth, or the piecewise-constant hypothesis
+are unsupported.
