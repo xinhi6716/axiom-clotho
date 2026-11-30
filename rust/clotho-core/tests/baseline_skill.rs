@@ -46,19 +46,20 @@ fn subnormal_rmse_quantization_cannot_be_reported_as_a_skill_tie() {
     // Exact MSE ratio is 1/2; rounded RMSE ratio would incorrectly give 1.
     assert_eq!(
         regression_mse_skill(&[0.0, 0.0], &[tiny, 0.0], &[tiny, tiny]),
-        Err(EvaluationError::NumericOverflow),
+        Ok(Some(0.5)),
     );
     // Reversing model/baseline should give -1, not a false tie either.
     assert_eq!(
         regression_mse_skill(&[0.0, 0.0], &[tiny, tiny], &[tiny, 0.0]),
-        Err(EvaluationError::NumericOverflow),
+        Ok(Some(-1.0)),
     );
-    for (model, baseline) in [(tiny, 1.0), (1.0, tiny), (tiny, tiny)] {
+    for (model, baseline) in [(tiny, 1.0), (1.0, tiny)] {
         assert_eq!(
             regression_mse_skill(&[0.0], &[model], &[baseline]),
             Err(EvaluationError::NumericOverflow),
         );
     }
+    assert_eq!(regression_mse_skill(&[0.0], &[tiny], &[tiny]), Ok(Some(0.0)));
     assert_eq!(regression_mse_skill(&[0.0], &[0.0], &[tiny]), Ok(Some(1.0)));
     assert_eq!(regression_mse_skill(&[0.0], &[tiny], &[0.0]), Ok(None));
     // Normal boundary and ordinary rescaling retain the old formula.
@@ -154,4 +155,51 @@ fn tied_normal_rmse_skill_agrees_with_integer_sse_under_uniform_order() {
         }
     }
     assert!(checked >= 400, "only {checked} RMSE collisions");
+}
+
+
+#[test]
+fn exact_tiny_skill_keeps_one_lattice_square_amid_nearly_equal_arms() {
+    // The model and baseline both retain the same rounded subnormal RMSE.
+    // Their huge common residual cancels in SSE space, not RMSE space.
+    let q = f64::from_bits((1 << 52) - 1);
+    let u = f64::from_bits(1);
+    let actual = [q, 0.0, 0.0, 0.0];
+    let model = [0.0, u, 0.0, 0.0];
+    let baseline = [0.0; 4];
+    let expected_bits = f64::from_bits(0xb970_0000_0000_0002);
+    assert_eq!(regression_mse_skill(&actual, &model, &baseline), Ok(Some(expected_bits)));
+}
+
+#[test]
+fn tiny_signed_skills_match_small_exact_integer_squares() {
+    for a in 1..=12_u64 {
+        for b in 1..=12_u64 {
+            for c in 0..=12_u64 {
+                for d in 0..=12_u64 {
+                    let model = [a, c].map(f64::from_bits);
+                    let baseline = [b, d].map(f64::from_bits);
+                    let m = (a * a + c * c) as i64;
+                    let reference = (b * b + d * d) as i64;
+                    let expected = (reference - m) as f64 / reference as f64;
+                    let got = regression_mse_skill(&[0.0; 2], &model, &baseline).unwrap().unwrap();
+                    assert_eq!(got.to_bits(), expected.to_bits(), "{a} {b} {c} {d}");
+                }
+            }
+        }
+    }
+}
+
+
+#[test]
+fn subnormal_rmse_alone_does_not_establish_an_exact_tiny_residual_roster() {
+    let normal = f64::MIN_POSITIVE;
+    let huge_subnormal = f64::from_bits(normal.to_bits() - 1);
+    let observed = [0.0; 4];
+    let model = [normal, 0.0, 0.0, 0.0];
+    let baseline = [huge_subnormal, 0.0, 0.0, 0.0];
+    assert_eq!(
+        regression_mse_skill(&observed, &model, &baseline),
+        Err(EvaluationError::NumericOverflow),
+    );
 }

@@ -185,8 +185,9 @@ pub(crate) fn paired_validated_rmse(
 /// when both forecasts are perfect. All three inputs must be equally sized,
 /// nonempty and finite, even when the baseline is perfect. RMSE scaling avoids
 /// overflowing raw squared errors; unrepresentable scores return an error.
-/// When both errors are nonzero, subnormal RMSE values are rejected: rounding
-/// their physical-unit values can materially corrupt the squared-error ratio.
+/// When both arms have subnormal RMSEs and every direct residual is zero
+/// or subnormal, round the dimensionless score from exact integer-lattice
+/// squared sums. Other subnormal RMSE ratios remain unsupported.
 /// Exact perfect-model and perfect-baseline cases retain their usual semantics.
 /// If both normal RMSEs round equally, the function can recover a nonzero
 /// score when all exactly represented residual magnitudes favor the same arm.
@@ -216,9 +217,8 @@ pub fn regression_mse_skill(
     paired_mse_skill_from_checked_rmse(y_true, y_pred, baseline, model_rmse, baseline_rmse)
 }
 
-// Retry only a rounded normal-RMSE tie and only when exact per-row
-// residuals all order the same way. A mixed-sign paired SSE difference
-// can suffer cancellation and is not interpreted by this fallback.
+// Dispatch exact tiny-residual comparisons before taking any rounded RMSE
+// ratio. The separate normal-RMSE tie fallback is deliberately conservative.
 pub(crate) fn paired_mse_skill_from_checked_rmse(
     observed: &[f64],
     model: &[f64],
@@ -226,6 +226,11 @@ pub(crate) fn paired_mse_skill_from_checked_rmse(
     model_rmse: f64,
     baseline_rmse: f64,
 ) -> Result<Option<f64>, EvaluationError> {
+    if model_rmse.is_subnormal() && baseline_rmse.is_subnormal() {
+        if let Some(score) = subnormal_residual_mse_skill(observed, model, baseline) {
+            return Ok(Some(score));
+        }
+    }
     let ordinary = mse_skill_from_checked_rmse(model_rmse, baseline_rmse)?;
     if model_rmse != baseline_rmse || !model_rmse.is_normal() || model == baseline {
         return Ok(ordinary);
@@ -442,6 +447,77 @@ fn add_lattice_square(total: &mut LatticeSquare, term: u128) {
     let (middle, high_from_term) = total[1].overflowing_add((term >> 64) as u64);
     let (middle, high_from_carry) = middle.overflowing_add(u64::from(carry));
     *total = [total[0] + u64::from(high_from_term || high_from_carry), middle, lower];
+}
+
+// Precondition: lhs >= rhs. Words are stored most significant first.
+fn lattice_difference(lhs: LatticeSquare, rhs: LatticeSquare) -> LatticeSquare {
+    debug_assert!(lhs >= rhs);
+    let (low, low_borrow) = lhs[2].overflowing_sub(rhs[2]);
+    let (mid, mid_borrow) = lhs[1].overflowing_sub(rhs[1]);
+    let (mid, carry_borrow) = mid.overflowing_sub(u64::from(low_borrow));
+    [lhs[0] - rhs[0] - u64::from(mid_borrow || carry_borrow), mid, low]
+}
+
+fn lattice_double(x: LatticeSquare) -> LatticeSquare {
+    debug_assert_eq!(x[0] >> 63, 0);
+    [(x[0] << 1) | (x[1] >> 63), (x[1] << 1) | (x[2] >> 63), x[2] << 1]
+}
+
+// Magnitudes are bounded by 104 bits (52-bit units squared) per
+// square and 64 bits of row count. Normalization and remainder doubling
+// therefore fit with room to spare in three words. The nonzero ratio is
+// normal, so 53 quotient bits and an exact half comparison suffice.
+fn lattice_ratio(mut numerator: LatticeSquare, mut denominator: LatticeSquare) -> f64 {
+    debug_assert_ne!(denominator, [0; 3]);
+    if numerator == [0; 3] {
+        return 0.0;
+    }
+    let mut exponent = 0_i32;
+    while numerator < denominator {
+        numerator = lattice_double(numerator);
+        exponent -= 1;
+    }
+    while numerator >= lattice_double(denominator) {
+        denominator = lattice_double(denominator);
+        exponent += 1;
+    }
+    let mut bits = 1_u64;
+    let mut remainder = lattice_difference(numerator, denominator);
+    for _ in 0..52 {
+        remainder = lattice_double(remainder);
+        bits <<= 1;
+        if remainder >= denominator {
+            remainder = lattice_difference(remainder, denominator);
+            bits |= 1;
+        }
+    }
+    let twice = lattice_double(remainder);
+    if twice > denominator || (twice == denominator && bits & 1 != 0) {
+        bits += 1;
+    }
+    // Exponent carry when rounding the significand to 2.0 is intentional.
+    f64::from_bits((((exponent + 1023) as u64) << 52) + (bits - (1 << 52)))
+}
+
+fn subnormal_residual_mse_skill(observed: &[f64], model: &[f64], baseline: &[f64]) -> Option<f64> {
+    let mut model_sum = [0; 3];
+    let mut baseline_sum = [0; 3];
+    for ((&actual, &predicted), &reference) in observed.iter().zip(model).zip(baseline) {
+        for (forecast, sum) in [(predicted, &mut model_sum), (reference, &mut baseline_sum)] {
+            let residual = (actual - forecast).abs();
+            if residual >= f64::MIN_POSITIVE {
+                // A subnormal RMSE alone does not prove subnormal residuals.
+                return None;
+            }
+            let units = u128::from(residual.to_bits());
+            add_lattice_square(sum, units * units);
+        }
+    }
+    if baseline_sum >= model_sum {
+        Some(lattice_ratio(lattice_difference(baseline_sum, model_sum), baseline_sum))
+    } else {
+        Some(-lattice_ratio(lattice_difference(model_sum, baseline_sum), baseline_sum))
+    }
 }
 
 fn lattice_square_times_rows(term: u128, rows: u64) -> LatticeSquare {
@@ -867,7 +943,7 @@ mod borrowed_fold_tests {
         assert_eq!([rmse.0, rmse.1].map(f64::to_bits), [20, 2]);
         assert_eq!(
             regression_mse_skill(&actual, &odd_midpoint, &even_midpoint),
-            Err(EvaluationError::NumericOverflow)
+            Ok(Some(-1496.0 / 25.0))
         );
     }
 

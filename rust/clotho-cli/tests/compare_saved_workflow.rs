@@ -578,10 +578,12 @@ fn subnormal_rmse_ratio_does_not_publish_a_false_skill_tie() {
         w.write(file, &text);
     }
     let output = w.run(&ARGS);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("Evaluation exceeds the supported floating-point range"));
-    assert!(!w.0.join("report.json").exists());
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(w.0.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["model_rmse"].as_f64().unwrap().to_bits(), 1);
+    assert_eq!(report["baseline_rmse"].as_f64().unwrap().to_bits(), 1);
+    assert_eq!(report["mse_skill"], 0.5);
 }
 
 #[test]
