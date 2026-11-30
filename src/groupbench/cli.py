@@ -65,9 +65,22 @@ CSV_READ_CHUNK_BYTES = 64 * 1024
 OUTPUT_NAMES = ("report.html", "manifest.json", "summary.json", "predictions.csv", "checksums.json")
 
 
+class _ReportOptionOnce(argparse.Action):
+    """An explicit destination or replacement flag cannot be last-wins."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if hasattr(namespace, self.dest):
+            parser.error(f"{self.option_strings[0]} may only be supplied once")
+        setattr(namespace, self.dest, self.const if self.nargs == 0 else values)
+
+
 def _add_protocol(parser, *, outer=True, output=True, domain_selection=False):
     if output:
-        parser.add_argument("--out", type=Path, required=True, help="Local output directory")
+        parser.add_argument("--out", type=Path, action=_ReportOptionOnce, required=True,
+                            help="Local output directory")
     if outer:
         parser.add_argument("--outer-splits", type=int, default=5)
     if domain_selection:
@@ -84,7 +97,8 @@ def _add_protocol(parser, *, outer=True, output=True, domain_selection=False):
                         help="Use distinct-v2 to distinguish literal missing-marker strings; default preserves legacy-v1")
     parser.add_argument("--objective", choices=("group_mae", "mae"), default="group_mae")
     if output:
-        parser.add_argument("--overwrite", action="store_true", help="Replace known output files in --out")
+        parser.add_argument("--overwrite", action=_ReportOptionOnce, nargs=0, const=True,
+                            help="Replace known output files in --out")
 
 
 def _add_columns(parser):
@@ -1029,9 +1043,10 @@ The groupbench command is an alias for the same CLI.""",
                     args.inner_splits = 3
             domain_options = dict(inner_strategy=args.inner_strategy, domain=args.domain)
         source_hash = None
+        overwrite = getattr(args, "overwrite", False)
         if args.command in ("demo", "run", "predict"):
             _check_output_directory(args.out)
-            if args.overwrite:
+            if overwrite:
                 from .report import check_overwrite_artifact_paths
                 check_overwrite_artifact_paths(args.out, OUTPUT_NAMES)
         if args.command == "predict":
@@ -1041,7 +1056,7 @@ The groupbench command is an alias for the same CLI.""",
             if args.features_file is not None:
                 sources.append(args.features_file)
             protect_input_files(sources, args.out)
-        if args.command != "plan" and not args.overwrite and any((args.out / name).exists() or (args.out / name).is_symlink() for name in OUTPUT_NAMES):
+        if args.command != "plan" and not overwrite and any((args.out / name).exists() or (args.out / name).is_symlink() for name in OUTPUT_NAMES):
             raise FileExistsError("Output already contains a report; choose a new --out or use --overwrite.")
         if args.command == "demo":
             frame = make_materials_fixture(args.groups, args.rows_per_group, args.seed)
@@ -1065,12 +1080,12 @@ The groupbench command is an alias for the same CLI.""",
         if args.command == "predict":
             incoming, prediction_source_hash = _read_csv_with_hash(args.new_csv_path)
             result = fit_predict(frame, incoming, **options, prediction_source_sha256=prediction_source_hash)
-            destination = result.write(args.out, overwrite=args.overwrite)
+            destination = result.write(args.out, overwrite=overwrite)
             print(f"Predictions: {destination}\nInner-selected candidate: {result.manifest['selected_candidate']}")
             print("Full-data refit predictions, not held-out evaluation. Use `run` to evaluate generalization first.")
         else:
             result = benchmark(frame, **options, outer_splits=args.outer_splits)
-            report = result.write(args.out, overwrite=args.overwrite)
+            report = result.write(args.out, overwrite=overwrite)
             from .report import _format_r2
             print(result.leaderboard[["model", "group_mae", "mae", "rmse", "r2"]].to_string(
                 index=False, float_format=_leaderboard_float,

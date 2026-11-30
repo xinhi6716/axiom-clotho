@@ -69,6 +69,40 @@ class OutputDirectoryPreflightTests(unittest.TestCase):
                     self.assertIn("--out must name a directory", error.getvalue())
                     self.assertEqual(output.getvalue(), "")
 
+    def test_duplicate_report_options_fail_before_reads_fits_or_replacements(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = root / "primary-private"
+            original.mkdir()
+            marker = original / "predictions.csv"
+            marker.write_bytes(b"KEEP")
+            second = root / "alternate-private"
+            for mode, inputs in (
+                ("demo", []),
+                ("run", ["unused.csv", "--target", "y", "--group", "lot"]),
+                ("predict", ["unused.csv", "new.csv", "--target", "y", "--group", "lot"]),
+            ):
+                options = [mode, *inputs, "--out", str(original), "--overwrite"]
+                for option, duplicate in (("--out", f"--out={second}"), ("--overwrite", "--overwrite")):
+                    with self.subTest(mode=mode, option=option), \
+                         patch("groupbench.cli.make_materials_fixture") as fixture, \
+                         patch("groupbench.cli._read_training") as read, \
+                         patch("groupbench.cli.benchmark") as benchmark, \
+                         patch("groupbench.cli.fit_predict") as predict, \
+                         redirect_stderr(io.StringIO()) as error, \
+                         redirect_stdout(io.StringIO()) as output:
+                        with self.assertRaises(SystemExit) as thrown:
+                            main([*options, duplicate])
+                        self.assertEqual(thrown.exception.code, 2)
+                        self.assertIn(f"{option} may only be supplied once", error.getvalue())
+                        self.assertNotIn("private", error.getvalue())
+                        self.assertEqual(output.getvalue(), "")
+                        for operation in (fixture, read, benchmark, predict):
+                            operation.assert_not_called()
+                        self.assertFalse(second.exists())
+                        self.assertEqual(marker.read_bytes(), b"KEEP")
+                        self.assertEqual(list(original.iterdir()), [marker])
+
     def test_dangling_and_regular_file_links_rejected_before_model_work(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
