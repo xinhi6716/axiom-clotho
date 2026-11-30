@@ -31,3 +31,26 @@ approval. Invalid or unconfirmed inputs return 2 with no JSON. Actual
 intervals can differ when measurement time exceeds the programmed interval;
 ADC integration, skips, stop conditions, clock linkage, and exposure are not
 inferred. This tool never contacts hardware or modifies the retention audit.
+
+### Robustness to missing post-origin slots
+
+Use `--maximum-missing-post-origin-slots D` to ask whether a nominal
+uniform plan retains at least one start in both the early and terminal
+windows after any set of up to D omitted post-origin slots. Either
+window can lose all its starts unless it had more than D to begin with.
+The two reported marginal minima do not assert they can both occur in
+the same dropout pattern. The origin is excluded; this option assumes
+it remains independently recorded and does not prove successful
+acquisition, usable apertures, duty-cycle feasibility, timing accuracy,
+or that D is a valid bound for the hardware.
+
+The report also gives the smallest hypothetical uniform-grid schedule
+with that guarantee **before** enforcing the per-channel storage cap.
+It is explicitly marked outside the cap if it cannot be configured.
+For example, a guarantee against one missed slot requires two early
+starts, forcing an interval of at most 510 ms, and two terminal starts.
+The minimum needs 156,865 samples for even one channel, so it cannot
+be implemented under the 100,001 total cap. A null design means the
+time windows and standard grid alone cannot support the claimed
+robustness even without the sample cap. This is a planning diagnostic;
+existing exit status and default output are unchanged.

@@ -42,7 +42,39 @@ def joint_anchor_design(cap):
             "minimum_samples_exact_nominal_witness": witness(exact_plans)}
 
 
-def preflight(channels, interval_us, samples, *, diagnose_design=False):
+def dropout_design(cap, maximum_missing):
+    """Find the smallest uniform plan tolerating arbitrary post-origin omissions."""
+    target = maximum_missing + 1
+    candidates = []
+    for interval in range(INTERVAL_MIN_US, min(EARLY_END_US, INTERVAL_MAX_US) + 1, INTERVAL_STEP_US):
+        # All early slots precede the terminal window. They are exhausted
+        # before the first possible termination, so more samples cannot
+        # rescue an interval with too few early slots.
+        if EARLY_END_US // interval < target:
+            continue
+        last_index = ceiling_divide(TERMINAL_START_US, interval) + target - 1
+        elapsed = last_index * interval
+        if elapsed <= TERMINAL_END_US:
+            candidates.append((last_index + 1, elapsed, interval))
+    if not candidates:
+        return None
+    count, terminal, interval = min(candidates)
+    return {"sample_interval_us": interval, "samples_per_channel": count,
+            "witness_terminal_start_us": terminal, "within_per_channel_sample_cap": count <= cap}
+
+
+def dropout_support(cap, early, terminal, maximum_missing):
+    """Each marginal minimum can be attained by concentrating losses there."""
+    return {
+        "maximum_missing_post_origin_slots": maximum_missing,
+        "worst_case_surviving_early_starts": max(0, early - maximum_missing),
+        "worst_case_surviving_terminal_starts": max(0, terminal - maximum_missing),
+        "both_windows_guaranteed_nonempty": min(early, terminal) > maximum_missing,
+        "minimum_samples_robust_window_design_before_cap": dropout_design(cap, maximum_missing),
+    }
+
+
+def preflight(channels, interval_us, samples, *, diagnose_design=False, maximum_missing=None):
     if type(channels) is not int or not 1 <= channels <= TOTAL_SAMPLE_CAP:
         raise ValueError("measurement-channel count does not admit any samples")
     if (type(interval_us) is not int or not INTERVAL_MIN_US <= interval_us <= INTERVAL_MAX_US
@@ -82,6 +114,12 @@ def preflight(channels, interval_us, samples, *, diagnose_design=False):
     }
     if diagnose_design:
         report["joint_anchor_design"] = joint_anchor_design(cap)
+    if maximum_missing is not None:
+        if type(maximum_missing) is not int or not 0 <= maximum_missing < TOTAL_SAMPLE_CAP:
+            raise ValueError("maximum missing post-origin slots must be in [0, 100000]")
+        report["post_origin_dropout_support"] = dropout_support(
+            cap, report["planned_nonorigin_starts_in_early_window"],
+            report["planned_starts_in_terminal_window"], maximum_missing)
     return report
 
 
@@ -94,12 +132,15 @@ def main():
     parser.add_argument("--samples-per-channel", type=int, required=True)
     parser.add_argument("--diagnose-joint-anchor-design", action="store_true",
                         help="minimum-sample alternative recipes for both windows and both exact nominals")
+    parser.add_argument("--maximum-missing-post-origin-slots", type=int,
+                        help="diagnose an arbitrary missing-slot budget, with the origin excluded")
     args = parser.parse_args()
     if not args.confirm_classic_linear_standard_grid:
         parser.exit(2, "error: explicit confirmation of Classic linear standard-grid setup is required\n")
     try:
         report = preflight(args.measurement_channels, args.sample_interval_us, args.samples_per_channel,
-                           diagnose_design=args.diagnose_joint_anchor_design)
+                           diagnose_design=args.diagnose_joint_anchor_design,
+                           maximum_missing=args.maximum_missing_post_origin_slots)
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
