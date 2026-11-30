@@ -216,3 +216,12 @@ cell, not a single row. A square of four observed cells can preserve a
 contrast after one cell disappears, but a tail connected by one bridge
 cannot; repeating the bridge cell does not create another path. This is
 a connectivity result, not a precision, power, or causal assessment.
+
+Use `audit_two_factor_contrast_cell_cut` when more than one cell can disappear.
+It reports the smallest number of whole cells that disconnect the same
+contrast, along with one attaining set. A contrast robust to any one cell loss
+can require two or three removals, depending on its distinct paths. More rows
+inside one A×B cell do not increase that count. The method uses a bounded
+unit-capacity flow on the observed bipartite graph, not an outcome model;
+it accepts at most 2,048 distinct cells and returns zero for an already
+inestimable contrast.

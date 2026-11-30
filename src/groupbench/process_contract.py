@@ -5,7 +5,7 @@ Only caller-declared roles, identities, availability and bounded exact arithmeti
 are checked. Output contains fixed codes and positions, never input values.
 """
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from fractions import Fraction
 import unicodedata
@@ -638,16 +638,9 @@ def audit_two_factor_contrast_fragility(
     removals, causal effects, measurement precision or subject independence.
     """
     support = audit_two_factor_additive_design(records, a_levels=a_levels, b_levels=b_levels)
-    if not _member(within_factor, ("A", "B")):
-        raise ValueError("Contrast factor must be A or B.")
-    offset = len(a_levels)
-    levels = a_levels if within_factor == "A" else b_levels
-    start_at = 0 if within_factor == "A" else offset
-    if (not _identity(from_level) or not _identity(to_level) or from_level == to_level
-            or from_level not in levels or to_level not in levels):
-        raise ValueError("Contrast needs two distinct declared levels of one factor.")
-    source = start_at + levels.index(from_level)
-    target = start_at + levels.index(to_level)
+    offset, source, target = _contrast_endpoints(
+        a_levels, b_levels, within_factor, from_level, to_level
+    )
     n = offset + len(b_levels)
     graph = [[] for _ in range(n)]
     for cell, (i, j, _) in enumerate(support.cell_counts):
@@ -693,3 +686,85 @@ def audit_two_factor_contrast_fragility(
     return TwoFactorContrastSupport(
         "single_cell_loss_fragile" if essential else "single_cell_loss_robust", essential
     )
+
+
+def _contrast_endpoints(a_levels, b_levels, within_factor, from_level, to_level):
+    if not _member(within_factor, ("A", "B")):
+        raise ValueError("Contrast factor must be A or B.")
+    offset = len(a_levels)
+    levels = a_levels if within_factor == "A" else b_levels
+    start_at = 0 if within_factor == "A" else offset
+    if (not _identity(from_level) or not _identity(to_level) or from_level == to_level
+            or from_level not in levels or to_level not in levels):
+        raise ValueError("Contrast needs two distinct declared levels of one factor.")
+    return offset, start_at + levels.index(from_level), start_at + levels.index(to_level)
+
+
+@dataclass(frozen=True)
+class TwoFactorContrastCellCut:
+    """Smallest whole-cell removal that breaks the declared additive contrast."""
+
+    initially_estimable: bool
+    minimum_cells_to_disconnect: int
+    # One minimum cut; entries are zero-based A position, B position, row count.
+    one_minimum_cut: tuple[tuple[int, int, int], ...]
+
+
+def audit_two_factor_contrast_cell_cut(
+    records, *, a_levels, b_levels, within_factor, from_level, to_level
+) -> TwoFactorContrastCellCut:
+    """Return an exact whole-cell deletion threshold and one attaining cut.
+
+    Same structural assumptions as audit_two_factor_additive_design. Each
+    distinct cell is one unit-capacity undirected edge irrespective of its
+    recorded count. Already-disconnected contrasts have threshold zero; for
+    connected ones, fewer deletions cannot disconnect. A single cut does not
+    enumerate all critical combinations, prove physical independence, or give
+    any effect, uncertainty or metrology estimate. This opt-in check accepts
+    at most 2,048 distinct cells to bound the cost of path augmentation.
+    """
+    support = audit_two_factor_additive_design(records, a_levels=a_levels, b_levels=b_levels)
+    if support.n_distinct_cells > 2048:
+        raise ValueError("Contrast cut supports at most 2048 distinct design cells.")
+    offset, source, target = _contrast_endpoints(
+        a_levels, b_levels, within_factor, from_level, to_level
+    )
+    n = offset + len(b_levels)
+    graph = [[] for _ in range(n)]
+    residual = []
+    for i, j, _ in support.cell_counts:
+        k = len(residual)
+        graph[i].append((offset + j, k))
+        graph[offset + j].append((i, k ^ 1))
+        residual.extend((1, 1))
+
+    # This residual representation gives every undirected cell capacity one
+    # in either orientation. Canceling a previous flow increases the reverse
+    # residual to two; the absolute net flow on every original cell stays ≤1.
+    flow = 0
+    while True:
+        route = [None] * n
+        route[source] = (-1, -1)
+        queue = deque([source])
+        while queue and route[target] is None:
+            parent = queue.popleft()
+            for vertex, edge in graph[parent]:
+                if residual[edge] > 0 and route[vertex] is None:
+                    route[vertex] = (parent, edge)
+                    queue.append(vertex)
+        if route[target] is None:
+            # The exhausted search is the source-side residual partition.
+            break
+        vertex = target
+        while vertex != source:
+            parent, edge = route[vertex]
+            residual[edge] -= 1
+            residual[edge ^ 1] += 1
+            vertex = parent
+        flow += 1
+
+    cut = tuple(cell for cell in support.cell_counts
+                if (route[cell[0]] is None) != (route[offset + cell[1]] is None))
+    if len(cut) != flow:
+        raise RuntimeError("Internal contrast flow and cut disagree.")
+    return TwoFactorContrastCellCut(flow > 0, flow, cut)
