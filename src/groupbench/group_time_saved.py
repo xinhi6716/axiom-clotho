@@ -635,6 +635,7 @@ def _check_document(document):
     records = document["predictions"]
     _array(records, plan.tested.n_rows, plan.tested.n_rows)
     window_by_row = {position: fold.index for fold in plan.folds for position in fold.test.rows}
+    singleton_windows = {fold.index for fold in plan.folds if fold.train.n_rows == 1}
     dummy_by_window = {}
     for record, position in zip(records, plan.tested.rows):
         _keys(record, _PREDICTION_KEYS)
@@ -644,6 +645,12 @@ def _check_document(document):
         _equal(record["window_index"], window, "Saved prediction window identity is inconsistent.")
         for key in ("observed", "prediction_dummy_mean", "prediction_ridge_alpha_1"):
             _float_value(record[key])
+        # An intercept-bearing Ridge fit centers its sole training row and
+        # target to zero. Its slope is therefore zero and its intercept equals
+        # the same target as Dummy. Compare numerically to permit signed zero.
+        if (window in singleton_windows
+                and record["prediction_ridge_alpha_1"] != record["prediction_dummy_mean"]):
+            _reject("Saved Ridge prediction disagrees with the singleton training target.")
         bits = struct.pack("<d", record["prediction_dummy_mean"])
         if dummy_by_window.setdefault(window, bits) != bits:
             _reject("Saved Dummy predictions are not constant within their window.")

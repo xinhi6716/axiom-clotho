@@ -1,4 +1,4 @@
-"""Real temporal writer compatibility and retained two-target mean replay."""
+"""Real temporal writer compatibility and reconstruction checks."""
 import hashlib
 import json
 import os
@@ -63,6 +63,38 @@ class SavedTemporalDummyReplayTests(unittest.TestCase):
             rows = document["predictions"]
             self.assertEqual([row["prediction_dummy_mean"] for row in rows], [2.0, 6.0])
             rows[1]["prediction_dummy_mean"] = 7.0
+            document["metrics"] = _metrics(rows, plan)
+            raw = _canonical(envelope)
+            path.write_bytes(raw)
+            (out / "checksums.json").write_bytes(_canonical({
+                "algorithm": "sha256", "files": {"temporal_result.json": hashlib.sha256(raw).hexdigest()}
+            }))
+            self.assertEqual(verify_bundle(out).bundle_type, "temporal_evaluation")
+            before = {p.name: p.read_bytes() for p in out.iterdir()}
+            run = subprocess.run(
+                [sys.executable, "-m", "groupbench", "validate-group-forward-bundle", str(out)],
+                env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+                capture_output=True, text=True, timeout=45)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+            self.assertIn("Saved temporal bundle is invalid", run.stderr)
+            self.assertNotIn(str(out), run.stderr)
+            with self.assertRaisesRegex(GroupForwardBundleError, "invalid, changed, or unsupported"):
+                validate_group_forward_evaluation_bundle(out)
+            self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, before)
+
+    def test_resealed_one_training_row_ridge_is_rejected_at_public_entry_point(self):
+        plan, result = _actual_result()
+        self.assertEqual(plan.folds[0].train.rows, (0,))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "bundle"
+            path = write_group_forward_evaluation_bundle(result, out)
+            self.assertEqual(validate_group_forward_evaluation_bundle(out).n_tested_rows, 2)
+            envelope = json.loads(path.read_bytes())
+            document = envelope["result"]
+            rows = document["predictions"]
+            self.assertEqual(rows[0]["prediction_dummy_mean"], 2.0)
+            self.assertEqual(rows[0]["prediction_ridge_alpha_1"], 2.0)
+            rows[0]["prediction_ridge_alpha_1"] = 3.0
             document["metrics"] = _metrics(rows, plan)
             raw = _canonical(envelope)
             path.write_bytes(raw)
