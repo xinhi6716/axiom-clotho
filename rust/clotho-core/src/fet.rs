@@ -228,11 +228,20 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
             } else {
                 (&w[1], &w[0], d1)
             };
-        let t = offset / (far.drain_current_a - near.drain_current_a).abs();
+        let current_span = (far.drain_current_a - near.drain_current_a).abs();
+        let t = offset / current_span;
         if !(0.0 < t && t < 1.0) {
             return Err(FetError::NumericalRange);
         }
-        let estimate = near.gate_voltage_v * (1.0 - t) + far.gate_voltage_v * t;
+        // A subnormal ratio loses significant bits that a large gate
+        // value would otherwise retain. Here current_span is large, so
+        // the ratio gate/current_span is normal for any nonzero gate.
+        let far_term = if t.is_subnormal() {
+            (far.gate_voltage_v / current_span) * offset
+        } else {
+            far.gate_voltage_v * t
+        };
+        let estimate = near.gate_voltage_v * (1.0 - t) + far_term;
         let lo = near.gate_voltage_v.min(far.gate_voltage_v);
         let hi = near.gate_voltage_v.max(far.gate_voltage_v);
         // The current crossing is already strictly inside this measured

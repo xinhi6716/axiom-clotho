@@ -534,3 +534,37 @@ fn long_current_plateaus_keep_each_point_in_semilog_regression() {
     assert_eq!(actual.log_slope_decades_per_v.to_bits(), slope.to_bits());
     assert_eq!(actual.log_selected_source_rows, (2..=66).rev().collect::<Vec<_>>());
 }
+
+#[test]
+fn subnormal_current_fraction_keeps_gate_interpolation_precision() {
+    let far = 1e150_f64;
+    let lo = 1e-150_f64;
+    let criterion = lo.next_up();
+    let offset = criterion - lo;
+    assert!((offset / far).is_subnormal());
+    for sign in [1.0, -1.0] {
+        let mut input = samples();
+        input.truncate(3);
+        for (row, (gate, current)) in input.iter_mut().zip([(-far, lo), (0.0, lo), (far, far)]) {
+            row.gate_voltage_v = gate;
+            row.drain_current_a = sign * current;
+        }
+        let p = Settings {
+            criterion_a: sign * criterion,
+            positive_current: sign > 0.0,
+            window_min_v: -far,
+            window_max_v: far,
+            max_bracket_span_v: far,
+            assumptions_accepted: true,
+        };
+        let forward = extract_branch(&acquisition(), &input, p).unwrap();
+        input.reverse();
+        let reverse = extract_branch(&acquisition(), &input, p).unwrap();
+        // The exact correction factor, far/(far-lo), differs from 1
+        // by about 1e-300, so the exact gate rounds to this offset.
+        assert_eq!(forward.criterion_gate_voltage_v.to_bits(), offset.to_bits());
+        assert_eq!(forward.criterion_gate_voltage_v.to_bits(), reverse.criterion_gate_voltage_v.to_bits());
+        assert_eq!(forward.criterion_source_rows, [3, 4]);
+        assert_eq!(reverse.criterion_source_rows, [4, 3]);
+    }
+}
