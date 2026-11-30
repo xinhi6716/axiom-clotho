@@ -200,24 +200,15 @@ class DeviceAliasBinding:
     physical: PhysicalDevice
 
 
-def _device_text(value):
-    return type(value) is str and 0 < len(value) <= 256 and value == value.strip()
-
-
-def _device_identifier(value):
-    return _device_text(value) or (type(value) is int and -(2**63) <= value < 2**63)
-
-
 def _check_device_alias(value):
-    if (type(value) is not DeviceAlias or not _device_text(value.source)
-            or not _device_identifier(value.alias)):
-        raise ValueError("Device aliases require an exact scoped label.")
+    if (type(value) is not DeviceAlias or not _resolved_scope(value.source)
+            or not _resolved_identifier(value.alias)):
+        raise ValueError("Device aliases require an exact resolved scoped label.")
 
 
 def _check_physical_device(value):
-    if (type(value) is not PhysicalDevice or not _device_text(value.namespace)
-            or not _device_identifier(value.device)):
-        raise ValueError("Physical devices require an exact scoped label.")
+    if not _is_resolved_physical_device(value):
+        raise ValueError("Physical devices require an exact resolved canonical scoped label.")
 
 
 def _device_partition(indices, size, name):
@@ -270,8 +261,10 @@ def audit_physical_device_split(train, test, row_aliases, *, bindings) -> dict[s
     Supply a metadata-only roster in table order and one binding per distinct
     alias across the entire roster. Many source aliases can map to one physical
     device. Only train vs test are compared; unused positions do not count.
-    Namespaces are nonblank unpadded built-in strings, and IDs are such strings
-    or signed-64-bit built-in integers (1 and "1" differ). No data access, fit,
+    Namespaces are resolved unpadded built-in strings, and IDs are such
+    strings or signed-64-bit built-in integers (1 and "1" differ). Cc and Cs
+    characters and the case-insensitive tokens unknown, unreported, and
+    not_reported are rejected, including on unused rows. No data access, fit,
     device identity verification or wafer-level inference is performed.
     """
     (train, test, train_aliases, test_aliases, train_devices, test_devices,
@@ -314,7 +307,7 @@ def audit_physical_parent_split(train, test, row_aliases, *, bindings, parent_bi
     parent identifiers, this audit does not infer or authenticate physical genealogy.
     Only counts are returned. Unused rows do not create train/test overlap.
     """
-    if not _crossed_key(parent_level) or parent_level.casefold() in _UNRESOLVED_DEVICE_IDS:
+    if not _resolved_scope(parent_level):
         raise ValueError("Physical parent level must be explicit and resolved.")
     (train, test, _, _, train_devices, test_devices, devices, n_rows) = _resolve_device_split(
         train, test, row_aliases, bindings)
@@ -326,8 +319,7 @@ def audit_physical_parent_split(train, test, row_aliases, *, bindings, parent_bi
             raise ValueError("Physical parent bindings require DeviceParentBinding records.")
         _check_physical_device(record.physical)
         parent = record.parent
-        if (not _crossed_key(parent.namespace) or not _resolved_identifier(parent.namespace)
-                or not _resolved_identifier(parent.parent)):
+        if (not _resolved_scope(parent.namespace) or not _resolved_identifier(parent.parent)):
             raise ValueError("Physical parent identifiers must be exact and resolved.")
         if record.physical in by_device:
             raise ValueError("Physical parent bindings repeat a declared physical device.")
@@ -440,10 +432,19 @@ def _resolved_identifier(value):
     )
 
 
+def _resolved_scope(value):
+    return _crossed_key(value) and value.casefold() not in _UNRESOLVED_DEVICE_IDS
+
+
+def _is_resolved_physical_device(value):
+    return (type(value) is PhysicalDevice and _resolved_scope(value.namespace)
+            and _resolved_identifier(value.device))
+
+
 def _run_alias(alias):
-    if (type(alias) is not RunDeviceAlias or not _crossed_key(alias.source)
-            or not _crossed_key(alias.run) or not _resolved_identifier(alias.raw_device)):
-        raise ValueError("Run device alias requires an exact source, run and resolved local device ID.")
+    if (type(alias) is not RunDeviceAlias or not _resolved_scope(alias.source)
+            or not _resolved_scope(alias.run) or not _resolved_identifier(alias.raw_device)):
+        raise ValueError("Run device alias requires an exact resolved source, run and local device ID.")
 
 
 def preflight_device_roles(*, train, calibration, evaluation, bindings) -> DeviceRolePreflight:
@@ -452,8 +453,10 @@ def preflight_device_roles(*, train, calibration, evaluation, bindings) -> Devic
     Every observed source/run/local-device alias requires one explicit binding
     to a canonical physical device; distinct aliases can resolve to the same
     device within a role. Identical full source read keys are not allowed. Run
-    labels distinguish episodes and need not be globally unique. This is a
-    metadata check only: no measuring, fitting, ranking, or identity inference.
+    labels distinguish episodes and need not be globally unique. Source, run,
+    local device ID and canonical device scope/ID cannot be unresolved tokens
+    (unknown, unreported, not_reported, case insensitive). This is a metadata
+    check only: no measuring, fitting, ranking, or identity inference.
     """
     roles = (("train", train), ("calibration", calibration), ("evaluation", evaluation))
     if any(type(records) not in (list, tuple) or not records for _, records in roles):
@@ -470,8 +473,7 @@ def preflight_device_roles(*, train, calibration, evaluation, bindings) -> Devic
             raise ValueError("Run device bindings require RunDeviceBinding records.")
         _run_alias(binding.alias)
         device = binding.physical
-        if (type(device) is not PhysicalDevice or not _crossed_key(device.namespace)
-                or not _resolved_identifier(device.device)):
+        if not _is_resolved_physical_device(device):
             raise ValueError("A binding requires an explicit resolved canonical physical device.")
         if binding.alias in by_alias:
             raise ValueError("Run device bindings repeat a source/run/device alias.")

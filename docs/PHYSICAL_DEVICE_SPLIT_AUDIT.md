@@ -16,8 +16,11 @@ map them to the **same** namespace and ID.
 
 IDs are literal unpadded strings of up to 256 characters or built-in signed
 64-bit integers; integer `1` and string `"1"` differ. Source and device namespace
-strings have the same text constraints. Supply bindings as a list or tuple so
-duplicate mappings remain detectable. Partial coverage is allowed: unused rows
+strings have the same text constraints. Control and surrogate characters and
+the reserved unresolved tokens `unknown`, `unreported`, and `not_reported`
+(any case) are rejected on source, alias and canonical identity fields.
+A row number in an unknown registry is not a canonical device identifier.
+Supply bindings as a list or tuple so duplicate mappings remain detectable. Partial coverage is allowed: unused rows
 need bindings but do not affect overlap or device counts. Both partitions must
 be nonempty, disjoint, and contain distinct in-bounds integers. Limit: 20,000
 rows/bindings. A successful report gives counts, not the underlying IDs.

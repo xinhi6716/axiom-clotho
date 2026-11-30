@@ -61,7 +61,9 @@ else:
   control or surrogate characters. Raw device, local observation and
   canonical device IDs can also be signed 64-bit built-in integers;
   `1` and `"1"` differ. `unknown`, `unreported`, and `not_reported`
-  (any case) are invalid device IDs. There is no placeholder fallback.
+  (any case) are invalid source, run, raw device, and canonical device
+  scope/ID values. There is no placeholder fallback. A local observation
+  is not a device identifier.
 - Use the **original read key** for aligned rows and the **canonical physical
   device** for downstream grouping. Do not deduplicate rows by physical
   device; a later read can have the largest error for that device.

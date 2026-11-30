@@ -90,6 +90,21 @@ class PhysicalDeviceSplitTests(TestCase):
         with self.assertRaisesRegex(ValueError, "explicit list or tuple"):
             self.audit(bindings=dict((b.alias, b.physical) for b in self.bindings))
 
+    def test_placeholder_scope_cannot_create_a_false_holdout(self):
+        # Training and validation have different row IDs in an unknown
+        # registry. Those IDs say nothing about physical device separation.
+        for bad in ("uNKnOwN", "Unreported", "not_reported", "a\x00b", "x\ud800y"):
+            with self.subTest(bad=bad):
+                for index in range(3):  # train, test and unused alias
+                    for device in (PhysicalDevice(bad, index), PhysicalDevice("registry", bad)):
+                        bindings = self.bindings.copy()
+                        bindings[index] = DeviceAliasBinding(bindings[index].alias, device)
+                        with self.assertRaisesRegex(ValueError, "resolved canonical"):
+                            self.audit(bindings=bindings)
+                for row in (DeviceAlias(bad, "a"), DeviceAlias("lab", bad)):
+                    with self.assertRaisesRegex(ValueError, "exact resolved scoped"):
+                        self.audit(row_aliases=(*self.rows[:2], row, self.rows[3]))
+
     def test_positional_validation_bounds_before_array_conversion(self):
         class PretendVector:
             def __array__(self):
@@ -146,6 +161,19 @@ class PhysicalParentSplitTests(TestCase):
         other = DeviceParentBinding(self.devices[1], PhysicalParent("lot-10", 1))
         self.assertEqual(self.audit(test=(1,), parent_bindings=[*self.parents[:1], other, self.parents[2]])
                          ['test_physical_parent_count'], 1)
+
+    def test_even_unused_devices_cannot_have_unresolved_canonical_scope(self):
+        bad = PhysicalDevice("NOT_REPORTED", 1)
+        # Both the device binding and genealogy consistently use the bad
+        # key; checking only that the tables join would not detect it.
+        bindings = self.bindings.copy()
+        bindings[1] = DeviceAliasBinding(self.aliases[1], bad)
+        parents = self.parents.copy()
+        parents[1] = DeviceParentBinding(bad, self.parents[1].parent)
+        with self.assertRaisesRegex(ValueError, "resolved canonical"):
+            audit_physical_parent_split(
+                (0, 2), (3,), self.aliases, bindings=bindings,
+                parent_bindings=parents, parent_level="wafer")
 
     def test_full_exact_bindings_and_explicit_parent_level(self):
         for bindings in (self.parents[1:], [self.parents[0], self.parents[2]], [*self.parents, self.parents[0]],

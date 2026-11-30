@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError, replace
 from fractions import Fraction
+from itertools import product
 from math import ceil
 from unittest import TestCase
 from unittest.mock import patch
@@ -86,6 +87,41 @@ class DeviceRolePreflightTests(TestCase):
         self.assertEqual(self.case(bindings=(self.bindings[0], self.bindings[1],
                                               replace(self.bindings[2], physical=PhysicalDevice("bench-ledger", "1")),
                                               self.bindings[3])).train[0].physical.device, "1")
+
+    def test_three_roles_match_pairwise_typed_scope_and_resolution_oracle(self):
+        # Independent oracle on all ordered triples, including incomparable
+        # namespaces, type-lookalike IDs and unresolved, self-consistent rows.
+        def can_resolve(value):
+            scopes = {"one", "two"}
+            ids = {(int, 1), (str, "1"), (str, "A")}
+            return value.namespace in scopes and (type(value.device), value.device) in ids
+
+        keys = [PhysicalDevice(scope, device) for scope in ("one", "two", "UNKNOWN")
+                for device in (1, "1", "A", "nOt_RePoRtEd")]
+        reads = self.reads[:3]
+        for devices in product(keys, repeat=3):
+            pairs_disjoint = all(
+                (left.namespace, type(left.device), left.device)
+                != (right.namespace, type(right.device), right.device)
+                for left, right in ((devices[0], devices[1]), (devices[0], devices[2]),
+                                    (devices[1], devices[2])))
+            bindings = tuple(RunDeviceBinding(key.alias, dev) for key, dev in zip(reads, devices))
+            args = dict(train=reads[:1], calibration=reads[1:2], evaluation=reads[2:], bindings=bindings)
+            if all(map(can_resolve, devices)) and pairs_disjoint:
+                result = preflight_device_roles(**args)
+                self.assertEqual((result.train[0].physical, result.calibration[0].physical,
+                                  result.evaluation[0].physical), devices)
+            else:
+                with self.assertRaises(ValueError):
+                    preflight_device_roles(**args)
+
+    def test_run_source_and_run_scope_must_also_be_resolved(self):
+        for field in ("source", "run"):
+            read = self.reads[3]
+            alias = replace(read.alias, **{field: "Unreported"})
+            bindings = (*self.bindings[:3], RunDeviceBinding(alias, self.devices[3]))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "resolved source"):
+                self.case(evaluation=(replace(read, alias=alias),), bindings=bindings)
 
     def test_roster_checks_bounds_before_work_and_no_implicit_iterator(self):
         for bad in (iter(self.reads), [], {"name": "record"}):
