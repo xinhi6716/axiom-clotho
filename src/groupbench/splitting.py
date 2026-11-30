@@ -12,6 +12,53 @@ import pandas as pd
 from .data import MAX_ROWS, validate_groups, validate_seed
 
 
+# Keep the vectorized small-fold path; the tree prevents repeated full
+# scans as the number of nominated folds grows.
+_LINEAR_FOLD_LIMIT = 512
+
+
+def _assign_many_folds(ordered, counts, n_splits, rng):
+    """Select a rank among minimum-load folds in their original index order."""
+    n_leaves = 1 << (int(n_splits) - 1).bit_length()
+    loads = [0] * (2 * n_leaves)
+    ties = [0] * (2 * n_leaves)
+    for leaf in range(n_leaves, 2 * n_leaves):
+        if leaf < n_leaves + n_splits:
+            ties[leaf] = 1
+        else:
+            # Never choose padded leaves, even if all real folds are full.
+            loads[leaf] = MAX_ROWS + 1
+
+    def refresh(node):
+        left, right = node * 2, node * 2 + 1
+        low = min(loads[left], loads[right])
+        loads[node] = low
+        ties[node] = ((ties[left] if loads[left] == low else 0)
+                      + (ties[right] if loads[right] == low else 0))
+
+    for node in range(n_leaves - 1, 0, -1):
+        refresh(node)
+
+    assignments = np.empty(len(counts), dtype=int)
+    for group_id in ordered:
+        rank = int(rng.integers(ties[1])) if ties[1] > 1 else 0
+        node = 1
+        while node < n_leaves:
+            left = node * 2
+            left_count = ties[left] if loads[left] == loads[node] else 0
+            if rank < left_count:
+                node = left
+            else:
+                rank -= left_count
+                node = left + 1
+        assignments[group_id] = node - n_leaves
+        loads[node] += int(counts[group_id])
+        while node > 1:
+            node //= 2
+            refresh(node)
+    return assignments
+
+
 class GroupKFold:
     """Assign whole groups to folds, balancing row counts without seeing targets.
 
@@ -19,6 +66,9 @@ class GroupKFold:
     The same row order, group labels, and seed produce the same assignment.
     Supplied X and y must match the number of group rows. Only lengths are
     checked: target values and pandas index labels never determine the folds.
+    Large fold rosters reduce assignment cost from one scan of all folds per
+    group to one logarithmic tree update per group. Iterating all train/test
+    partitions still requires work proportional to rows times folds.
     This is not a temporal, stratified, or multi-axis holdout splitter.
     """
 
@@ -43,17 +93,19 @@ class GroupKFold:
         counts = np.bincount(ids)
         shuffled = rng.permutation(len(unique))
         ordered = shuffled[np.argsort(-counts[shuffled], kind="stable")]
-        loads = np.zeros(self.n_splits, dtype=int)
-        assignments = np.empty(len(unique), dtype=int)
-        for group_id in ordered:
-            candidates = np.flatnonzero(loads == loads.min())
-            # Uniform choice over an array draws an integer offset. Skip
-            # the singleton (which consumes no RNG state), and retain the
-            # exact candidate order and random draws on ties.
-            fold = int(candidates[0] if candidates.size == 1 else
-                       candidates[rng.integers(candidates.size)])
-            assignments[group_id] = fold
-            loads[fold] += counts[group_id]
+        if self.n_splits > _LINEAR_FOLD_LIMIT:
+            assignments = _assign_many_folds(ordered, counts, self.n_splits, rng)
+        else:
+            loads = np.zeros(self.n_splits, dtype=int)
+            assignments = np.empty(len(unique), dtype=int)
+            for group_id in ordered:
+                candidates = np.flatnonzero(loads == loads.min())
+                # A singleton consumes no RNG state, and tied candidates are
+                # selected in their original ascending fold index order.
+                fold = int(candidates[0] if candidates.size == 1 else
+                           candidates[rng.integers(candidates.size)])
+                assignments[group_id] = fold
+                loads[fold] += counts[group_id]
         fold_ids = assignments[ids]
         for fold in range(self.n_splits):
             test = np.flatnonzero(fold_ids == fold)
