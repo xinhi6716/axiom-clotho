@@ -211,24 +211,42 @@ def _read_input(path, *, raw_bytes=False):
 
     Check before opening and again on the descriptor. Nonblocking open prevents
     waiting on a FIFO swapped in between checks where O_NONBLOCK is supported.
-    These checks are not a filesystem-atomic snapshot or a wall-clock deadline.
-    Callers pinning a digest can request exact bytes with an independent byte cap.
+    Detect observable descriptor changes and selected-path replacements;
+    this is not an atomic snapshot or a wall-clock deadline. Callers pinning
+    a digest can request exact bytes with an independent byte cap.
     """
-    if not stat.S_ISREG(path.stat().st_mode):
+    from .verification import _signature
+
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
         raise ValueError("Saved comparison input must be a regular local file")
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                  | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
+    changed = "Saved comparison input changed during reading; retry with an idle local file"
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
             raise ValueError("Saved comparison input must be a regular local file")
+        signature = _signature(opened)
+        if _signature(before) != signature:
+            raise ValueError(changed)
         if raw_bytes:
             with os.fdopen(fd, "rb", closefd=False) as source:
-                raw = source.read(8_000_001)
-            if len(raw) > 8_000_000:
+                result = source.read(8_000_001)
+            if len(result) > 8_000_000:
                 raise ValueError("Input exceeds the 8,000,000-byte limit")
-            return raw
-        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as source:
-            return source.read(8_000_001)
+            if len(result) != opened.st_size:
+                raise ValueError(changed)
+        else:
+            with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as source:
+                result = source.read(8_000_001)
+        try:
+            stable = _signature(os.fstat(fd)) == signature and _signature(path.stat()) == signature
+        except OSError as exc:
+            raise ValueError(changed) from exc
+        if not stable:
+            raise ValueError(changed)
+        return result
     finally:
         os.close(fd)
 

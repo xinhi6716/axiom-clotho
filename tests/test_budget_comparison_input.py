@@ -127,6 +127,79 @@ class SavedComparisonInputTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(opened[0])
 
+    def test_regular_replacement_before_open_is_rejected_without_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, other = (Path(directory, name) for name in ("first.json", "second.json"))
+            for raw_mode in (False, True):
+                with self.subTest(raw_mode=raw_mode):
+                    source.write_bytes(b'{"n":1}')
+                    other.write_bytes(b'{"n":2}')
+                    actual_open = os.open
+
+                    def replace_before_open(path, flags):
+                        os.replace(other, source)
+                        return actual_open(path, flags)
+
+                    with patch("groupbench.budget_comparison.os.open", side_effect=replace_before_open), \
+                            patch("groupbench.budget_comparison.os.fdopen") as reading:
+                        with self.assertRaisesRegex(ValueError, "changed during reading"):
+                            _read_input(source, raw_bytes=raw_mode)
+                        reading.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file replacement")
+    def test_path_disappearance_and_same_descriptor_growth_after_read_fail(self):
+        from contextlib import contextmanager
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "first.json")
+            for raw_mode in (False, True):
+                for unlink in (False, True):
+                    with self.subTest(raw_mode=raw_mode, unlink=unlink):
+                        source.write_bytes(b'{"n":1}')
+                        actual_fdopen = os.fdopen
+
+                        @contextmanager
+                        def mutate_after_read(*args, **kwargs):
+                            with actual_fdopen(*args, **kwargs) as stream:
+                                yield stream
+                            if unlink:
+                                source.unlink()
+                            else:
+                                with source.open("ab") as output:
+                                    output.write(b" ")
+
+                        with patch("groupbench.budget_comparison.os.fdopen", side_effect=mutate_after_read):
+                            with self.assertRaisesRegex(ValueError, "changed during reading"):
+                                _read_input(source, raw_bytes=raw_mode)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinks")
+    def test_retargeted_symlink_checks_path_even_when_original_file_is_intact(self):
+        from contextlib import contextmanager
+
+        with tempfile.TemporaryDirectory() as directory:
+            old, new, link = (Path(directory, name) for name in ("old.json", "new.json", "selected.json"))
+            old.write_bytes(b'{"n":1}')
+            new.write_bytes(b'{"n":2}')
+            for raw_mode in (False, True):
+                with self.subTest(raw_mode=raw_mode):
+                    link.symlink_to(old)
+                    actual_fdopen = os.fdopen
+
+                    @contextmanager
+                    def retarget_after_read(*args, **kwargs):
+                        with actual_fdopen(*args, **kwargs) as stream:
+                            yield stream
+                        link.unlink()
+                        link.symlink_to(new)
+
+                    with patch("groupbench.budget_comparison.os.fdopen", side_effect=retarget_after_read):
+                        with self.assertRaisesRegex(ValueError, "changed during reading"):
+                            _read_input(link, raw_bytes=raw_mode)
+                    self.assertEqual(old.read_bytes(), b'{"n":1}')
+                    link.unlink()
+                    self.assertEqual(_read_input(old, raw_bytes=raw_mode),
+                                     b'{"n":1}' if raw_mode else '{"n":1}')
+
     def test_decode_failure_still_closes_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory, "saved.json")
