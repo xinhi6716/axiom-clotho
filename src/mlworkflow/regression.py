@@ -178,6 +178,7 @@ def _check_feature_aggregates(originals, windows):
     mismatch = "saved RRAM feature aggregates differ from retained device-cycle pairs"
     if not isinstance(windows, dict) or not isinstance(windows.get("pairs"), list):
         raise WorkflowError(mismatch)
+    inconsistent_ratio = "saved RRAM cycle ratio differs from its retained HRS and LRS resistances"
     observed = {device: [] for device in originals}
     seen = set()
     for pair in windows["pairs"]:
@@ -196,6 +197,11 @@ def _check_feature_aggregates(originals, windows):
                 raise WorkflowError(mismatch)
         except (KeyError, TypeError, OverflowError):
             raise WorkflowError(mismatch) from None
+        # The pinned paired-window writer divides these same binary64
+        # resistance values before exporting them losslessly to JSON.
+        # Agreement among duplicated ratios and their medians is not enough.
+        if values[2] != float(values[0]) / float(values[1]):
+            raise WorkflowError(inconsistent_ratio)
         seen.add((device, cycle))
         observed[device].append(values)
 

@@ -96,6 +96,13 @@ must not map to multiple batches. IDs must be globally namespaced by you: this
 cannot discover aliases or tell you which physical level is scientifically right.
 Broader shared environments, time periods, instruments or dependencies can remain.
 
+Before planning or fitting a prepared v1 RRAM bundle, the workflow
+recomputes each retained valid cycle's resistance ratio from its retained
+HRS and LRS values using the same binary64 division as the paired-window
+writer. Matching ratios in the model CSV and feature median do not excuse a
+contradictory cycle record, even if all checksums match. This is an internal
+arithmetic check, not authentication or a replay of the acquired sweeps.
+
 In the prepared v1 RRAM bundle, cohort rows are ordered by literal device ID.
 Training and future tables each retain that order within their own partition.
 Planning and running reject reorderings, even if the device sets and saved
