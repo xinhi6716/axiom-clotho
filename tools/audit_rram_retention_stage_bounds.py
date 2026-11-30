@@ -1,7 +1,9 @@
 """Exact missing-disposition bounds for first observed threshold failure."""
 import argparse
+from collections.abc import Mapping
 import json
 from math import lcm
+import sys
 
 
 def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, later_unknown,
@@ -143,25 +145,117 @@ def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, la
     return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Use a fixed attempted roster. Later counts apply only to documented ramp survivors. "
-        "Intervals are partial identification bounds, not confidence intervals or evidence about latent crossing."
-    ))
-    for option in ("attempted", "ramp-failures", "ramp-unknown", "later-failures", "later-unknown"):
-        parser.add_argument(f"--{option}", type=int, required=True)
-    parser.add_argument("--later-failures-with-unknown-ramp", type=int, default=0,
-                        help="subset of ramp unknowns with a documented later failure, without known first stage")
-    parser.add_argument("--later-clear-with-unknown-ramp", type=int, default=0,
-                        help=("disjoint subset of ramp unknowns with a resolved clear later-stage disposition; "
-                              "a clear later disposition does not establish ramp survival"))
-    parser.add_argument("--verified-ramp-survivors", type=int,
-                        help="independently verified total ramp survivors in the same attempted cohort (including documented survivors)")
-    parser.add_argument("--verified-final-failures", type=int,
-                        help="independently verified any-stage failure total in the same attempted cohort")
-    args = parser.parse_args()
+_REQUIRED_COUNTS = ("attempted", "ramp_failures", "ramp_unknown", "later_failures", "later_unknown")
+_OPTIONAL_COUNTS = ("later_failures_with_unknown_ramp", "later_clear_with_unknown_ramp",
+                    "verified_ramp_survivors", "verified_final_failures")
+
+
+def paired_identified_bounds(*, variant, comparator, verified_pooled_final_failures):
+    """Bound signed cumulative observed failure risk on two fixed disjoint rosters.
+
+    Each arm uses the counts in `identified_bounds`. Their attempted rosters
+    must be disjoint and exhaustive for the independently verified pooled
+    failure total, with the same threshold, endpoint window and disposition
+    rules. Count inputs alone cannot verify these design requirements. The
+    bounds do not assume common risk, equal roster sizes, missing-at-random
+    dispositions, or matched device pairs. This is a descriptive contrast,
+    not a causal effect or confidence interval.
+    """
+    if type(verified_pooled_final_failures) is not int or verified_pooled_final_failures < 0:
+        raise ValueError("verified pooled final failure total must be a nonnegative integer")
+
+    def arm_range(arm, label):
+        if (not isinstance(arm, Mapping) or not all(k in arm for k in _REQUIRED_COUNTS)
+                or any(k not in (*_REQUIRED_COUNTS, *_OPTIONAL_COUNTS) for k in arm)):
+            raise ValueError(f"{label} must provide one complete set of arm stage counts")
+        try:
+            b = identified_bounds(**arm)["attempted_cohort_bounds"]
+        except ValueError as exc:
+            raise ValueError(f"{label}: {exc}") from exc
+        return b["lower_numerator"], b["upper_numerator"], b["denominator"]
+
+    v_lo, v_hi, nv = arm_range(variant, "variant")
+    c_lo, c_hi, nc = arm_range(comparator, "comparator")
+    f = verified_pooled_final_failures
+    # Each arm's attainable integer cumulative counts form a contiguous
+    # interval. With a fixed survivor count, later failures are the sum of
+    # the contiguous new-survivor and documented-survivor counts; without
+    # a fixed survivor count each eligible unresolved record may independently
+    # contribute zero or one cumulative failure. A verified arm count is a point.
+    lo, hi = max(v_lo, f - c_hi), min(v_hi, f - c_lo)
+    if lo > hi:
+        raise ValueError("verified pooled final failure total conflicts with the two arm rosters")
+    denominator = lcm(nv, nc)
+    wv, wc = denominator // nv, denominator // nc
+
+    def witness(v):
+        return {"variant_final_failures": v, "comparator_final_failures": f - v}
+
+    # The signed risk difference increases with the count allocated to the
+    # variant, since that count simultaneously decreases the comparator count.
+    return {
+        "schema": "clotho.rram_retention_pooled_final_risk_difference.v1",
+        "estimand": "variant minus comparator cumulative observed threshold failure risk",
+        "variant_attempted": nv,
+        "comparator_attempted": nc,
+        "verified_pooled_final_failures": f,
+        "risk_difference_bounds": {
+            "lower_numerator": lo * wv - (f - lo) * wc,
+            "upper_numerator": hi * wv - (f - hi) * wc,
+            "denominator": denominator,
+        },
+        "allocation_witnesses": {"at_lower_bound": witness(lo), "at_upper_bound": witness(hi)},
+    }
+
+
+def _add_arm_arguments(parser, arm=""):
+    flag_prefix = f"{arm}-" if arm else ""
+    optional = {
+        "later_failures_with_unknown_ramp": (
+            0, "subset of ramp unknowns with a documented later failure, without known first stage"),
+        "later_clear_with_unknown_ramp": (
+            0, "disjoint subset with resolved clear later disposition; not proof of ramp survival"),
+        "verified_ramp_survivors": (
+            None, "independently verified ramp survivors in the same attempted roster"),
+        "verified_final_failures": (
+            None, "independently verified any-stage failures in the same attempted roster"),
+    }
+    for field in _REQUIRED_COUNTS:
+        parser.add_argument(f"--{flag_prefix}{field.replace('_', '-')}", type=int, required=True)
+    for field, (default, help_text) in optional.items():
+        parser.add_argument(f"--{flag_prefix}{field.replace('_', '-')}", type=int,
+                            default=default, help=help_text)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    paired = bool(argv and argv[0] == "paired")
+    if paired:
+        parser = argparse.ArgumentParser(
+            prog=f"{sys.argv[0]} paired",
+            description="Exact signed cumulative risk difference from verified pooled failures.",
+            epilog="Use disjoint fixed attempted rosters and the same threshold, window, and disposition rules.",
+        )
+        _add_arm_arguments(parser, "variant")
+        _add_arm_arguments(parser, "comparator")
+        parser.add_argument("--verified-pooled-final-failures", type=int, required=True)
+    else:
+        parser = argparse.ArgumentParser(description=__doc__, epilog=(
+            "Use a fixed attempted roster. Later counts apply only to documented ramp survivors. "
+            "Intervals are partial identification bounds, not confidence intervals or evidence about latent crossing. "
+            "Run with 'paired --help' to compare two disjoint rosters using a verified pooled failure total."
+        ))
+        _add_arm_arguments(parser)
+    args = vars(parser.parse_args(argv[1:] if paired else argv))
     try:
-        report = identified_bounds(**vars(args))
+        if paired:
+            arms = {arm: {field: args[f"{arm}_{field}"]
+                          for field in (*_REQUIRED_COUNTS, *_OPTIONAL_COUNTS)}
+                    for arm in ("variant", "comparator")}
+            report = paired_identified_bounds(
+                **arms, verified_pooled_final_failures=args["verified_pooled_final_failures"])
+        else:
+            report = identified_bounds(**args)
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
