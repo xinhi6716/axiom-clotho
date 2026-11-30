@@ -39,6 +39,27 @@ class BinaryOutputPreflightTests(unittest.TestCase):
                 predict.assert_not_called()
         self.assertEqual(self.file.read_text(encoding='utf-8'), 'preserve these bytes')
 
+    def test_repeated_destination_rejects_before_checking_inputs_or_fitting(self):
+        primary = self.root / "private-primary"
+        secondary = self.root / "private-secondary"
+        for mode in ("run", "predict"):
+            positional = ["training.csv"] + (["queries.csv"] if mode == "predict" else [])
+            arguments = ["binary", mode, *positional, "--target", "y", "--group", "g",
+                         "--out", str(primary)]
+            for duplicate in (f"--out={secondary}", f"--out={primary}"):
+                with self.subTest(mode=mode, duplicate=duplicate), \
+                     patch("groupbench.binary.cli.run_binary") as run, \
+                     redirect_stdout(io.StringIO()) as output, \
+                     redirect_stderr(io.StringIO()) as error:
+                    with self.assertRaises(SystemExit) as thrown:
+                        main([*arguments, duplicate])
+                    self.assertEqual(thrown.exception.code, 2)
+                    run.assert_not_called()
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertIn("--out may only be supplied once", error.getvalue())
+                    self.assertNotIn("private", error.getvalue())
+                    self.assertEqual(list(self.root.iterdir()), [self.file])
+
     def test_regular_file_destination(self):
         self.reject_cli(self.file)
 

@@ -24,7 +24,7 @@ def _action(name):
 
 
 def _options(parser, *, outer, output):
-    from ..cli import _add_columns
+    from ..cli import _ReportOptionOnce, _add_columns
     _add_columns(parser)
     if outer:
         parser.add_argument("--outer-splits", type=int, default=5)
@@ -35,7 +35,8 @@ def _options(parser, *, outer, output):
     parser.add_argument("--categorical-encoding", choices=ENCODINGS, default=LEGACY,
                         help="Use distinct-v2 to distinguish literal missing-marker strings; default preserves legacy-v1")
     if output:
-        parser.add_argument("--out", type=Path, required=True, help="Fresh local directory; no overwrite")
+        parser.add_argument("--out", type=Path, action=_ReportOptionOnce, required=True,
+                            help="Fresh local directory; no overwrite")
 
 
 def add_binary_parser(sub):
