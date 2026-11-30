@@ -75,3 +75,46 @@ by `pairs_matching_within_elapsed_aperture_status`. The earlier options
 and reports still apply unchanged when this option is omitted. The native
 tick-to-physical-time calibration, actual weighting of the ADC integration,
 and any physical retention eligibility need independent evidence.
+
+## Optional ages from one write completion
+
+A plausible early-to-late delay cannot distinguish a pair acquired at the
+planned post-write ages from a pair shifted earlier or later together. To
+gate both absolute ages, independently declare the write completion evidence
+and preselect both age bands:
+
+```sh
+python tools/preflight_rram_read_quality.py --plan planned_pairs.csv \
+  --quality read_quality.csv --apertures integration_ticks.csv \
+  --status-windows native_detector_intervals.csv \
+  --write-anchors write_completions.csv \
+  --write-early-age-band-ticks 5 7 --write-late-age-band-ticks 9 11
+```
+
+The sidecar header is `pair,clock,epoch,start_tick,end_tick`, with at most
+one row per planned pair. It declares a **closed** completion bound
+`[start_tick,end_tick]` on the same native clock and epoch as both
+read apertures. Equal start and end define an exact completion. A missing
+row, incompatible timebase, invalid bound or unsupported gate options cannot
+certify a pair. Each age band is closed with ordered nonnegative integer
+limits. Input provenance must establish that the two reads refer to this
+same write completion; this command does not infer episode links.
+
+For one read `[s,e)` and age band `[a,b]`, the completion can yield some
+valid read time precisely when it lies in `[s-b,e-a)`. The two reads must
+share **one** possible completion, so their two completion-compatible
+intervals must intersect the declared anchor together. For example, an
+anchor `[0,6]` with early read `[6,7)` at age 5 and late read
+`[14,15)` at age 9 admits each separately but neither jointly. Bounds use
+native coordinates continuously between ticks; neither the aperture
+midpoint nor an arbitrary completion instant is substituted.
+
+The report distinguishes `jointly_impossible`, `ambiguous` (some but not
+all compatible timing choices pass), `within_both_bands`, and missing or
+incomparable evidence. Exit 0 requires every pair to pass the existing
+full aperture status (including a required profile), native early/late
+order, and both bands for **every** compatible completion/read time.
+Any independently requested early-to-late band remains an additional gate.
+The report includes counts only, no raw times. These are timing and status
+checks, not proof of effective ADC integration weights, calibrated physical
+time, retention behavior or write causality.

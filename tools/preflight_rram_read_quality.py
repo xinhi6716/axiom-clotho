@@ -13,6 +13,9 @@ SOURCE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 TICK = re.compile(r"[0-9]{1,19}", re.ASCII)
 MAX_STATUS_ROWS = 200_000
 APERTURE_FIELDS = ("pair", "role", "clock", "epoch", "start_tick", "end_tick")
+ANCHOR_FIELDS = ("pair", "clock", "epoch", "start_tick", "end_tick")
+ANCHOR_STATUSES = ("within_both_bands", "jointly_impossible", "ambiguous",
+                   "missing_read_aperture", "missing_write_anchor", "incomparable_timebases")
 
 
 def status_flags(status):
@@ -123,19 +126,70 @@ def aperture_elapsed_status(early, late, band):
     return "ambiguous_band"
 
 
+def write_anchors(path, plan):
+    """One declared closed write-completion window per pair, if recorded."""
+    anchors = {}
+    for row in records(path, ANCHOR_FIELDS):
+        pair, clock, epoch, first, last = (row[key] for key in ANCHOR_FIELDS)
+        if (pair not in plan or pair in anchors
+                or not all(SOURCE.fullmatch(label) and label.casefold() != "unknown"
+                           for label in (clock, epoch))
+                or not TICK.fullmatch(first) or not TICK.fullmatch(last)
+                or int(first) > int(last)):
+            raise ValueError
+        anchors[pair] = (clock, epoch), int(first), int(last)
+    return anchors
+
+
+def write_anchored_age_status(anchor, early, late, early_band, late_band):
+    """Find whether both age bands hold for every, some, or no joint choices."""
+    if anchor is None:
+        return "missing_write_anchor"
+    if early is None or late is None:
+        return "missing_read_aperture"
+    source, first, last = anchor
+    if early[0] != source or late[0] != source:
+        return "incomparable_timebases"
+    # For read [s,e) and closed age band [a,b], existence at a
+    # fixed completion w is equivalent to w in [s-b,e-a).
+    possible_first = first
+    possible_end_exclusive = None
+    robust = True
+    for (_, s, e), (a, b) in ((early, early_band), (late, late_band)):
+        possible_first = max(possible_first, s - b)
+        end = e - a
+        possible_end_exclusive = (end if possible_end_exclusive is None
+                                  else min(possible_end_exclusive, end))
+        # All ages are in [s-last,e-first); testing the supremum
+        # with equality allowed is correct for a closed target band.
+        robust &= a <= s - last and e - first <= b
+    if possible_first > last or possible_first >= possible_end_exclusive:
+        return "jointly_impossible"
+    return "within_both_bands" if robust else "ambiguous"
+
+
+def valid_band(band):
+    return (isinstance(band, (tuple, list)) and len(band) == 2
+            and all(type(tick) is int and 0 <= tick < 10**19 for tick in band)
+            and band[0] <= band[1])
+
+
 def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
-          status_path=None, require_ordered_apertures=False, elapsed_band=None):
+          status_path=None, require_ordered_apertures=False, elapsed_band=None,
+          write_anchor_path=None, write_early_band=None, write_late_band=None):
     if (aperture_path is None) != (status_path is None):
         raise ValueError
     check_aperture = aperture_path is not None
     if require_ordered_apertures and not check_aperture:
         raise ValueError("ordered aperture check requires both aperture sidecars")
     if elapsed_band is not None:
-        if (not check_aperture or not isinstance(elapsed_band, (tuple, list))
-                or len(elapsed_band) != 2
-                or any(type(tick) is not int or not 0 <= tick < 10**19 for tick in elapsed_band)
-                or elapsed_band[0] > elapsed_band[1]):
+        if not check_aperture or not valid_band(elapsed_band):
             raise ValueError("elapsed band needs ordered nonnegative integer limits and both aperture sidecars")
+    check_write = any(value is not None for value in
+                      (write_anchor_path, write_early_band, write_late_band))
+    if check_write and (not check_aperture or write_anchor_path is None
+                        or not valid_band(write_early_band) or not valid_band(write_late_band)):
+        raise ValueError("write anchor and both ordered age bands require both aperture sidecars")
     profile_field = ("profile",) if require_profile else ()
     plan = {}
     for row in records(plan_path, ("pair", "expected_range") + profile_field):
@@ -157,6 +211,9 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
         reads[pair, role] = (status_flags(row["status"]), row["range"], row.get("profile"))
 
     apertures, windows = aperture_evidence(aperture_path, status_path, plan) if check_aperture else ({}, {})
+    anchors = write_anchors(write_anchor_path, plan) if check_write else {}
+    write_counts = dict.fromkeys(ANCHOR_STATUSES, 0)
+    complete_with_write = 0
     aperture_counts = dict.fromkeys(("missing_aperture", "incompatible_timebase", "unobserved_aperture",
                                     "overlapping_status_windows", "unknown_status", "compliance",
                                     "overrange", "settling"), 0)
@@ -210,7 +267,7 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
                 aperture_counts[flag] += 1
             full_status = not flags and profile_status == "complete" and not interval_flags
             complete_with_aperture += full_status
-            if require_ordered_apertures or elapsed_band is not None:
+            if require_ordered_apertures or elapsed_band is not None or check_write:
                 early, late = (apertures.get((pair, role)) for role in ROLES)
                 order = aperture_order(early, late)
                 if require_ordered_apertures:
@@ -221,6 +278,12 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
                     elapsed_counts[elapsed] += 1
                     complete_with_elapsed += (full_status and order == "ordered_nonoverlapping"
                                               and elapsed == "within_band")
+                if check_write:
+                    write_status = write_anchored_age_status(
+                        anchors.get(pair), early, late, write_early_band, write_late_band)
+                    write_counts[write_status] += 1
+                    complete_with_write += (full_status and order == "ordered_nonoverlapping"
+                                            and write_status == "within_both_bands")
     result = {"planned_pairs": len(plan), "pairs_matching_status_and_range": complete,
               "pairs_by_reason_nonexclusive": reasons}
     if require_profile:
@@ -235,6 +298,9 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
     if elapsed_band is not None:
         result.update(pairs_by_aperture_elapsed_band=elapsed_counts,
                       pairs_matching_within_elapsed_aperture_status=complete_with_elapsed)
+    if check_write:
+        result.update(pairs_by_write_anchored_age=write_counts,
+                      pairs_matching_write_anchored_aperture_status=complete_with_write)
     return result
 
 
@@ -261,6 +327,12 @@ def main():
                         help="also require matching clock/epoch and early aperture ending no later than late starts")
     parser.add_argument("--aperture-elapsed-band-ticks", nargs=2, metavar=("MIN", "MAX"),
                         help="gate the entire early-to-late aperture delay in an inclusive native tick band")
+    parser.add_argument("--write-anchors", type=Path,
+                        help="CSV: pair,clock,epoch,start_tick,end_tick; closed write-completion bounds")
+    parser.add_argument("--write-early-age-band-ticks", nargs=2, metavar=("MIN", "MAX"),
+                        help="inclusive early age band after write completion")
+    parser.add_argument("--write-late-age-band-ticks", nargs=2, metavar=("MIN", "MAX"),
+                        help="inclusive late age band after write completion")
     args = parser.parse_args()
     if (args.apertures is None) != (args.status_windows is None):
         parser.error("--apertures and --status-windows must be supplied together")
@@ -275,11 +347,17 @@ def main():
         elapsed_band = tuple(map(int, args.aperture_elapsed_band_ticks))
         if elapsed_band[0] > elapsed_band[1]:
             parser.error("elapsed band limits must be ordered MIN MAX")
+    write_bands = []
+    for tokens in (args.write_early_age_band_ticks, args.write_late_age_band_ticks):
+        if tokens is not None and not all(TICK.fullmatch(token) for token in tokens):
+            parser.error("write age bands need nonnegative integer ticks")
+        write_bands.append(None if tokens is None else tuple(map(int, tokens)))
     try:
         result = audit(args.plan, args.quality, require_profile=args.require_profile,
                        aperture_path=args.apertures, status_path=args.status_windows,
                        require_ordered_apertures=args.require_ordered_apertures,
-                       elapsed_band=elapsed_band)
+                       elapsed_band=elapsed_band, write_anchor_path=args.write_anchors,
+                       write_early_band=write_bands[0], write_late_band=write_bands[1])
     except (ValueError, OSError, csv.Error):
         parser.exit(2, "invalid read-quality metadata: check input schemas and pair declarations\n")
     print(json.dumps(result, sort_keys=True))
@@ -291,6 +369,9 @@ def main():
         gate = "pairs_matching_with_ordered_aperture_status"
     if elapsed_band is not None:
         gate = "pairs_matching_within_elapsed_aperture_status"
+    if args.write_anchors is not None:
+        if result["planned_pairs"] != result["pairs_matching_write_anchored_aperture_status"]:
+            return 1
     return int(result["planned_pairs"] != result[gate])
 
 
