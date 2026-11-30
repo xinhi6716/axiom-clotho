@@ -110,3 +110,26 @@ absolute errors over the same supported lanes in that address. No interpolation,
 fallback at unseen codes, clamping, or numerical address embargo is applied
 in this diagnostic. It does not establish hardware calibration, causal
 dependence on the starting code, cross-capture transfer, or retention.
+
+
+### Diagnose a single constant rate across paired reads in one clock epoch
+
+With the bounded rate manifest and nanosecond gate, add
+`--diagnose-shared-clock-rate` to ask whether one rate per clock/epoch
+could keep every eligible pair inside the declared physical delay band.
+The diagnostic keeps only matched same-condition pairs with strict forward
+order and a bounded rate for their shared, resolved clock/epoch. Excluded
+matched pairs are counted separately, never deemed valid.
+
+Each eligible pair constrains the rate using its full possible tick-delay
+window and the fixed physical band. Exact closed interval intersections
+distinguish an individually impossible pair, individually possible pairs
+with **no** common rate, one or more common rates but no robust certificate,
+and robust support for all certified rates and all included tick intervals.
+For example, exact tick delays 2 and 6 each can span 1–2 seconds under a
+1–6 ticks/s rate envelope. The first needs at most 2 ticks/s and the second
+needs at least 3 ticks/s; therefore their shared clock cannot satisfy both.
+
+This opt-in report never turns a failed conservative gate into a pass.
+It assumes a common constant rate within the declared clock epoch, and
+does not infer a rate, clock drift, or physical history.

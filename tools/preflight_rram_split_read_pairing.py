@@ -1,6 +1,8 @@
 """Compare independently labelled pre/post read rosters without reading outcomes."""
 import argparse
+from collections import Counter, defaultdict
 import csv
+from fractions import Fraction
 import io
 import json
 import os
@@ -169,6 +171,53 @@ def declared_timing_support(pre, post, pre_time, post_time, delay_band=None, rat
     return counts, delay
 
 
+def shared_clock_rate_status(delays, band, certified_rate):
+    """Classify clock-wide feasibility for strictly forward tick intervals."""
+    lo, hi = band
+    slow, fast = certified_rate
+    possible_low, possible_high = Fraction(slow), Fraction(fast)
+    robust = True
+    impossible_pair = False
+    for shortest, longest in delays:
+        # A physical delay inside [lo,hi] exists iff the realized-rate
+        # tick band intersects [shortest,longest]. Rate is positive.
+        lower = Fraction(shortest * 1_000_000_000, hi)
+        upper = Fraction(longest * 1_000_000_000, lo)
+        impossible_pair |= max(slow, lower) > min(fast, upper)
+        possible_low, possible_high = max(possible_low, lower), min(possible_high, upper)
+        robust &= (shortest * 1_000_000_000 >= lo * fast
+                   and longest * 1_000_000_000 <= hi * slow)
+    if impossible_pair:
+        return "some_pair_has_no_feasible_rate"
+    if possible_low > possible_high:
+        return "individually_possible_no_common_rate"
+    return "all_certified_rates_robust" if robust else "common_rate_possible_not_robust"
+
+
+def shared_clock_rate_support(pre, post, pre_time, post_time, delay_band, rates):
+    groups = defaultdict(list)
+    excluded = 0
+    for key in pre.keys() & post.keys():
+        if pre[key] != post[key]:
+            continue
+        before, start_low, start_high = pre_time[key]
+        after, end_low, end_high = post_time[key]
+        unresolved = any(label.casefold() in {"unknown", "unreported", "not_reported"}
+                         for label in before)
+        if unresolved or before != after or before not in rates or start_high >= end_low:
+            excluded += 1
+            continue
+        groups[before].append((end_low - start_high, end_high - start_low))
+    counts = Counter(shared_clock_rate_status(delays, delay_band, rates[scope])
+                     for scope, delays in groups.items())
+    return {
+        "eligible_forward_pairs": sum(map(len, groups.values())),
+        "excluded_matched_pairs_no_rate_or_resolved_clock_order": excluded,
+        "eligible_clock_epochs": len(groups),
+        "clock_epochs_by_status": dict(sorted(counts.items())),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Each roster's identity must come from its own source acquisition metadata. "
@@ -193,7 +242,12 @@ def main():
                                 "each bound must apply over the entire interval between captures")
     parser.add_argument("--declared-delay-ns", nargs=2, metavar=("MIN", "MAX"),
                         help="closed physical delay window using independent clock-rate certification")
+    parser.add_argument("--diagnose-shared-clock-rate", action="store_true",
+                        help="diagnose whether each clock/epoch can use one rate for all eligible pairs; "
+                             "requires rate bounds and nanosecond timing gate")
     args = parser.parse_args()
+    if args.diagnose_shared_clock_rate and args.clock_rate_bounds_manifest is None:
+        parser.error("shared clock rate diagnostic requires a bounded rate manifest")
     manifest = args.clock_rate_manifest or args.clock_rate_bounds_manifest
     if (manifest is None) != (args.declared_delay_ns is None):
         parser.error("physical delay requires both clock-rate manifest and nanosecond bounds")
@@ -238,6 +292,9 @@ def main():
             if args.clock_rate_bounds_manifest is not None:
                 report["declared_clock_rate_model"] = "bounded_over_capture_interval"
             passed = passed and delay["within_window"] == report["exact_declared_identity_condition_pairs"]
+    if args.diagnose_shared_clock_rate:
+        report["shared_clock_rate_support"] = shared_clock_rate_support(
+            pre, post, pre_time, post_time, delay_band, rates)
     print(json.dumps(report, indent=2, sort_keys=True))
     return int(not passed)
 
