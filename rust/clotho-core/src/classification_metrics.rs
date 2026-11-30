@@ -156,6 +156,155 @@ pub fn binary_average_precision(
     Ok(Some((weighted.total() / positives as f64).min(1.0)))
 }
 
+/// Rejected inputs to the fixed-bin probability reliability summary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BinaryReliabilityError {
+    /// The requested bin count is outside the supported range.
+    InvalidBinCount,
+    /// The label/probability cohort is invalid.
+    Cohort(ClassificationMetricsError),
+}
+
+impl fmt::Display for BinaryReliabilityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBinCount => f.write_str("Reliability requires between 1 and 4096 bins."),
+            Self::Cohort(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for BinaryReliabilityError {}
+
+/// One fixed probability bin. An empty bin has no empirical means or gap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BinaryReliabilityBin {
+    /// Number of rows in this bin.
+    pub count: usize,
+    /// Number of positive labels among those rows.
+    pub positives: usize,
+    /// Mean predicted probability without clipping.
+    pub mean_probability: Option<f64>,
+    /// Observed fraction of positive labels.
+    pub observed_positive_rate: Option<f64>,
+    /// Absolute difference between the empirical probability and label means.
+    pub absolute_gap: Option<f64>,
+}
+
+/// A descriptive binary reliability summary over the caller's fixed bins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinaryReliability {
+    /// One entry per requested bin, in increasing probability order.
+    pub bins: Vec<BinaryReliabilityBin>,
+    /// Row-weighted absolute gap (equal-width binned ECE).
+    pub expected_calibration_error: f64,
+    /// Largest observed absolute gap, excluding empty bins.
+    pub maximum_calibration_error: f64,
+}
+
+/// Compute equal-width binary probability reliability with exact bin membership.
+///
+/// Bin i means [i/bins, (i+1)/bins), except that the last bin includes
+/// one. Evaluate these edges as exact rationals against the represented
+/// binary64 probability, not a rounded multiply or rounded edge. For
+/// example, the usual binary64 approximation to 0.3 is below exact 3/10.
+/// Signed zeros share the first bin. All observations must have labels
+/// exactly zero or one and finite probabilities in [0,1]; no rows are
+/// removed. Means, gaps, and the final statistics are floating-point
+/// approximations using compensated accumulation; empty bins have None.
+///
+/// The caller should choose the bin count before seeing outcomes. This
+/// computes descriptive empirical gaps, not uncertainty, a calibration test,
+/// a threshold, or a correction to the predictions. Counts and scores from
+/// different bin definitions or cohorts need not be comparable. Time is
+/// O(rows + bins) and additional storage O(bins).
+pub fn binary_reliability(
+    y_true: &[f64],
+    probability: &[f64],
+    bins: usize,
+) -> Result<BinaryReliability, BinaryReliabilityError> {
+    use BinaryReliabilityError::Cohort;
+    if !(1..=4096).contains(&bins) {
+        return Err(BinaryReliabilityError::InvalidBinCount);
+    }
+    if y_true.len() != probability.len() {
+        return Err(Cohort(ClassificationMetricsError::Shape));
+    }
+    if y_true.is_empty() {
+        return Err(Cohort(ClassificationMetricsError::Empty));
+    }
+
+    #[derive(Default)]
+    struct Accumulator {
+        count: usize,
+        positives: usize,
+        probabilities: CompensatedSum,
+        residual: CompensatedSum,
+    }
+
+    let mut counts: Vec<_> = (0..bins).map(|_| Accumulator::default()).collect();
+    for (&label, &score) in y_true.iter().zip(probability) {
+        if label != 0.0 && label != 1.0 {
+            return Err(Cohort(ClassificationMetricsError::InvalidLabel));
+        }
+        if !(0.0..=1.0).contains(&score) {
+            return Err(Cohort(ClassificationMetricsError::InvalidProbability));
+        }
+        let item = &mut counts[exact_probability_bucket(score, bins)];
+        item.count += 1;
+        item.positives += usize::from(label == 1.0);
+        item.probabilities.add(score);
+        // Accumulate the two terms separately rather than round p-y on
+        // every row or subtract two rounded reported means after the fact.
+        item.residual.add(score);
+        item.residual.add(-label);
+    }
+
+    let mut total_gap = CompensatedSum::default();
+    let mut maximum_gap = 0.0_f64;
+    let bins = counts.into_iter().map(|item| {
+        if item.count == 0 {
+            return BinaryReliabilityBin {
+                count: 0, positives: 0, mean_probability: None,
+                observed_positive_rate: None, absolute_gap: None,
+            };
+        }
+        let n = item.count as f64;
+        let abs_residual = item.residual.total().abs();
+        total_gap.add(abs_residual);
+        let gap = (abs_residual / n).min(1.0);
+        maximum_gap = maximum_gap.max(gap);
+        BinaryReliabilityBin {
+            count: item.count,
+            positives: item.positives,
+            mean_probability: Some((item.probabilities.total() / n).clamp(0.0, 1.0)),
+            observed_positive_rate: Some(item.positives as f64 / n),
+            absolute_gap: Some(gap),
+        }
+    }).collect();
+
+    Ok(BinaryReliability {
+        bins,
+        expected_calibration_error: (total_gap.total() / y_true.len() as f64).min(1.0),
+        maximum_calibration_error: maximum_gap,
+    })
+}
+
+/// The exact floor of the represented probability times the integer bin count.
+fn exact_probability_bucket(score: f64, bins: usize) -> usize {
+    let bits = score.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as u32;
+    let fraction = bits & ((1 << 52) - 1);
+    let (significand, shift) = if exponent == 0 {
+        (fraction, 1074)
+    } else {
+        ((1 << 52) | fraction, 1075 - exponent)
+    };
+    let scaled = u128::from(significand) * bins as u128;
+    let floor = scaled.checked_shr(shift).unwrap_or(0) as usize;
+    floor.min(bins - 1)
+}
+
 /// Evaluate binary labels against probabilities of the positive class.
 ///
 /// Inputs must be nonempty and equally sized. Labels must be exactly `0.0` or

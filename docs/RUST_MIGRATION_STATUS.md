@@ -520,3 +520,13 @@ See [measurement preparation](RUST_MEASUREMENT_PREPARATION.md) and
 [RRAM extraction](RUST_RRAM_EXTRACTION.md). These are distinct native schemas;
 legacy exact-decimal and prepared/run/score bundle parity remain open. The new
 prepared CSVs are usable with the existing native fit/evaluate/compare/predict.
+
+Native callers can use `classification_metrics::binary_reliability` for
+an explicitly chosen 1–4096 equal-width bins. The exact represented
+binary64 score is compared against rational boundaries; bins are left
+closed and right open, with 1 in the final bin. The report includes all
+bin counts, observed positive fractions, unclipped probability means,
+row-weighted absolute calibration error, and maximum nonempty-bin gap.
+An empty bin has no means or gap. These are descriptive finite-cohort
+statistics, sensitive to the specified binning, not evidence of future
+calibration. This API does not alter existing metric reports or CLI schemas.
