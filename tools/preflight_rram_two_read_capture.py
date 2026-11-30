@@ -5,6 +5,7 @@ import csv
 from decimal import Decimal
 import hashlib
 import io
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -263,9 +264,47 @@ def adc_code_boundary_transitions(groups):
     }
 
 
+def adc_ordinal_stability(groups):
+    """Compare matched lane pairs within each address, never across addresses."""
+    strict_same = inverted = tied_twice = ties_formed = ties_broken = affected = worst = 0
+    for _, pairs in groups.values():
+        inversions_here = 0
+        for (initial_a, final_a), (initial_b, final_b) in combinations(pairs.values(), 2):
+            start, stop = initial_a - initial_b, final_a - final_b
+            if start == 0:
+                tied_twice += stop == 0
+                ties_broken += stop != 0
+            elif stop == 0:
+                ties_formed += 1
+            elif (start > 0) == (stop > 0):
+                strict_same += 1
+            else:
+                inversions_here += 1
+        inverted += inversions_here
+        affected += inversions_here > 0
+        worst = max(worst, inversions_here)
+    return {
+        "within_address_unordered_lane_pairs": strict_same + inverted + tied_twice + ties_formed + ties_broken,
+        "strict_at_both_reads": strict_same + inverted,
+        "strict_order_preserved": strict_same,
+        "strict_order_inverted": inverted,
+        "tied_at_both_reads": tied_twice,
+        "tie_formed_at_final_read": ties_formed,
+        "tie_broken_at_final_read": ties_broken,
+        "address_groups_with_strict_inversion": affected,
+        "max_strict_inversions_in_one_address_group": worst,
+        "interpretation": (
+            "Each unordered pair of observed lanes in one address is counted once. Equal "
+            "ADC codes are separated from strict rankings. Counts describe recorded ordinal "
+            "stability, not physical lane identity, calibrated analog order, or a cause."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
-          diagnose_common_mode=False, diagnose_code_boundaries=False, chip_id=None):
+          diagnose_common_mode=False, diagnose_code_boundaries=False,
+          diagnose_ordinal_stability=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -336,6 +375,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_common_mode"] = adc_common_mode(groups)
     if diagnose_code_boundaries:
         report["adc_code_boundary_transitions"] = adc_code_boundary_transitions(groups)
+    if diagnose_ordinal_stability:
+        report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
     return report
 
 
@@ -358,6 +399,8 @@ def main():
                         help="report signed lane changes and retrospective per-address median-offset L1 residuals")
     parser.add_argument("--diagnose-adc-code-boundaries", action="store_true",
                         help="partition pairs and persistence error by accepted starting and ending code regions")
+    parser.add_argument("--diagnose-adc-ordinal-stability", action="store_true",
+                        help="count within-address lane order preservation, strict inversions and tie transitions")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
@@ -389,7 +432,8 @@ def main():
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
                                     reuse_audit=reuse, relabel_audit=relabel, lane_audit=lane_audit,
                                     diagnose_common_mode=args.diagnose_adc_common_mode,
-                                    diagnose_code_boundaries=args.diagnose_adc_code_boundaries, chip_id=chip_id)})
+                                    diagnose_code_boundaries=args.diagnose_adc_code_boundaries,
+                                    diagnose_ordinal_stability=args.diagnose_adc_ordinal_stability, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
