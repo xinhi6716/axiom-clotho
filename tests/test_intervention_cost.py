@@ -20,6 +20,22 @@ class InterventionCostTests(unittest.TestCase):
             "selective_ranking": "strict_reversal_possible",
         })
 
+    def test_distinguishes_acting_from_the_value_of_targeting(self):
+        inputs = dict(cohort_size=32, selected_size=8, baseline_failures=9,
+                      selected_baseline_failures=6, pooled_prevented=4, action_cost=Fraction(1, 4))
+        out = bound_monotone_selective_cost(**inputs, compare_alternatives=True)
+        self.assertEqual(out["selective_ranking"], "strict_reversal_possible")
+        self.assertEqual(out["selective_minus_blanket"], (Fraction(-3, 16), Fraction(-3, 32)))
+        self.assertEqual(out["selective_vs_blanket_ranking"], "always_lower")
+        self.assertEqual(out["selective_minus_blind_same_budget_expected"], (Fraction(-3, 32), 0))
+        self.assertEqual(out["selective_vs_blind_same_budget_expected_ranking"], "lower_or_tie")
+        costly = bound_monotone_selective_cost(**(inputs | {"action_cost": 99}), compare_alternatives=True)
+        self.assertEqual(costly["selective_ranking"], "always_higher")
+        self.assertEqual(costly["selective_minus_blind_same_budget_expected"],
+                         out["selective_minus_blind_same_budget_expected"])
+        with self.assertRaisesRegex(ValueError, "compare_alternatives"):
+            bound_monotone_selective_cost(**inputs, compare_alternatives=1)
+
     def test_sharp_bounds_against_all_small_completion_assignments(self):
         for n in range(1, 9):
             for selected in range(n + 1):
@@ -85,6 +101,51 @@ class SignedInterventionCostTests(unittest.TestCase):
                                 self.assertEqual(observed["selected_net_prevention"], (min(feasible), max(feasible)))
                                 self.assertEqual(observed["selective_minus_never"],
                                                  (Fraction(k-3*max(feasible), 3*n), Fraction(k-3*min(feasible), 3*n)))
+
+    def test_expected_random_subset_contrast_against_world_and_assignment_enumeration(self):
+        for n in range(1, 6):
+            for k in range(n + 1):
+                roster = tuple(range(n))
+                blind = tuple(combinations(roster, k))
+                action_cost, failure_cost = Fraction(2, 7), Fraction(3, 5)
+                for f1 in range(k + 1):
+                    for f0 in range(n - k + 1):
+                        before = (1,) * f1 + (0,) * (k - f1) + (1,) * f0 + (0,) * (n - k - f0)
+                        grouped = {}
+                        for after in product((0, 1), repeat=n):
+                            def cost(acted):
+                                mask = set(acted)
+                                loss = sum(after[i] if i in mask else before[i] for i in roster)
+                                return (action_cost * len(mask) + failure_cost * loss) / n
+
+                            selected = cost(tuple(range(k)))
+                            net = sum(before) - sum(after)
+                            induced = sum(after[i] > before[i] for i in roster)
+                            blind_mean = sum(cost(subset) for subset in blind) / len(blind)
+                            for cap in range(induced, n - sum(before) + 1):
+                                grouped.setdefault((net, cap), []).append(
+                                    (selected - cost(roster), selected - blind_mean))
+                        for (net, cap), contrasts in grouped.items():
+                            got = bound_signed_selective_cost(
+                                cohort_size=n, selected_size=k, baseline_failures=f1 + f0,
+                                selected_baseline_failures=f1, pooled_net_prevented=net,
+                                max_induced_failures=cap, action_cost=action_cost,
+                                failure_cost=failure_cost, compare_alternatives=True)
+                            for name, ranking, values in (
+                                ("selective_minus_blanket", "selective_vs_blanket_ranking",
+                                 [a for a, _ in contrasts]),
+                                ("selective_minus_blind_same_budget_expected",
+                                 "selective_vs_blind_same_budget_expected_ranking",
+                                 [b for _, b in contrasts]),
+                            ):
+                                self.assertEqual(got[name], (min(values), max(values)))
+                                signs = frozenset((v > 0) - (v < 0) for v in values)
+                                self.assertEqual(got[ranking], {
+                                    frozenset((-1,)): "always_lower", frozenset((1,)): "always_higher",
+                                    frozenset((0,)): "tie", frozenset((-1, 1)): "strict_reversal_possible",
+                                    frozenset((-1, 0, 1)): "strict_reversal_possible",
+                                    frozenset((-1, 0)): "lower_or_tie", frozenset((0, 1)): "higher_or_tie",
+                                }[signs])
 
     def test_refuses_inconsistent_signed_declarations(self):
         inputs = dict(cohort_size=4, selected_size=2, baseline_failures=2,

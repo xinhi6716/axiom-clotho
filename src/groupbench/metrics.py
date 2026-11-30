@@ -1904,6 +1904,7 @@ def bound_monotone_selective_cost(
     *, cohort_size: int, selected_size: int, baseline_failures: int,
     selected_baseline_failures: int, pooled_prevented: int,
     action_cost: Fraction | int, failure_cost: Fraction | int = 1,
+    compare_alternatives: bool = False,
 ) -> dict:
     """Return exact finite-cohort policy cost differences relative to no action.
 
@@ -1918,6 +1919,10 @@ def bound_monotone_selective_cost(
     differences favor the policy over never acting. Bounds are sharp under
     the stated assumptions, with ties reported separately. This is neither
     a confidence interval nor evidence that intervention works.
+
+    Opt in to sharp comparisons with blanket action and with the expected
+    cost of a uniformly random (outcome-blind) subset of the same size. The
+    latter is not a bound against each realized random subset.
     """
     counts = (cohort_size, selected_size, baseline_failures,
               selected_baseline_failures, pooled_prevented)
@@ -1931,11 +1936,22 @@ def bound_monotone_selective_cost(
     low = max(0, pooled_prevented - unselected_failures)
     high = min(pooled_prevented, selected_baseline_failures)
     return {"selected_prevented": (low, high), **_selective_cost_summary(
-        cohort_size, selected_size, pooled_prevented, low, high, action_cost, failure_cost)}
+        cohort_size, selected_size, pooled_prevented, low, high, action_cost, failure_cost,
+        compare_alternatives)}
+
+
+def _policy_cost_ranking(best, worst):
+    return (
+        "always_lower" if worst < 0 else "always_higher" if best > 0 else
+        "tie" if best == worst == 0 else "strict_reversal_possible" if best < 0 < worst else
+        "lower_or_tie" if best < 0 else "higher_or_tie"
+    )
 
 
 def _selective_cost_summary(cohort_size, selected_size, pooled_prevented, low, high,
-                            action_cost, failure_cost):
+                            action_cost, failure_cost, compare_alternatives):
+    if type(compare_alternatives) is not bool:
+        raise ValueError("compare_alternatives must be boolean.")
     if (type(action_cost) not in (int, Fraction) or type(failure_cost) not in (int, Fraction)
             or action_cost < 0 or failure_cost <= 0):
         raise ValueError("Require exact nonnegative action cost and positive failure cost.")
@@ -1944,23 +1960,35 @@ def _selective_cost_summary(cohort_size, selected_size, pooled_prevented, low, h
         return Fraction(n_action * action_cost - n_prevented * failure_cost, cohort_size)
 
     best, worst = difference(selected_size, high), difference(selected_size, low)
-    return {
+    blanket = difference(cohort_size, pooled_prevented)
+    blind_expected = difference(
+        selected_size, Fraction(selected_size * pooled_prevented, cohort_size))
+    report = {
         "selective_minus_never": (best, worst),
-        "blanket_minus_never": difference(cohort_size, pooled_prevented),
-        "blind_same_budget_minus_never_expected": difference(
-            selected_size, Fraction(selected_size * pooled_prevented, cohort_size)),
-        "selective_ranking": (
-            "always_lower" if worst < 0 else "always_higher" if best > 0 else
-            "tie" if best == worst == 0 else "strict_reversal_possible" if best < 0 < worst else
-            "lower_or_tie" if best < 0 else "higher_or_tie"
-        ),
+        "blanket_minus_never": blanket,
+        "blind_same_budget_minus_never_expected": blind_expected,
+        "selective_ranking": _policy_cost_ranking(best, worst),
     }
+    if compare_alternatives:
+        # Both baselines are point-identified in every admissible completion.
+        # Subtracting a constant preserves attainable endpoints. In the blind
+        # comparison, the identical per-unit action costs cancel exactly.
+        against_blanket = (best - blanket, worst - blanket)
+        against_blind = (best - blind_expected, worst - blind_expected)
+        report.update(
+            selective_minus_blanket=against_blanket,
+            selective_minus_blind_same_budget_expected=against_blind,
+            selective_vs_blanket_ranking=_policy_cost_ranking(*against_blanket),
+            selective_vs_blind_same_budget_expected_ranking=_policy_cost_ranking(*against_blind),
+        )
+    return report
 
 
 def bound_signed_selective_cost(
     *, cohort_size: int, selected_size: int, baseline_failures: int,
     selected_baseline_failures: int, pooled_net_prevented: int,
     action_cost: Fraction | int, failure_cost: Fraction | int = 1,
+    compare_alternatives: bool = False,
     max_induced_failures: int | None = None,
 ) -> dict:
     """Bound same-cohort selective policy cost when action may also harm.
@@ -1974,6 +2002,8 @@ def bound_signed_selective_cost(
     each subgroup net is bounded by its untreated successes and failures.
     Returned rational cost differences are sharp under these declarations,
     are per cohort member, and do not provide sampling uncertainty.
+    With ``compare_alternatives=True``, also compare with blanket and with
+    the expected uniform same-budget cost; see the monotone counterpart.
     """
     counts = (cohort_size, selected_size, baseline_failures, selected_baseline_failures)
     if any(type(value) is not int or value < 0 for value in counts) or cohort_size == 0:
@@ -1997,7 +2027,8 @@ def bound_signed_selective_cost(
     low = max(-sel_ok, net - unsel_fail, -cap)
     high = min(selected_baseline_failures, net + unsel_ok, net + cap)
     return {"selected_net_prevention": (low, high), **_selective_cost_summary(
-        cohort_size, selected_size, net, low, high, action_cost, failure_cost)}
+        cohort_size, selected_size, net, low, high, action_cost, failure_cost,
+        compare_alternatives)}
 
 
 def bound_paired_two_stage_policy_cost(
