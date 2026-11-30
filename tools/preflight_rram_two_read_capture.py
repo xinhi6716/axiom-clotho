@@ -307,6 +307,41 @@ def adc_threshold_flow(groups):
     }
 
 
+def adc_bottleneck_sensitivity(groups, limit):
+    """Compare the paired worst lane with sharp unlabeled bounds per address.
+
+    For absolute distance on a line, uncrossing a matching cannot increase
+    its maximum pair distance, so sorted pairing attains the minimum.
+    Matching the farthest opposite marginal endpoints attains the maximum.
+    These alternatives do not identify any realignment or analog excursion.
+    """
+    observed_max = minimum_max = maximum_max = 0
+    observed_gaps = unavoidable = possible = assignment_sensitive = 0
+    for _, pairs in groups.values():
+        matched = tuple(pairs.values())
+        before, after = (sorted(channel) for channel in zip(*matched))
+        observed = max(abs(a - b) for a, b in matched)
+        lower = max(abs(a - b) for a, b in zip(before, after))
+        upper = max(abs(before[0] - after[-1]), abs(before[-1] - after[0]))
+        observed_max = max(observed_max, observed)
+        minimum_max = max(minimum_max, lower)
+        maximum_max = max(maximum_max, upper)
+        observed_gaps += observed > limit
+        unavoidable += lower > limit
+        possible += upper > limit
+        assignment_sensitive += lower <= limit < upper
+    return {
+        "strict_limit_adc_codes": limit,
+        "largest_observed_worst_lane_distance_adc_codes": observed_max,
+        "largest_minimum_worst_lane_distance_adc_codes": minimum_max,
+        "largest_maximum_worst_lane_distance_adc_codes": maximum_max,
+        "address_groups_with_observed_exceedance": observed_gaps,
+        "address_groups_with_unavoidable_exceedance": unavoidable,
+        "address_groups_with_possible_exceedance": possible,
+        "address_groups_with_assignment_sensitive_exceedance": assignment_sensitive,
+    }
+
+
 def adc_ordinal_stability(groups):
     """Compare matched lane pairs within each address, never across addresses."""
     strict_same = inverted = tied_twice = ties_formed = ties_broken = affected = worst = 0
@@ -628,7 +663,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
-          chip_id=None):
+          adc_bottleneck_limit=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -701,6 +736,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_code_boundary_transitions"] = adc_code_boundary_transitions(groups)
     if diagnose_threshold_flow:
         report["adc_threshold_flow"] = adc_threshold_flow(groups)
+    if adc_bottleneck_limit is not None:
+        report["adc_bottleneck_sensitivity"] = adc_bottleneck_sensitivity(groups, adc_bottleneck_limit)
     if diagnose_ordinal_stability:
         report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
     if diagnose_offset_transfer:
@@ -739,6 +776,9 @@ def main():
                         help="partition pairs and persistence error by accepted starting and ending code regions")
     parser.add_argument("--diagnose-adc-threshold-flow", action="store_true",
                         help="separate minimum marginal code movement from opposed matched-lane crossings")
+    parser.add_argument("--adc-bottleneck-limit", metavar="CODES",
+                        help="audit worst-lane ADC movement under unknown within-address pairing: "
+                             f"strict integer threshold (0–{MAX_ADC_EXCURSION})")
     parser.add_argument("--diagnose-adc-ordinal-stability", action="store_true",
                         help="count within-address lane order preservation, strict inversions and tie transitions")
     parser.add_argument("--diagnose-adc-offset-transfer", action="store_true",
@@ -772,6 +812,12 @@ def main():
         if not INTEGER.fullmatch(token) or int(token) > MAX_ADC_EXCURSION:
             parser.error(f"ADC excursion limit must be an integer from 0 to {MAX_ADC_EXCURSION}")
         excursion_limit = int(token)
+    bottleneck_limit = None
+    if args.adc_bottleneck_limit is not None:
+        token = args.adc_bottleneck_limit
+        if not INTEGER.fullmatch(token) or int(token) > MAX_ADC_EXCURSION:
+            parser.error(f"ADC bottleneck limit must be an integer from 0 to {MAX_ADC_EXCURSION}")
+        bottleneck_limit = int(token)
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
                                       or args.diagnose_adc_lane_permutation) else None
@@ -810,7 +856,7 @@ def main():
                                     diagnose_gain_deletion=args.diagnose_adc_gain_deletion,
                                     diagnose_bank_swap=args.diagnose_adc_bank_swap,
                                     diagnose_threshold_flow=args.diagnose_adc_threshold_flow,
-                                    chip_id=chip_id)})
+                                    adc_bottleneck_limit=bottleneck_limit, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
