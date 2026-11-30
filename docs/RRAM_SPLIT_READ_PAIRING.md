@@ -68,3 +68,24 @@ For an accepted observed code, its absolute error saved equals the distance
 between the original prediction and its projection. This is a retrospective
 comparison of integer codes; the accepted endpoints are not evidence of
 hardware saturation or an analog gain range.
+
+
+## ADC offset transfer with a frozen numerical-address embargo
+
+Use `--adc-offset-embargo-radius DISTANCE` when a single-address holdout
+may overstate fit quality for locally clustered addresses. Choose the
+nonnegative integer radius before inspecting outcomes. For each query
+address `a`, fit pooled and lane-specific lower medians using only recorded
+addresses `b` with `abs(b-a) > DISTANCE`. A sparse address roster uses
+actual integer distances, not row rank; no missing addresses are invented.
+
+The unbounded ordinary, embargoed, and persistence errors use the same
+supported queries. The fit-size histogram includes empty fits; they are
+unsupported and never treated as zero error. A radius of zero reproduces
+ordinary single-address holdout when another address exists. The optional
+3-by-3 tables track transitions in each model's error order relative to
+persistence on that common population. This sensitivity is distinct from
+accepted-code output projection. Numerical addresses need not represent
+physical proximity or shared circuitry, and the within-capture comparison
+does not establish physical calibration, a chronological test, or transfer
+between chips.

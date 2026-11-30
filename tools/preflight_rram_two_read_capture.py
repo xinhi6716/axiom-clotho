@@ -482,6 +482,99 @@ def adc_offset_transfer(groups, *, diagnose_projection=False):
     return report
 
 
+def adc_offset_embargo(groups, radius):
+    """Compare the same held queries with and without a numeric address embargo."""
+    if type(radius) is not int or not 0 <= radius <= 999_999_999:
+        raise ValueError("ADC offset embargo radius must be an unsigned native address distance")
+
+    addresses = sorted(groups)
+    lane_count = len(LANES)
+    shifts = [tuple(groups[addr][1][i][1] - groups[addr][1][i][0]
+                    for i in range(lane_count)) for addr in addresses]
+    k = MAX_ADC_EXCURSION
+    full = [[0] * (2 * k + 1) for _ in range(lane_count + 1)]
+
+    def adjust(hist, vector, weight):
+        for lane, shift in enumerate(vector):
+            hist[lane][shift + k] += weight
+            hist[-1][shift + k] += weight
+
+    for vector in shifts:
+        adjust(full, vector, 1)
+    embargoed = [bins.copy() for bins in full]
+
+    def lower_median(bins, n):
+        rank = (n - 1) // 2
+        for j, count in enumerate(bins):
+            if rank < count:
+                return j - k
+            rank -= count
+        raise AssertionError("ADC median rank is outside the training histogram")
+
+    def errors(hist, n, held):
+        pooled = lower_median(hist[-1], n * lane_count)
+        return (sum(abs(shift - pooled) for shift in held),
+                sum(abs(shift - lower_median(hist[i], n)) for i, shift in enumerate(held)))
+
+    methods = ("pooled_offset", "same_lane_offset")
+    outcomes = ("lower_error", "equal_error", "higher_error")
+    transition = {name: {old: dict.fromkeys(outcomes, 0) for old in outcomes}
+                  for name in methods}
+    support = Counter()
+    persistence_sum = 0
+    ordinary_sums = [0, 0]
+    embargo_sums = [0, 0]
+    left = right = 0
+    n_addresses = len(addresses)
+    for target, (addr, held) in enumerate(zip(addresses, shifts)):
+        # Both boundaries move monotonically. Remove the newly entered right
+        # addresses first, then restore departed left addresses. Each address
+        # enters and leaves the excluded window at most once.
+        while right < n_addresses and addresses[right] <= addr + radius:
+            adjust(embargoed, shifts[right], -1)
+            right += 1
+        while addresses[left] < addr - radius:
+            adjust(embargoed, shifts[left], 1)
+            left += 1
+        assert left <= target < right
+        n = n_addresses - (right - left)
+        support[n] += 1
+        if not n:
+            continue
+        persist = sum(map(abs, held))
+        adjust(full, held, -1)
+        ordinary = errors(full, n_addresses - 1, held)
+        adjust(full, held, 1)
+        guarded = errors(embargoed, n, held)
+        persistence_sum += persist
+        for i, name in enumerate(methods):
+            ordinary_sums[i] += ordinary[i]
+            embargo_sums[i] += guarded[i]
+            a = outcomes[1 + (ordinary[i] > persist) - (ordinary[i] < persist)]
+            b = outcomes[1 + (guarded[i] > persist) - (guarded[i] < persist)]
+            transition[name][a][b] += 1
+
+    scored = n_addresses - support[0]
+    return {
+        "excluded_native_address_radius": radius,
+        "scored_address_groups": scored,
+        "unsupported_address_groups": support[0],
+        "scored_native_lane_pairs": scored * lane_count,
+        "address_groups_by_embargo_fit_group_count":
+            {str(n): count for n, count in sorted(support.items())},
+        "same_query_persistence_abs_error_sum_adc_codes": persistence_sum if scored else None,
+        "ordinary_abs_error_sum_adc_codes": dict(zip(methods, ordinary_sums)) if scored else None,
+        "embargoed_abs_error_sum_adc_codes": dict(zip(methods, embargo_sums)) if scored else None,
+        "paired_order_vs_persistence_transitions": transition,
+        "interpretation": (
+            "Exclude all recorded addresses within the inclusive numerical radius of each "
+            "held address. Refit lower medians without clipping and compare ordinary "
+            "single-address holdout on exactly the same supported queries. Numerical "
+            "address distance is not physical proximity, chronology or chip transfer."
+        ),
+    }
+
+
 def adc_excursion_concentration(groups, limit):
     """Count address-level concentration above a declared per-lane code budget."""
     if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
@@ -709,7 +802,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
-          adc_bottleneck_limit=None, diagnose_offset_projection=False, chip_id=None):
+          adc_bottleneck_limit=None, diagnose_offset_projection=False,
+          adc_offset_embargo_radius=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -789,6 +883,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
     if diagnose_offset_transfer or diagnose_offset_projection:
         report["adc_offset_transfer"] = adc_offset_transfer(
             groups, diagnose_projection=diagnose_offset_projection)
+    if adc_offset_embargo_radius is not None:
+        report["adc_offset_embargo"] = adc_offset_embargo(groups, adc_offset_embargo_radius)
     if adc_excursion_limit is not None:
         report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
     if adc_bank_plus_lanes is not None:
@@ -833,6 +929,9 @@ def main():
     parser.add_argument("--diagnose-adc-offset-projection", action="store_true",
                         help="also compare address-held-out ADC offsets after projecting predictions "
                              "onto accepted codes (implies --diagnose-adc-offset-transfer)")
+    parser.add_argument("--adc-offset-embargo-radius", metavar="DISTANCE",
+                        help="score offset transfer after excluding all addresses within an "
+                             "inclusive numerical distance of each held address")
     parser.add_argument("--adc-excursion-limit", metavar="CODES",
                         help="count address-level concentration of absolute ADC changes strictly over "
                              f"this declared integer code limit (0–{MAX_ADC_EXCURSION})")
@@ -847,6 +946,12 @@ def main():
     args = parser.parse_args()
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
         parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
+    embargo_radius = None
+    if args.adc_offset_embargo_radius is not None:
+        token = args.adc_offset_embargo_radius
+        if not INTEGER.fullmatch(token):
+            parser.error("ADC offset embargo radius must be an unsigned native address distance")
+        embargo_radius = int(token)
     plus = None
     if args.adc_bank_plus_lanes is not None:
         tokens = args.adc_bank_plus_lanes.split(",")
@@ -908,6 +1013,7 @@ def main():
                                     diagnose_threshold_flow=args.diagnose_adc_threshold_flow,
                                     adc_bottleneck_limit=bottleneck_limit,
                                     diagnose_offset_projection=args.diagnose_adc_offset_projection,
+                                    adc_offset_embargo_radius=embargo_radius,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
