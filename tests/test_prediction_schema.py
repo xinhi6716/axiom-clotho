@@ -496,6 +496,70 @@ class PredictionSchemaTests(unittest.TestCase):
                 write_bundle(self.root, legacy, csv=raw)
                 self.assertEqual(replay().returncode, 0)
 
+    def test_greedy_prediction_receipts_reject_impossible_held_loads(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        labels = list("abbccccddddd")
+        frame = pd.DataFrame({"g": labels, "x": range(12), "y": [0] * 12,
+                              "d": ["early" if g in "ab" else "late" for g in labels]})
+        cases = (("1.1", ("dummy",), {}),
+                 ("1.2", ("dummy",), {"categorical_encoding": "distinct-v2"}),
+                 ("1.3", ("group_median",), {}),
+                 ("1.5", ("group_balanced_ridge",), {}))
+        for version, baselines, options in cases:
+            with self.subTest(version=version):
+                fit = fit_predict(frame, frame[["x"]].head(2), target="y", group="g",
+                                  features=["x"], baselines=baselines, inner_splits=2, **options)
+                fit.write(self.root, overwrite=True)
+                self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, version)
+                under_test = copy.deepcopy(fit.manifest)
+                raw = (self.root / "predictions.csv").read_bytes()
+                for fold, (held, trained, small, large) in enumerate(
+                        (("ab", "cd", 4, 5), ("cd", "ab", 1, 2))):
+                    train, test = small + large, 12 - small - large
+                    under_test["inner_folds"][fold].update(
+                        train_groups=list(trained), test_groups=list(held),
+                        train_rows=train, test_rows=test, train_group_count=2, test_group_count=2)
+                    for receipt in under_test["inner_selection"]:
+                        if "inner_fit_details" not in receipt:
+                            continue
+                        item = receipt["inner_fit_details"][fold]
+                        item.update(train_rows=train, test_rows=test)
+                        item["details"]["training_rows"] = train
+                        if version == "1.5":
+                            item["details"].update(
+                                min_training_group_size=small, max_training_group_size=large,
+                                min_row_weight=train / (2 * large),
+                                max_row_weight=train / (2 * small), sum_row_weights=float(train))
+                # Totals, rosters, weighted zero errors and per-fit totals
+                # agree, but no largest-first grouped splitter can hold
+                # out 9 rows in two groups while another fold has 3 rows.
+                under_test["environment"]["numpy"] = "historical-backend"
+                write_bundle(self.root, under_test, csv=raw)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                with self.assertRaisesRegex(ValueError, "held-out loads are impossible"):
+                    validate_prediction_bundle_schema(self.root)
+                if version == "1.3":
+                    before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+                    result = subprocess.run(
+                        [sys.executable, "-m", "groupbench", "validate-prediction-bundle", str(self.root)],
+                        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("held-out loads are impossible", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, before)
+
+        # Domain-held-out folds intentionally use those same unbalanced
+        # group partitions; this is valid and not a GroupKFold receipt.
+        fit = fit_predict(frame, frame[["x"]].head(2), target="y", group="g", features=["x"],
+                          baselines=("group_median",), inner_splits=None, domain="d",
+                          inner_strategy="leave_one_domain_out")
+        fit.write(self.root, overwrite=True)
+        self.assertEqual([f["test_rows"] for f in fit.manifest["inner_folds"]], [3, 9])
+        self.assertEqual(validate_prediction_bundle_schema(self.root).schema_version, "1.4")
+
     def test_count_types_and_bounds(self):
         for key in ("n_training_rows", "n_training_groups", "n_predictions"):
             for bad in (True, False, 0, -1, 1.0, "2", None, 20001):

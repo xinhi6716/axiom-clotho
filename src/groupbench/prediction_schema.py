@@ -311,6 +311,19 @@ def _check_prediction_inner_group_identities(audits, prefix="extended"):
         _fail(error)
 
 
+def _check_greedy_inner_load_bound(audits, prefix):
+    """Bound grouped fold loads even when the source group sizes are absent."""
+    least_rows = min(audit["test_rows"] for audit in audits)
+    for audit in audits:
+        rows, groups = audit["test_rows"], audit["test_group_count"]
+        # Immediately before the last group was put into this fold, its load
+        # was the global minimum. That minimum can only increase afterward.
+        # Largest-first scheduling makes the last group no larger than the
+        # mean group size in the fold. No seed or source rows are needed.
+        if rows - least_rows > rows // groups:
+            _fail(f"{prefix} inner held-out loads are impossible for the greedy grouped schedule.")
+
+
 def _check_prediction_inner_fold_counts(audits, rows, groups, inner_splits, prefix="extended"):
     if not isinstance(audits, list) or len(audits) != inner_splits:
         _fail(f"{prefix} inner fold coverage differs.")
@@ -1041,6 +1054,7 @@ def _metadata(manifest):
         if type(inner) is not int or not 2 <= inner <= n_groups:
             _fail("prediction inner fold count is missing or invalid.")
         _check_prediction_inner_fold_counts(audits, n_train, n_groups, inner, "prediction")
+        _check_greedy_inner_load_bound(audits, "prediction")
         _check_prediction_inner_group_identities(audits, "prediction")
         # Narrow historical artifacts can omit all or part of this receipt.
         # A complete writer declaration can be ranked without loading a fit.
@@ -1060,12 +1074,14 @@ def _metadata(manifest):
         if version == "1.5":
             _extended_selection_v2(manifest, n_train, manifest["n_training_groups"], inner,
                                    config.get("random_state"), config, feature_schema=manifest.get("feature_schema"))
+            _check_greedy_inner_load_bound(manifest["inner_folds"], "extended-families-v2 prediction")
         elif optional:
             _optional_selection_metadata(
                 manifest, n_train, manifest["n_training_groups"], inner,
                 config.get("random_state"), optional,
                 width_profile=_width_profile(manifest.get("feature_schema"), None))
         if version == "1.3":
+            _check_greedy_inner_load_bound(manifest["inner_folds"], "extended prediction")
             _check_prediction_inner_group_identities(manifest["inner_folds"])
             _check_extended_v1_selected_candidate(manifest, config)
         if version == "1.4":
