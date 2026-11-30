@@ -270,12 +270,57 @@ def local_leg_row_support(traces, outcomes, expected):
     return result
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None):
+def local_return_grid_support(traces, outcomes):
+    """Compare exact interior voltage grids within each accepted trace."""
+    polarities = ("positive", "negative")
+    report = {
+        "traces_with_usable_local_geometry": 0,
+        "traces_without_usable_local_geometry": 0,
+        "by_polarity": {polarity: dict.fromkeys((
+            "shared_interior_voltage_pairs", "outbound_only_interior_voltages",
+            "return_only_interior_voltages", "traces_with_identical_nonempty_interior_grids",
+            "traces_with_partially_shared_interior_grids",
+            "traces_with_no_shared_interior_voltages",
+            "traces_with_both_interior_grids_empty",
+        ), 0) for polarity in polarities},
+    }
+    for points, (status, _) in zip(traces.values(), outcomes):
+        if status != "four_local_clock_segments_with_matched_voltage_edges":
+            report["traces_without_usable_local_geometry"] += 1
+            continue
+        report["traces_with_usable_local_geometry"] += 1
+        legs = [[points[0][1]]]
+        for (prior, _), (clock, voltage) in zip(points, points[1:]):
+            if clock < prior:
+                legs.append([])
+            legs[-1].append(voltage)
+        for polarity, index in zip(polarities, (0, 2)):
+            outbound, back = (set(leg[1:-1]) for leg in legs[index:index + 2])
+            shared = len(outbound & back)
+            tally = report["by_polarity"][polarity]
+            tally["shared_interior_voltage_pairs"] += shared
+            tally["outbound_only_interior_voltages"] += len(outbound) - shared
+            tally["return_only_interior_voltages"] += len(back) - shared
+            if not outbound and not back:
+                key = "traces_with_both_interior_grids_empty"
+            elif not shared:
+                key = "traces_with_no_shared_interior_voltages"
+            elif outbound == back:
+                key = "traces_with_identical_nonempty_interior_grids"
+            else:
+                key = "traces_with_partially_shared_interior_grids"
+            tally[key] += 1
+    return report
+
+
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None, compare_local_return_grids=False):
     expected = expected_trace_ids(expected_trace_roster) if expected_trace_roster is not None else None
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
     if local_leg_rows is not None and not local_clocks:
         raise ValueError("local leg row counts require confirmed local clocks")
+    if compare_local_return_grids and not local_clocks:
+        raise ValueError("return-grid comparison requires confirmed local clocks")
     steps = declared_cadences(voltage_step_spec, "voltage step")
     if steps and not local_clocks:
         raise ValueError("local voltage step requires confirmed local clocks")
@@ -347,6 +392,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         report["declared_local_leg_row_support"] = local_leg_row_support(traces, outcomes, local_leg_rows)
     if steps:
         report["declared_local_voltage_step_support"] = local_cadence_support(traces, outcomes, steps, voltage_step=True)
+    if compare_local_return_grids:
+        report["local_return_grid_support"] = local_return_grid_support(traces, outcomes)
     return report
 
 
@@ -376,13 +423,17 @@ def main():
                         help="expected rows on each of four confirmed local legs, including both endpoints")
     parser.add_argument("--local-voltage-step-v", action="append", nargs=3, metavar=("LEG", "MIN", "MAX"),
                         help="closed absolute voltage-step bounds on one local leg, never across resets")
+    parser.add_argument("--compare-local-return-voltage-grids", action="store_true",
+                        help="count exact shared and one-sided interior voltages within each trace/polarity; "
+                             "requires confirmed local clocks, excludes zeros and the shared apex")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
                        cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
                        bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows,
-                       voltage_step_spec=args.local_voltage_step_v, expected_trace_roster=args.expected_trace_roster)
+                       voltage_step_spec=args.local_voltage_step_v, expected_trace_roster=args.expected_trace_roster,
+                       compare_local_return_grids=args.compare_local_return_voltage_grids)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:

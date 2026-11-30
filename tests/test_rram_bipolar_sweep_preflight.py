@@ -312,3 +312,49 @@ class BipolarSweepPreflight(unittest.TestCase):
                          {"1": {"within": 4}})
         self.assertEqual(check(rows, extra=options[:4]).returncode, 2)
         self.assertEqual(check(rows, local=True, extra=options[:4] * 2).returncode, 2)
+
+    def test_return_voltage_grid_checks_exact_interiors_within_trace_and_polarity(self):
+        def build(key, *legs):
+            return [(key, time, voltage) for leg in legs for time, voltage in enumerate(leg)]
+
+        rows = build("private_a", (0, "0.25", "0.5", 1), (1, "0.50", "0.4", 0),
+                     (0, "-0.5", -1), (-1, "-0.500000000000000000000000000001", 0))
+        rows += build("private_b", (0, "0.4", 1), (1, "0.400", 0),
+                      (0, -1), (-1, 0))
+        rows += build("private_c", (0, "0.7", 1), (1, 0),
+                      (0, "-0.3", -1), (-1, "-0.30", 0))
+        rows += [("private_bad", 0, 0)]
+        option = ("--compare-local-return-voltage-grids",)
+        got = check(rows, local=True, extra=option)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertNotIn("private", got.stdout)
+        report = json.loads(got.stdout)
+        support = report.pop("local_return_grid_support")
+        self.assertEqual(report, json.loads(check(rows, local=True).stdout))
+        self.assertEqual(support, {
+            "traces_with_usable_local_geometry": 3,
+            "traces_without_usable_local_geometry": 1,
+            "by_polarity": {
+                "positive": {
+                    "shared_interior_voltage_pairs": 2,
+                    "outbound_only_interior_voltages": 2,
+                    "return_only_interior_voltages": 1,
+                    "traces_with_identical_nonempty_interior_grids": 1,
+                    "traces_with_partially_shared_interior_grids": 1,
+                    "traces_with_no_shared_interior_voltages": 1,
+                    "traces_with_both_interior_grids_empty": 0,
+                },
+                "negative": {
+                    "shared_interior_voltage_pairs": 1,
+                    "outbound_only_interior_voltages": 1,
+                    "return_only_interior_voltages": 1,
+                    "traces_with_identical_nonempty_interior_grids": 1,
+                    "traces_with_partially_shared_interior_grids": 0,
+                    "traces_with_no_shared_interior_voltages": 1,
+                    "traces_with_both_interior_grids_empty": 1,
+                },
+            },
+        })
+        invalid = check(rows, extra=option)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertFalse(invalid.stdout)
