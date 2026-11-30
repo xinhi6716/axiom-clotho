@@ -568,3 +568,37 @@ fn subnormal_current_fraction_keeps_gate_interpolation_precision() {
         assert_eq!(reverse.criterion_source_rows, [4, 3]);
     }
 }
+
+#[test]
+fn near_zero_criterion_preserves_opposite_gate_product_residual() {
+    let mut s = samples();
+    s.truncate(3);
+    for (q, (gate, current)) in s.iter_mut().zip([(-2.0, 1.0), (7.0, 6.0), (8.0, 7.0)]) {
+        q.gate_voltage_v = gate;
+        q.drain_current_a = current;
+    }
+    let mut p = settings();
+    p.window_min_v = -2.0;
+    p.window_max_v = 8.0;
+    p.max_bracket_span_v = 9.0;
+    let rounded = 19.0_f64 / 9.0;
+    for criterion in [f64::from_bits(rounded.to_bits() - 1), rounded,
+                      f64::from_bits(rounded.to_bits() + 1)] {
+        // Fused evaluation independently computes the residual of 9*c - 19.
+        let expected = 9.0_f64.mul_add(criterion, -19.0) / 5.0;
+        assert_ne!(expected, 0.0);
+        for sign in [1.0, -1.0] {
+            p.positive_current = sign > 0.0;
+            p.criterion_a = sign * criterion;
+            let mut sweep: Vec<_> = s.iter().map(|q| Sample {
+                drain_current_a: sign * q.drain_current_a,
+                ..*q
+            }).collect();
+            for _ in 0..2 {
+                let got = extract_branch(&acquisition(), &sweep, p).unwrap();
+                assert_eq!(got.criterion_gate_voltage_v.to_bits(), expected.to_bits());
+                sweep.reverse();
+            }
+        }
+    }
+}

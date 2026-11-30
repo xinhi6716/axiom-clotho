@@ -241,7 +241,35 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
         } else {
             far.gate_voltage_v * t
         };
-        let estimate = near.gate_voltage_v * (1.0 - t) + far_term;
+        let near_term = near.gate_voltage_v * (1.0 - t);
+        let mut estimate = near_term + far_term;
+        if near_term.is_sign_positive() != far_term.is_sign_positive()
+            && estimate.abs() < 1e-5 * near_term.abs().max(far_term.abs())
+        {
+            // Near zero, forming normalized weights first can destroy the
+            // entire signal. Accumulate unnormalized distance products with
+            // their subtraction and multiplication residuals, then divide.
+            let distance = |a: f64, b: f64| {
+                let (hi, lo) = if a >= b { (a, b) } else { (b, a) };
+                let leading = hi - lo;
+                let reconstructed_lo = hi - leading;
+                let error = (hi - (leading + reconstructed_lo)) + (reconstructed_lo - lo);
+                (leading, error)
+            };
+            let (dn, en) = distance(p.criterion_a, near.drain_current_a);
+            let (df, ef) = distance(p.criterion_a, far.drain_current_a);
+            let u = near.gate_voltage_v * df;
+            let v = far.gate_voltage_v * dn;
+            // Avoid the unnormalized route when its product scale
+            // would itself lose precision through underflow.
+            if u.is_normal() && v.is_normal() {
+                // Similar-magnitude opposite-sign terms subtract exactly.
+                let product_error =
+                    near.gate_voltage_v.mul_add(df, -u) + far.gate_voltage_v.mul_add(dn, -v);
+                let offset_error = near.gate_voltage_v * ef + far.gate_voltage_v * en;
+                estimate = ((u + v) + (product_error + offset_error)) / current_span;
+            }
+        }
         let lo = near.gate_voltage_v.min(far.gate_voltage_v);
         let hi = near.gate_voltage_v.max(far.gate_voltage_v);
         // The current crossing is already strictly inside this measured
