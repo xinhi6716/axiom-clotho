@@ -69,6 +69,14 @@ explicit mixed data and logistic/prevalence models while preserving v1/v2 numeri
 reads. See [scope and contracts](RUST_BINARY_AND_MIXED.md). This is not a parity
 claim for sklearn estimators, encoders, random splits or legacy artifacts.
 
+The Rust library also exposes `clotho_core::classification_metrics::binary_average_precision`
+for saved, unweighted binary probabilities. It admits an entire equal-score
+block at once, then sums precision weighted by the recall gained at that block.
+This is noninterpolated average precision, not a trapezoidal area or a threshold
+search. Signed zeros tie; no positives yields `None`, and a validated
+all-positive cohort yields 1. This is a separate API: the existing binary
+metrics result and the current CLI report schemas are unchanged.
+
 A further native slice adds `selection.rs` and `clotho compare`: bounded nested
 grouped numeric regression comparison with explicit candidates, fit budgeting,
 failure accounting and untouched outer-fold predictions. See the

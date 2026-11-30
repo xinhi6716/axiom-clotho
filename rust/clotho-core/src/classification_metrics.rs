@@ -12,7 +12,8 @@ use std::{cmp::Ordering, fmt};
 /// loss, not the decision threshold, Brier score, or ROC AUC.
 pub const LOG_LOSS_EPSILON: f64 = 1e-15;
 
-/// Invalid inputs to [`binary_metrics`]. Errors contain no individual values.
+/// Invalid inputs to [`binary_metrics`] or [`binary_average_precision`].
+/// Errors contain no individual values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClassificationMetricsError {
     /// No observations were supplied.
@@ -92,6 +93,67 @@ pub struct BinaryMetrics {
     /// Number of actual positives predicted negative. The trailing underscore
     /// avoids Rust's reserved `fn` keyword.
     pub fn_: usize,
+}
+
+/// Noninterpolated average precision for positive class one.
+///
+/// At each distinct score, admit the entire equal-score block before
+/// computing precision. Sum each block's precision weighted by its recall
+/// increment, using the original, unclipped scores. This is not trapezoidal
+/// PR area, calibrated performance, or a decision-threshold recommendation.
+/// Signed zeros tie, and permutations within ties cannot change the score.
+/// Validated cohorts with no positives return `None`; all-positive cohorts
+/// return `Some(1.0)`. No rows are removed. Uses O(n log n) time and O(n)
+/// additional storage in the general case.
+pub fn binary_average_precision(
+    y_true: &[f64],
+    probability: &[f64],
+) -> Result<Option<f64>, ClassificationMetricsError> {
+    if y_true.len() != probability.len() {
+        return Err(ClassificationMetricsError::Shape);
+    }
+    if y_true.is_empty() {
+        return Err(ClassificationMetricsError::Empty);
+    }
+    let mut positives = 0;
+    for &label in y_true {
+        if label != 0.0 && label != 1.0 {
+            return Err(ClassificationMetricsError::InvalidLabel);
+        }
+        positives += usize::from(label == 1.0);
+    }
+    if probability.iter().any(|p| !(0.0..=1.0).contains(p)) {
+        return Err(ClassificationMetricsError::InvalidProbability);
+    }
+    if positives == 0 {
+        return Ok(None);
+    }
+    if positives == y_true.len() {
+        return Ok(Some(1.0));
+    }
+
+    // For accepted finite nonnegative scores the positive binary64 bit
+    // pattern orders scores numerically. Coalesce signed zero explicitly
+    // before packing the below-sign-bit score with a one-bit label.
+    let mut ranked: Vec<_> = probability.iter().zip(y_true).map(|(&score, &label)| {
+        let key = if score == 0.0 { 0 } else { score.to_bits() };
+        (key << 1) | u64::from(label == 1.0)
+    }).collect();
+    ranked.sort_unstable_by(|a, b| b.cmp(a));
+
+    let (mut seen, mut hits) = (0, 0);
+    let mut weighted = CompensatedSum::default();
+    for block in ranked.chunk_by(|a, b| a >> 1 == b >> 1) {
+        let delta = block.iter().filter(|&&row| row & 1 == 1).count();
+        seen += block.len();
+        hits += delta;
+        if delta != 0 {
+            weighted.add(delta as f64 * (hits as f64 / seen as f64));
+        }
+    }
+    // The exact aggregate lies in [0, 1]. Bound any final floating-point
+    // summation roundoff without altering supported precision increments.
+    Ok(Some((weighted.total() / positives as f64).min(1.0)))
 }
 
 /// Evaluate binary labels against probabilities of the positive class.
