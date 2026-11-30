@@ -104,13 +104,38 @@ def aperture_order(early, late):
     return "overlapping_apertures"
 
 
+def aperture_elapsed_status(early, late, band):
+    """Compare a closed elapsed band with all differences of two half-open apertures."""
+    if early is None or late is None:
+        return "missing_aperture"
+    early_source, start_early, end_early = early
+    late_source, start_late, end_late = late
+    if early_source != late_source:
+        return "incomparable_aperture_timebases"
+    # Integration can use times anywhere in the half-open apertures, not
+    # just integer tick markers. Neither extreme difference is attainable.
+    low, high = start_late - end_early, end_late - start_early
+    minimum, maximum = band
+    if high <= minimum or low >= maximum:
+        return "outside_band"
+    if minimum <= low and high <= maximum:
+        return "within_band"
+    return "ambiguous_band"
+
+
 def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
-          status_path=None, require_ordered_apertures=False):
+          status_path=None, require_ordered_apertures=False, elapsed_band=None):
     if (aperture_path is None) != (status_path is None):
         raise ValueError
     check_aperture = aperture_path is not None
     if require_ordered_apertures and not check_aperture:
         raise ValueError("ordered aperture check requires both aperture sidecars")
+    if elapsed_band is not None:
+        if (not check_aperture or not isinstance(elapsed_band, (tuple, list))
+                or len(elapsed_band) != 2
+                or any(type(tick) is not int or not 0 <= tick < 10**19 for tick in elapsed_band)
+                or elapsed_band[0] > elapsed_band[1]):
+            raise ValueError("elapsed band needs ordered nonnegative integer limits and both aperture sidecars")
     profile_field = ("profile",) if require_profile else ()
     plan = {}
     for row in records(plan_path, ("pair", "expected_range") + profile_field):
@@ -135,7 +160,9 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
     aperture_counts = dict.fromkeys(("missing_aperture", "incompatible_timebase", "unobserved_aperture",
                                     "overlapping_status_windows", "unknown_status", "compliance",
                                     "overrange", "settling"), 0)
-    complete_with_aperture = complete_with_order = 0
+    complete_with_aperture = complete_with_order = complete_with_elapsed = 0
+    elapsed_counts = dict.fromkeys(("within_band", "outside_band", "ambiguous_band",
+                                   "missing_aperture", "incomparable_aperture_timebases"), 0)
     order_counts = dict.fromkeys(("ordered_nonoverlapping", "missing_aperture",
                                  "incomparable_aperture_timebases", "reversed_order",
                                  "overlapping_apertures"), 0)
@@ -183,10 +210,17 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
                 aperture_counts[flag] += 1
             full_status = not flags and profile_status == "complete" and not interval_flags
             complete_with_aperture += full_status
-            if require_ordered_apertures:
-                order = aperture_order(apertures.get((pair, "early")), apertures.get((pair, "late")))
-                order_counts[order] += 1
-                complete_with_order += full_status and order == "ordered_nonoverlapping"
+            if require_ordered_apertures or elapsed_band is not None:
+                early, late = (apertures.get((pair, role)) for role in ROLES)
+                order = aperture_order(early, late)
+                if require_ordered_apertures:
+                    order_counts[order] += 1
+                    complete_with_order += full_status and order == "ordered_nonoverlapping"
+                if elapsed_band is not None:
+                    elapsed = aperture_elapsed_status(early, late, elapsed_band)
+                    elapsed_counts[elapsed] += 1
+                    complete_with_elapsed += (full_status and order == "ordered_nonoverlapping"
+                                              and elapsed == "within_band")
     result = {"planned_pairs": len(plan), "pairs_matching_status_and_range": complete,
               "pairs_by_reason_nonexclusive": reasons}
     if require_profile:
@@ -198,6 +232,9 @@ def audit(plan_path, quality_path, *, require_profile=False, aperture_path=None,
     if require_ordered_apertures:
         result.update(pairs_by_aperture_order=order_counts,
                       pairs_matching_with_ordered_aperture_status=complete_with_order)
+    if elapsed_band is not None:
+        result.update(pairs_by_aperture_elapsed_band=elapsed_counts,
+                      pairs_matching_within_elapsed_aperture_status=complete_with_elapsed)
     return result
 
 
@@ -222,15 +259,27 @@ def main():
                         help="CSV: same columns as apertures plus status; native interval diagnostics")
     parser.add_argument("--require-ordered-apertures", action="store_true",
                         help="also require matching clock/epoch and early aperture ending no later than late starts")
+    parser.add_argument("--aperture-elapsed-band-ticks", nargs=2, metavar=("MIN", "MAX"),
+                        help="gate the entire early-to-late aperture delay in an inclusive native tick band")
     args = parser.parse_args()
     if (args.apertures is None) != (args.status_windows is None):
         parser.error("--apertures and --status-windows must be supplied together")
     if args.require_ordered_apertures and args.apertures is None:
         parser.error("--require-ordered-apertures requires --apertures and --status-windows")
+    elapsed_band = None
+    if args.aperture_elapsed_band_ticks is not None:
+        if args.apertures is None:
+            parser.error("--aperture-elapsed-band-ticks requires --apertures and --status-windows")
+        if not all(TICK.fullmatch(token) for token in args.aperture_elapsed_band_ticks):
+            parser.error("elapsed band needs nonnegative integer ticks")
+        elapsed_band = tuple(map(int, args.aperture_elapsed_band_ticks))
+        if elapsed_band[0] > elapsed_band[1]:
+            parser.error("elapsed band limits must be ordered MIN MAX")
     try:
         result = audit(args.plan, args.quality, require_profile=args.require_profile,
                        aperture_path=args.apertures, status_path=args.status_windows,
-                       require_ordered_apertures=args.require_ordered_apertures)
+                       require_ordered_apertures=args.require_ordered_apertures,
+                       elapsed_band=elapsed_band)
     except (ValueError, OSError, csv.Error):
         parser.exit(2, "invalid read-quality metadata: check input schemas and pair declarations\n")
     print(json.dumps(result, sort_keys=True))
@@ -240,6 +289,8 @@ def main():
         gate = "pairs_matching_with_full_aperture_status"
     if args.require_ordered_apertures:
         gate = "pairs_matching_with_ordered_aperture_status"
+    if elapsed_band is not None:
+        gate = "pairs_matching_within_elapsed_aperture_status"
     return int(result["planned_pairs"] != result[gate])
 
 

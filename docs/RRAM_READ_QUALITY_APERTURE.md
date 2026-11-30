@@ -51,3 +51,27 @@ all planned pairs and one intersection count,
 full-aperture status gate, including any required profile, **and** verified
 native order. With the new option, exit 0 requires every planned pair to pass
 that intersection. Without it, the report and exit rule do not change.
+
+## Optional elapsed-aperture band
+
+Chronology alone cannot certify that a pair measures a prescribed elapsed
+age. Use `--aperture-elapsed-band-ticks MIN MAX` with both sidecars and
+freeze the nonnegative, inclusive integer limits separately from the capture.
+For apertures `[early_start,early_end)` and `[late_start,late_end)` on the
+same clock and epoch, the possible late-minus-early ages are the open
+interval `(late_start - early_end, late_end - early_start)` in tick units.
+The effective read can occur between tick markers; the aperture midpoint
+is not used as an assumed effective age. E.g., `[0,10)` followed by
+`[105,115)` is ordered, but cannot certify the closed band `[100,110]`:
+some compatible ages are outside it.
+
+The output adds mutually exclusive `pairs_by_aperture_elapsed_band` counts
+(`within_band`, `outside_band`, `ambiguous_band`, `missing_aperture`,
+`incomparable_aperture_timebases`) over all planned pairs. An outside
+interval whose unattainable endpoint just touches the band remains outside.
+Exit 0 requires every pair to satisfy the full quality/range/profile checks,
+non-overlapping native chronology, and the entire-band condition, counted
+by `pairs_matching_within_elapsed_aperture_status`. The earlier options
+and reports still apply unchanged when this option is omitted. The native
+tick-to-physical-time calibration, actual weighting of the ADC integration,
+and any physical retention eligibility need independent evidence.

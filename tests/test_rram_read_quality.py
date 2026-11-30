@@ -1,3 +1,4 @@
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -5,9 +6,12 @@ import sys
 import tempfile
 import unittest
 
+from tools.preflight_rram_read_quality import aperture_elapsed_status
+
 
 class ReadQualityTest(unittest.TestCase):
-    def run_audit(self, plan, measured, *, profiles=False, apertures=None, windows=None, ordered=False):
+    def run_audit(self, plan, measured, *, profiles=False, apertures=None, windows=None, ordered=False,
+                  elapsed=None):
         with tempfile.TemporaryDirectory() as directory:
             plan_path, reads_path = (Path(directory) / name for name in ("plan.csv", "reads.csv"))
             suffix = ",profile" if profiles else ""
@@ -24,7 +28,9 @@ class ReadQualityTest(unittest.TestCase):
                 [sys.executable, str(Path(__file__).resolve().parents[1] /
                  "tools/preflight_rram_read_quality.py"), "--plan", str(plan_path),
                  "--quality", str(reads_path), *(["--require-profile"] if profiles else []),
-                 *(["--require-ordered-apertures"] if ordered else []), *options], text=True, capture_output=True)
+                 *(["--require-ordered-apertures"] if ordered else []),
+                 *(["--aperture-elapsed-band-ticks", *elapsed] if elapsed is not None else []),
+                 *options], text=True, capture_output=True)
 
     def test_fixed_denominator_and_nonexclusive_flags(self):
         got = self.run_audit(
@@ -211,3 +217,72 @@ class ReadQualityTest(unittest.TestCase):
         missed = self.run_audit(plan, reads, ordered=True)
         self.assertEqual((missed.returncode, missed.stdout), (2, ""))
         self.assertIn("requires --apertures and --status-windows", missed.stderr)
+
+
+    def test_elapsed_gate_exposes_chronology_counterexample_and_preserves_denominator(self):
+        origin = 2**53 + 1
+        roster = {
+            "in": (0, 5, 105, 110, "c"),
+            "ambiguous": (0, 10, 105, 115, "c"),  # effective age spans (95, 115)
+            "open-edge": (0, 4, 90, 100, "c"),  # age 100 not attainable
+            "out": (0, 5, 120, 125, "c"),
+            "missing": (0, 5, None, None, "c"),
+            "different": (0, 5, 105, 110, "d"),
+            "fault": (0, 5, 105, 110, "c"),
+        }
+        plan, measured, apertures, windows = [], [], [], []
+        for pair, (a, b, c, d, late_clock) in roster.items():
+            plan.append(f"{pair},R1\n")
+            for role, clock, start, end in (("early", "c", a, b), ("late", late_clock, c, d)):
+                measured.append(f"{pair},{role},settled,R1\n")
+                if start is not None:
+                    row = f"{pair},{role},{clock},e,{origin+start},{origin+end}"
+                    apertures.append(row + "\n")
+                    status = "overrange" if pair == "fault" and role == "late" else "settled"
+                    windows.append(row + f",{status}\n")
+        args = ("".join(plan), "".join(measured))
+        kwargs = dict(apertures="".join(apertures), windows="".join(windows), ordered=True)
+        chronology = self.run_audit(*args, **kwargs)
+        elapsed = self.run_audit(*args, **kwargs, elapsed=("100", "110"))
+        report = json.loads(elapsed.stdout)
+        self.assertEqual(elapsed.returncode, 1)
+        self.assertEqual(report["planned_pairs"], len(roster))
+        self.assertEqual(report.pop("pairs_matching_within_elapsed_aperture_status"), 1)
+        self.assertEqual(report.pop("pairs_by_aperture_elapsed_band"), {
+            "within_band": 2, "outside_band": 2, "ambiguous_band": 1,
+            "missing_aperture": 1, "incomparable_aperture_timebases": 1,
+        })
+        self.assertEqual(report["pairs_matching_with_ordered_aperture_status"], 4)
+        self.assertEqual(report, json.loads(chronology.stdout))
+        self.assertNotIn(str(origin), elapsed.stdout)
+
+    def test_elapsed_gate_exit_and_fail_closed(self):
+        plan = "P,R1\n"
+        reads = "P,early,settled,R1\nP,late,settled,R1\n"
+        rows = ("P,early,c,e,0,5", "P,late,c,e,105,110")
+        sidecars = dict(apertures="".join(row+"\n" for row in rows),
+                        windows="".join(row+",settled\n" for row in rows))
+        self.assertEqual(self.run_audit(plan, reads, **sidecars, elapsed=("100", "110")).returncode, 0)
+        self.assertEqual(self.run_audit(plan, reads, **sidecars, elapsed=("101", "110")).returncode, 1)
+        for options in ({"elapsed": ("0", "10")},
+                        {**sidecars, "elapsed": ("110", "109")},
+                        {**sidecars, "elapsed": ("0.5", "120")},
+                        {**sidecars, "elapsed": ("0", str(10**19))}):
+            cp = self.run_audit(plan, reads, **options)
+            self.assertEqual((cp.returncode, cp.stdout), (2, ""))
+
+    def test_elapsed_classification_matches_pairwise_half_tick_enumeration(self):
+        apertures = [(a, b) for a in range(5) for b in range(a+1, 6)]
+        bands = [(a, b) for a in range(7) for b in range(a, 7)]
+        source = ("clk", "epoch")
+        for (a, b), (c, d) in product(apertures, repeat=2):
+            # All endpoints of the symbolic difference set are integral.
+            # Half-tick resolution observes both any boundary and any open slab.
+            differences = {late - early for early in range(2*a, 2*b)
+                           for late in range(2*c, 2*d)}
+            for lo, hi in bands:
+                observations = {2*lo <= diff <= 2*hi for diff in differences}
+                want = "within_band" if observations == {True} else (
+                    "outside_band" if observations == {False} else "ambiguous_band")
+                got = aperture_elapsed_status((source, a, b), (source, c, d), (lo, hi))
+                self.assertEqual(got, want, (a, b, c, d, lo, hi))
