@@ -225,12 +225,19 @@ pub(crate) fn mse_skill_from_checked_rmse(
     }
     // Ratios of subnormal RMSEs can be materially wrong after quantization:
     // [min, 0] and [min, min] both round to RMSE=min although SSE differs 2x.
-    // Keep the scalar-report formula unchanged in its supported normal range.
     if model_rmse.is_subnormal() || baseline_rmse.is_subnormal() {
         return Err(EvaluationError::NumericOverflow);
     }
     let ratio = model_rmse / baseline_rmse;
-    let score = 1.0 - ratio * ratio;
+    let score = if (ratio - 1.0).abs() <= 1.0 / 1024.0 {
+        // The represented RMSEs are within a factor of two, so their
+        // difference is exact (including subnormal differences). Form that
+        // difference before division; 1 - rounded_ratio² would otherwise
+        // magnify quotient roundoff for nearly tied forecasts.
+        ((baseline_rmse - model_rmse) / baseline_rmse) * (1.0 + ratio)
+    } else {
+        1.0 - ratio * ratio
+    };
     if !score.is_finite() {
         return Err(EvaluationError::NumericOverflow);
     }

@@ -70,3 +70,29 @@ fn subnormal_rmse_quantization_cannot_be_reported_as_a_skill_tie() {
         .unwrap().unwrap();
     assert!((score - 0.5).abs() < 1e-15);
 }
+
+#[test]
+fn near_tied_normal_rmse_preserves_small_signed_skill_across_scales() {
+    // For zeros observed and constant forecasts, both RMSEs are exactly the
+    // represented forecast magnitudes. Expected scores are rounded from the
+    // rational 1 - (model / baseline)^2, not from a rounded RMSE quotient.
+    for exponent in [-1022_i32, -500, 0, 500, 1023] {
+        let baseline = f64::from_bits(((exponent + 1023) as u64) << 52) * 1.875;
+        for (steps, expected) in [
+            (-5, 0x3cd5_5555_5555_5554),
+            (-1, 0x3cb1_1111_1111_1111),
+            (0, 0x0000_0000_0000_0000),
+            (1, 0xbcb1_1111_1111_1111),
+            (2, 0xbcc1_1111_1111_1112),
+        ] {
+            let model = f64::from_bits(baseline.to_bits().wrapping_add_signed(steps));
+            for n in [1, 4] {
+                let got = regression_mse_skill(&[0.0; 4][..n], &[model; 4][..n], &[baseline; 4][..n])
+                    .unwrap()
+                    .unwrap()
+                    .to_bits();
+                assert!(got.abs_diff(expected) <= 1, "{exponent} {steps} {n}: {got:#x} != {expected:#x}");
+            }
+        }
+    }
+}
