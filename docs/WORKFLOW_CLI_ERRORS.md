@@ -37,6 +37,11 @@ help displays the canonical `clotho` command name. Existing option names,
 required inputs, successful outputs, and exit statuses are unchanged. Calling
 `clotho` with no arguments still displays help and does not start a demo.
 
+Use the full declared spelling for long options. For example,
+`--run-invented-exam` does not opt in to an invented demo, and `--output`
+does not select `--output-dir`. The declared `-h` and `--help` forms
+continue to work.
+
 For `init`, `prepare`, `plan`, `run`, `score`, and `demo`, supply each
 option at most once. Repeating a configuration, input, output, or flag is a
 syntax error even when both occurrences have the same value or use different

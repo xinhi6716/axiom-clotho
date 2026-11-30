@@ -136,6 +136,12 @@ def main():
         require(args.expected_version in output.replace(';', ' ').split(),
                 name + ' version mismatch')
     command('vendored-component-integrity', cli('clotho', 'components'))
+    forbidden_demo = work / 'abbreviated demo must not run'
+    result = command('demo-reject-abbreviated-opt-in', cli('clotho', 'demo',
+                     '--output-dir', forbidden_demo, '--run-invented-exam'), expected=2)
+    require(result.stdout == '' and 'clotho demo --help' in result.stderr
+            and str(forbidden_demo) not in result.stderr and not forbidden_demo.exists(),
+            'Abbreviated demo opt-in must fail without output or path disclosure')
     fixture = source / 'examples/measurement-regression/fixtures'
     inputs = work / 'invented inputs'
     # Later outcomes are absent from the active input tree until after prediction.
@@ -157,6 +163,11 @@ def main():
     require(snapshot(work) == before_plan, 'Plan wrote or changed files')
     with (prepared / 'future.csv').open(encoding='utf-8', newline='') as stream:
         require('target' not in next(csv.reader(stream)), 'Future input contains targets')
+    result = command('run-reject-abbreviated-output', cli('mlcalc-workflow', 'run',
+                     '--prepared', prepared, '--output', run_dir), expected=2)
+    require(result.stdout == '' and 'clotho run --help' in result.stderr
+            and str(run_dir) not in result.stderr and snapshot(work) == before_plan,
+            'Abbreviated run option must fail without writes or path disclosure')
     command('run', cli('clotho', 'run', '--prepared', prepared, '--output-dir', run_dir))
     run_info = json.loads((run_dir / 'run.json').read_bytes())
     require(run_info['training_rows'] == 12 and len(run_info['future_cohort']) == 6,

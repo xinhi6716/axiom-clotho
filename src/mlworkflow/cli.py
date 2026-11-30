@@ -34,6 +34,11 @@ class DemoOutputError(ComponentError):
 
 
 class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        # A unique prefix is not an explicit workflow option or opt-in.
+        # Do not let a guessed flag start a stage or silently change its inputs.
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def error(self, message):
         # argparse's message can include supplied values, paths and unknown
         # options. Only show our declared syntax and a static command name.
@@ -180,7 +185,7 @@ Read the generated README.md before filling your own measurements and choices.""
 def init_main(arguments):
     from .contracts import WorkflowError
     from .scaffold import initialize
-    parser = Parser(prog="clotho init", allow_abbrev=False,
+    parser = Parser(prog="clotho init",
                     description="Create blank RRAM or FET input files, not invented measurements. "
                                 "Included in 0.3.0b4; not in the frozen 0.3.0b3 wheel. "
                                 "No fitting, extraction, download or upload.")

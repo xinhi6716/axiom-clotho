@@ -80,7 +80,7 @@ class WorkflowArgumentGuidanceTests(unittest.TestCase):
             ("--config", ["prepare", "--input-dir", "in", "--partitions", "part",
                           "--training-targets", "target", "--config", config,
                           "--output-dir", "PRIVATE", "--config=PRIVATE_OTHER"]),
-            ("--prepared", ["plan", "--prepared", "first", "--pre=PRIVATE"]),
+            ("--prepared", ["plan", "--prepared", "first", "--prepared=PRIVATE"]),
             ("--budget-summary", ["plan", "--prepared", "first", "--budget-summary", "--budget-summary"]),
             ("--output-dir", ["run", "--output-dir", "PRIVATE", "--prepared", "bundle",
                               "--output-dir=PRIVATE_OTHER"]),
@@ -97,6 +97,30 @@ class WorkflowArgumentGuidanceTests(unittest.TestCase):
                 self.assertIn(f"clotho {arguments[0]} --help", err)
                 for token in ("PRIVATE", "\x1b", "Traceback"):
                     self.assertNotIn(token, err)
+
+    def test_workflow_long_option_prefixes_are_not_explicit_arguments(self):
+        private = "PRIVATE_PATH"
+        cases = (
+            ["--ver"],
+            ["init", "--work", "rram", "--out", private],
+            ["prepare", "--input-d", private, "--partitions", private,
+             "--training-targets", private, "--config", private, "--output-dir", private],
+            ["plan", f"--pre={private}"],
+            ["plan", "--prepared", private, "--budget-s"],
+            ["run", "--prepared", private, "--out", private],
+            ["run", "--prepared", private, "--output-dir", private,
+             "--expected-prepared-receipt-sha", "1" * 64],
+            ["score", "--run-dir", private, "--outcome", private, "--output-dir", private],
+            ["demo", "--output-dir", private, "--run-invented-exam"],
+            ["demo", "--output", private, "--run-invented-example"],
+        )
+        for arguments in cases:
+            with self.subTest(command=arguments[0]):
+                code, out, err = self.invoke(arguments)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("invalid workflow arguments", err)
+                self.assertNotIn(private, err)
+                self.assertNotIn("1" * 64, err)
 
     def test_inline_option_like_value_is_not_a_duplicate(self):
         with patch("mlworkflow.regression.plan", return_value={}) as plan, \
