@@ -208,6 +208,88 @@ def paired_identified_bounds(*, variant, comparator, verified_pooled_final_failu
     }
 
 
+def pooled_survivor_conditional_bounds(*, variant, comparator, verified_pooled_ramp_survivors):
+    """Sharp signed later observed risk conditional on actual ramp survival.
+
+    Requires independent arm final-failure counts and a pooled ramp-survivor
+    count on disjoint exhaustive attempted rosters under equal disposition,
+    endpoint-window and threshold definitions. Counts do not verify that design.
+    Arms need not have equal roster sizes or common risk. No matching, causal
+    effect, statistical confidence or latent failure time is inferred.
+    """
+    if type(verified_pooled_ramp_survivors) is not int or verified_pooled_ramp_survivors < 0:
+        raise ValueError("verified pooled ramp survivor total must be a nonnegative integer")
+
+    def arm_support(arm, label):
+        if (not isinstance(arm, Mapping) or not all(k in arm for k in _REQUIRED_COUNTS)
+                or any(k not in (*_REQUIRED_COUNTS, *_OPTIONAL_COUNTS) for k in arm)
+                or type(arm.get("verified_final_failures")) is not int):
+            raise ValueError(f"{label} must provide stage counts and a verified final failure total")
+        try:
+            support = identified_bounds(**arm)["compatible_ramp_survivors"]
+        except ValueError as exc:
+            raise ValueError(f"{label}: {exc}") from exc
+        return (support["minimum"], support["maximum"], arm["attempted"],
+                arm["verified_final_failures"])
+
+    v_min, v_max, nv, fv = arm_support(variant, "variant")
+    c_min, c_max, nc, fc = arm_support(comparator, "comparator")
+    s = verified_pooled_ramp_survivors
+    lo, hi = max(v_min, s - c_max), min(v_max, s - c_min)
+    if lo > hi:
+        raise ValueError("verified pooled ramp survivor total conflicts with the two arm rosters")
+
+    # The number of survivors compatible with each arm's fixed final total
+    # is a contiguous integer interval. The pooled total induces a unique
+    # complement for every possible variant allocation.
+    undefined = [arm for arm, empty in (
+        ("variant", lo == 0), ("comparator", hi == s)) if empty]
+    first, last = max(1, lo), min(s - 1, hi)
+
+    def witness(v):
+        c = s - v
+        return {
+            "variant_survivors": v,
+            "comparator_survivors": c,
+            "variant_later_failures": fv - nv + v,
+            "comparator_later_failures": fc - nc + c,
+        }
+
+    report = {
+        "schema": "clotho.rram_retention_pooled_survivor_conditional_risk_difference.v1",
+        "estimand": "variant minus comparator later observed failure risk conditional on actual ramp survival",
+        "verified_pooled_ramp_survivors": s,
+        "variant_attempted": nv,
+        "comparator_attempted": nc,
+        "variant_verified_final_failures": fv,
+        "comparator_verified_final_failures": fc,
+        "compatible_variant_survivors": {"minimum": lo, "maximum": hi},
+        "possibly_empty_survivor_arms": undefined,
+        "risk_difference_bounds": None,
+        "allocation_witnesses": None,
+    }
+    if first > last:
+        report["conditional_status"] = "undefined_in_all_completions"
+        return report
+
+    # Late risk is 1 - (N-F)/S. If variant S increases, its risk
+    # cannot fall and the comparator risk cannot rise. The two extreme
+    # allocations with positive denominators therefore attain the bounds.
+    denominator = lcm(first, s-first, last, s-last)
+
+    def contrast(v):
+        return (nc - fc) * (denominator // (s-v)) - (nv - fv) * (denominator // v)
+
+    report.update(
+        conditional_status=("defined_only_when_both_arms_have_survivors" if undefined
+                            else "defined_in_all_completions"),
+        risk_difference_bounds={"lower_numerator": contrast(first),
+                                "upper_numerator": contrast(last), "denominator": denominator},
+        allocation_witnesses={"at_lower_bound": witness(first), "at_upper_bound": witness(last)},
+    )
+    return report
+
+
 def _add_arm_arguments(parser, arm=""):
     flag_prefix = f"{arm}-" if arm else ""
     optional = {
@@ -229,8 +311,18 @@ def _add_arm_arguments(parser, arm=""):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    paired = bool(argv and argv[0] == "paired")
-    if paired:
+    mode = argv[0] if argv and argv[0] in {"paired", "conditional"} else None
+    if mode == "conditional":
+        parser = argparse.ArgumentParser(
+            prog=f"{sys.argv[0]} conditional",
+            description="Exact signed late risk contrast under a verified pooled ramp-survivor count.",
+            epilog="Each arm also requires its own verified final failure total. "
+                   "Use fixed disjoint rosters and common threshold, window, and rules.",
+        )
+        _add_arm_arguments(parser, "variant")
+        _add_arm_arguments(parser, "comparator")
+        parser.add_argument("--verified-pooled-ramp-survivors", required=True, type=int)
+    elif mode == "paired":
         parser = argparse.ArgumentParser(
             prog=f"{sys.argv[0]} paired",
             description="Exact signed cumulative risk difference from verified pooled failures.",
@@ -243,17 +335,21 @@ def main(argv=None):
         parser = argparse.ArgumentParser(description=__doc__, epilog=(
             "Use a fixed attempted roster. Later counts apply only to documented ramp survivors. "
             "Intervals are partial identification bounds, not confidence intervals or evidence about latent crossing. "
-            "Run with 'paired --help' to compare two disjoint rosters using a verified pooled failure total."
+            "Use 'paired --help' for cumulative risk or 'conditional --help' for late risk on two rosters."
         ))
         _add_arm_arguments(parser)
-    args = vars(parser.parse_args(argv[1:] if paired else argv))
+    args = vars(parser.parse_args(argv[1:] if mode else argv))
     try:
-        if paired:
+        if mode:
             arms = {arm: {field: args[f"{arm}_{field}"]
                           for field in (*_REQUIRED_COUNTS, *_OPTIONAL_COUNTS)}
                     for arm in ("variant", "comparator")}
-            report = paired_identified_bounds(
-                **arms, verified_pooled_final_failures=args["verified_pooled_final_failures"])
+            if mode == "conditional":
+                report = pooled_survivor_conditional_bounds(
+                    **arms, verified_pooled_ramp_survivors=args["verified_pooled_ramp_survivors"])
+            else:
+                report = paired_identified_bounds(
+                    **arms, verified_pooled_final_failures=args["verified_pooled_final_failures"])
         else:
             report = identified_bounds(**args)
     except ValueError as exc:
