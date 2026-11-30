@@ -3195,3 +3195,77 @@ def paired_vector_projection_errors(rows, *, expected_vectors):
             "nonzero_target_groups": len(group_rel), "by_group": per_group,
             "equal_group_absolute": average(group_abs, names_abs),
             "equal_group_nonzero_target": average(group_rel, names_rel)}
+
+
+def bound_grouped_recall_trajectories(rows, *, expected_checkpoints, terminal_window):
+    """Bound checkpoint recall on fixed, ordered query trajectories.
+
+    expected_checkpoints maps each query to (group, ordered checkpoint IDs).
+    Rows are (query, checkpoint, success bool or None). Absent rows and None
+    are unknown, never automatically failures. Outcomes refer only to planned
+    checkpoints, not between-checkpoint behavior. The terminal window is the
+    last fixed number of declared checkpoints, including missing ones.
+    Marginal event bounds are sharp for unconstrained missing checkpoints;
+    they are not simultaneous endpoints or statistical confidence limits.
+    """
+    if (type(expected_checkpoints) is not dict or not expected_checkpoints
+            or len(expected_checkpoints) > 20_000 or type(rows) not in (list, tuple)
+            or len(rows) > 20_000 or type(terminal_window) is not int or terminal_window < 1):
+        raise ValueError("Supply a bounded frozen query plan and positive terminal window.")
+    plan, n = {}, 0
+    for key, spec in expected_checkpoints.items():
+        if not _paired_roster_id(key) or type(spec) is not tuple or len(spec) != 2:
+            raise ValueError("Each query requires a valid ID, group and ordered checkpoints.")
+        group, checkpoints = spec
+        if (not _paired_roster_id(group) or not _bounded_paired_sequence(checkpoints)
+                or not terminal_window <= len(checkpoints) <= 20_000 - n
+                or not all(map(_paired_roster_id, checkpoints)) or len(set(checkpoints)) != len(checkpoints)):
+            raise ValueError("Declare unique checkpoints and a terminal window for each query.")
+        plan[key] = group, dict.fromkeys(checkpoints)
+        n += len(checkpoints)
+    if len(rows) > n:
+        raise ValueError("Observed checkpoints must match the frozen plan.")
+    seen = set()
+    for row in rows:
+        if type(row) is not tuple or len(row) != 3:
+            raise ValueError("Each record needs a query, checkpoint and Boolean or missing status.")
+        key, mark, success = row
+        if (not _paired_roster_id(key) or key not in plan or not _paired_roster_id(mark)
+                or mark not in plan[key][1] or (key, mark) in seen):
+            raise ValueError("Observed checkpoints must match the frozen plan without duplicates.")
+        if success is not None and type(success) is not bool:
+            raise ValueError("Checkpoint success must be Boolean or missing.")
+        seen.add((key, mark))
+        plan[key][1][mark] = success
+
+    names = ("ever_success", "terminal_success", "terminal_window_success", "relapse")
+    groups, missing, complete = {}, 0, 0
+    for group, ledger in plan.values():
+        seq = list(ledger.values())
+        miss = seq.count(None)
+        missing += miss
+        complete += miss == 0
+        lower_seen = upper_seen = lower_relapse = upper_relapse = False
+        for v in seq:
+            lower_relapse |= lower_seen and v is False
+            upper_relapse |= upper_seen and v is not True
+            lower_seen |= v is True
+            upper_seen |= v is not False
+        end = seq[-1]
+        tail = seq[-terminal_window:]
+        groups.setdefault(group, []).append((
+            (lower_seen, upper_seen), (end is True, end is not False),
+            (all(v is True for v in tail), all(v is not False for v in tail)),
+            (lower_relapse, upper_relapse),
+        ))
+
+    def means(series):
+        return tuple(tuple(Fraction(sum(s[k][end] for s in series), len(series))
+                           for end in (0, 1)) for k in range(len(names)))
+
+    group_bounds = {group: means(records) for group, records in groups.items()}
+    macro = means(list(group_bounds.values()))
+    return {"queries": len(plan), "planned_checkpoints": n,
+            "missing_checkpoints": missing, "complete_queries": complete,
+            "by_group": {group: dict(zip(names, values)) for group, values in group_bounds.items()},
+            "equal_group": dict(zip(names, macro))}

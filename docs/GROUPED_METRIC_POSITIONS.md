@@ -125,3 +125,14 @@ weighted equally at their respective levels. Zero-target vectors retain
 their absolute channel error and are counted but cannot turn the relative
 result into a false zero. The held-target projection is diagnostic only:
 using it to correct held predictions would leak the answer.
+
+## Recall across planned checkpoints
+
+`bound_grouped_recall_trajectories` reports separate exact bounds for ever
+succeeding, succeeding at the final checkpoint, staying successful across the
+planned terminal window, and becoming unsuccessful after an earlier success.
+Unknown checkpoints remain in the fixed schedule and are not dropped or
+counted as automatic failures. Equal-query means within each group are
+averaged equally across groups. Bounds concern the recorded checkpoints,
+not continuous-time dynamics, and each endpoint is marginal: different
+missing completions may attain different events' bounds.
