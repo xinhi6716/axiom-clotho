@@ -299,19 +299,24 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     for label, group in zip(observed, groups):
         by_target[label][group] += 1
     possible_rows = possible_patterns = possible_within_group_rows = 0
-    across_target_populations = []
+    across_target_populations, across_target_singletons = [], []
     within_group_can_be_odd = total_can_be_odd = False
     for counts in by_target.values():
+        singletons = 0
         for count in counts.values():
             if count >= 2:
                 possible_within_group_rows += count
                 within_group_can_be_odd |= count >= 3
+            else:
+                singletons += 1
         total = sum(counts.values())
         total_can_be_odd |= total >= 3
         if total >= 2:
             possible_rows += total
         if len(counts) >= 2:
             across_target_populations.append(total)
+            if singletons:
+                across_target_singletons.append(singletons)
             # Each distinct cross-group feature/target pattern consumes a
             # disjoint pair from different groups with the same target.
             possible_patterns += min(total // 2, total - max(counts.values()))
@@ -333,6 +338,14 @@ def _check_duplicate_diagnostic_bounds(manifest, observed, groups):
     if (within_group_rows == 1 or within_group_rows > possible_within_group_rows
             or (within_group_rows % 2 and not within_group_can_be_odd)):
         _fail("within-group-only duplicate diagnostics are impossible for the retained targets and groups.")
+    # A row alone in its (target, group) cell cannot be duplicated inside
+    # its group. Only the at most P distinct targets used by P cross-group
+    # patterns can contribute such rows. Non-singleton cells still supply
+    # at most their entire population across BOTH reported categories.
+    if duplicate_rows > possible_within_group_rows:
+        singleton_capacity = sum(sorted(across_target_singletons, reverse=True)[:across_patterns])
+        if duplicate_rows - possible_within_group_rows > singleton_capacity:
+            _fail("singleton duplicates exceed the retained cross-group pattern budget.")
 
 
 def _can_replay_dummy_mean(manifest):

@@ -171,6 +171,44 @@ class EvaluationSchemaTests(unittest.TestCase):
                 self.mutate_json("manifest.json", lambda m: m.pop("data_diagnostics"))
                 self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
 
+    def test_cross_pattern_budget_limits_duplicate_singleton_rows(self):
+        # Each target 0, 1, 2 has a repeated (A, target) cell and one B
+        # singleton. Only target 0 joins an across-group pattern here.
+        frame = pd.DataFrame({
+            "g": ["A", "A", "B"] * 3 + ["C", "D", "E"],
+            "x": [0, 0, 0, 1, 1, 11, 2, 2, 12, 3, 4, 5],
+            "y": [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 4, 5],
+        })
+        fit = benchmark(frame, target="y", group="g", baselines=("dummy",),
+                        outer_splits=3, inner_splits=2)
+        fit.write(self.root, overwrite=True)
+        fields = ("identical_feature_target_rows", "identical_feature_target_rows_across_groups",
+                  "cross_group_duplicate_patterns")
+        report = json.loads((self.root / "manifest.json").read_text())["data_diagnostics"]
+        self.assertEqual(tuple(report[key] for key in fields), (7, 3, 1))
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+
+        # Nine duplicate rows would require all three singleton targets
+        # to take part in cross-group patterns, yet only one is declared.
+        self.mutate_json("manifest.json", lambda m: m["data_diagnostics"].update(
+            identical_feature_target_rows=9))
+        self.assertEqual(verify_bundle(self.root).bundle_type, "evaluation")
+        before = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        with self.assertRaisesRegex(ValueError, "singleton duplicates.*cross-group pattern budget"):
+            validate_evaluation_bundle(self.root)
+        reply = subprocess.run(
+            [sys.executable, "-m", "groupbench", "validate-evaluation-bundle", str(self.root)],
+            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+            text=True, capture_output=True, timeout=30, check=False,
+        )
+        self.assertEqual((reply.returncode, reply.stdout), (2, ""))
+        self.assertIn("cross-group pattern budget", reply.stderr)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
+
+        # Historical narrow receipts without these diagnostics still work.
+        self.mutate_json("manifest.json", lambda m: m.pop("data_diagnostics"))
+        self.assertEqual(validate_evaluation_bundle(self.root).n_rows, 12)
+
     def test_duplicate_row_parity_uses_the_correct_retained_cell(self):
         # Labels confined to two rows worldwide force the total count to be even.
         # For the within-only check, targets can have triples globally, but
