@@ -74,3 +74,15 @@ do not relax the assertions or change scores to retain a timing result. Revert
 the membership accessor to the labeled-index reference, rerun the full suite
 and repeat the end-to-end comparison. A single host's result does not establish
 the untested Python, pandas or platform compatibility matrix.
+
+## Reference current error versus read decisions
+
+`compare_grouped_read_references` compares two fixed, externally
+predicted reference currents on a frozen map/draw roster. Each simulated
+or measured draw has a binary resistance state and observed current.
+A current at the reference is called LRS. The reported continuous target
+is the midpoint of the two observed state means; balanced read success
+weights both states equally, then maps within each group and groups
+equally. A smaller reference error need not improve read decisions.
+Keep group-level summaries, actual state mis-ordering and all attempts;
+these metrics do not establish out-of-sample status or independent devices.

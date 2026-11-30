@@ -2856,3 +2856,87 @@ def exact_matched_assignment_test(observed, *, expected_pairs):
             "p_value_greater": Fraction(ge, effective_designs),
             "p_value_less": Fraction(le, effective_designs),
             "p_value_two_sided": Fraction(extreme, effective_designs) if absolute else Fraction(1)}
+
+
+def compare_grouped_read_references(rows, *, expected_maps, references):
+    """Compare two frozen current references on a nested read benchmark.
+
+    Each map in expected_maps has (group_id, tuple/list of planned draw IDs).
+    A row has (map_id, draw_id, true_lrs_bool, observed_current). References
+    maps the same map IDs to (reference_a, reference_b) in current units.
+    Equality to reference predicts LRS; increasing current means LRS.
+    Both physical states are mandatory for every map. Exact binary64 input
+    arithmetic is used for all currents and reference midpoint errors.
+
+    The continuous label is the midpoint of the two state-specific mean
+    currents in a map. The decision endpoint is the average of its two
+    state-specific success fractions. Weight states, maps within a group,
+    and groups equally at their respective levels; never pool all draws.
+    The midpoint is a diagnostic label, not an optimal classifier under
+    arbitrary class distributions. References are caller-supplied
+    out-of-sample predictions; this function cannot certify provenance,
+    independence, or the high-current LRS convention for an instrument.
+    """
+    if (type(expected_maps) is not dict or not expected_maps
+            or type(references) is not dict or references.keys() != expected_maps.keys()
+            or not _bounded_paired_sequence(rows) or len(expected_maps) > len(rows)):
+        raise ValueError("Supply matching frozen map rosters and two references for every map.")
+    plan, total = {}, 0
+    for map_id, spec in expected_maps.items():
+        if not _paired_roster_id(map_id) or type(spec) is not tuple or len(spec) != 2:
+            raise ValueError("Each map needs a valid ID, group and frozen draw roster.")
+        group, draws = spec
+        if (not _paired_roster_id(group) or not _bounded_paired_sequence(draws)
+                or not all(map(_paired_roster_id, draws)) or len(set(draws)) != len(draws)):
+            raise ValueError("Each map needs a valid group and unique draw IDs.")
+        ref = references[map_id]
+        if type(ref) is not tuple or len(ref) != 2:
+            raise ValueError("Supply exactly two finite reference currents per map.")
+        plan[map_id] = (group, set(draws), tuple(_exact_paired_number(v) for v in ref))
+        total += len(draws)
+        if total > len(rows):
+            raise ValueError("Observed rows must exhaust the frozen draw roster.")
+    if len(rows) != total:
+        raise ValueError("Observed rows must exhaust the frozen draw roster.")
+    # For each state: count, exact sum, correct A, correct B.
+    stats = {key: [[0, Fraction(0), 0, 0], [0, Fraction(0), 0, 0]] for key in plan}
+    for row in rows:
+        if type(row) is not tuple or len(row) != 4:
+            raise ValueError("Each draw needs a map, draw ID, Boolean LRS label and current.")
+        map_id, draw, lrs, value = row
+        if (not _paired_roster_id(map_id) or map_id not in plan or not _paired_roster_id(draw)
+                or draw not in plan[map_id][1] or type(lrs) is not bool):
+            raise ValueError("Observed rows must match the frozen draw roster exactly once.")
+        _, remaining, (ref_a, ref_b) = plan[map_id]
+        remaining.remove(draw)
+        v = _exact_paired_number(value)
+        s = stats[map_id][int(lrs)]
+        s[0] += 1
+        s[1] += v
+        s[2] += (v >= ref_a) == lrs
+        s[3] += (v >= ref_b) == lrs
+
+    per_group = {}
+    for key, (h, l) in stats.items():
+        if h[0] == 0 or l[0] == 0:
+            raise ValueError("Both HRS and LRS must be observed on every declared map.")
+        group, _, (a, b) = plan[key]
+        means = (h[1] / h[0], l[1] / l[0])
+        midpoint = sum(means) / 2
+        accuracy = [(Fraction(h[i], h[0]) + Fraction(l[i], l[0])) / 2 for i in (2, 3)]
+        per_group.setdefault(group, []).append(
+            (abs(a - midpoint), abs(b - midpoint), *accuracy, means[1] <= means[0]))
+
+    def mean(rows):
+        return tuple(sum(col) / len(rows) for col in zip(*rows))
+
+    keys = ("mae_a", "mae_b", "balanced_success_a", "balanced_success_b")
+    by_group = {}
+    aggregates = []
+    for group, values in per_group.items():
+        aggregated = mean([v[:4] for v in values])
+        aggregates.append(aggregated)
+        by_group[group] = {"maps": len(values), **dict(zip(keys, aggregated))}
+    return {"maps": len(plan), "draws": total,
+            "nonincreasing_state_mean_maps": sum(v[4] for g in per_group.values() for v in g),
+            "by_group": by_group, "equal_group": dict(zip(keys, mean(aggregates)))}
