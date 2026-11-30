@@ -324,3 +324,50 @@ class TwoReadCapturePreflight(unittest.TestCase):
                 self.assertIn("not verified physical identity", reported["interpretation"])
                 self.assertEqual(reported["address_groups_with_a_cross_capture_cross_address_match"],
                                  len({item for pair in matches for item in pair}))
+
+    def test_lane_permutation_counts_only_eligible_paired_multiset_matches(self):
+        base = tuple((2 + i // 2, 20 + i // 2) for i in range(16))
+        reverse = base[::-1]
+        shifted_final = tuple((i[0], f[1]) for i, f in zip(base, base[6:] + base[:6]))
+        swapped_direction = tuple((y, x) for x, y in base)
+        self.assertEqual(sorted(y for _, y in base), sorted(y for _, y in shifted_final))
+        roster = (
+            {1: base, 2: reverse, 6: shifted_final},
+            {1: reverse, 3: base, 6: swapped_direction},
+            {1: shifted_final, 4: reverse, 5: shifted_final, 7: swapped_direction},
+        )
+        flat = [(capture, address, pairs) for capture, rows in enumerate(roster)
+                for address, pairs in rows.items()]
+        eligible = [(a, b) for a, b in combinations(flat, 2) if a[0] != b[0] and a[1] != b[1]]
+        ordered = sum(a[2] == b[2] for a, b in eligible)
+        unordered = sum(sorted(a[2]) == sorted(b[2]) for a, b in eligible)
+        self.assertGreater(unordered, ordered)
+        self.assertGreater(ordered, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = []
+            for step, rows in enumerate(roster):
+                path = Path(tmp) / f"capture{step}.csv"
+                capture(path, [[address, lane, 1, f"1.00{step}", start, end, ""]
+                               for address, pairs in rows.items()
+                               for lane, (start, end) in enumerate(pairs)])
+                args.extend(("--capture", f"private{step}", "same_chip", str(path)))
+            baseline = cli(*args)
+            audited = cli(*args, "--diagnose-adc-lane-permutation")
+            combined = cli(*args, "--diagnose-adc-lane-permutation", "--diagnose-adc-address-relabel")
+            self.assertEqual((baseline.returncode, audited.returncode, combined.returncode), (0, 0, 0),
+                             (baseline.stderr, audited.stderr, combined.stderr))
+            actual = json.loads(audited.stdout)
+            diagnostic = actual.pop("adc_lane_permutation")
+            self.assertEqual(actual, json.loads(baseline.stdout))
+            self.assertEqual(diagnostic, json.loads(combined.stdout)["adc_lane_permutation"])
+            self.assertEqual(ordered, json.loads(combined.stdout)["adc_address_relabel"][
+                "matched_cross_capture_cross_address_pairs"])
+            self.assertNotIn("private", json.dumps(diagnostic))
+            self.assertNotIn("same_chip", json.dumps(diagnostic))
+            self.assertIn("neither identifies a common lane mapping", diagnostic.pop("interpretation"))
+            self.assertEqual(diagnostic, {
+                "eligible_cross_capture_cross_address_pairs": len(eligible),
+                "ordered_matching_pairs": ordered,
+                "lane_multiset_matching_pairs": unordered,
+                "lane_multiset_only_matching_pairs": unordered - ordered,
+            })

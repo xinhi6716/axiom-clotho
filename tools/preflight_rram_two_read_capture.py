@@ -60,10 +60,16 @@ def ordered_profile(pairs):
     return bytes(code for lane in range(16) for code in pairs[lane])
 
 
+def paired_code_multiset(pairs):
+    """Discard lane labels, not the within-lane (initial, final) pairing."""
+    return bytes(code for pair in sorted(pairs.values()) for code in pair)
+
+
 class ADCAddressRelabel:
     """Audit exact code-vector equality across different captures and addresses."""
 
-    def __init__(self):
+    def __init__(self, profile_key=ordered_profile):
+        self.profile_key = profile_key
         self.profiles = defaultdict(Counter)
         self.address_counts = Counter()
         self.population = 0
@@ -78,7 +84,7 @@ class ADCAddressRelabel:
         self.chip_population[chip_id] += capture_size
         by_profile = defaultdict(list)
         for address, (_, pairs) in groups.items():
-            by_profile[ordered_profile(pairs)].append(address)
+            by_profile[self.profile_key(pairs)].append(address)
         for profile, addresses in by_profile.items():
             k = len(addresses)
             self.profiles[profile].update((chip_id, address, k, capture_size) for address in addresses)
@@ -144,6 +150,23 @@ class ADCAddressRelabel:
         }
 
 
+def lane_permutation_report(ordered, unordered):
+    eligible = "eligible_cross_capture_cross_address_pairs"
+    matched = "matched_cross_capture_cross_address_pairs"
+    return {
+        eligible: ordered[eligible],
+        "lane_multiset_matching_pairs": unordered[matched],
+        "ordered_matching_pairs": ordered[matched],
+        "lane_multiset_only_matching_pairs": unordered[matched] - ordered[matched],
+        "interpretation": (
+            "Exact multiset equality permits a different permutation per pair, "
+            "preserving initial/final pairing within lanes and ignoring elapsed time. "
+            "Only different capture entries and numerical addresses are compared. "
+            "This neither identifies a common lane mapping nor verifies capture lineage."
+        ),
+    }
+
+
 class ADCProfileReuse:
     """Count repeated ordered code vectors, without time or provenance claims."""
 
@@ -176,7 +199,7 @@ class ADCProfileReuse:
 
 
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
-          expected_addresses=None, *, reuse_audit=None, relabel_audit=None, chip_id=None):
+          expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -233,6 +256,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         reuse_audit.observe(groups)
     if relabel_audit is not None:
         relabel_audit.observe(groups, chip_id)
+    if lane_audit is not None:
+        lane_audit.observe(groups, chip_id)
     return {
         "complete_address_groups": len(groups),
         "native_paired_rows": len(groups) * len(LANES),
@@ -255,9 +280,13 @@ def main():
                         help="count exact lane-paired ADC repetitions at shared native addresses, ignoring time")
     parser.add_argument("--diagnose-adc-address-relabel", action="store_true",
                         help="count exact ordered ADC profile matches at different addresses across captures")
+    parser.add_argument("--diagnose-adc-lane-permutation", action="store_true",
+                        help="compare ordered and lane-permuted pairs across different captures and addresses")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
-    relabel = ADCAddressRelabel() if args.diagnose_adc_address_relabel else None
+    relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
+                                      or args.diagnose_adc_lane_permutation) else None
+    lane_audit = ADCAddressRelabel(paired_code_multiset) if args.diagnose_adc_lane_permutation else None
     expected = None
     if args.expected_address_range is not None:
         first, last = args.expected_address_range
@@ -282,7 +311,8 @@ def main():
             seen.add(key)
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
-                                    reuse_audit=reuse, relabel_audit=relabel, chip_id=chip_id)})
+                                    reuse_audit=reuse, relabel_audit=relabel, lane_audit=lane_audit,
+                                    chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -300,8 +330,11 @@ def main():
         report["matched_declared_address_range"] = list(expected)
     if reuse is not None:
         report["adc_profile_reuse"] = reuse.report()
-    if relabel is not None:
-        report["adc_address_relabel"] = relabel.report()
+    ordered_report = relabel.report() if relabel is not None else None
+    if args.diagnose_adc_address_relabel:
+        report["adc_address_relabel"] = ordered_report
+    if lane_audit is not None:
+        report["adc_lane_permutation"] = lane_permutation_report(ordered_report, lane_audit.report())
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 
