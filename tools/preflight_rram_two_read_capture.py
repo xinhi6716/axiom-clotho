@@ -301,10 +301,67 @@ def adc_ordinal_stability(groups):
     }
 
 
+def adc_offset_transfer(groups):
+    """Score address-held-out additive offsets within one validated capture."""
+    method_names = ("persistence", "pooled_offset", "same_lane_offset")
+    totals = dict.fromkeys(method_names, 0)
+    comparisons = {
+        name: {"lower_error": 0, "equal_error": 0, "higher_error": 0}
+        for name in ("pooled_vs_persistence", "same_lane_vs_persistence", "same_lane_vs_pooled")
+    }
+    n = len(groups)
+    if n >= 2:
+        vectors = [tuple(pairs[lane][1] - pairs[lane][0] for lane in range(len(LANES)))
+                   for _, pairs in groups.values()]
+        pooled = tuple(sorted(Counter(d for vector in vectors for d in vector).items()))
+        # Only two ranks can become the lower median when one value is removed.
+        lane_middle = []
+        rank = (n - 2) // 2
+        for shifts in zip(*vectors):
+            ordered = sorted(shifts)
+            lane_middle.append((ordered[rank], ordered[rank + 1]))
+        pooled_rank = ((n - 1) * len(LANES) - 1) // 2
+        for vector in vectors:
+            excluded = Counter(vector)
+            remaining_rank = pooled_rank
+            for d, count in pooled:
+                remaining_rank -= count - excluded[d]
+                if remaining_rank < 0:
+                    common_offset = d
+                    break
+            persistence = sum(abs(d) for d in vector)
+            common = sum(abs(d - common_offset) for d in vector)
+            lane = sum(abs(d - (high if d <= low else low))
+                       for d, (low, high) in zip(vector, lane_middle))
+            for name, error in zip(method_names, (persistence, common, lane)):
+                totals[name] += error
+            for name, candidate, baseline in (
+                ("pooled_vs_persistence", common, persistence),
+                ("same_lane_vs_persistence", lane, persistence),
+                ("same_lane_vs_pooled", lane, common),
+            ):
+                outcome = ("lower_error" if candidate < baseline else
+                           "higher_error" if candidate > baseline else "equal_error")
+                comparisons[name][outcome] += 1
+    return {
+        "scored_address_groups": n if n >= 2 else 0,
+        "fit_address_groups_per_scored_group": n - 1 if n >= 2 else None,
+        "scored_native_lane_pairs": n * len(LANES) if n >= 2 else 0,
+        "abs_error_sum_adc_codes": totals if n >= 2 else dict.fromkeys(method_names),
+        "address_group_comparisons": comparisons,
+        "interpretation": (
+            "Hold out all 16 changes at one numerical address, fitting lower-median changes "
+            "pooled over remaining lanes or by the same recorded lane. Score absolute "
+            "change residuals without clipping. This is a within-capture retrospective "
+            "diagnostic, not a time-ordered forecast, physical calibration or chip transfer."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
           diagnose_common_mode=False, diagnose_code_boundaries=False,
-          diagnose_ordinal_stability=False, chip_id=None):
+          diagnose_ordinal_stability=False, diagnose_offset_transfer=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -377,6 +434,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_code_boundary_transitions"] = adc_code_boundary_transitions(groups)
     if diagnose_ordinal_stability:
         report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
+    if diagnose_offset_transfer:
+        report["adc_offset_transfer"] = adc_offset_transfer(groups)
     return report
 
 
@@ -401,6 +460,8 @@ def main():
                         help="partition pairs and persistence error by accepted starting and ending code regions")
     parser.add_argument("--diagnose-adc-ordinal-stability", action="store_true",
                         help="count within-address lane order preservation, strict inversions and tie transitions")
+    parser.add_argument("--diagnose-adc-offset-transfer", action="store_true",
+                        help="compare address-held-out lane offsets, pooled offsets and persistence")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
@@ -433,7 +494,8 @@ def main():
                                     reuse_audit=reuse, relabel_audit=relabel, lane_audit=lane_audit,
                                     diagnose_common_mode=args.diagnose_adc_common_mode,
                                     diagnose_code_boundaries=args.diagnose_adc_code_boundaries,
-                                    diagnose_ordinal_stability=args.diagnose_adc_ordinal_stability, chip_id=chip_id)})
+                                    diagnose_ordinal_stability=args.diagnose_adc_ordinal_stability,
+                                    diagnose_offset_transfer=args.diagnose_adc_offset_transfer, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
