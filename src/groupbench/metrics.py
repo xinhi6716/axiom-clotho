@@ -211,7 +211,8 @@ def _paired_roster_id(value):
     return _paired_label(value) and not any(0xD800 <= ord(c) <= 0xDFFF for c in value)
 
 
-def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None):
+def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None,
+                              practical_margin=None):
     """Bound the full equal-row B-minus-A MAE on a frozen paired roster.
 
     Supply (row_id, target_or_none, forecast_a, forecast_b) tuples and an
@@ -227,6 +228,12 @@ def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None):
     denotes an unbounded side. Unlisted missing rows remain unrestricted.
     A bound on an observed row is rejected. A point bound does not count
     as an observation.
+
+    Optionally declare a nonnegative practical margin in target units:
+    a win is B-minus-A < -margin, harm is > margin, and the closed
+    band between them is a tie. The optional per-category rate bounds
+    are sharp individually under the same independent row intervals;
+    not every combination of endpoints across categories is attainable.
 
     The B-minus-A loss difference is monotone or constant in truth, so
     evaluate it at the declared endpoints (or its constant tails). For an
@@ -264,6 +271,21 @@ def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None):
                 raise ValueError("Truth bound lower endpoint must not exceed its upper endpoint.")
             bounds[row_id] = lower, upper
 
+    margin = None if practical_margin is None else _paired_binary64_units(practical_margin)
+    if margin is not None and margin < 0:
+        raise ValueError("Practical margin must be nonnegative.")
+    categories = {}
+    if margin is not None:
+        categories = {key: [0, 0] for key in ("win", "tie", "harm")}
+
+    def count_categories(lo, hi):
+        categories["win"][0] += hi < -margin
+        categories["win"][1] += lo < -margin
+        categories["tie"][0] += lo >= -margin and hi <= margin
+        categories["tie"][1] += lo <= margin and hi >= -margin
+        categories["harm"][0] += lo > margin
+        categories["harm"][1] += hi > margin
+
     ids = set()
     observed_count = 0
     # Accumulate dyadic sums in exact integer quantum units; construct only
@@ -282,26 +304,35 @@ def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None):
         if target is None:
             limits = bounds.get(row_id)
             if limits is None:
-                unrestricted_radius += abs(a - b)
+                radius = abs(a - b)
+                unrestricted_radius += radius
+                if margin is not None:
+                    count_categories(-radius, radius)
                 continue
             lower, upper = limits
             left = b - a if lower is None else abs(b - lower) - abs(a - lower)
             right = a - b if upper is None else abs(b - upper) - abs(a - upper)
-            missing_lower += min(left, right)
-            missing_upper += max(left, right)
+            lo, hi = min(left, right), max(left, right)
+            missing_lower += lo
+            missing_upper += hi
+            if margin is not None:
+                count_categories(lo, hi)
         else:
             if row_id in bounds:
                 raise ValueError("Truth bounds cannot be supplied for an observed target.")
             y = _paired_binary64_units(target)
             observed_count += 1
-            observed_sum += abs(b - y) - abs(a - y)
+            delta = abs(b - y) - abs(a - y)
+            observed_sum += delta
+            if margin is not None:
+                count_categories(delta, delta)
     if ids != expected:
         raise ValueError("Incomplete expected roster: missing paired rows.")
     total = len(expected)
     def mean(units, count):
         return Fraction(units, count * _BINARY64_QUANTUM_DENOMINATOR)
 
-    return {
+    result = {
         "n_rows": total,
         "n_observed": observed_count,
         "n_missing": total - observed_count,
@@ -309,6 +340,13 @@ def paired_mae_missing_bounds(rows, *, expected_roster, truth_bounds=None):
         "full_mae_b_minus_a_lower": mean(observed_sum + missing_lower - unrestricted_radius, total),
         "full_mae_b_minus_a_upper": mean(observed_sum + missing_upper + unrestricted_radius, total),
     }
+    if margin is not None:
+        result["practical_loss_rate_bounds"] = {
+            "margin": Fraction(margin, _BINARY64_QUANTUM_DENOMINATOR),
+            **{key: (Fraction(lo, total), Fraction(hi, total))
+               for key, (lo, hi) in categories.items()},
+        }
+    return result
 
 
 def paired_mae_parent_bounds(rows, *, expected_roster, truth_bounds=None):
