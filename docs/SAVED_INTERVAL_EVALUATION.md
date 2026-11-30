@@ -92,6 +92,19 @@ rational string. Mismatched or invalid inputs exit 2 without a report. No
 models are loaded or fitted and no files are written; the supplied matching
 cohort and alpha do not establish future coverage.
 
+The additive `interval_score_weight_sensitivity` block describes the same
+fixed-alpha score and frozen roster as the estimand moves from pooled rows to
+balanced groups. If `w` is the equal-group mixture weight, the B-minus-A
+difference is `(1-w) * row_weighted_delta + w * equal_group_delta` on
+`0 <= w <= 1`. The block gives the preferred arm (`a`, `b`, or `tie`) at
+each end, and reports whether ties occur at no, all, or one weight. A unique
+tie uses an exact rational string, including an endpoint tie at 0 or 1;
+otherwise the weight field is null. Below a unique tie the preference
+matches the row-weighted end, and above it the equal-group end. For example,
+deltas −1/2 and +1 favor B for `w < 1/3` and A for `w > 1/3`, even when
+the two rendered arm means round to the same number. This is descriptive
+sensitivity, not guidance to choose a weight after observing outcomes.
+
 
 ## Coverage, width and interval score
 

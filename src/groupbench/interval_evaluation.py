@@ -305,6 +305,26 @@ def evaluate_saved_intervals(document):
 _UNDECLARED_PAIRED_INTERVAL_ROSTER = object()
 
 
+def _interval_score_weight_sensitivity(pooled, balanced):
+    """Classify D(w) = pooled + (balanced - pooled) * w, exactly on [0, 1]."""
+    def preferred(delta):
+        return "a" if delta > 0 else "b" if delta < 0 else "tie"
+
+    root = None
+    tie_weights = "none"
+    if pooled == balanced == 0:
+        tie_weights = "all"
+    elif pooled != balanced:
+        candidate = pooled / (pooled - balanced)
+        if 0 <= candidate <= 1:
+            root = str(candidate)
+            tie_weights = "unique"
+    return {"row_weighted_preference": preferred(pooled),
+            "equal_group_preference": preferred(balanced),
+            "tie_weights": tie_weights,
+            "unique_tie_equal_group_weight_exact": root}
+
+
 def compare_saved_interval_scores(
     document_a, document_b, *, expected_roster=_UNDECLARED_PAIRED_INTERVAL_ROSTER,
 ):
@@ -383,14 +403,19 @@ def compare_saved_interval_scores(
                 "b_minus_a": rendered([means[n + i] - means[i] for i in range(n)])}
 
     n_rows = len(a["observations"])
+    pooled = [total / n_rows for total in sums]
+    balanced = [_mean([totals[i] / count for count, totals in groups.values()])
+                for i in range(len(sums))]
+    pos_a = len(names) - 1
     return {
         "status": "complete_descriptive_paired_interval_scores",
         **({"expected_roster_match": "exact_row_to_group_bindings"} if roster_checked else {}),
         "n_rows": n_rows, "n_declared_groups": len(groups), "metadata": a["metadata"],
         "alpha_exact": a["alpha_exact"],
-        "row_weighted": report([total / n_rows for total in sums]),
-        "equal_group": report([_mean([totals[i] / count for count, totals in groups.values()])
-                               for i in range(len(sums))]),
+        "row_weighted": report(pooled),
+        "equal_group": report(balanced),
+        "interval_score_weight_sensitivity": _interval_score_weight_sensitivity(
+            pooled[-1] - pooled[pos_a], balanced[-1] - balanced[pos_a]),
         "limitations": [
             "Miss distances are zero for covered rows and averaged across all scored rows.",
             "These descriptive comparisons do not establish calibration, independence or future coverage.",
