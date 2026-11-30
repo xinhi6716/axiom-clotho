@@ -17,6 +17,7 @@ DECIMAL = re.compile(r"[0-9]{1,2}(?:\.[0-9]{1,30})?", re.ASCII)
 CAPTURE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 LANES = frozenset(range(16))
 MAX_BYTES = 8 * 1024 * 1024
+MIN_ADC_CODE, MAX_ADC_CODE = 2, 64
 
 
 def checked_integer(value):
@@ -227,9 +228,44 @@ def adc_common_mode(groups):
     }
 
 
+def adc_code_boundary_transitions(groups):
+    """Partition every paired observation by its initial and final code region."""
+    lower, interior, upper = region_names = ("lower_endpoint", "interior", "upper_endpoint")
+
+    def region(code):
+        if code == MIN_ADC_CODE:
+            return lower
+        if code == MAX_ADC_CODE:
+            return upper
+        return interior
+
+    transitions = {initial: {final: {"lane_pairs": 0, "persistence_abs_error_sum_adc_codes": 0}
+                             for final in region_names} for initial in region_names}
+    boundary_groups = 0
+    for _, pairs in groups.values():
+        has_endpoint = False
+        for initial, final in pairs.values():
+            start, stop = region(initial), region(final)
+            cell = transitions[start][stop]
+            cell["lane_pairs"] += 1
+            cell["persistence_abs_error_sum_adc_codes"] += abs(final - initial)
+            has_endpoint |= start != interior or stop != interior
+        boundary_groups += has_endpoint
+    return {
+        "accepted_code_endpoints": [MIN_ADC_CODE, MAX_ADC_CODE],
+        "address_groups_with_any_endpoint_contact": boundary_groups,
+        "transitions_by_initial_then_final_region": transitions,
+        "interpretation": (
+            "Endpoints are the accepted codes of this parser, not verified instrument rails. "
+            "Equality with either endpoint does not establish saturation, clipping, or analog drift. "
+            "Every validated lane pair belongs to one cell; the error sums are in ADC codes."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
-          diagnose_common_mode=False, chip_id=None):
+          diagnose_common_mode=False, diagnose_code_boundaries=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -257,7 +293,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
             raise ValueError("capture row column count differs from header")
         address, lane, nominal, elapsed, initial, final = (row[i] for i in indices)
         addr, lane, timepoint, initial, final = map(checked_integer, (address, lane, nominal, initial, final))
-        if lane not in LANES or timepoint != 1 or not (2 <= initial <= 64 and 2 <= final <= 64):
+        if lane not in LANES or timepoint != 1 or not (MIN_ADC_CODE <= initial <= MAX_ADC_CODE and
+                                                     MIN_ADC_CODE <= final <= MAX_ADC_CODE):
             raise ValueError("capture requires lanes 0–15, nominal timepoint 1 and ADC codes 2–64")
         if not DECIMAL.fullmatch(elapsed) or not Decimal("0.98") < Decimal(elapsed) < Decimal("1.02"):
             raise ValueError("shared elapsed time must be a decimal strictly between 0.98 and 1.02 seconds")
@@ -297,6 +334,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
     }
     if diagnose_common_mode:
         report["adc_common_mode"] = adc_common_mode(groups)
+    if diagnose_code_boundaries:
+        report["adc_code_boundary_transitions"] = adc_code_boundary_transitions(groups)
     return report
 
 
@@ -317,6 +356,8 @@ def main():
                         help="compare ordered and lane-permuted pairs across different captures and addresses")
     parser.add_argument("--diagnose-adc-common-mode", action="store_true",
                         help="report signed lane changes and retrospective per-address median-offset L1 residuals")
+    parser.add_argument("--diagnose-adc-code-boundaries", action="store_true",
+                        help="partition pairs and persistence error by accepted starting and ending code regions")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
@@ -347,7 +388,8 @@ def main():
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
                                     reuse_audit=reuse, relabel_audit=relabel, lane_audit=lane_audit,
-                                    diagnose_common_mode=args.diagnose_adc_common_mode, chip_id=chip_id)})
+                                    diagnose_common_mode=args.diagnose_adc_common_mode,
+                                    diagnose_code_boundaries=args.diagnose_adc_code_boundaries, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
