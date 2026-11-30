@@ -1,12 +1,15 @@
 """Synthetic one-clock lineage fixtures; no features/labels loaded."""
 
 from dataclasses import FrozenInstanceError, replace
+from decimal import localcontext
+from itertools import product
 from unittest import TestCase
 from unittest.mock import patch
 
 from groupbench.group_time_lineage import (
     EventRevision, FeatureLineage, ForecastRow, GroupTimeLineageError, LineageKey,
     RevisionRef, RowLineage, audit_group_time_lineage, audit_joint_forecast_timing,
+    PairedWaveform, PairedWaveformChannels, PairedWaveformDeclaration, audit_split_paired_waveforms,
 )
 from groupbench.group_time_plan import (
     ForecastLabelTiming, GroupSpan, TimeWindow, audit_group_forward_label_timing,
@@ -273,3 +276,107 @@ class GroupTimeLineageTests(TestCase):
         with self.assertRaisesRegex(GroupTimeLineageError, 'exactly match'):
             self.joint(labels, expected_revision_timing=[
                 (self.raw_train.ref, self.raw_train.measured_at, self.raw_train.available_at)])
+
+
+class PairedWaveformAuditTests(TestCase):
+    channels = PairedWaveformChannels("same sweep procedure", "sweep", "index", "V", "A")
+    roles = ("train", "calibration", "evaluation")
+
+    def fixture(self, records):
+        plan, values = [], []
+        for i, (role, currents) in enumerate(records):
+            name = f"private-{i}"
+            plan.append(PairedWaveformDeclaration(name, self.channels, role, (0, 1)))
+            values.append(PairedWaveform(
+                name, self.channels, tuple((tick, "921", token) for tick, token in enumerate(currents)),
+            ))
+        return plan, values
+
+    def test_exact_decimal_equivalence_without_context_rounding_and_no_value_output(self):
+        plan, values = self.fixture((
+            ("train", ("1.12345678912345678e-8888", "-0")),
+            ("evaluation", ("112345678912345678e-8905", "+0.00")),
+            ("calibration", ("1.12345678912345679e-8888", "0")),
+        ))
+        with localcontext() as context:
+            context.prec = 1
+            context.Emin = -4
+            result = audit_split_paired_waveforms(plan, values[::-1])
+        self.assertEqual(result["n_samples"], 6)
+        self.assertEqual(result["n_duplicate_classes"], 1)
+        self.assertEqual(result["n_duplicate_waveforms"], 2)
+        self.assertEqual(result["shared_by_role_pair"]["train_evaluation"], 1)
+        self.assertEqual(result["shared_by_role_pair"]["all_three"], 0)
+        self.assertTrue(result["cross_role_exact_duplicates_present"])
+        self.assertFalse(result["physical_identity_verified"])
+        for hidden in ("private-", "921", "1234567"):
+            self.assertNotIn(hidden, repr(result))
+
+    def test_same_voltage_grid_near_match_or_permuted_current_not_duplicate(self):
+        plan, values = self.fixture((
+            ("train", ("1", "2")), ("evaluation", ("2", "1")),
+            ("evaluation", ("1", "2.00000000000000000001")),
+        ))
+        report = audit_split_paired_waveforms(plan, values)
+        self.assertEqual(report["n_duplicate_classes"], 0)
+        self.assertFalse(report["cross_role_exact_duplicates_present"])
+
+    def test_identity_requires_same_roles_of_channels_scope_clock_units_and_ticks(self):
+        plan, values = self.fixture((("train", ("1", "2")), ("evaluation", ("1", "2"))))
+        for field, value in (("scope", "different"), ("clock_id", "different"),
+                             ("time_unit", "ms"), ("voltage_unit", "mV"), ("current_unit", "mA")):
+            channels = replace(self.channels, **{field: value})
+            with self.subTest(field=field):
+                self.assertFalse(audit_split_paired_waveforms(
+                    [plan[0], replace(plan[1], channels=channels)],
+                    [values[0], replace(values[1], channels=channels)],
+                )["cross_role_exact_duplicates_present"])
+                with self.assertRaisesRegex(GroupTimeLineageError, "metadata"):
+                    audit_split_paired_waveforms(plan, [values[0], replace(values[1], channels=channels)])
+        shifted = ((1, "921", "1"), (2, "921", "2"))
+        self.assertFalse(audit_split_paired_waveforms(
+            [plan[0], replace(plan[1], ticks=(1, 2))], [values[0], replace(values[1], samples=shifted)],
+        )["cross_role_exact_duplicates_present"])
+
+    def test_malformed_and_incomplete_declarations_and_values_fail_closed(self):
+        plan, values = self.fixture((("train", ("1", "2")), ("evaluation", ("1", "2"))))
+        for invalid in ((plan[:1], values[:1]), (plan, values[:1]), (plan, values[:1] * 2),
+                        (plan[:1] * 2, values), (plan, (values[0], replace(values[1], waveform_id="else"))),
+                        (plan, (values[0], replace(values[1], samples=((0, "1", "2"),)))),
+                        (plan, (values[0], replace(values[1], samples=values[1].samples[::-1]))),
+                        (plan, (values[0], replace(values[1], samples=((0, "1"), (1, "2", "2"))))),
+                        ([plan[0], replace(plan[1], role="testing")], values),
+                        ([plan[0], replace(plan[1], ticks=(0, True))], values),
+                        ([plan[0], replace(plan[1], ticks=(0, 0))], values),
+                        ([plan[0], replace(plan[1], ticks=(0,))], values)):
+            with self.subTest(invalid=invalid), self.assertRaises(GroupTimeLineageError):
+                audit_split_paired_waveforms(*invalid)
+        for token in ("NaN", "Inf", " 0", "0_0", "１", "1e-12345", "0" * 65, b"0", 0.0, True, None):
+            with self.subTest(token=token), self.assertRaisesRegex(GroupTimeLineageError, "decimal"):
+                modified = replace(values[0], samples=((0, token, "2"), values[0].samples[1]))
+                audit_split_paired_waveforms(plan, [modified, values[1]])
+        with patch("groupbench.group_time_lineage._MAX_WAVEFORM_SAMPLES", 3):
+            with self.assertRaisesRegex(GroupTimeLineageError, "bounded complete"):
+                audit_split_paired_waveforms(plan, values)
+
+    def test_role_classes_match_independent_pairwise_oracle_exhaustively(self):
+        # Four declared waveforms, always with train/evaluation represented.
+        # Each has one of three distinct exact currents on the same grid.
+        shape = (("1", "2"), ("2", "1"), ("1", "3"))
+        for roles in product(self.roles, repeat=4):
+            if not {"train", "evaluation"} <= set(roles):
+                continue
+            for values in product(range(3), repeat=4):
+                plan, rows = self.fixture(tuple((role, shape[value]) for role, value in zip(roles, values)))
+                report = audit_split_paired_waveforms(plan, rows)
+                dup_members = [[i for i, v in enumerate(values) if v == possible] for possible in range(3)]
+                dup_members = [group for group in dup_members if len(group) > 1]
+                distinct_roles = [{roles[i] for i in group} for group in dup_members]
+                self.assertEqual(report["n_duplicate_classes"], len(dup_members))
+                self.assertEqual(report["n_duplicate_waveforms"], sum(map(len, dup_members)))
+                self.assertEqual(report["n_cross_role_classes"], sum(len(s) > 1 for s in distinct_roles))
+                for key, pair in (("train_calibration", {"train", "calibration"}),
+                                  ("train_evaluation", {"train", "evaluation"}),
+                                  ("calibration_evaluation", {"calibration", "evaluation"}),
+                                  ("all_three", set(self.roles))):
+                    self.assertEqual(report["shared_by_role_pair"][key], sum(pair <= s for s in distinct_roles))

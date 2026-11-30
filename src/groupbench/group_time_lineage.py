@@ -1,9 +1,11 @@
-"""Audit declared as-of feature lineage, without values, fitting or I/O."""
+"""Audit declared as-of lineage and separately audit complete paired acquisitions."""
 
 from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass, fields, is_dataclass
+from decimal import Decimal
+import re
 from typing import Literal
 
 from .group_time_plan import (
@@ -501,3 +503,146 @@ def audit_split_raw_ancestors(nodes, *, row_assignments, raw_origin_aliases=None
             **scope_counts(combined),
         }
     return result
+
+
+_MAX_WAVEFORM_SAMPLES = 200_000
+_WAVEFORM_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
+_WAVEFORM_ROLES = {"train": 1, "calibration": 2, "evaluation": 4}
+
+
+@dataclass(frozen=True, slots=True)
+class PairedWaveformChannels:
+    """Declared acquisition comparison scope, coordinate system and channel units."""
+
+    scope: str
+    clock_id: str
+    time_unit: str
+    voltage_unit: str
+    current_unit: str
+
+
+@dataclass(frozen=True, slots=True)
+class PairedWaveformDeclaration:
+    waveform_id: str
+    channels: PairedWaveformChannels
+    role: Literal["train", "calibration", "evaluation"]
+    ticks: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PairedWaveform:
+    waveform_id: str
+    channels: PairedWaveformChannels
+    samples: tuple[tuple[int, str, str], ...]
+
+
+def _waveform_channels(channels):
+    if type(channels) is not PairedWaveformChannels:
+        _fail("Waveform channel metadata requires PairedWaveformChannels.")
+    for field in fields(PairedWaveformChannels):
+        _name(getattr(channels, field.name), "Waveform channel metadata")
+
+
+def _waveform_number(token):
+    if (type(token) is not str or not 1 <= len(token) <= 64
+            or _WAVEFORM_DECIMAL.fullmatch(token) is None):
+        _fail("Waveform samples require bounded finite ASCII decimal strings.")
+    return Decimal(token)
+
+
+def audit_split_paired_waveforms(
+    declaration: list[PairedWaveformDeclaration] | tuple[PairedWaveformDeclaration, ...],
+    waveforms: list[PairedWaveform] | tuple[PairedWaveform, ...],
+):
+    """Count exact full paired waveform duplicates in an independently frozen roster.
+
+    Freeze the unique ID, acquisition scope, clock, units, *entire* strictly
+    increasing tick sequence and role for each waveform before opening the
+    values. Choose a comparable coordinate convention upfront (e.g. the
+    per-episode point index for a voltage sweep). Every saved waveform must
+    exactly match this metadata. Samples are ordered (tick, voltage, current)
+    with source-native finite decimal tokens; equal decimal values (including
+    signed zeros) compare equal without rounding or a unit conversion.
+
+    A duplicate class uses identical channels, absolute declared ticks, and
+    exact ordered voltage and current values. Identical grids without identical
+    currents do not count. Overlapping prefixes, regridded values, changed
+    clocks and near matches are not detected. Counts contain no IDs, hashes or
+    values. This outcome-integrity audit does not infer device identity, verify
+    acquisition metadata, change splits, or supply model inputs.
+    """
+    declarations = _items(declaration, name="Waveform declaration", maximum=_MAX_ROWS)
+    inputs = _items(waveforms, name="Saved waveforms", minimum=len(declarations),
+                    maximum=len(declarations))
+    pending = {}
+    by_role = dict.fromkeys(_WAVEFORM_ROLES, 0)
+    n_samples = 0
+    for entry in declarations:
+        if type(entry) is not PairedWaveformDeclaration:
+            _fail("Waveform declaration requires PairedWaveformDeclaration records.")
+        _name(entry.waveform_id, "Waveform ID")
+        _waveform_channels(entry.channels)
+        if (type(entry.role) is not str or entry.role not in _WAVEFORM_ROLES
+                or entry.waveform_id in pending):
+            _fail("Waveform declaration has an invalid role or a repeated ID.")
+        if (type(entry.ticks) is not tuple
+                or not 2 <= len(entry.ticks) <= _MAX_WAVEFORM_SAMPLES - n_samples):
+            _fail("Waveform declaration needs a bounded complete tick sequence of at least two points.")
+        for tick in entry.ticks:
+            _tick(tick)
+        if any(a >= b for a, b in zip(entry.ticks, entry.ticks[1:])):
+            _fail("Waveform declaration ticks must strictly increase.")
+        n_samples += len(entry.ticks)
+        by_role[entry.role] += 1
+        pending[entry.waveform_id] = entry
+    if not by_role["train"] or not by_role["evaluation"]:
+        _fail("Waveform declaration needs both training and evaluation waveforms.")
+
+    classes = {}
+    for waveform in inputs:
+        if type(waveform) is not PairedWaveform:
+            _fail("Saved waveforms require PairedWaveform records.")
+        _name(waveform.waveform_id, "Waveform ID")
+        _waveform_channels(waveform.channels)
+        entry = pending.pop(waveform.waveform_id, None)
+        if entry is None:
+            _fail("Saved waveform has an undeclared or repeated ID.")
+        if (waveform.channels != entry.channels or type(waveform.samples) is not tuple
+                or len(waveform.samples) != len(entry.ticks)):
+            _fail("Saved waveform metadata or sample count differs from the frozen declaration.")
+        pairs = []
+        for expected, sample in zip(entry.ticks, waveform.samples):
+            if type(sample) is not tuple or len(sample) != 3:
+                _fail("Waveform sample requires a tick and one voltage/current pair.")
+            tick, voltage, current = sample
+            _tick(tick)
+            if tick != expected:
+                _fail("Saved waveform tick differs from the frozen order.")
+            pairs.append((_waveform_number(voltage), _waveform_number(current)))
+        identity = (entry.channels, entry.ticks, tuple(pairs))
+        n, mask = classes.get(identity, (0, 0))
+        classes[identity] = n + 1, mask | _WAVEFORM_ROLES[entry.role]
+
+    duplicate_masks = [0] * 8
+    n_duplicate_waveforms = 0
+    for n, mask in classes.values():
+        if n > 1:
+            duplicate_masks[mask] += 1
+            n_duplicate_waveforms += n
+    crossing = sum(duplicate_masks[m] for m in (3, 5, 6, 7))
+    return {
+        "protocol": "split-exact-paired-waveforms-v1",
+        "declared_by_role": by_role,
+        "n_samples": n_samples,
+        "n_duplicate_classes": sum(duplicate_masks),
+        "n_duplicate_waveforms": n_duplicate_waveforms,
+        "n_cross_role_classes": crossing,
+        "shared_by_role_pair": {
+            "train_calibration": duplicate_masks[3] + duplicate_masks[7],
+            "train_evaluation": duplicate_masks[5] + duplicate_masks[7],
+            "calibration_evaluation": duplicate_masks[6] + duplicate_masks[7],
+            "all_three": duplicate_masks[7],
+        },
+        "cross_role_exact_duplicates_present": bool(crossing),
+        "physical_identity_verified": False,
+    }
