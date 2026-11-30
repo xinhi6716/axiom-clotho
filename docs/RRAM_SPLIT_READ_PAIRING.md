@@ -133,3 +133,27 @@ needs at least 3 ticks/s; therefore their shared clock cannot satisfy both.
 This opt-in report never turns a failed conservative gate into a pass.
 It assumes a common constant rate within the declared clock epoch, and
 does not infer a rate, clock drift, or physical history.
+
+### Test whether centered gain transfers to a held address
+
+Opt in with `--diagnose-adc-centered-gain-transfer`. Hold out one complete
+address at a time. Fit one slope of signed ADC-code change on initial code
+after centering both within each *other* address. Use those same training
+addresses to estimate one ordinary mean signed offset. At the held address,
+the gain model predicts the training offset plus the training slope times
+the held lane's initial code minus that address's initial mean. Only the
+held initial codes, never the held final codes, enter its forecasts.
+
+Compare exact squared errors against the same training offset without a
+slope, and against persistence (zero change). Report pairwise address
+wins/ties/losses on the same supported lanes, not a pooled ratio or proof of
+improvement. Addresses without any within-address initial variation in
+training are unsupported for all three comparisons. A flat held initial
+profile remains supported if training varies, and then gain and offset tie.
+For example, two addresses with opposite slopes can each be fit perfectly
+in isolation yet the cross-address gain can lose to offset at both.
+
+This diagnostic is opt-in, reports aggregates, and leaves capture admission
+unchanged. Predictions are not clipped to accepted codes; a descriptive
+held-address comparison neither estimates physical gain nor validates a
+different chip or acquisition.

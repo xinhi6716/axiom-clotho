@@ -849,6 +849,60 @@ def adc_gain_signature(groups):
     }
 
 
+def adc_centered_gain_transfer(groups):
+    """Compare exact squared losses on complete held addresses."""
+    width = len(LANES)
+    summaries = []
+    for _, pairs in groups.values():
+        spread, _, cross = adc_centered_gain_moments(pairs)
+        shift = sum(after - before for before, after in pairs.values())
+        summaries.append((spread, cross, shift))
+    spread, cross, shifts = map(sum, zip(*summaries)) if summaries else (0, 0, 0)
+    training_count = (len(summaries) - 1) * width
+    outcomes = ("lower_error", "equal_error", "higher_error")
+    comparisons = {key: dict.fromkeys(outcomes, 0) for key in (
+        "centered_gain_vs_additive_offset", "centered_gain_vs_persistence",
+        "additive_offset_vs_persistence")}
+    scored = flat = 0
+    for (_, pairs), (held_spread, held_cross, held_shift) in zip(groups.values(), summaries):
+        denominator = spread - held_spread
+        if denominator == 0:
+            continue
+        slope_numerator = cross - held_cross
+        initial_sum = sum(before for before, _ in pairs.values())
+        # One common integer scale for three losses at this held address.
+        # No cross-address addition of different rational denominators.
+        scale = training_count * denominator * width
+        offset = (shifts - held_shift) * denominator * width
+        persistence = additive = gain = 0
+        for before, after in pairs.values():
+            change = (after - before) * scale
+            persistence += change ** 2
+            additive += (change - offset) ** 2
+            correction = slope_numerator * (width * before - initial_sum) * training_count
+            gain += (change - offset - correction) ** 2
+        scored += 1
+        flat += held_spread == 0
+        for key, (candidate, reference) in zip(comparisons, (
+                (gain, additive), (gain, persistence), (additive, persistence))):
+            comparisons[key][outcomes[1 + (candidate > reference) - (candidate < reference)]] += 1
+    return {
+        "scored_address_groups": scored,
+        "unsupported_no_fit_initial_variation": len(summaries) - scored,
+        "scored_flat_initial_address_groups": flat,
+        "scored_native_lane_pairs": scored * width,
+        "same_supported_address_squared_error_comparisons": comparisons,
+        "interpretation": (
+            "Fit a within-address centered least-squares gain and an ordinary mean offset "
+            "using other addresses only. Apply the fitted gain to held starting codes centered "
+            "at their own initial mean and add the fitted mean offset. Compare against that "
+            "same offset alone and persistence using exact squared losses on the same lanes. "
+            "No held final code affects a forecast. Unsupported addresses are not scored. "
+            "Predictions are not clipped; this is not a physical gain or cross-chip claim."
+        ),
+    }
+
+
 def adc_gain_deletion(groups):
     """Bound the same pooled gain-like slope after deleting each complete address."""
     total_spread = total_cross = 0
@@ -904,7 +958,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
           adc_bottleneck_limit=None, diagnose_offset_projection=False,
-          adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, chip_id=None):
+          adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -999,6 +1053,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_gain_signature"] = adc_gain_signature(groups)
     if diagnose_gain_deletion:
         report["adc_gain_deletion"] = adc_gain_deletion(groups)
+    if diagnose_centered_gain_transfer:
+        report["adc_centered_gain_transfer"] = adc_centered_gain_transfer(groups)
     return report
 
 
@@ -1050,6 +1106,8 @@ def main():
                         help="bound exact gain-like slopes after each whole-address deletion")
     parser.add_argument("--diagnose-adc-bank-swap", action="store_true",
                         help="bound fixed-bank movement under one coherent lane exchange; requires --adc-bank-plus-lanes")
+    parser.add_argument("--diagnose-adc-centered-gain-transfer", action="store_true",
+                        help="test gain plus offset versus offset and persistence on held addresses")
     args = parser.parse_args()
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
         parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
@@ -1128,6 +1186,7 @@ def main():
                                     diagnose_offset_projection=args.diagnose_adc_offset_projection,
                                     adc_offset_embargo_radius=embargo_radius,
                                     adc_initial_code_min_fit_addresses=initial_code_minimum,
+                                    diagnose_centered_gain_transfer=args.diagnose_adc_centered_gain_transfer,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
