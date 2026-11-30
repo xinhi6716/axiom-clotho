@@ -578,6 +578,32 @@ def _metric_equal(saved, expected, *, field=None):
         _equal(saved, expected, "Saved metric identities, counts, order or nulls are inconsistent.")
 
 
+def _check_reconstructible_two_target_means(folds, records, dummy_by_window):
+    # Training rosters are forward and only expand. A one-row fit has
+    # revealed that row's target numerically, even if the warm-up row is
+    # absent from the held prediction roster. The only lost bit that can
+    # matter is the sign of zero, so compare the replay numerically.
+    if len(folds[0].train.rows) != 1:
+        return
+    warmup = folds[0].train.rows[0]
+    warmup_target = struct.unpack("<d", dummy_by_window[folds[0].index])[0]
+    observed = {row["row_position"]: row["observed"] for row in records}
+    for fold in folds[1:]:
+        training = fold.train.rows
+        if len(training) > 2:
+            break  # A longer reduction can depend on the numerical backend.
+        if len(training) != 2:
+            continue
+        first, second = training
+        added = second if first == warmup else first
+        if added not in observed:
+            continue  # An untested historical outcome remains unknown.
+        expected = (warmup_target + observed[added]) / 2.0
+        actual = struct.unpack("<d", dummy_by_window[fold.index])[0]
+        if not math.isfinite(expected) or actual != expected:
+            _reject("Saved two-target Dummy mean disagrees with reconstructible training targets.")
+
+
 def _check_document(document):
     """Validate declarations, never original inputs or an execution context."""
     _keys(document, _RESULT_KEYS)
@@ -643,6 +669,7 @@ def _check_document(document):
     except (ValueError, TypeError, OverflowError, FloatingPointError):
         _reject("Saved metric arithmetic is unsupported or nonfinite; rescale numeric units.")
     _metric_equal(document["metrics"], expected)
+    _check_reconstructible_two_target_means(plan.folds, records, dummy_by_window)
     return plan
 
 
