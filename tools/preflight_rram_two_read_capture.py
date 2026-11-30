@@ -266,6 +266,47 @@ def adc_code_boundary_transitions(groups):
     }
 
 
+def adc_threshold_flow(groups):
+    """Decompose code-distance into address-local marginal flow and counterflow."""
+    marginal = paired = counterflow = cancellations = balanced_moving = 0
+    for _, pairs in groups.values():
+        width = MAX_ADC_CODE - MIN_ADC_CODE + 1
+        upward = [0] * width
+        downward = [0] * width
+        for initial, final in pairs.values():
+            if initial == final:
+                continue
+            diff = upward if final > initial else downward
+            low, high = sorted((initial, final))
+            diff[low - MIN_ADC_CODE] += 1
+            diff[high - MIN_ADC_CODE] -= 1
+        up = down = address_marginal = address_counterflow = 0
+        for rise, fall in zip(upward, downward):
+            up += rise
+            down += fall
+            address_marginal += abs(up - down)
+            address_counterflow += min(up, down)
+        marginal += address_marginal
+        counterflow += address_counterflow
+        paired += address_marginal + 2 * address_counterflow
+        cancellations += address_counterflow > 0
+        balanced_moving += address_marginal == 0 and address_counterflow > 0
+    return {
+        "marginal_minimum_total_absolute_distance_adc_codes": marginal,
+        "paired_total_absolute_distance_adc_codes": paired,
+        "opposed_crossing_pairs_summed_over_thresholds": counterflow,
+        "address_groups_with_opposed_crossings": cancellations,
+        "address_groups_with_unchanged_histogram_but_moving_lanes": balanced_moving,
+        "interpretation": (
+            "Per address, the marginal minimum is the least absolute distance over all "
+            "re-pairings of the two observed code multisets; it is not a proposed remapping. "
+            "Every opposite-direction crossing pair contributes two code steps to the excess "
+            "matched-lane distance. Thresholds are between adjacent accepted codes, not "
+            "verified hardware thresholds. Counts do not identify analog changes or causes."
+        ),
+    }
+
+
 def adc_ordinal_stability(groups):
     """Compare matched lane pairs within each address, never across addresses."""
     strict_same = inverted = tied_twice = ties_formed = ties_broken = affected = worst = 0
@@ -586,7 +627,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_common_mode=False, diagnose_code_boundaries=False,
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
-          diagnose_gain_deletion=False, diagnose_bank_swap=False, chip_id=None):
+          diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
+          chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -657,6 +699,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_common_mode"] = adc_common_mode(groups)
     if diagnose_code_boundaries:
         report["adc_code_boundary_transitions"] = adc_code_boundary_transitions(groups)
+    if diagnose_threshold_flow:
+        report["adc_threshold_flow"] = adc_threshold_flow(groups)
     if diagnose_ordinal_stability:
         report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
     if diagnose_offset_transfer:
@@ -693,6 +737,8 @@ def main():
                         help="report signed lane changes and retrospective per-address median-offset L1 residuals")
     parser.add_argument("--diagnose-adc-code-boundaries", action="store_true",
                         help="partition pairs and persistence error by accepted starting and ending code regions")
+    parser.add_argument("--diagnose-adc-threshold-flow", action="store_true",
+                        help="separate minimum marginal code movement from opposed matched-lane crossings")
     parser.add_argument("--diagnose-adc-ordinal-stability", action="store_true",
                         help="count within-address lane order preservation, strict inversions and tie transitions")
     parser.add_argument("--diagnose-adc-offset-transfer", action="store_true",
@@ -763,6 +809,7 @@ def main():
                                     diagnose_gain_signature=args.diagnose_adc_gain_signature,
                                     diagnose_gain_deletion=args.diagnose_adc_gain_deletion,
                                     diagnose_bank_swap=args.diagnose_adc_bank_swap,
+                                    diagnose_threshold_flow=args.diagnose_adc_threshold_flow,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
