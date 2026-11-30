@@ -432,6 +432,56 @@ def adc_bank_contrast(groups, lanes):
     }
 
 
+def adc_bank_swap_sensitivity(groups, lanes):
+    """Bound signed bank movement after at most one coherent label exchange."""
+    if (type(lanes) is not frozenset or len(lanes) != len(LANES) // 2
+            or any(type(lane) is not int or lane not in LANES for lane in lanes)):
+        raise ValueError("ADC bank contrast requires eight distinct native plus lanes")
+    complement = LANES - lanes
+    sums = [0] * len(LANES)
+    robust_positive = robust_negative = 0
+    for _, pairs in groups.values():
+        shifts = [pairs[lane][1] - pairs[lane][0] for lane in range(len(LANES))]
+        for lane, shift in enumerate(shifts):
+            sums[lane] += shift
+        plus = [shifts[lane] for lane in lanes]
+        minus = [shifts[lane] for lane in complement]
+        difference = sum(plus) - sum(minus)
+        # An exchange replaces plus p with minus m, and minus m with plus p.
+        low = difference + min(0, 2 * (min(minus) - max(plus)))
+        high = difference + max(0, 2 * (max(minus) - min(plus)))
+        robust_positive += low > 0
+        robust_negative += high < 0
+    nominal = sum(sums[i] for i in lanes) - sum(sums[j] for j in complement)
+    swaps = [nominal + 2 * (sums[j] - sums[i]) for i in lanes for j in complement]
+    low, high = min(nominal, *swaps), max(nominal, *swaps)
+    return {
+        "bank_mean_contrast_denominator": len(lanes),
+        "nominal_total_movement_numerator_adc_codes": nominal,
+        "total_movement_numerator_min_including_nominal": low,
+        "total_movement_numerator_max_including_nominal": high,
+        "single_swap_count_by_total_movement_sign": {
+            "negative": sum(x < 0 for x in swaps),
+            "zero": swaps.count(0),
+            "positive": sum(x > 0 for x in swaps),
+        },
+        "address_counts_retaining_strict_sign": {
+            "negative": robust_negative,
+            "positive": robust_positive,
+            "neither": len(groups) - robust_negative - robust_positive,
+        },
+        "interpretation": (
+            "Test no exchange and each exchange of one declared plus lane with one "
+            "complement lane. A proposed exchange applies to both reads and all addresses. "
+            "The 64 swap sign counts exclude no exchange. The extrema pertain to total "
+            "bank movement, not a sum of independently worst-case addresses. Numerators "
+            "divided by the denominator are in ADC codes. This is a fixed-roster label "
+            "sensitivity bound, not a detected wiring error, analog calibration, or an "
+            "admission gate."
+        ),
+    }
+
+
 def adc_centered_gain_moments(pairs):
     """Return integer-scaled centered initial, change and cross moments."""
     count = len(pairs)
@@ -536,7 +586,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_common_mode=False, diagnose_code_boundaries=False,
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
-          diagnose_gain_deletion=False, chip_id=None):
+          diagnose_gain_deletion=False, diagnose_bank_swap=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -615,6 +665,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
     if adc_bank_plus_lanes is not None:
         report["adc_bank_contrast"] = adc_bank_contrast(groups, adc_bank_plus_lanes)
+    if diagnose_bank_swap:
+        report["adc_bank_swap_sensitivity"] = adc_bank_swap_sensitivity(groups, adc_bank_plus_lanes)
     if diagnose_gain_signature:
         report["adc_gain_signature"] = adc_gain_signature(groups)
     if diagnose_gain_deletion:
@@ -654,7 +706,11 @@ def main():
                         help="describe exact pooled code-dependent gain after centering each address")
     parser.add_argument("--diagnose-adc-gain-deletion", action="store_true",
                         help="bound exact gain-like slopes after each whole-address deletion")
+    parser.add_argument("--diagnose-adc-bank-swap", action="store_true",
+                        help="bound fixed-bank movement under one coherent lane exchange; requires --adc-bank-plus-lanes")
     args = parser.parse_args()
+    if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
+        parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
     plus = None
     if args.adc_bank_plus_lanes is not None:
         tokens = args.adc_bank_plus_lanes.split(",")
@@ -706,6 +762,7 @@ def main():
                                     adc_excursion_limit=excursion_limit, adc_bank_plus_lanes=plus,
                                     diagnose_gain_signature=args.diagnose_adc_gain_signature,
                                     diagnose_gain_deletion=args.diagnose_adc_gain_deletion,
+                                    diagnose_bank_swap=args.diagnose_adc_bank_swap,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
