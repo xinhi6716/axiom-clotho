@@ -198,8 +198,38 @@ class ADCProfileReuse:
         }
 
 
+def adc_common_mode(groups):
+    """Describe retrospective additive-offset fit without emitting native lanes."""
+    increasing = decreasing = unchanged = signed_sum = residual_sum = uniform = 0
+    for _, pairs in groups.values():
+        shifts = sorted(final - initial for initial, final in pairs.values())
+        increasing += sum(shift > 0 for shift in shifts)
+        decreasing += sum(shift < 0 for shift in shifts)
+        unchanged += shifts.count(0)
+        signed_sum += sum(shifts)
+        # For even support every point in the median interval minimizes L1.
+        # Choose the lower integer median; no interpolation or rounding needed.
+        offset = shifts[(len(shifts) - 1) // 2]
+        residual_sum += sum(abs(shift - offset) for shift in shifts)
+        uniform += shifts[0] == shifts[-1] and shifts[0] != 0
+    return {
+        "increasing_lane_pairs": increasing,
+        "decreasing_lane_pairs": decreasing,
+        "unchanged_lane_pairs": unchanged,
+        "signed_change_sum_adc_codes": signed_sum,
+        "median_offset_residual_abs_error_sum_adc_codes": residual_sum,
+        "address_groups_with_uniform_nonzero_shift": uniform,
+        "interpretation": (
+            "Change is final minus initial. A separate additive L1 offset is fit "
+            "retrospectively from the same 16 observed lane pairs at each address. "
+            "This is not a forecasting baseline, a correction, or evidence of a physical cause."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
-          expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None, chip_id=None):
+          expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
+          diagnose_common_mode=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -258,13 +288,16 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         relabel_audit.observe(groups, chip_id)
     if lane_audit is not None:
         lane_audit.observe(groups, chip_id)
-    return {
+    report = {
         "complete_address_groups": len(groups),
         "native_paired_rows": len(groups) * len(LANES),
         "same_row_persistence_abs_error_sum_adc_codes": sum(
             abs(initial - final) for _, pairs in groups.values() for initial, final in pairs.values()
         ),
     }
+    if diagnose_common_mode:
+        report["adc_common_mode"] = adc_common_mode(groups)
+    return report
 
 
 def main():
@@ -282,6 +315,8 @@ def main():
                         help="count exact ordered ADC profile matches at different addresses across captures")
     parser.add_argument("--diagnose-adc-lane-permutation", action="store_true",
                         help="compare ordered and lane-permuted pairs across different captures and addresses")
+    parser.add_argument("--diagnose-adc-common-mode", action="store_true",
+                        help="report signed lane changes and retrospective per-address median-offset L1 residuals")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
@@ -312,7 +347,7 @@ def main():
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
                                     reuse_audit=reuse, relabel_audit=relabel, lane_audit=lane_audit,
-                                    chip_id=chip_id)})
+                                    diagnose_common_mode=args.diagnose_adc_common_mode, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
