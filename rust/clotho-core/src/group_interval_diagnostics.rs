@@ -155,9 +155,15 @@ impl<'a, 's> IntervalRoster<'a, 's> {
         prediction: &'p GroupMaxIntervals<'a>,
     ) -> Result<ValidatedBounds<'a, 'p>, IntervalDiagnosticError> {
         use IntervalDiagnosticError as Error;
-        let intervals = match prediction {
-            GroupMaxIntervals::Finite { intervals, .. } => intervals,
+        let (groups, rank, radius, intervals) = match prediction {
+            GroupMaxIntervals::Finite { groups, rank, radius, intervals } => (*groups, *rank, *radius, intervals),
             GroupMaxIntervals::InsufficientFinite { groups, rank } => {
+                // The exact coverage fraction is strictly between zero and one.
+                // Its ceiling rank can exceed a valid group count only by one.
+                // Check the bound before adding to avoid overflowing forged metadata.
+                if !(1..=MAX_CALIBRATION_ROWS).contains(groups) || *rank != groups + 1 {
+                    return Err(Error::InvalidBounds);
+                }
                 return Ok(ValidatedBounds::Insufficient { groups: *groups, rank: *rank });
             }
         };
@@ -193,7 +199,14 @@ impl<'a, 's> IntervalRoster<'a, 's> {
             }
             sorted
         };
-        if !predicted.iter().all(|r| r.lower.is_finite() && r.upper.is_finite() && r.lower <= r.upper) {
+        // A positive calibration radius needs a finite outward guard;
+        // f64::MAX and nonfinite values cannot yield a finite receipt.
+        // Keep key/roster errors ahead of this metadata and bound check.
+        if !(1..=MAX_CALIBRATION_ROWS).contains(&groups)
+            || !(1..=groups).contains(&rank)
+            || !(0.0..f64::MAX).contains(&radius)
+            || !predicted.iter().all(|r| r.lower.is_finite() && r.upper.is_finite() && r.lower <= r.upper)
+        {
             return Err(Error::InvalidBounds);
         }
         Ok(ValidatedBounds::Finite(predicted))
@@ -204,6 +217,8 @@ impl<'a, 's> IntervalRoster<'a, 's> {
 /// Keys are literal pairs, row and group order are irrelevant, and endpoints
 /// are inclusive. An insufficient cutoff reports the supplied roster denominators, not zero
 /// coverage; no forecast roster is available for matching in that state.
+/// Both variants require structurally possible cutoff metadata; this does
+/// not reconstruct calibration scores or authenticate the supplied bounds.
 pub fn evaluate_group_intervals(
     roster: &[RowKey<'_>],
     prediction: &GroupMaxIntervals<'_>,
