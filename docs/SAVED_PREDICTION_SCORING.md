@@ -120,3 +120,15 @@ measurement-specific bundles, retain the separate `clotho score` workflow.
 For two existing model bundles, the [same-query paired comparison API](SAVED_PREDICTION_COMPARISON.md)
 adds mandatory original-query byte linkage and shared semantic declarations.
 It does not compare arbitrary score JSON summaries or fit models.
+
+### Is the ranking stable under a capped absolute loss?
+
+Use `groupbench.metrics.paired_capped_absolute_loss_profile` with a
+frozen complete paired roster and independently chosen closed cap interval.
+It reports the exact equal-row difference B minus A in mean
+`min(abs(observed - prediction), cap)` at both endpoints, and its sharp
+range and witness caps anywhere in the interval. For errors A = (0, 10)
+and B = (4, 4), a cap of 4 favors A, while a cap of 10 favors B. The
+largest difference can occur within the interval, so checking only its
+endpoints is insufficient. This does not choose a cap or account for
+sampling uncertainty or dependence between rows.

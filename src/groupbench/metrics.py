@@ -832,6 +832,55 @@ def paired_absolute_squared_loss_tradeoff(rows, *, expected_roster, error_scale)
     }
 
 
+def paired_capped_absolute_loss_profile(rows, *, expected_roster, cap_bounds):
+    """Sharp equal-row B-minus-A mean capped absolute loss over a cap interval.
+
+    Inputs are complete (row ID, observed, forecast A, forecast B) tuples
+    on the frozen (row ID, group ID) roster. A single cap, in target units,
+    applies to both arms and every row. Negative values favor B. The closed
+    nonnegative interval is declared independently of these outcomes.
+    Returns exact Fraction values for represented binary64 inputs and the
+    smallest cap attaining each extremum; this is a descriptive sensitivity
+    check, not a fitted cap or a population inference.
+    """
+    if type(cap_bounds) not in (tuple, list) or len(cap_bounds) != 2:
+        raise ValueError("Cap bounds must give two endpoints.")
+    lo, hi = map(_paired_binary64_units, cap_bounds)
+    if lo < 0 or hi < lo:
+        raise ValueError("Cap bounds must be ordered and nonnegative.")
+    events = {}
+    groups = set()
+    value = slope = 0
+    for group, a, b in _paired_group_error_units(rows, expected_roster):
+        groups.add(group)
+        value += min(b, lo) - min(a, lo)
+        slope += (b > lo) - (a > lo)
+        for loss, step in ((a, 1), (b, -1)):
+            if lo < loss < hi:
+                events[loss] = events.get(loss, 0) + step
+    lower_value = value
+    minimum = maximum = value
+    min_cap = max_cap = last = lo
+    for cap in (*sorted(events), hi):
+        value += (cap - last) * slope
+        if value < minimum:
+            minimum, min_cap = value, cap
+        if value > maximum:
+            maximum, max_cap = value, cap
+        slope += events.get(cap, 0)
+        last = cap
+    denominator = len(rows) * _BINARY64_QUANTUM_DENOMINATOR
+    return {
+        "n_rows": len(rows), "n_declared_groups": len(groups),
+        "lower_cap_b_minus_a": Fraction(lower_value, denominator),
+        "upper_cap_b_minus_a": Fraction(value, denominator),
+        "range_b_minus_a": (Fraction(minimum, denominator), Fraction(maximum, denominator)),
+        "minimizing_cap": Fraction(min_cap, _BINARY64_QUANTUM_DENOMINATOR),
+        "maximizing_cap": Fraction(max_cap, _BINARY64_QUANTUM_DENOMINATOR),
+        "strict_rank_reversal_possible": minimum < 0 < maximum,
+    }
+
+
 def paired_group_mse_components(rows, *, expected_roster):
     """Decompose fixed-cohort MSE for both forecasts and their exact difference.
 
