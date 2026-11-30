@@ -267,7 +267,11 @@ def paired_auc_tie_audit(rows, *, expected_roster):
     class. Midrank AUC awards half credit for ties. Each model's own tie
     envelope freezes all strict orderings and permits arbitrary ordering
     inside tied blocks; its endpoints are attainable but not joint paired
-    bounds or confidence intervals.
+    bounds or confidence intervals. Pair-scope decomposition separates
+    same-group and different-group comparisons; same-group pooling weights
+    groups by their number of comparable pairs, unlike equal-group AUC.
+    Pair-weighted delta contributions sum exactly to the pooled AUC delta.
+    Scopes without any comparable pairs have no standalone AUC.
     """
     from fractions import Fraction
 
@@ -300,7 +304,12 @@ def paired_auc_tie_audit(rows, *, expected_roster):
     if len(seen) != len(roster):
         raise ValueError("Paired rows must match the frozen roster exactly.")
 
-    def model_report(samples, column, pairs):
+    def model_report(wins, ties, pairs):
+        return {"wins": wins, "ties": ties, "losses": pairs - wins - ties,
+                "auc": Fraction(2 * wins + ties, 2 * pairs),
+                "tie_refinement_auc_bounds": (Fraction(wins, pairs), Fraction(wins + ties, pairs))}
+
+    def score_counts(samples, column):
         blocks = {}
         for row in samples:
             counts = blocks.setdefault(row[column], [0, 0])
@@ -311,18 +320,21 @@ def paired_auc_tie_audit(rows, *, expected_roster):
             wins += pos * negatives_below
             ties += neg * pos
             negatives_below += neg
-        return {"wins": wins, "ties": ties, "losses": pairs - wins - ties,
-                "auc": Fraction(2 * wins + ties, 2 * pairs),
-                "tie_refinement_auc_bounds": (Fraction(wins, pairs), Fraction(wins + ties, pairs))}
+        return wins, ties
+
+    def counts_report(pairs, counts):
+        if not pairs:
+            return None
+        a, b = (model_report(*entry, pairs) for entry in counts)
+        return {"n_positive_negative_pairs": pairs, "a": a, "b": b,
+                "auc_b_minus_a": b["auc"] - a["auc"]}
 
     def report(samples):
         pos = sum(row[0] for row in samples)
         pairs = pos * (len(samples) - pos)
         if not pairs:
             return None
-        a, b = (model_report(samples, column, pairs) for column in (1, 2))
-        return {"n_positive_negative_pairs": pairs, "a": a, "b": b,
-                "auc_b_minus_a": b["auc"] - a["auc"]}
+        return counts_report(pairs, (score_counts(samples, column) for column in (1, 2)))
 
     pooled_report = report(pooled)
     if pooled_report is None:
@@ -340,8 +352,28 @@ def paired_auc_tie_audit(rows, *, expected_roster):
             }
         a, b = map(balanced_model, ("a", "b"))
         balanced = {"a": a, "b": b, "auc_b_minus_a": b["auc"] - a["auc"]}
+    comparable = [item for item in per_group.values() if item is not None]
+    pooled_pairs = pooled_report["n_positive_negative_pairs"]
+    same_pairs = sum(item["n_positive_negative_pairs"] for item in comparable)
+    same_counts = [tuple(sum(item[model][key] for item in comparable)
+                         for key in ("wins", "ties")) for model in ("a", "b")]
+    cross_counts = [tuple(pooled_report[model][key] - total
+                          for key, total in zip(("wins", "ties"), counts))
+                    for model, counts in zip(("a", "b"), same_counts)]
+    same = counts_report(same_pairs, same_counts)
+    cross_pairs = pooled_pairs - same_pairs
+    cross = counts_report(cross_pairs, cross_counts)
+    def pooled_delta_term(scope, pairs):
+        return scope["auc_b_minus_a"] * Fraction(pairs, pooled_pairs) if scope is not None else Fraction(0)
+
     return {"n_rows": len(rows), "pooled": pooled_report, "per_group": per_group,
-            "groups_without_comparable_classes": incomplete, "equal_group": balanced}
+            "groups_without_comparable_classes": incomplete, "equal_group": balanced,
+            "pair_scope_decomposition": {
+                "same_group": same, "cross_group": cross,
+                "same_group_pair_fraction": Fraction(same_pairs, pooled_pairs),
+                "pooled_auc_delta_from_same_group": pooled_delta_term(same, same_pairs),
+                "pooled_auc_delta_from_cross_group": pooled_delta_term(cross, cross_pairs),
+            }}
 
 
 def paired_brier_missing_label_bounds(
