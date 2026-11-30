@@ -336,3 +336,42 @@ fn rounded_criterion_bracket_cannot_admit_exactly_overwide_fet_input() {
         }
     }
 }
+
+#[test]
+fn extraction_json_keeps_nonzero_residual_for_nearly_flat_window() {
+    let initial = 10.0_f64.powf(-4.1);
+    let log = initial.log10();
+    let next_log_current = |current: f64| {
+        let current_log = current.log10();
+        (1..=128)
+            .map(|step| f64::from_bits(current.to_bits() + step))
+            .find(|next| next.log10() > current_log)
+            .unwrap()
+    };
+    let middle = next_log_current(initial);
+    let last = next_log_current(middle);
+    let delta = middle.log10() - log;
+    assert_eq!(last.log10() - middle.log10(), delta);
+
+    let w = Workspace::new();
+    let mut data = format!("{}\n", DATA.lines().next().unwrap());
+    for (gate, current) in [initial, middle, middle, last].into_iter().enumerate() {
+        data.push_str(&format!("L,W,D,C,R,B,300,1,0,{gate},{current}\n"));
+    }
+    w.write("data.csv", &data);
+    let criterion = last.to_string();
+    let output = w.run(&[
+        "extract-fet", "--csv", "data.csv", "--out", "out",
+        "--criterion-a", &criterion, "--polarity", "positive", "--max-bracket-v", "1",
+        "--window-min-v", "0", "--window-max-v", "3", "--accept-assumptions", "true",
+    ]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(w.0.join("out/extraction.json")).unwrap()).unwrap();
+    assert_eq!(receipt["lineage"][0]["criterion_source_rows"], serde_json::json!([5]));
+    // Exact OLS for response offsets [0, 1, 1, 2] times delta
+    // has residual offsets [-1, 3, -3, 1]/10 times delta.
+    let expected = delta / 20.0_f64.sqrt();
+    let actual = receipt["lineage"][0]["log_rmse_decades"].as_f64().unwrap();
+    assert!((actual - expected).abs() <= 8.0 * f64::EPSILON * expected, "{actual} != {expected}");
+}

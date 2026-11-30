@@ -355,26 +355,35 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
         }
     }
     let xm = xs.iter().sum::<f64>() / n;
-    // A flat measured window has exactly zero centered response and
-    // residual. Repeated addition followed by division can move its mean
-    // by ulps, inventing a slope and RMSE even when every log is identical.
-    let ym = if logs.iter().all(|&y| y == logs[0]) {
+    // Translate a narrow response window before fitting. Adding a tiny fit
+    // correction to a large common offset can move a residual by a full log ulp.
+    // At this relative width, subtraction from the common log is exact.
+    // Retain the original arithmetic for broader windows.
+    let narrow_width = logs[0].abs() / 1024.0;
+    let log_origin = if logs.iter().all(|&y| (y - logs[0]).abs() <= narrow_width) {
         logs[0]
     } else {
-        logs.iter().sum::<f64>() / n
+        0.0
     };
+    let responses = || logs.iter().map(|y| *y - log_origin);
+    let ym = responses().sum::<f64>() / n;
     let xx = xs.iter().map(|x| (x - xm).powi(2)).sum::<f64>();
     let b = xs
         .iter()
-        .zip(&logs)
+        .zip(responses())
         .map(|(x, y)| (x - xm) * (y - ym))
         .sum::<f64>()
         / xx;
     let slope = b / scale;
-    let intercept = ym - slope * x0 - b * xm;
+    let centered_intercept = ym - slope * x0 - b * xm;
+    let intercept = if log_origin == 0.0 {
+        centered_intercept
+    } else {
+        log_origin + centered_intercept
+    };
     let rmse = (xs
         .iter()
-        .zip(&logs)
+        .zip(responses())
         .map(|(x, y)| (y - (ym + b * (x - xm))).powi(2))
         .sum::<f64>()
         / n)

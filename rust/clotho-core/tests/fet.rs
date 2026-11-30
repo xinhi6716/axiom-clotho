@@ -640,3 +640,45 @@ fn flat_log_current_window_does_not_invent_slope_or_residual() {
         }
     }
 }
+
+#[test]
+fn narrow_nonflat_log_window_does_not_round_away_fit_residual() {
+    let initial = 1e-4_f64;
+    let start_log = initial.log10();
+    // Find the first current whose rounded log differs instead of assuming
+    // an exact ulp spacing of the current-to-log mapping on every platform.
+    let last = (1..=128)
+        .map(|step| f64::from_bits(initial.to_bits() + step))
+        .find(|current| current.log10() > start_log)
+        .unwrap();
+    let delta = last.log10() - start_log;
+    let mut rows = samples();
+    rows.truncate(3);
+    for (row, current) in rows.iter_mut().zip([initial, initial, last]) {
+        row.drain_current_a = current;
+    }
+    let mut policy = settings();
+    policy.criterion_a = last;
+    let forward = extract_branch(&acquisition(), &rows, policy).unwrap();
+    assert_eq!(forward.criterion_source_rows, vec![4]);
+    assert_eq!(forward.log_selected_source_rows, vec![2, 3, 4]);
+    let expected_rmse = delta / 18.0_f64.sqrt();
+    assert_eq!(forward.log_slope_decades_per_v, delta * 0.5);
+    assert!(
+        (forward.log_rmse_decades - expected_rmse).abs() <= expected_rmse * 8.0 * f64::EPSILON,
+        "observed {}, expected {}",
+        forward.log_rmse_decades,
+        expected_rmse
+    );
+    rows.reverse();
+    let reverse = extract_branch(&acquisition(), &rows, policy).unwrap();
+    assert_eq!(forward.log_rmse_decades.to_bits(), reverse.log_rmse_decades.to_bits());
+
+    for row in &mut rows {
+        row.drain_current_a *= -1.0;
+    }
+    policy.criterion_a *= -1.0;
+    policy.positive_current = false;
+    let negative = extract_branch(&acquisition(), &rows, policy).unwrap();
+    assert_eq!(forward.log_rmse_decades.to_bits(), negative.log_rmse_decades.to_bits());
+}
