@@ -65,29 +65,39 @@ class ADCAddressRelabel:
 
     def __init__(self):
         self.profiles = defaultdict(Counter)
+        self.address_counts = Counter()
+        self.population = 0
 
     def observe(self, groups):
+        self.address_counts.update(groups.keys())
+        capture_size = len(groups)
+        self.population += capture_size
         by_profile = defaultdict(list)
         for address, (_, pairs) in groups.items():
             by_profile[ordered_profile(pairs)].append(address)
         for profile, addresses in by_profile.items():
             k = len(addresses)
-            self.profiles[profile].update((address, k) for address in addresses)
+            self.profiles[profile].update((address, k, capture_size) for address in addresses)
 
     def report(self):
         matched_profiles = matched_pairs = participating_rows = 0
+        eligible_partner_sum = comparable_rows = 0
         for entries in self.profiles.values():
             population = sum(entries.values())
-            if population < 2:
-                continue
             by_address = Counter()
-            for (address, _), count in entries.items():
+            for (address, _, _), count in entries.items():
                 by_address[address] += count
             # For one occurrence, remove its capture and its address
             # from possible partners. Their intersection is that one
             # occurrence, since addresses are unique in a capture.
             partners = 0
-            for (address, same_capture), count in entries.items():
+            for (address, same_capture, capture_size), count in entries.items():
+                # The all-profile denominator must subtract the whole
+                # capture size, not just the number sharing this profile.
+                opportunities = self.population - capture_size - self.address_counts[address] + 1
+                eligible_partner_sum += opportunities * count
+                if opportunities:
+                    comparable_rows += count
                 eligible = population - same_capture - by_address[address] + 1
                 partners += eligible * count
                 if eligible:
@@ -95,11 +105,14 @@ class ADCAddressRelabel:
             matched_profiles += bool(partners)
             matched_pairs += partners // 2
         return {
+            "eligible_cross_capture_cross_address_pairs": eligible_partner_sum // 2,
+            "address_groups_with_a_cross_capture_cross_address_opportunity": comparable_rows,
             "matched_ordered_profiles": matched_profiles,
             "matched_cross_capture_cross_address_pairs": matched_pairs,
             "address_groups_with_a_cross_capture_cross_address_match": participating_rows,
             "interpretation": (
-                "Exact ordered ADC matches across different captures and addresses exclude time. "
+                "Eligible pairs use different capture entries and numerical addresses. "
+                "Exact ordered ADC matches exclude elapsed time. "
                 "Review address remapping or quantization before drawing lineage conclusions."
             ),
         }

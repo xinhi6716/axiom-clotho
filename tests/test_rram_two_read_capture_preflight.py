@@ -1,4 +1,5 @@
 import csv
+from itertools import combinations
 import json
 from pathlib import Path
 import random
@@ -273,3 +274,44 @@ class TwoReadCapturePreflight(unittest.TestCase):
             self.assertEqual(cross["matched_ordered_profiles"], 1)
             self.assertEqual(cross["matched_cross_capture_cross_address_pairs"], 1)
             self.assertEqual(cross["address_groups_with_a_cross_capture_cross_address_match"], 2)
+
+
+    def test_cross_address_opportunities_compare_all_profiles_and_unequal_capture_sizes(self):
+        cases = (
+            # No cross-capture pairs, despite internal profile recurrence.
+            (((7, True), (11, True)),),
+            # Cross-capture pairs exist, but share one numerical address.
+            (((7, True),), ((7, False),)),
+            # Some pairs can be compared, but each compares unlike profiles.
+            (((7, True),), ((11, False),)),
+            # One group has no partner, despite other groups in its capture having one.
+            (((7, True), (11, True), (12, False)), ((7, True),)),
+            # Shared addresses, repeated profiles, mixed composition and varied capture sizes.
+            (((7, True), (11, True), (12, False)),
+             ((7, True), (13, False)),
+             ((7, False), (11, True), (14, False), (15, True)),
+             ((11, True),)),
+        )
+        for roster in cases:
+            with self.subTest(roster=roster), tempfile.TemporaryDirectory() as tmp:
+                args = []
+                flattened = []
+                for step, specs in enumerate(roster):
+                    path = Path(tmp) / f"capture{step}.csv"
+                    elapsed = f"1.00{step}"
+                    capture(path, [row for address, profile in specs
+                                   for row in group(address, elapsed, profile)])
+                    args.extend(("--capture", f"capture{step}", "chip", str(path)))
+                    flattened.extend((step, address, profile) for address, profile in specs)
+                result = cli(*args, "--diagnose-adc-address-relabel")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reported = json.loads(result.stdout)["adc_address_relabel"]
+                opportunities = [(a, b) for a, b in combinations(flattened, 2)
+                                 if a[0] != b[0] and a[1] != b[1]]
+                matches = [(a, b) for a, b in opportunities if a[2] == b[2]]
+                self.assertEqual(reported["eligible_cross_capture_cross_address_pairs"], len(opportunities))
+                self.assertEqual(reported["address_groups_with_a_cross_capture_cross_address_opportunity"],
+                                 len({item for pair in opportunities for item in pair}))
+                self.assertEqual(reported["matched_cross_capture_cross_address_pairs"], len(matches))
+                self.assertEqual(reported["address_groups_with_a_cross_capture_cross_address_match"],
+                                 len({item for pair in matches for item in pair}))
