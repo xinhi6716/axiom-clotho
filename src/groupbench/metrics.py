@@ -1794,7 +1794,7 @@ def paired_mae_held_label_offset_oracle(rows, *, expected_roster):
             "b_minus_a": {key: b[key] - a[key] for key in a}}
 
 
-def paired_window_slope_mae(rows, *, expected_roster):
+def paired_window_slope_mae(rows, *, expected_roster, expected_times=None):
     """Score exact change per elapsed time for paired two-endpoint forecasts.
 
     Rows contain (window ID, start time, end time, observed start, observed
@@ -1804,6 +1804,12 @@ def paired_window_slope_mae(rows, *, expected_roster):
     forecast origin. Slope MAE is descriptive, discounts a common intercept
     within a window and does not assume windows are independent. Error on
     the levels remains a different metric.
+
+    Supply an independently frozen dictionary of window ID to (start time,
+    end time) as expected_times to bind both timestamps exactly. Without it
+    the roster checks identity only and the score trusts the supplied times.
+    Use one clock and time unit; integer and float spellings of the same
+    exactly representable value compare equally.
     """
     if not all(map(_bounded_paired_sequence, (rows, expected_roster))):
         raise ValueError("Rows and expected roster must be bounded nonempty sequences.")
@@ -1815,6 +1821,19 @@ def paired_window_slope_mae(rows, *, expected_roster):
         if key in roster:
             raise ValueError("Frozen window IDs must be unique.")
         roster[key] = group
+    frozen = None
+    if expected_times is not None:
+        if type(expected_times) is not dict or len(expected_times) != len(roster):
+            raise ValueError("Expected times must cover the complete frozen window roster.")
+        frozen = {}
+        for key, pair in expected_times.items():
+            if (not _paired_roster_id(key) or key not in roster
+                    or type(pair) is not tuple or len(pair) != 2):
+                raise ValueError("Expected times require a (start, end) tuple for each frozen window.")
+            start, end = map(_paired_binary64_units, pair)
+            if end <= start:
+                raise ValueError("The frozen window time must increase strictly.")
+            frozen[key] = (start, end)
     for row in rows:
         if type(row) is not tuple or len(row) != 9 or not _paired_roster_id(row[0]):
             raise ValueError("Each row requires a window ID, two times and three endpoint pairs.")
@@ -1822,7 +1841,10 @@ def paired_window_slope_mae(rows, *, expected_roster):
         if key not in roster or key in seen:
             raise ValueError("Rows must match the frozen window roster exactly.")
         seen.add(key)
-        start, end, y0, y1, a0, a1, b0, b1 = map(_paired_binary64_units, row[1:])
+        start, end = map(_paired_binary64_units, row[1:3])
+        if frozen is not None and (start, end) != frozen[key]:
+            raise ValueError("Observed endpoints must match the frozen window times exactly.")
+        y0, y1, a0, a1, b0, b1 = map(_paired_binary64_units, row[3:])
         elapsed = end - start
         if elapsed <= 0:
             raise ValueError("The window time must increase strictly.")
