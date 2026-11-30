@@ -128,6 +128,182 @@ fn settings(p: Settings) -> Result<(), RramError> {
     }
     Ok(())
 }
+// Exact dyadic fallback for rare cancellation on bounded instrument values.
+// A nonzero accepted operand has at most 53 significand bits and a
+// significand exponent of at least -551 (floor(log2(1e-150)) - 52).
+// A four-product numerator at scale 2^-1120 needs at most 2120 bits
+// (4 * 1e300 < 2^999); conversion may shift it by at most 1074 more.
+const CANCELLATION_LIMBS: usize = 50;
+const DYADIC_SCALE: i32 = -1120;
+
+#[derive(Clone, PartialEq, Eq)]
+struct DyadicMagnitude([u64; CANCELLATION_LIMBS]);
+
+impl DyadicMagnitude {
+    fn zero() -> Self {
+        Self([0; CANCELLATION_LIMBS])
+    }
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.iter().rev().cmp(other.0.iter().rev())
+    }
+    fn bits(&self) -> i32 {
+        self.0.iter().rposition(|&w| w != 0)
+            .map_or(0, |i| (64 * (i + 1)) as i32 - self.0[i].leading_zeros() as i32)
+    }
+    fn add_word(&mut self, index: usize, mut word: u64) {
+        for limb in &mut self.0[index..] {
+            if word == 0 {
+                return;
+            }
+            let (sum, carry) = limb.overflowing_add(word);
+            *limb = sum;
+            word = u64::from(carry);
+        }
+        debug_assert_eq!(word, 0);
+    }
+    fn add_product(&mut self, a: f64, b: f64) {
+        if a == 0.0 || b == 0.0 {
+            return;
+        }
+        let parts = |value: f64| {
+            let bits = value.to_bits();
+            let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+            let exponent = ((bits >> 52) & 0x7ff) as i32 - 1075;
+            (u128::from(significand), exponent)
+        };
+        let (m, e) = parts(a);
+        let (n, f) = parts(b);
+        let product = m * n;
+        let shift = (e + f - DYADIC_SCALE) as usize;
+        let (index, offset) = (shift / 64, shift % 64);
+        let (lo, hi) = (product as u64, (product >> 64) as u64);
+        self.add_word(index, lo << offset);
+        self.add_word(index + 1, hi << offset);
+        if offset != 0 {
+            self.add_word(index + 1, lo >> (64 - offset));
+            self.add_word(index + 2, hi >> (64 - offset));
+        }
+    }
+    fn subtract(&mut self, other: &Self) {
+        let mut borrow = false;
+        for (x, &y) in self.0.iter_mut().zip(&other.0) {
+            let (r, b1) = x.overflowing_sub(y);
+            let (r, b2) = r.overflowing_sub(u64::from(borrow));
+            *x = r;
+            borrow = b1 || b2;
+        }
+        debug_assert!(!borrow);
+    }
+    fn shift_left(&self, shift: i32) -> Self {
+        debug_assert!(shift >= 0 && self.bits() + shift <= (64 * CANCELLATION_LIMBS) as i32);
+        let (words, offset) = (shift as usize / 64, shift as u32 % 64);
+        let mut result = Self::zero();
+        for (i, &v) in self.0.iter().enumerate().filter(|(_, v)| **v != 0) {
+            result.0[i + words] |= v << offset;
+            if offset != 0 && v >> (64 - offset) != 0 {
+                result.0[i + words + 1] |= v >> (64 - offset);
+            }
+        }
+        result
+    }
+    fn halve(&mut self) {
+        let mut high = 0;
+        for word in self.0.iter_mut().rev() {
+            let next_high = *word << 63;
+            *word = (*word >> 1) | high;
+            high = next_high;
+        }
+    }
+}
+
+fn sum_dyadic_products(terms: &[(f64, f64)]) -> (bool, DyadicMagnitude) {
+    let (mut positive, mut negative) = (DyadicMagnitude::zero(), DyadicMagnitude::zero());
+    for &(a, b) in terms {
+        let target = if a.is_sign_negative() == b.is_sign_negative() {
+            &mut positive
+        } else {
+            &mut negative
+        };
+        target.add_product(a, b);
+    }
+    if positive.compare(&negative).is_lt() {
+        negative.subtract(&positive);
+        (true, negative)
+    } else {
+        positive.subtract(&negative);
+        (false, positive)
+    }
+}
+
+// Exact signed convex interpolation of the represented SI inputs. Only
+// invoked after the physical bracket and exact width gates have passed.
+#[cold]
+fn exact_opposing_interpolation(
+    lo: &Sample,
+    hi: &Sample,
+    read: f64,
+    rounded_nonzero: bool,
+) -> Result<f64, RramError> {
+    let (negative, numerator) = sum_dyadic_products(&[
+        (lo.current_a, hi.voltage_v),
+        (-lo.current_a, read),
+        (hi.current_a, read),
+        (-hi.current_a, lo.voltage_v),
+    ]);
+    if numerator.bits() == 0 {
+        // Keep the exported distinction: a manufactured nonzero residual
+        // is a range failure, while an already-zero read is invalid current.
+        return Err(if rounded_nonzero {
+            RramError::NumericalRange
+        } else {
+            RramError::InvalidCurrent
+        });
+    }
+    if negative != read.is_sign_negative() {
+        return Err(RramError::InvalidCurrent);
+    }
+    let (_, denominator) = sum_dyadic_products(&[(hi.voltage_v, 1.0), (-lo.voltage_v, 1.0)]);
+    let mut exponent = numerator.bits() - denominator.bits();
+    let floor_test = if exponent < 0 {
+        numerator.shift_left(-exponent).compare(&denominator)
+    } else {
+        numerator.compare(&denominator.shift_left(exponent))
+    };
+    if floor_test.is_lt() {
+        exponent -= 1;
+    }
+    // One binary64 rounding, including subnormal and normal boundary ties.
+    let quantum = (exponent - 52).max(-1074);
+    let (mut remainder, divisor) = if quantum < 0 {
+        (numerator.shift_left(-quantum), denominator)
+    } else {
+        (numerator, denominator.shift_left(quantum))
+    };
+    let mut quotient = 0_u64;
+    let distance = remainder.bits() - divisor.bits();
+    if distance >= 0 {
+        let mut trial = divisor.shift_left(distance);
+        for bit in (0..=distance).rev() {
+            if !remainder.compare(&trial).is_lt() {
+                remainder.subtract(&trial);
+                quotient |= 1_u64 << bit;
+            }
+            trial.halve();
+        }
+    }
+    let midpoint = remainder.shift_left(1).compare(&divisor);
+    if midpoint.is_gt() || (midpoint.is_eq() && quotient & 1 != 0) {
+        quotient += 1;
+    }
+    if quotient == 0 {
+        return Err(RramError::NumericalRange);
+    }
+    // The significand includes its hidden bit for normal numbers, so
+    // adding it to the exponent field also handles a rounding carry.
+    let magnitude = (((quantum + 1074) as u64) << 52) + quotient;
+    Ok(f64::from_bits((u64::from(negative) << 63) | magnitude))
+}
+
 /// Extract measured current or adjacent linear interpolation in acquisition order.
 /// The nearer endpoint supplies the offset, so reversing an otherwise valid
 /// sweep does not change the result or lose a small endpoint weight.
@@ -254,26 +430,28 @@ pub fn extract_branch(b: &Branch, p: Settings) -> Result<Readpoint, RramError> {
                 };
                 let near_term = near.current_a * (1.0 - t);
                 let estimate = near_term + far_term;
-                // Opposing signed currents can cancel. Do not interpret a
-                // rounding residual as a nonzero static read current. Near
-                // cancellation the terms are both normal: the near term is
-                // at least about half a bounded nonzero sample current.
-                // Rounded distances, division, complement and products
-                // contribute less than eight epsilons of the larger term.
-                if estimate != 0.0
-                    && ((near_term > 0.0 && far_term < 0.0)
-                        || (near_term < 0.0 && far_term > 0.0))
+                // At cancellation the rounded weight products cannot
+                // resolve current sign or magnitude. Recompute from the
+                // original measured endpoints, not the rounded offsets.
+                if ((near_term > 0.0 && far_term < 0.0)
+                    || (near_term < 0.0 && far_term > 0.0))
                     && estimate.abs()
                         <= (8.0 * f64::EPSILON) * near_term.abs().max(far_term.abs())
                 {
-                    return Err(RramError::NumericalRange);
+                    let (low, high) = if near.voltage_v < far.voltage_v {
+                        (near, far)
+                    } else {
+                        (far, near)
+                    };
+                    exact_opposing_interpolation(low, high, c.read_voltage_v, estimate != 0.0)?
+                } else {
+                    // Rounding the weights separately can extrapolate even
+                    // between distinct, adjacent measured currents.
+                    estimate.clamp(
+                        near.current_a.min(far.current_a),
+                        near.current_a.max(far.current_a),
+                    )
                 }
-                // Rounding the weighted terms separately can extrapolate
-                // even between distinct, adjacent measured currents.
-                estimate.clamp(
-                    near.current_a.min(far.current_a),
-                    near.current_a.max(far.current_a),
-                )
             };
             (current, span, vec![w[0].source_row, w[1].source_row])
         };

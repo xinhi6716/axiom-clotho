@@ -651,3 +651,65 @@ fn cohort_source_index_promotion_keeps_cross_branch_duplicates_and_error_order()
     cohort[3].conditions.temperature_k = -1.0;
     assert!(matches!(extract_cohort(&cohort, settings()), Err(RramError::InvalidConditions)));
 }
+
+#[test]
+fn opposite_currents_recover_finite_passive_readpoints_through_cancellation() {
+    let up_one = f64::from_bits(1.0_f64.to_bits() + 1);
+    let up_two = f64::from_bits(2.0_f64.to_bits() + 1);
+    // The expected bits are rounded once from the rational of the represented
+    // input tuples; test non-binary 1/3 weights as well as exact midpoints.
+    let cases = [
+        (0.0, 1.0, 2.0, up_one, -1.0, 0x3ca0_0000_0000_0000),
+        (-1.0, 1.0, 3.0, up_one, -1.0, 0x3ca0_0000_0000_0000),
+        (-1.0, 1.0, 2.0, up_two, -1.0, 0x3ca5_5555_5555_5555),
+    ];
+    let p = Settings { max_bracket_span_v: 4.0, ..settings() };
+    for (lo, read, hi, low_current, high_current, bits) in cases {
+        for sign in [1.0, -1.0] {
+            let mut b = branch(State::Hrs, "1", sign * low_current, 2);
+            b.conditions.read_voltage_v = sign * read;
+            b.samples[0].voltage_v = sign * lo;
+            b.samples.push(Sample {
+                source_row: 3, voltage_v: sign * hi, current_a: sign * high_current,
+            });
+            let expected = f64::from_bits(bits);
+            for rows in [[2, 3], [3, 2]] {
+                let point = extract_branch(&b, p).unwrap();
+                assert_eq!(point.current_a.to_bits(), (sign * expected).to_bits());
+                assert_eq!(point.resistance_ohm, read / expected);
+                assert_eq!(point.selected_source_rows, rows);
+                b.samples.reverse();
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_cancellation_sign_check_uses_original_voltage_offsets() {
+    // Both rounded voltage offsets are 1e150, but the exact numerator is
+    // -2e-150 and the current is about -1e-300. The read voltage is positive,
+    // so this branch fails the passive sign criterion in both row orders.
+    let mut b = branch(State::Hrs, "1", 1.0, 2);
+    b.conditions.read_voltage_v = 1e-150;
+    b.samples[0].voltage_v = -1e150;
+    b.samples.push(Sample { source_row: 3, voltage_v: 1e150, current_a: -1.0 });
+    let p = Settings { max_bracket_span_v: 1e150, ..settings() };
+    // Preserve the independent exact span gate first.
+    assert_eq!(extract_branch(&b, p).unwrap_err(), RramError::BracketTooWide);
+    // Half-scale still loses the tiny offsets in both floating subtractions.
+    b.samples[0].voltage_v = -0.5e150;
+    b.samples[1].voltage_v = 0.5e150;
+    for rows in [[2, 3], [3, 2]] {
+        assert_eq!(extract_branch(&b, p).unwrap_err(), RramError::InvalidCurrent);
+        for sample in &mut b.samples {
+            sample.current_a = -sample.current_a;
+        }
+        let point = extract_branch(&b, p).unwrap();
+        assert_eq!(point.current_a.to_bits(), 0x01b5_6e1f_c2f8_f359);
+        assert_eq!(point.selected_source_rows, rows);
+        for sample in &mut b.samples {
+            sample.current_a = -sample.current_a;
+        }
+        b.samples.reverse();
+    }
+}

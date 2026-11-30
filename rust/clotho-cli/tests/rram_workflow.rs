@@ -497,6 +497,28 @@ fn extract_rram_rejects_roundoff_that_would_create_a_finite_resistance() {
 }
 
 #[test]
+fn extract_rram_publishes_finite_resistance_after_exact_cancellation_recovery() {
+    let header = DATA.lines().next().unwrap();
+    let w = Workspace::new();
+    w.write(&format!(
+        "{header}\nB,W,D,1,R1,H,HRS,C,P,1,300,0,0,1.0000000000000002\nB,W,D,1,R1,L,LRS,C,P,1,300,0,1,1\nB,W,D,1,R1,H,HRS,C,P,1,300,0,2,-1\n"
+    ));
+    let result = w.run_with_limit("2", &[]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(w.0.join("out/extraction.json")).unwrap()).unwrap();
+    let cycle = &report["lineage"][0]["pairs"][0];
+    assert_eq!(cycle["HRS"]["selected_source_rows"], serde_json::json!([2, 4]));
+    assert_eq!(cycle["HRS"]["current_A"].as_f64().unwrap(), f64::EPSILON * 0.5);
+    assert_eq!(cycle["resistance_ratio"], 9_007_199_254_740_992.0);
+    assert!(w.0.join("out/COMPLETE").is_file());
+}
+
+#[test]
 fn source_locations_map_logical_lineage_to_exact_input_byte_offsets() {
     let header = DATA.lines().next().unwrap();
     let hrs0 = "B,W,D,1,R1,H,HRS,C,P,1,300,0,0.5,0.005";
