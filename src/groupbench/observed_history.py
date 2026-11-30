@@ -122,7 +122,9 @@ def evaluate_observed_history(observations: pd.DataFrame, *, origins: pd.DataFra
                               saved_predictions: pd.DataFrame,
                               timestamp_mode: str = 'float64',
                               scheduled_origins: pd.DataFrame | None = None,
-                              history_cutoffs: pd.DataFrame | None = None) -> ObservedHistoryResult:
+                              history_cutoffs: pd.DataFrame | None = None,
+                              receipt_clocks: pd.DataFrame | None = None,
+                              issue_clocks: pd.DataFrame | None = None) -> ObservedHistoryResult:
     """Score one saved model and observed-history baselines on the same targets.
 
     observations: columns trace_id, timestamp, value. Input order within each
@@ -153,6 +155,16 @@ def evaluate_observed_history(observations: pd.DataFrame, *, origins: pd.DataFra
     Assign the same cutoff to multiple targets for an open-loop forecast and
     independently bind saved model predictions to that information set.
     The caller must establish that the cutoffs and predictions were frozen.
+
+    Optional receipt_clocks (trace_id, timestamp, available_at) must match
+    the exact observation roster in order. Supply it together with
+    issue_clocks (trace_id, target_index, issued_at) on the exact origin
+    roster. All clocks use the selected mode and the same declared timebase.
+    Reject when either required historical read was not available by issue
+    (inclusive) or issue was not strictly before the realized target clock.
+    Do not choose a replacement cutoff on a failed declaration. Here
+    available_at is the caller-declared availability of the measurement
+    value, not a synchronization or receipt authenticity assertion.
     Strict timestamps do not prove upstream causal processing,
     saved-model training provenance or prospective availability of measurements.
     """
@@ -201,6 +213,33 @@ def evaluate_observed_history(observations: pd.DataFrame, *, origins: pd.DataFra
         selected.append(indices[target])
         previous.append(indices[cutoff])
         previous2.append(indices[cutoff - 1])
+    if (receipt_clocks is None) != (issue_clocks is None):
+        raise ValueError('Receipt and issue clocks must be supplied together.')
+    receipt_checked = receipt_clocks is not None
+    if receipt_checked:
+        _table(receipt_clocks, ['trace_id', 'timestamp', 'available_at'], 'receipt_clocks')
+        _table(issue_clocks, ['trace_id', 'target_index', 'issued_at'], 'issue_clocks')
+        if _keys(issue_clocks, 'issue_clocks') != keys:
+            raise ValueError('Issue clocks must match the exact ordered frozen origin roster.')
+
+        def read_clock(rows, column):
+            return (_integer_ticks(rows[column]) if timestamp_mode == 'integer_ticks'
+                    else _numbers(rows[column], column, exact_clock=True))
+
+        receipt_ids = list(receipt_clocks['trace_id'])
+        if (any(not isinstance(t, str) or not t or '\x00' in t for t in receipt_ids)
+                or receipt_ids != traces
+                or not np.array_equal(read_clock(receipt_clocks, 'timestamp'), times)):
+            raise ValueError('Receipt clocks must match the exact ordered observation roster.')
+        available = read_clock(receipt_clocks, 'available_at')
+        issue = read_clock(issue_clocks, 'issued_at')
+        if np.any(available < times):
+            raise ValueError('Observation value cannot be available before its declared measurement clock.')
+        if np.any(issue >= times[selected]):
+            raise ValueError('Forecast issue must be strictly before the realized target clock.')
+        if np.any(available[previous] > issue) or np.any(available[previous2] > issue):
+            raise ValueError('One or both required history values were not available at issue time.')
+
     elapsed = None
     if scheduled_origins is not None:
         _table(scheduled_origins, ['trace_id', 'target_index', 'timestamp'], 'scheduled_origins')
@@ -266,6 +305,13 @@ def evaluate_observed_history(observations: pd.DataFrame, *, origins: pd.DataFra
                 if len({trace for trace, _ in keys}) == 1 else []),
         },
         'n_origins': len(keys), 'coverage': 'exact_frozen_roster_no_drops',
+        **({'history_receipt_check': {
+            'contract': 'caller_declared_ordered_measurement_receipt_and_issue',
+            'checked_origins': len(keys),
+            'available_by_issue_inclusive': True,
+            'issue_strictly_before_realized_target': True,
+            'saved_model_information_set_verified': False,
+        }} if receipt_checked else {}),
         'weighting': 'overall row metrics and separately reported equal-trace group metrics',
         'models': scores, 'fit_calls': 0, 'selection_performed': False,
         'history': ('past observed values, including earlier scored targets once observed'
