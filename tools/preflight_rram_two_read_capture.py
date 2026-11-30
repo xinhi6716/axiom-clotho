@@ -19,6 +19,7 @@ CAPTURE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 LANES = frozenset(range(16))
 MAX_BYTES = 8 * 1024 * 1024
 MIN_ADC_CODE, MAX_ADC_CODE = 2, 64
+MAX_ADC_EXCURSION = MAX_ADC_CODE - MIN_ADC_CODE
 
 
 def checked_integer(value):
@@ -358,10 +359,44 @@ def adc_offset_transfer(groups):
     }
 
 
+def adc_excursion_concentration(groups, limit):
+    """Count address-level concentration above a declared per-lane code budget."""
+    if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
+        raise ValueError(f"ADC excursion limit must be an integer from 0 to {MAX_ADC_EXCURSION}")
+    histogram = [0] * (len(LANES) + 1)
+    excess = worst = 0
+    for _, pairs in groups.values():
+        over = local_excess = 0
+        for initial, final in pairs.values():
+            distance = abs(final - initial)
+            if distance > limit:
+                over += 1
+                local_excess += distance - limit
+        histogram[over] += 1
+        excess += local_excess
+        worst = max(worst, local_excess)
+    return {
+        "declared_abs_change_limit_adc_codes": limit,
+        "address_group_counts_by_exceeding_lane_count": histogram,
+        "address_groups_with_any_exceedance": sum(histogram[1:]),
+        "exceeding_lane_pairs": sum(i * count for i, count in enumerate(histogram)),
+        "total_excess_above_limit_adc_codes": excess,
+        "max_address_group_excess_above_limit_adc_codes": worst,
+        "interpretation": (
+            "Bin i counts complete addresses where exactly i of the 16 paired lanes "
+            "changed by strictly more than the declared limit. Equality does not exceed "
+            "the limit. Excess is abs(final - initial) minus the limit summed only over "
+            "exceeding lanes. Counts are descriptive, do not change capture admission, and "
+            "do not calibrate analog error or imply independent lanes."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
           diagnose_common_mode=False, diagnose_code_boundaries=False,
-          diagnose_ordinal_stability=False, diagnose_offset_transfer=False, chip_id=None):
+          diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
+          adc_excursion_limit=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -436,6 +471,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
     if diagnose_offset_transfer:
         report["adc_offset_transfer"] = adc_offset_transfer(groups)
+    if adc_excursion_limit is not None:
+        report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
     return report
 
 
@@ -462,7 +499,16 @@ def main():
                         help="count within-address lane order preservation, strict inversions and tie transitions")
     parser.add_argument("--diagnose-adc-offset-transfer", action="store_true",
                         help="compare address-held-out lane offsets, pooled offsets and persistence")
+    parser.add_argument("--adc-excursion-limit", metavar="CODES",
+                        help="count address-level concentration of absolute ADC changes strictly over "
+                             f"this declared integer code limit (0–{MAX_ADC_EXCURSION})")
     args = parser.parse_args()
+    excursion_limit = None
+    if args.adc_excursion_limit is not None:
+        token = args.adc_excursion_limit
+        if not INTEGER.fullmatch(token) or int(token) > MAX_ADC_EXCURSION:
+            parser.error(f"ADC excursion limit must be an integer from 0 to {MAX_ADC_EXCURSION}")
+        excursion_limit = int(token)
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
     relabel = ADCAddressRelabel() if (args.diagnose_adc_address_relabel
                                       or args.diagnose_adc_lane_permutation) else None
@@ -495,7 +541,8 @@ def main():
                                     diagnose_common_mode=args.diagnose_adc_common_mode,
                                     diagnose_code_boundaries=args.diagnose_adc_code_boundaries,
                                     diagnose_ordinal_stability=args.diagnose_adc_ordinal_stability,
-                                    diagnose_offset_transfer=args.diagnose_adc_offset_transfer, chip_id=chip_id)})
+                                    diagnose_offset_transfer=args.diagnose_adc_offset_transfer,
+                                    adc_excursion_limit=excursion_limit, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
