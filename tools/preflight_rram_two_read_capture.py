@@ -1,6 +1,6 @@
 """Check a PBA-like nominal-one-second ADC-code capture, not retention eligibility."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from decimal import Decimal
 import hashlib
@@ -56,6 +56,55 @@ def planned_addresses(specs):
     return plan
 
 
+def ordered_profile(pairs):
+    return bytes(code for lane in range(16) for code in pairs[lane])
+
+
+class ADCAddressRelabel:
+    """Audit exact code-vector equality across different captures and addresses."""
+
+    def __init__(self):
+        self.profiles = defaultdict(Counter)
+
+    def observe(self, groups):
+        by_profile = defaultdict(list)
+        for address, (_, pairs) in groups.items():
+            by_profile[ordered_profile(pairs)].append(address)
+        for profile, addresses in by_profile.items():
+            k = len(addresses)
+            self.profiles[profile].update((address, k) for address in addresses)
+
+    def report(self):
+        matched_profiles = matched_pairs = participating_rows = 0
+        for entries in self.profiles.values():
+            population = sum(entries.values())
+            if population < 2:
+                continue
+            by_address = Counter()
+            for (address, _), count in entries.items():
+                by_address[address] += count
+            # For one occurrence, remove its capture and its address
+            # from possible partners. Their intersection is that one
+            # occurrence, since addresses are unique in a capture.
+            partners = 0
+            for (address, same_capture), count in entries.items():
+                eligible = population - same_capture - by_address[address] + 1
+                partners += eligible * count
+                if eligible:
+                    participating_rows += count
+            matched_profiles += bool(partners)
+            matched_pairs += partners // 2
+        return {
+            "matched_ordered_profiles": matched_profiles,
+            "matched_cross_capture_cross_address_pairs": matched_pairs,
+            "address_groups_with_a_cross_capture_cross_address_match": participating_rows,
+            "interpretation": (
+                "Exact ordered ADC matches across different captures and addresses exclude time. "
+                "Review address remapping or quantization before drawing lineage conclusions."
+            ),
+        }
+
+
 class ADCProfileReuse:
     """Count repeated ordered code vectors, without time or provenance claims."""
 
@@ -67,7 +116,7 @@ class ADCProfileReuse:
         for address, (_, pairs) in groups.items():
             # Each audited capture has exactly one group per address. Packing
             # lane-ordered unsigned ADC codes preserves identity without hashes.
-            codes = bytes(code for lane in range(16) for code in pairs[lane])
+            codes = ordered_profile(pairs)
             self.address_counts[address] += 1
             self.profile_counts[address, codes] += 1
 
@@ -88,7 +137,7 @@ class ADCProfileReuse:
 
 
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
-          expected_addresses=None, *, reuse_audit=None):
+          expected_addresses=None, *, reuse_audit=None, relabel_audit=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -143,6 +192,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
     seen_observables.add(semantics)
     if reuse_audit is not None:
         reuse_audit.observe(groups)
+    if relabel_audit is not None:
+        relabel_audit.observe(groups)
     return {
         "complete_address_groups": len(groups),
         "native_paired_rows": len(groups) * len(LANES),
@@ -163,8 +214,11 @@ def main():
                                 help="exact independently declared sparse addresses, one option per capture")
     parser.add_argument("--diagnose-adc-profile-reuse", action="store_true",
                         help="count exact lane-paired ADC repetitions at shared native addresses, ignoring time")
+    parser.add_argument("--diagnose-adc-address-relabel", action="store_true",
+                        help="count exact ordered ADC profile matches at different addresses across captures")
     args = parser.parse_args()
     reuse = ADCProfileReuse() if args.diagnose_adc_profile_reuse else None
+    relabel = ADCAddressRelabel() if args.diagnose_adc_address_relabel else None
     expected = None
     if args.expected_address_range is not None:
         first, last = args.expected_address_range
@@ -189,7 +243,7 @@ def main():
             seen.add(key)
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
-                                    reuse_audit=reuse)})
+                                    reuse_audit=reuse, relabel_audit=relabel)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -207,6 +261,8 @@ def main():
         report["matched_declared_address_range"] = list(expected)
     if reuse is not None:
         report["adc_profile_reuse"] = reuse.report()
+    if relabel is not None:
+        report["adc_address_relabel"] = relabel.report()
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0
 

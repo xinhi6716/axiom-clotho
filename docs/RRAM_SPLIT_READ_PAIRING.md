@@ -36,3 +36,18 @@ For example, a delay of 3–6 ticks at a nominal 3 Hz would fit a 1–3
 second window. A certified 2–4 Hz range permits 0.75–3 seconds, so it
 does not pass. If the rate really is certified exact, the original
 `--clock-rate-manifest` (`clock,epoch,ticks_per_second`) remains available.
+
+## Two-read ADC address-relabel diagnostic
+
+For complete sixteen-lane ADC groups accepted by
+`tools/preflight_rram_two_read_capture.py`, optionally add
+`--diagnose-adc-address-relabel`. This separate diagnostic counts exact
+ordered before/after code profiles where both the declared capture and
+native address differ. It reports unordered matching pairs, distinct
+matched code vectors, and address-group occurrences with any such partner.
+The existing `--diagnose-adc-profile-reuse` checks the same native address
+instead; both flags may be used together. The exact code vector retains lane
+and read direction, but the comparison ignores elapsed time. Identical
+quantized profiles are a review signal, not proof of relabeling, capture
+dependence, or physical identity. Neither diagnostic changes admission or
+upgrades retention evidence.

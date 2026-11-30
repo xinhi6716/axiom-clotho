@@ -237,3 +237,39 @@ class TwoReadCapturePreflight(unittest.TestCase):
             self.assertEqual(checked.returncode, 2)
             self.assertFalse(checked.stdout)
             self.assertIn("identical required capture observables", checked.stderr)
+
+    def test_cross_capture_cross_address_reuse_is_not_the_address_local_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = (Path(tmp) / name for name in ("a.csv", "b.csv"))
+            capture(a, group(7) + group(11) + group(20, reverse=False) + group(21, reverse=False))
+            swapped = [[addr, lane, nominal, elapsed, final, initial, extra]
+                       for addr, lane, nominal, elapsed, initial, final, extra in group(23, "0.99")]
+            capture(b, list(reversed(group(13, "1.01"))) + swapped)
+            args = ("--capture", "a", "chipX", str(a), "--capture", "b", "chipY", str(b),
+                    "--diagnose-adc-profile-reuse")
+            prior = cli(*args)
+            checked = cli(*args, "--diagnose-adc-address-relabel")
+            self.assertEqual((prior.returncode, checked.returncode), (0, 0), checked.stderr)
+            original, now = json.loads(prior.stdout), json.loads(checked.stdout)
+            cross = now.pop("adc_address_relabel")
+            self.assertEqual(now, original)
+            self.assertEqual(original["adc_profile_reuse"]["repeated_address_profile_keys"], 0)
+            self.assertEqual(cross["matched_ordered_profiles"], 1)
+            self.assertEqual(cross["matched_cross_capture_cross_address_pairs"], 2)
+            self.assertEqual(cross["address_groups_with_a_cross_capture_cross_address_match"], 3)
+            self.assertNotIn("chipX", json.dumps(cross))
+            self.assertIs(original["physical_capture_independence_verified"], False)
+
+    def test_cross_address_reuse_excludes_same_capture_and_same_address_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = (Path(tmp) / name for name in ("a.csv", "b.csv"))
+            capture(a, group(7) + group(11))
+            capture(b, group(7, "1.01"))
+            args = ("--capture", "a", "same", str(a), "--capture", "b", "same", str(b),
+                    "--diagnose-adc-address-relabel")
+            result = cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cross = json.loads(result.stdout)["adc_address_relabel"]
+            self.assertEqual(cross["matched_ordered_profiles"], 1)
+            self.assertEqual(cross["matched_cross_capture_cross_address_pairs"], 1)
+            self.assertEqual(cross["address_groups_with_a_cross_capture_cross_address_match"], 2)
