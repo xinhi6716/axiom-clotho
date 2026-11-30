@@ -169,7 +169,13 @@ def declared_cadences(spec, label="cadence"):
     return result
 
 
-def local_cadence_support(traces, outcomes, cadences, *, voltage_step=False):
+def local_cadence_support(traces, outcomes, cadences, *, measure="clock_gap"):
+    fields = {
+        "clock_gap": "within_segment_gap_counts_by_leg",
+        "voltage_step": "within_segment_voltage_step_counts_by_leg",
+        "voltage_slew": "within_segment_absolute_voltage_slew_counts_by_leg",
+    }
+    field = fields[measure]
     counts = {leg: Counter() for leg in cadences}
     successful = 0
     for points, (status, _) in zip(traces.values(), outcomes):
@@ -186,10 +192,16 @@ def local_cadence_support(traces, outcomes, cadences, *, voltage_step=False):
             lo, hi = cadences[leg]
             # Decimal subtraction would round under the ambient decimal context.
             dt = Fraction(after) - Fraction(before)
-            value = abs(Fraction(voltage_after) - Fraction(voltage_before)) if voltage_step else dt
+            if measure == "clock_gap":
+                value = dt
+            else:
+                value = abs(Fraction(voltage_after) - Fraction(voltage_before))
+                if measure == "voltage_slew":
+                    # dt is strictly positive within a recognized leg; cross multiply
+                    # rather than rounding the ratio or inferring a physical clock.
+                    lo, hi = lo * dt, hi * dt
             result = "below" if value < lo else "above" if value > hi else "within"
             counts[leg][result] += 1
-    field = "within_segment_voltage_step_counts_by_leg" if voltage_step else "within_segment_gap_counts_by_leg"
     report = {
         "traces_with_usable_local_geometry": successful,
         "traces_without_usable_local_geometry": len(traces) - successful,
@@ -197,8 +209,11 @@ def local_cadence_support(traces, outcomes, cadences, *, voltage_step=False):
             str(leg): dict(sorted(bucket.items())) for leg, bucket in sorted(counts.items())
         },
     }
-    if not voltage_step:
+    if measure == "clock_gap":
         report["intersegment_cadence_verified"] = False
+    if measure == "voltage_slew":
+        report["physical_time_unit_verified"] = False
+        report["intersegment_slew_verified"] = False
     return report
 
 
@@ -313,7 +328,7 @@ def local_return_grid_support(traces, outcomes):
     return report
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None, compare_local_return_grids=False):
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None, compare_local_return_grids=False, voltage_slew_spec=None):
     expected = expected_trace_ids(expected_trace_roster) if expected_trace_roster is not None else None
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
@@ -324,6 +339,9 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
     steps = declared_cadences(voltage_step_spec, "voltage step")
     if steps and not local_clocks:
         raise ValueError("local voltage step requires confirmed local clocks")
+    slews = declared_cadences(voltage_slew_spec, "voltage slew")
+    if slews and not local_clocks:
+        raise ValueError("local voltage slew requires confirmed local clocks")
     cadences = declared_cadences(cadence_spec)
     if cadences and not local_clocks:
         raise ValueError("local cadence requires confirmed local clocks")
@@ -391,7 +409,13 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
     if local_leg_rows is not None:
         report["declared_local_leg_row_support"] = local_leg_row_support(traces, outcomes, local_leg_rows)
     if steps:
-        report["declared_local_voltage_step_support"] = local_cadence_support(traces, outcomes, steps, voltage_step=True)
+        report["declared_local_voltage_step_support"] = local_cadence_support(
+            traces, outcomes, steps, measure="voltage_step"
+        )
+    if slews:
+        report["declared_local_voltage_slew_support"] = local_cadence_support(
+            traces, outcomes, slews, measure="voltage_slew"
+        )
     if compare_local_return_grids:
         report["local_return_grid_support"] = local_return_grid_support(traces, outcomes)
     return report
@@ -423,6 +447,9 @@ def main():
                         help="expected rows on each of four confirmed local legs, including both endpoints")
     parser.add_argument("--local-voltage-step-v", action="append", nargs=3, metavar=("LEG", "MIN", "MAX"),
                         help="closed absolute voltage-step bounds on one local leg, never across resets")
+    parser.add_argument("--local-voltage-slew", action="append", nargs=3, metavar=("LEG", "MIN", "MAX"),
+                        help="closed absolute voltage-change / local-clock-gap bounds on one confirmed "
+                             "local leg, never across resets; diagnostic only")
     parser.add_argument("--compare-local-return-voltage-grids", action="store_true",
                         help="count exact shared and one-sided interior voltages within each trace/polarity; "
                              "requires confirmed local clocks, excludes zeros and the shared apex")
@@ -433,7 +460,8 @@ def main():
                        cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
                        bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows,
                        voltage_step_spec=args.local_voltage_step_v, expected_trace_roster=args.expected_trace_roster,
-                       compare_local_return_grids=args.compare_local_return_voltage_grids)
+                       compare_local_return_grids=args.compare_local_return_voltage_grids,
+                       voltage_slew_spec=args.local_voltage_slew)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
