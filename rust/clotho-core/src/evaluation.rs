@@ -278,7 +278,11 @@ pub fn regression_metrics(
     } else {
         residual_moments(pairs().map(|(a, b)| normalize_error(scaled_error(a, b, error_factor)?, error_scale)))?
     };
-    let mae = restore_scale(abs_sum / count, error_scale, error_factor)?;
+    let mae = if error_scale.is_subnormal() {
+        subnormal_residual_mae(y_true, y_pred)?
+    } else {
+        restore_scale(abs_sum / count, error_scale, error_factor)?
+    };
     let rmse = restore_scale((square_sum / count).sqrt(), error_scale, error_factor)?;
 
     let r2 = if y_true.iter().all(|value| *value == y_true[0]) {
@@ -319,6 +323,28 @@ pub fn regression_metrics(
     };
 
     Ok(RegressionMetrics { mae, rmse, r2 })
+}
+
+// If the maximum direct residual is subnormal, every absolute residual is
+// an exact integer number of the smallest subnormal units. Rounded scaling
+// can move an exact halfway mean off its tie before reconstruction.
+fn subnormal_residual_mae(y_true: &[f64], y_pred: &[f64]) -> Result<f64, EvaluationError> {
+    let units = y_true
+        .iter()
+        .zip(y_pred)
+        .map(|(&actual, &predicted)| u128::from((actual - predicted).abs().to_bits()))
+        .sum::<u128>(); // At most 52 bits per row and at most 64 bits of rows.
+    let count = y_true.len() as u128;
+    let whole = units / count;
+    let twice_remainder = 2 * (units % count);
+    let rounded = whole + u128::from(
+        twice_remainder > count || (twice_remainder == count && whole % 2 != 0),
+    );
+    if rounded == 0 {
+        // The caller established that at least one residual is nonzero.
+        return Err(EvaluationError::NumericOverflow);
+    }
+    Ok(f64::from_bits(rounded as u64))
 }
 
 // When a scale pass proves all raw differences are finite, recomputing
@@ -644,6 +670,51 @@ mod borrowed_fold_tests {
             regression_metrics(&[0.0, 0.0], &[f64::MAX, f64::from_bits(1)]),
             Err(EvaluationError::NumericOverflow)
         );
+    }
+
+    #[test]
+    fn subnormal_mae_rounds_exact_lattice_once() {
+        for (lo, hi, expected) in [(1, 28, 14), (1, 30, 16), (0, 3, 2)] {
+            let report = regression_metrics(
+                &[0.0, 0.0],
+                &[f64::from_bits(lo), -f64::from_bits(hi)],
+            ).unwrap();
+            assert_eq!(report.mae.to_bits(), expected);
+        }
+        // An exact nonzero MAE rounding to zero still fails closed.
+        assert_eq!(
+            regression_metrics(&[0.0, 0.0], &[0.0, f64::from_bits(1)]),
+            Err(EvaluationError::NumericOverflow)
+        );
+    }
+
+    #[test]
+    fn subnormal_mae_matches_independent_nearest_lattice_oracle() {
+        let mut seed = 0x24a1_5c98_6720_3a9d_u64;
+        let cap = f64::MIN_POSITIVE.to_bits() - 1;
+        for i in 0..2_000 {
+            let n = 2 + i % 13;
+            let mask = if i % 2 == 0 { cap } else { 63 };
+            let lattice: Vec<_> = (0..n).map(|j| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                // Keep each mean away from underflow so RMSE and MAE are both reportable.
+                if j == 0 { mask } else { (seed >> 8) & mask }
+            }).collect();
+            let preds: Vec<_> = lattice.iter().enumerate().map(|(j, &u)| {
+                if j % 2 == 0 { f64::from_bits(u) } else { -f64::from_bits(u) }
+            }).collect();
+            let total: i128 = lattice.iter().map(|&u| i128::from(u)).sum();
+            // Binary-search the nearest lattice point by exact rational
+            // distances; parity breaks a tie without relying on division.
+            let loss = |x: u64| ((i128::from(x) * n as i128 - total).abs(), x % 2);
+            let (mut lo, mut hi) = (0, mask);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if loss(mid) <= loss(mid + 1) { hi = mid; } else { lo = mid + 1; }
+            }
+            let output = regression_metrics(&vec![0.0; n], &preds).unwrap();
+            assert_eq!(output.mae.to_bits(), lo, "case {i}, lattice {lattice:?}");
+        }
     }
 
     #[test]
