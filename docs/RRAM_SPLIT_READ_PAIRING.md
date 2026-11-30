@@ -51,3 +51,20 @@ and read direction, but the comparison ignores elapsed time. Identical
 quantized profiles are a review signal, not proof of relabeling, capture
 dependence, or physical identity. Neither diagnostic changes admission or
 upgrades retention evidence.
+
+## Two-read ADC offset forecasts at the accepted code limits
+
+Add `--diagnose-adc-offset-projection` to compare address-held-out
+persistence, pooled median-offset, and same-lane median-offset predictions
+on exactly the same lanes before and after projection onto accepted final
+codes [2, 64]. Offsets are fit once per held address, without using its
+observed changes; the two evaluations use those same offsets. The original
+`--diagnose-adc-offset-transfer` comparison remains unbounded. The added
+transition tables count whole addresses by unbounded ordering (rows) and
+projected ordering (columns), so aggregate improvements need not obscure
+changes in relative ranking. Counts distinguish predictions strictly below
+or above the accepted codes; equality at an endpoint counts as in-support.
+For an accepted observed code, its absolute error saved equals the distance
+between the original prediction and its projection. This is a retrospective
+comparison of integer codes; the accepted endpoints are not evidence of
+hardware saturation or an analog gain range.

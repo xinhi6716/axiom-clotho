@@ -379,14 +379,26 @@ def adc_ordinal_stability(groups):
     }
 
 
-def adc_offset_transfer(groups):
+def adc_offset_transfer(groups, *, diagnose_projection=False):
     """Score address-held-out additive offsets within one validated capture."""
     method_names = ("persistence", "pooled_offset", "same_lane_offset")
+    relations = (("pooled_vs_persistence", 1, 0), ("same_lane_vs_persistence", 2, 0),
+                 ("same_lane_vs_pooled", 2, 1))
+    outcomes = ("lower_error", "equal_error", "higher_error")
     totals = dict.fromkeys(method_names, 0)
-    comparisons = {
-        name: {"lower_error": 0, "equal_error": 0, "higher_error": 0}
-        for name in ("pooled_vs_persistence", "same_lane_vs_persistence", "same_lane_vs_pooled")
-    }
+    comparisons = {name: dict.fromkeys(outcomes, 0) for name, _, _ in relations}
+    if diagnose_projection:
+        projected_totals = dict.fromkeys(method_names, 0)
+        outside = {name: {"below_minimum": 0, "above_maximum": 0} for name in method_names}
+        transitions = {
+            name: {before: dict.fromkeys(outcomes, 0) for before in outcomes}
+            for name, _, _ in relations
+        }
+
+    def comparison(errors, candidate, baseline):
+        difference = errors[candidate] - errors[baseline]
+        return outcomes[(difference > 0) - (difference < 0) + 1]
+
     n = len(groups)
     if n >= 2:
         vectors = [tuple(pairs[lane][1] - pairs[lane][0] for lane in range(len(LANES)))
@@ -399,7 +411,7 @@ def adc_offset_transfer(groups):
             ordered = sorted(shifts)
             lane_middle.append((ordered[rank], ordered[rank + 1]))
         pooled_rank = ((n - 1) * len(LANES) - 1) // 2
-        for vector in vectors:
+        for vector, (_, pairs) in zip(vectors, groups.values()):
             excluded = Counter(vector)
             remaining_rank = pooled_rank
             for d, count in pooled:
@@ -407,21 +419,33 @@ def adc_offset_transfer(groups):
                 if remaining_rank < 0:
                     common_offset = d
                     break
-            persistence = sum(abs(d) for d in vector)
-            common = sum(abs(d - common_offset) for d in vector)
-            lane = sum(abs(d - (high if d <= low else low))
-                       for d, (low, high) in zip(vector, lane_middle))
-            for name, error in zip(method_names, (persistence, common, lane)):
+            lane_offsets = tuple(high if d <= low else low
+                                 for d, (low, high) in zip(vector, lane_middle))
+            errors = (sum(abs(d) for d in vector),
+                      sum(abs(d - common_offset) for d in vector),
+                      sum(abs(d - offset) for d, offset in zip(vector, lane_offsets)))
+            for name, error in zip(method_names, errors):
                 totals[name] += error
-            for name, candidate, baseline in (
-                ("pooled_vs_persistence", common, persistence),
-                ("same_lane_vs_persistence", lane, persistence),
-                ("same_lane_vs_pooled", lane, common),
-            ):
-                outcome = ("lower_error" if candidate < baseline else
-                           "higher_error" if candidate > baseline else "equal_error")
-                comparisons[name][outcome] += 1
-    return {
+            for name, candidate, baseline in relations:
+                comparisons[name][comparison(errors, candidate, baseline)] += 1
+            if diagnose_projection:
+                projected = [errors[0], 0, 0]
+                for native_lane, offset in enumerate(lane_offsets):
+                    initial, final = pairs[native_lane]
+                    for method, prediction in ((1, initial + common_offset), (2, initial + offset)):
+                        if prediction < MIN_ADC_CODE:
+                            outside[method_names[method]]["below_minimum"] += 1
+                            prediction = MIN_ADC_CODE
+                        elif prediction > MAX_ADC_CODE:
+                            outside[method_names[method]]["above_maximum"] += 1
+                            prediction = MAX_ADC_CODE
+                        projected[method] += abs(final - prediction)
+                for name, error in zip(method_names, projected):
+                    projected_totals[name] += error
+                for name, candidate, baseline in relations:
+                    transitions[name][comparison(errors, candidate, baseline)][
+                        comparison(projected, candidate, baseline)] += 1
+    report = {
         "scored_address_groups": n if n >= 2 else 0,
         "fit_address_groups_per_scored_group": n - 1 if n >= 2 else None,
         "scored_native_lane_pairs": n * len(LANES) if n >= 2 else 0,
@@ -434,6 +458,28 @@ def adc_offset_transfer(groups):
             "diagnostic, not a time-ordered forecast, physical calibration or chip transfer."
         ),
     }
+
+    if diagnose_projection:
+        report["accepted_code_support_projection"] = {
+            "accepted_adc_code_interval": [MIN_ADC_CODE, MAX_ADC_CODE],
+            "projected_abs_error_sum_adc_codes": (
+                projected_totals if n >= 2 else dict.fromkeys(method_names)
+            ),
+            "abs_error_saved_adc_codes": (
+                {name: totals[name] - projected_totals[name] for name in method_names}
+                if n >= 2 else dict.fromkeys(method_names)
+            ),
+            "out_of_support_native_lane_predictions": outside,
+            "address_group_comparison_transitions": transitions,
+            "interpretation": (
+                "Project each held-address predicted final code onto the accepted integer interval "
+                "after fitting offsets on other addresses only. Compare all three methods on "
+                "the same native lanes before and after projection; transition rows are the "
+                "unprojected ordering. This removes impossible output codes, not actual analog "
+                "clipping, and makes no claim about hardware rails or physical transfer."
+            ),
+        }
+    return report
 
 
 def adc_excursion_concentration(groups, limit):
@@ -663,7 +709,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
-          adc_bottleneck_limit=None, chip_id=None):
+          adc_bottleneck_limit=None, diagnose_offset_projection=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -740,8 +786,9 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_bottleneck_sensitivity"] = adc_bottleneck_sensitivity(groups, adc_bottleneck_limit)
     if diagnose_ordinal_stability:
         report["adc_ordinal_stability"] = adc_ordinal_stability(groups)
-    if diagnose_offset_transfer:
-        report["adc_offset_transfer"] = adc_offset_transfer(groups)
+    if diagnose_offset_transfer or diagnose_offset_projection:
+        report["adc_offset_transfer"] = adc_offset_transfer(
+            groups, diagnose_projection=diagnose_offset_projection)
     if adc_excursion_limit is not None:
         report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
     if adc_bank_plus_lanes is not None:
@@ -783,6 +830,9 @@ def main():
                         help="count within-address lane order preservation, strict inversions and tie transitions")
     parser.add_argument("--diagnose-adc-offset-transfer", action="store_true",
                         help="compare address-held-out lane offsets, pooled offsets and persistence")
+    parser.add_argument("--diagnose-adc-offset-projection", action="store_true",
+                        help="also compare address-held-out ADC offsets after projecting predictions "
+                             "onto accepted codes (implies --diagnose-adc-offset-transfer)")
     parser.add_argument("--adc-excursion-limit", metavar="CODES",
                         help="count address-level concentration of absolute ADC changes strictly over "
                              f"this declared integer code limit (0–{MAX_ADC_EXCURSION})")
@@ -856,7 +906,9 @@ def main():
                                     diagnose_gain_deletion=args.diagnose_adc_gain_deletion,
                                     diagnose_bank_swap=args.diagnose_adc_bank_swap,
                                     diagnose_threshold_flow=args.diagnose_adc_threshold_flow,
-                                    adc_bottleneck_limit=bottleneck_limit, chip_id=chip_id)})
+                                    adc_bottleneck_limit=bottleneck_limit,
+                                    diagnose_offset_projection=args.diagnose_adc_offset_projection,
+                                    chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
