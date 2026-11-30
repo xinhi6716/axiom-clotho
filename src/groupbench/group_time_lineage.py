@@ -1,4 +1,4 @@
-"""Audit declared as-of lineage and separately audit complete paired acquisitions."""
+"""Audit declared as-of lineage, paired acquisitions and native range overlap."""
 
 from __future__ import annotations
 
@@ -645,4 +645,211 @@ def audit_split_paired_waveforms(
         },
         "cross_role_exact_duplicates_present": bool(crossing),
         "physical_identity_verified": False,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRowMapping:
+    """Map a destination interval to equally many consecutive parent rows."""
+
+    start: int
+    stop: int
+    parent: str
+    parent_start: int
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRowAsset:
+    """A unique versioned asset with its complete ordered row map, or raw."""
+
+    asset_id: str
+    row_count: int
+    mappings: tuple[NativeRowMapping, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRowAssignment:
+    """A separately fixed split assignment to a nonempty asset interval."""
+
+    assignment_id: str
+    asset: str
+    start: int
+    stop: int
+    role: Literal["train", "calibration", "evaluation"]
+
+
+def _native_id(value):
+    _name(value, "Native-row lineage ID")
+    if any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
+           for c in value):
+        _fail("Native-row lineage IDs cannot contain control codes or surrogate characters.")
+
+
+def _native_coord(value):
+    if type(value) is not int or not 0 <= value <= MAX_TICK:
+        _fail("Native-row coordinates require nonnegative signed-64-bit integers.")
+
+
+def _union_native_ranges(ranges):
+    merged = []
+    for start, stop in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(merged[-1][1], stop)
+        else:
+            merged.append((start, stop))
+    return merged
+
+
+def audit_split_native_row_ranges(assets, *, assignments):
+    """Count overlaps of original rows reached by declared range lineage.
+
+    Caller must independently establish the versioned inventory and every
+    row-preserving SELECT/COPY/CONCAT mapping. All coordinates are zero-based,
+    half-open; derived asset partitions must be ordered, gap-free, and map
+    one-to-one per segment with no resampling or aggregation. A segment maps
+    destination row `i` to `parent_start + i - start`, so widths are equal by
+    construction. Repeated copies of a parent interval are permitted.
+    Distinct raw asset IDs have distinct native coordinate namespaces.
+
+    Assignments may cover several ranges or span mapping boundaries. Results
+    count each raw row once per role, then count pairwise and triple
+    intersections; no raw values, asset IDs, or coordinate selectors are
+    returned. A missing overlap is not evidence of physical independence or
+    provenance completeness. No physical identity is inferred, no content
+    compared and no splits altered.
+    """
+    assets = _items(assets, name="Native asset inventory", maximum=_MAX_REVISIONS)
+    assignments = _items(assignments, name="Native split assignments", maximum=_MAX_ROWS)
+    by_id = {}
+    for asset in assets:
+        if type(asset) is not NativeRowAsset:
+            _fail("Native inventory requires NativeRowAsset records.")
+        _native_id(asset.asset_id)
+        _native_coord(asset.row_count)
+        if not asset.row_count or asset.asset_id in by_id:
+            _fail("Native assets need a nonempty roster and exactly one declaration per ID.")
+        by_id[asset.asset_id] = asset
+
+    children = dict.fromkeys(by_id, 0)
+    mapping_stops = {}
+    edge_count = 0
+    for asset in assets:
+        if asset.mappings is None:
+            continue
+        if type(asset.mappings) is not tuple or not 1 <= len(asset.mappings) <= _MAX_EDGES - edge_count:
+            _fail("Derived assets require a bounded tuple of ordered row mappings.")
+        edge_count += len(asset.mappings)
+        end = 0
+        stops = []
+        for mapping in asset.mappings:
+            if type(mapping) is not NativeRowMapping:
+                _fail("Derived assets require NativeRowMapping records.")
+            _native_id(mapping.parent)
+            for index in (mapping.start, mapping.stop, mapping.parent_start):
+                _native_coord(index)
+            parent = by_id.get(mapping.parent)
+            if parent is None:
+                _fail("Native map refers to an undeclared parent asset.")
+            if mapping.start != end or not mapping.start < mapping.stop <= asset.row_count:
+                _fail("Native mappings must partition the entire derived roster in order without gaps.")
+            if mapping.parent_start + mapping.stop - mapping.start > parent.row_count:
+                _fail("Native mapping projects outside the parent roster.")
+            children[mapping.parent] += 1
+            end = mapping.stop
+            stops.append(end)
+        if end != asset.row_count:
+            _fail("Native mappings must partition the entire derived roster in order without gaps.")
+        mapping_stops[asset.asset_id] = stops
+
+    roles = {"train": 1, "calibration": 2, "evaluation": 4}
+    assigned = dict.fromkeys(roles, 0)
+    by_asset = {}
+    seen_assignments = set()
+    for assignment in assignments:
+        if type(assignment) is not NativeRowAssignment:
+            _fail("Native split requires NativeRowAssignment records.")
+        _native_id(assignment.assignment_id)
+        _native_id(assignment.asset)
+        _native_coord(assignment.start)
+        _native_coord(assignment.stop)
+        asset = by_id.get(assignment.asset)
+        if (asset is None or not assignment.start < assignment.stop <= asset.row_count
+                or type(assignment.role) is not str or assignment.role not in roles
+                or assignment.assignment_id in seen_assignments):
+            _fail("Native assignment has an invalid range, asset, role or repeated ID.")
+        seen_assignments.add(assignment.assignment_id)
+        assigned[assignment.role] += 1
+        by_asset.setdefault(asset.asset_id, {}).setdefault(assignment.role, []).append(
+            (assignment.start, assignment.stop)
+        )
+    if not assigned["train"] or not assigned["evaluation"]:
+        _fail("Native split requires training and evaluation assignments.")
+
+    visited = expanded = 0
+    stack = [key for key, n in children.items() if not n]
+    counts = [0] * 8
+    while stack:
+        key = stack.pop()
+        visited += 1
+        asset = by_id[key]
+        active = {
+            role: _union_native_ranges(ranges)
+            for role, ranges in by_asset.pop(key, {}).items()
+        }
+        if asset.mappings is None:
+            # Within a role, canonical ranges are disjoint and not adjacent.
+            # At every boundary, XOR starts/stops into the active role mask.
+            events = {}
+            for role, ranges in active.items():
+                bit = roles[role]
+                for start, stop in ranges:
+                    events[start] = events.get(start, 0) ^ bit
+                    events[stop] = events.get(stop, 0) ^ bit
+            previous = mask = 0
+            for tick in sorted(events):
+                if mask:
+                    counts[mask] += tick - previous
+                mask ^= events[tick]
+                previous = tick
+            continue
+        stops = mapping_stops[key]
+        for role, ranges in active.items():
+            for start, stop in ranges:
+                index = bisect_left(stops, start + 1)
+                # Skip unrelated prefixes and charge every emitted fragment.
+                while index < len(stops):
+                    mapping = asset.mappings[index]
+                    if stop <= mapping.start:
+                        break
+                    expanded += 1
+                    if expanded > _MAX_CHECKS:
+                        _fail("Native range expansion exceeds the supported audit work budget.")
+                    offset = mapping.parent_start - mapping.start
+                    by_asset.setdefault(mapping.parent, {}).setdefault(role, []).append(
+                        (offset + max(start, mapping.start), offset + min(stop, mapping.stop))
+                    )
+                    index += 1
+        for mapping in asset.mappings:
+            children[mapping.parent] -= 1
+            if not children[mapping.parent]:
+                stack.append(mapping.parent)
+    if visited != len(by_id):
+        _fail("Native lineage contains an asset cycle.")
+
+    return {
+        "protocol": "split-declared-native-row-ranges-v1",
+        "assigned_ranges_by_role": assigned,
+        "native_rows_by_role": {
+            role: sum(n for mask, n in enumerate(counts) if mask & bit)
+            for role, bit in roles.items()
+        },
+        "native_rows_shared": {
+            "train_calibration": counts[3] + counts[7],
+            "train_evaluation": counts[5] + counts[7],
+            "calibration_evaluation": counts[6] + counts[7],
+            "all_three": counts[7],
+        },
+        "native_rows_used": sum(counts),
+        "cross_role_native_rows_present": any(counts[m] for m in (3, 5, 6, 7)),
+        "independent_ancestry_verified": False,
     }

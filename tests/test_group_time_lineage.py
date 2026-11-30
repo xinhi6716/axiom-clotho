@@ -10,6 +10,7 @@ from groupbench.group_time_lineage import (
     EventRevision, FeatureLineage, ForecastRow, GroupTimeLineageError, LineageKey,
     RevisionRef, RowLineage, audit_group_time_lineage, audit_joint_forecast_timing,
     PairedWaveform, PairedWaveformChannels, PairedWaveformDeclaration, audit_split_paired_waveforms,
+    NativeRowAsset, NativeRowAssignment, NativeRowMapping, audit_split_native_row_ranges,
 )
 from groupbench.group_time_plan import (
     ForecastLabelTiming, GroupSpan, TimeWindow, audit_group_forward_label_timing,
@@ -380,3 +381,125 @@ class PairedWaveformAuditTests(TestCase):
                                   ("calibration_evaluation", {"calibration", "evaluation"}),
                                   ("all_three", set(self.roles))):
                     self.assertEqual(report["shared_by_role_pair"][key], sum(pair <= s for s in distinct_roles))
+
+
+class NativeRowRangeTests(TestCase):
+    def test_translated_overlap_adjacency_and_copy_deduplication(self):
+        assets = [
+            NativeRowAsset("X", 10),
+            NativeRowAsset("prelude", 9),
+            NativeRowAsset("A", 17, (
+                NativeRowMapping(0, 9, "prelude", 0),
+                NativeRowMapping(9, 17, "X", 0),
+            )),
+            NativeRowAsset("B", 16, (NativeRowMapping(0, 16, "A", 0),)),
+            NativeRowAsset("copy", 2, (
+                NativeRowMapping(0, 1, "B", 13),
+                NativeRowMapping(1, 2, "X", 4),
+            )),
+        ]
+        train = NativeRowAssignment("train-row", "X", 2, 5, "train")
+        cal = NativeRowAssignment("cal-row", "copy", 0, 2, "calibration")
+        eval_row = NativeRowAssignment("eval-row", "B", 13, 16, "evaluation")
+        audit = audit_split_native_row_ranges(assets, assignments=(train, cal, eval_row))
+        self.assertEqual(audit["native_rows_by_role"], {"train": 3, "calibration": 1, "evaluation": 3})
+        self.assertEqual(audit["native_rows_shared"], {
+            "train_calibration": 1, "train_evaluation": 1,
+            "calibration_evaluation": 1, "all_three": 1,
+        })
+        self.assertEqual(audit["native_rows_used"], 5)
+        self.assertTrue(audit["cross_role_native_rows_present"])
+        self.assertFalse(audit["independent_ancestry_verified"])
+        adjacent = audit_split_native_row_ranges(
+            assets, assignments=(train, replace(eval_row, start=14))
+        )
+        self.assertFalse(adjacent["cross_role_native_rows_present"])
+        unrelated = audit_split_native_row_ranges(
+            assets, assignments=(train, replace(eval_row, asset="prelude", start=2, stop=5))
+        )
+        self.assertEqual(unrelated["native_rows_used"], 6)
+        self.assertFalse(unrelated["cross_role_native_rows_present"])
+
+    def test_against_independent_per_row_expansion(self):
+        roots = (NativeRowAsset("X", 2), NativeRowAsset("Y", 2))
+        source_rows = tuple(product(("X", "Y"), range(2)))
+        roles = ("train", "calibration", "evaluation")
+        cases = 0
+        for first in product(source_rows, repeat=2):
+            a = NativeRowAsset("A", 2, tuple(
+                NativeRowMapping(i, i + 1, root, row)
+                for i, (root, row) in enumerate(first)
+            ))
+            for second in product(tuple(product(("X", "Y", "A"), range(2))), repeat=2):
+                b = NativeRowAsset("B", 2, tuple(
+                    NativeRowMapping(i, i + 1, parent, row)
+                    for i, (parent, row) in enumerate(second)
+                ))
+                reference = {"X": source_rows[:2], "Y": source_rows[2:], "A": first}
+                reference["B"] = tuple(reference[parent][row] for parent, row in second)
+                for left, right in product(((0, 1), (0, 2), (1, 2)), repeat=2):
+                    selected = (("B", left), ("A", (0, 2)), ("B", right))
+                    expected = [set(reference[key][slice(*bounds)]) for key, bounds in selected]
+                    audit = audit_split_native_row_ranges(
+                        (a, b, *roots), assignments=tuple(
+                            NativeRowAssignment(role, key, *bounds, role)
+                            for (key, bounds), role in zip(selected, roles)
+                        )
+                    )
+                    self.assertEqual(audit["native_rows_by_role"], dict(zip(roles, map(len, expected))))
+                    self.assertEqual(audit["native_rows_shared"], {
+                        "train_calibration": len(expected[0] & expected[1]),
+                        "train_evaluation": len(expected[0] & expected[2]),
+                        "calibration_evaluation": len(expected[1] & expected[2]),
+                        "all_three": len(expected[0] & expected[1] & expected[2]),
+                    })
+                    self.assertEqual(audit["native_rows_used"], len(set.union(*expected)))
+                    cases += 1
+        self.assertEqual(cases, 5184)
+
+    def test_large_rasters_do_not_expand_per_row(self):
+        extent = 2**63 - 1
+        assets = [NativeRowAsset("native", extent), NativeRowAsset("copy", extent, (
+            NativeRowMapping(0, extent, "native", 0),
+        ))]
+        result = audit_split_native_row_ranges(assets, assignments=(
+            NativeRowAssignment("a", "native", 0, extent, "train"),
+            NativeRowAssignment("b", "copy", 1, extent, "evaluation"),
+        ))
+        self.assertEqual(result["native_rows_shared"]["train_evaluation"], extent - 1)
+        self.assertEqual(result["native_rows_used"], extent)
+
+    def test_rejects_partial_or_untrustworthy_mapping_and_splits(self):
+        source = NativeRowAsset("X", 5)
+        mapped = NativeRowAsset("A", 4, (NativeRowMapping(0, 4, "X", 0),))
+        train = NativeRowAssignment("a", "X", 0, 3, "train")
+        eval_row = NativeRowAssignment("b", "A", 1, 4, "evaluation")
+        bad = (
+            (source, replace(mapped, mappings=(NativeRowMapping(1, 4, "X", 0),))),
+            (source, replace(mapped, mappings=(NativeRowMapping(0, 3, "X", 0),))),
+            (source, replace(mapped, mappings=(NativeRowMapping(0, 2, "X", 0),
+                                               NativeRowMapping(1, 4, "X", 1)))),
+            (source, replace(mapped, mappings=(NativeRowMapping(0, 4, "X", 2),))),
+            (source, replace(mapped, mappings=(NativeRowMapping(0, 4, "unknown", 0),))),
+            (source, mapped, NativeRowAsset("C", 1, (NativeRowMapping(0, 1, "C", 0),))),
+            (source, mapped, source),
+            (source, mapped, NativeRowAsset("empty", 0)),
+            (source, mapped, NativeRowAsset("a\x00", 1)),
+            (source, replace(mapped, mappings=(NativeRowMapping(False, 4, "X", 0),))),
+        )
+        for assets in bad:
+            with self.subTest(assets=assets), self.assertRaises(GroupTimeLineageError):
+                audit_split_native_row_ranges(assets, assignments=(train, eval_row))
+        for assignments in (
+            (train, replace(eval_row, assignment_id="a")),
+            (train, replace(eval_row, role=[])),
+            (train, replace(eval_row, stop=5)),
+            (train, replace(eval_row, start=-1)),
+            (train, replace(eval_row, asset="unknown")),
+            (train, replace(eval_row, role="calibration")),
+        ):
+            with self.subTest(assignments=assignments), self.assertRaises(GroupTimeLineageError):
+                audit_split_native_row_ranges((source, mapped), assignments=assignments)
+        with patch("groupbench.group_time_lineage._MAX_CHECKS", 0):
+            with self.assertRaisesRegex(GroupTimeLineageError, "work budget"):
+                audit_split_native_row_ranges((source, mapped), assignments=(train, eval_row))
