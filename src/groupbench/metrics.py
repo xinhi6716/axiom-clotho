@@ -3011,3 +3011,96 @@ def compare_grouped_read_references(rows, *, expected_maps, references,
     return {"maps": len(plan), "draws": total,
             "nonincreasing_state_mean_maps": sum(v[4] for g in per_group.values() for v in g),
             "by_group": by_group, "equal_group": equal_group}
+
+
+def bound_grouped_read_success_difference(rows, *, expected_maps, references):
+    """Bound paired B-minus-A balanced success on the entire frozen roster.
+
+    expected_maps maps map IDs to (group, {draw ID: true LRS bool}). Supply a
+    row (map ID, draw ID, current evidence) for every draw exactly once;
+    evidence is a finite value, a closed (lower, upper) interval, or None.
+    No rows are dropped. Both frozen thresholds see the same unknown current;
+    equality predicts LRS. State, map, then group averages are equally weighted.
+
+    The endpoints are sharp for independently varying currents inside the
+    stated supports. Additional cross-draw constraints can tighten them.
+    References are frozen and states known; this is neither an estimator for
+    missing state labels nor a confidence interval.
+    """
+    if (type(expected_maps) is not dict or not expected_maps
+            or type(references) is not dict or references.keys() != expected_maps.keys()
+            or not _bounded_paired_sequence(rows) or len(expected_maps) > len(rows)):
+        raise ValueError("Supply matching frozen read rosters and two references per map.")
+    plan, total = {}, 0
+    for map_id, spec in expected_maps.items():
+        if not _paired_roster_id(map_id) or type(spec) is not tuple or len(spec) != 2:
+            raise ValueError("Each map needs a valid ID, group and frozen state roster.")
+        group, draws = spec
+        if (not _paired_roster_id(group) or type(draws) is not dict or not draws
+                or len(draws) > len(rows) - total
+                or not all(_paired_roster_id(d) and type(y) is bool for d, y in draws.items())):
+            raise ValueError("Each map needs valid draw IDs with Boolean LRS labels.")
+        n_lrs = sum(draws.values())
+        n_hrs = len(draws) - n_lrs
+        if min(n_hrs, n_lrs) == 0:
+            raise ValueError("Both HRS and LRS must be declared for every map.")
+        ref = references[map_id]
+        if type(ref) is not tuple or len(ref) != 2:
+            raise ValueError("Supply exactly two finite reference currents per map.")
+        a, b = map(_exact_paired_number, ref)
+        plan[map_id] = (group, dict(draws), (n_hrs, n_lrs), a, b)
+        total += len(draws)
+    if len(rows) != total:
+        raise ValueError("Observed rows must exhaust the frozen draw roster.")
+    stats = {key: [[0, 0], [0, 0]] for key in plan}
+    n_missing, n_bounded, n_unresolved = 0, 0, 0
+    for row in rows:
+        if type(row) is not tuple or len(row) != 3:
+            raise ValueError("Each draw needs a map, draw ID and current evidence.")
+        key, draw, evidence = row
+        if (not _paired_roster_id(key) or key not in plan or not _paired_roster_id(draw)
+                or draw not in plan[key][1]):
+            raise ValueError("Observed rows must match the frozen draw roster exactly once.")
+        _, pending, _, a, b = plan[key]
+        state = pending.pop(draw)
+        if evidence is None:
+            lo = hi = None
+            n_missing += 1
+        elif type(evidence) is tuple:
+            if len(evidence) != 2:
+                raise ValueError("A current interval needs two finite endpoints.")
+            lo, hi = map(_exact_paired_number, evidence)
+            if lo > hi:
+                raise ValueError("Current interval endpoints must be ordered.")
+            n_bounded += 1
+        else:
+            lo = hi = _exact_paired_number(evidence)
+        if a == b:
+            continue
+        cut_low, cut_high = min(a, b), max(a, b)
+        # The two decisions differ only on the half-open threshold gap.
+        if lo is not None and (hi < cut_low or lo >= cut_high):
+            continue
+        b_calls_lrs_in_gap = b < a
+        sign = 1 if b_calls_lrs_in_gap == state else -1
+        certainly_differs = lo is not None and lo >= cut_low and hi < cut_high
+        lower, upper = (sign, sign) if certainly_differs else (min(0, sign), max(0, sign))
+        n_unresolved += lower != upper
+        totals = stats[key][int(state)]
+        totals[0] += lower
+        totals[1] += upper
+
+    grouped = {}
+    for key, (group, _, counts, _, _) in plan.items():
+        grouped.setdefault(group, []).append(tuple(
+            (Fraction(stats[key][0][side], counts[0]) + Fraction(stats[key][1][side], counts[1])) / 2
+            for side in (0, 1)
+        ))
+
+    def mean(pairs):
+        return tuple(sum(col) / len(pairs) for col in zip(*pairs))
+
+    per_group = {k: mean(v) for k, v in grouped.items()}
+    return {"maps": len(plan), "draws": total, "unbounded_draws": n_missing,
+            "interval_draws": n_bounded, "unresolved_contrast_draws": n_unresolved,
+            "by_group": per_group, "equal_group_b_minus_a_bounds": mean(list(per_group.values()))}

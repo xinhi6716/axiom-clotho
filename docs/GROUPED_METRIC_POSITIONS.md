@@ -103,3 +103,13 @@ simultaneously even if they are from different groups. A nonzero difference
 quantifies the retrospective cost of enforcing one cutoff on these maps;
 it neither establishes that per-map thresholds generalize nor licenses fitting
 on the labeled evaluation cohort.
+
+Use `bound_grouped_read_success_difference` when the true resistance state
+is declared for every planned draw but some currents are missing or bounded
+by the instrument. Supply the full roster and a shared current (point,
+closed interval, or missing) for each draw. The two decisions can differ
+only in the half-open interval between their thresholds. The function
+bounds their paired B-minus-A balanced-success contrast under equal-state,
+equal-map, and equal-group weighting without imputing different currents
+for the two methods. Bounds are sharp for separately varying supports, not
+a confidence interval or a way to infer missing true states.
