@@ -63,7 +63,8 @@ pub struct RegressionMetrics {
 ///
 /// Model selection must not reject a finite RMSE merely because an unrelated
 /// R² is outside binary64 range on a near-constant target. Full reporting can
-/// still request [`regression_metrics`] separately.
+/// still request [`regression_metrics`] separately. If all nonzero residuals
+/// are subnormal, round their exact integer-lattice RMSE once, ties to even.
 pub fn regression_rmse(y_true: &[f64], y_pred: &[f64]) -> Result<f64, EvaluationError> {
     if y_true.len() != y_pred.len() {
         return Err(EvaluationError::Shape);
@@ -93,6 +94,9 @@ fn rmse_with_scale(
     let pairs = || y_true.iter().copied().zip(y_pred.iter().copied());
     if scale == 0.0 {
         return Ok(0.0);
+    }
+    if factor == 1.0 && scale.is_subnormal() {
+        return subnormal_residual_rmse(y_true, y_pred, scale.to_bits());
     }
     let mut squares = CompensatedSum::default();
     if factor == 1.0 && scale == 1.0 {
@@ -141,7 +145,7 @@ pub(crate) fn paired_validated_rmse(
         model_scale = model_scale.max((actual - predicted).abs());
         base_scale = base_scale.max((actual - reference).abs());
     }
-    if !model_scale.is_finite() || !base_scale.is_finite() || model_scale == 0.0 || base_scale == 0.0 {
+    if !model_scale.is_normal() || !base_scale.is_normal() {
         let rmse = |arm: &[f64], scale: f64| {
             if scale.is_finite() {
                 rmse_with_scale(observed, arm, scale, 1.0)
@@ -329,6 +333,8 @@ pub(crate) fn mse_skill_from_checked_rmse(
 /// observed value before scaling to preserve small variation on a large offset.
 /// Unrepresentable outputs or loss of nonzero differences during normalization
 /// return [`EvaluationError::NumericOverflow`] instead of misleading metrics.
+/// If all nonzero residuals are subnormal, MAE and RMSE are rounded once
+/// from their exact integer-lattice values, ties to even.
 pub fn regression_metrics(
     y_true: &[f64],
     y_pred: &[f64],
@@ -360,7 +366,11 @@ pub fn regression_metrics(
     } else {
         restore_scale(abs_sum / count, error_scale, error_factor)?
     };
-    let rmse = restore_scale((square_sum / count).sqrt(), error_scale, error_factor)?;
+    let rmse = if error_scale.is_subnormal() {
+        subnormal_residual_rmse(y_true, y_pred, error_scale.to_bits())?
+    } else {
+        restore_scale((square_sum / count).sqrt(), error_scale, error_factor)?
+    };
 
     let r2 = if y_true.iter().all(|value| *value == y_true[0]) {
         None
@@ -422,6 +432,60 @@ fn subnormal_residual_mae(y_true: &[f64], y_pred: &[f64]) -> Result<f64, Evaluat
         return Err(EvaluationError::NumericOverflow);
     }
     Ok(f64::from_bits(rounded as u64))
+}
+
+// Store an unsigned 192-bit value in order of decreasing word significance.
+type LatticeSquare = [u64; 3];
+
+fn add_lattice_square(total: &mut LatticeSquare, term: u128) {
+    let (lower, carry) = total[2].overflowing_add(term as u64);
+    let (middle, high_from_term) = total[1].overflowing_add((term >> 64) as u64);
+    let (middle, high_from_carry) = middle.overflowing_add(u64::from(carry));
+    *total = [total[0] + u64::from(high_from_term || high_from_carry), middle, lower];
+}
+
+fn lattice_square_times_rows(term: u128, rows: u64) -> LatticeSquare {
+    let rows = u128::from(rows);
+    let low = u128::from(term as u64) * rows;
+    let high = (term >> 64) * rows + (low >> 64);
+    [(high >> 64) as u64, high as u64, low as u64]
+}
+
+// A subnormal direct difference of binary64 inputs is exact: the inputs
+// lie on the same smallest-step integer lattice and its entire subnormal
+// portion is representable. Accumulate 4 * sum(u^2) with 106 bits per term
+// and at most 64 bits of row count, independently of acquisition order.
+fn subnormal_residual_rmse(
+    y_true: &[f64],
+    y_pred: &[f64],
+    max_units: u64,
+) -> Result<f64, EvaluationError> {
+    let mut four_squares = [0; 3];
+    for (&actual, &predicted) in y_true.iter().zip(y_pred) {
+        let units = u128::from((actual - predicted).abs().to_bits());
+        add_lattice_square(&mut four_squares, (2 * units).pow(2));
+    }
+
+    // At each output boundary k + 1/2, compare the mean square
+    // with the square of the boundary without taking any floating
+    // point square root. The RMS cannot exceed max_units.
+    let (mut lo, mut hi) = (0, max_units);
+    while lo < hi {
+        let k = lo + (hi - lo) / 2;
+        let midpoint_square = (2 * u128::from(k) + 1).pow(2);
+        let boundary = lattice_square_times_rows(midpoint_square, y_true.len() as u64);
+        if four_squares > boundary || (four_squares == boundary && k % 2 != 0) {
+            lo = k + 1;
+        } else {
+            hi = k;
+        }
+    }
+
+    if lo == 0 {
+        // As in the generic scale restoration, nonzero underflow is an error.
+        return Err(EvaluationError::NumericOverflow);
+    }
+    Ok(f64::from_bits(lo))
 }
 
 // When a scale pass proves all raw differences are finite, recomputing
@@ -792,6 +856,31 @@ mod borrowed_fold_tests {
             let output = regression_metrics(&vec![0.0; n], &preds).unwrap();
             assert_eq!(output.mae.to_bits(), lo, "case {i}, lattice {lattice:?}");
         }
+    }
+
+    #[test]
+    fn paired_subnormal_rmse_uses_exact_rounding_for_either_arm() {
+        let actual = [0.0; 4];
+        let odd_midpoint = [2, 2, 12, 37].map(f64::from_bits);
+        let even_midpoint = [2, 2, 4, 1].map(f64::from_bits);
+        let rmse = paired_validated_rmse(&actual, &odd_midpoint, &even_midpoint).unwrap();
+        assert_eq!([rmse.0, rmse.1].map(f64::to_bits), [20, 2]);
+        assert_eq!(
+            regression_mse_skill(&actual, &odd_midpoint, &even_midpoint),
+            Err(EvaluationError::NumericOverflow)
+        );
+    }
+
+    #[test]
+    fn lattice_square_accumulation_and_boundary_propagate_wide_carries() {
+        let mut sum = [0, u64::MAX, u64::MAX];
+        add_lattice_square(&mut sum, 1);
+        assert_eq!(sum, [1, 0, 0]);
+        let term = (1_u128 << 105) + 1;
+        assert_eq!(
+            lattice_square_times_rows(term, u64::MAX),
+            [(1 << 41) - 1, u64::MAX - ((1_u64 << 41) - 1), u64::MAX]
+        );
     }
 
     #[test]

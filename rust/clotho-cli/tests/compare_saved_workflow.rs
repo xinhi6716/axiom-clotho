@@ -621,3 +621,25 @@ fn maximum_singleton_group_roster_keeps_sorted_group_reports() {
         assert_eq!(row["model_mse"], 1.0);
     }
 }
+
+#[test]
+fn saved_report_rounds_subnormal_rmse_on_the_correct_side_of_a_tie() {
+    let workspace = Workspace::new();
+    let model = [2, 2, 12, 37].map(f64::from_bits);
+    for (name, values) in [
+        ("observed.json", [0.0; 4]),
+        ("model.json", model),
+        ("baseline.json", [0.0; 4]),
+    ] {
+        let mut value = series(serde_json::json!(values));
+        value["row_ids"] = serde_json::json!(["a", "b", "c", "d"]);
+        workspace.write(name, &value.to_string());
+    }
+    let output = workspace.run(&ARGS);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["model_rmse"].as_f64().unwrap().to_bits(), 20);
+    assert_eq!(report["baseline_rmse"].as_f64().unwrap().to_bits(), 0);
+    assert!(report["mse_skill"].is_null());
+}

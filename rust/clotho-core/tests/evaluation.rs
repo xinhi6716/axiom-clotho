@@ -585,3 +585,72 @@ fn r2_preserves_small_gain_and_exact_zero_at_matching_scale() {
         Some(0.0),
     );
 }
+
+#[test]
+fn subnormal_rmse_rounds_a_true_halfway_case_to_even() {
+    use clotho_core::evaluation::regression_rmse;
+    let y = [0.0; 4];
+    let predicted = [2, 2, 12, 37].map(f64::from_bits);
+    // 4 * sum(error^2) == n * (2 * 19 + 1)^2 at the
+    // midpoint between lattice points 19 (odd) and 20 (even).
+    assert_eq!(regression_rmse(&y, &predicted).unwrap().to_bits(), 20);
+    assert_eq!(regression_metrics(&y, &predicted).unwrap().rmse.to_bits(), 20);
+}
+
+#[test]
+fn subnormal_rmse_matches_independent_integer_square_root_oracle() {
+    use clotho_core::evaluation::regression_rmse;
+
+    fn integer_sqrt(value: u128) -> u128 {
+        if value < 2 {
+            return value;
+        }
+        // Newton iteration, starting above the root.
+        let mut root = 1_u128 << ((128 - value.leading_zeros() + 1) / 2);
+        loop {
+            let next = (root + value / root) / 2;
+            if next >= root {
+                return root;
+            }
+            root = next;
+        }
+    }
+
+    let upper = f64::MIN_POSITIVE.to_bits() - 1;
+    let mut seed = 0x13a2_d85a_95e2_d1ac_u64;
+    for case in 0..3_072 {
+        let n = 2 + case % 17;
+        let mask = if case % 2 == 0 { 63 } else { upper };
+        let units: Vec<_> = (0..n).map(|row| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            if row == 0 { mask } else { seed & mask }
+        }).collect();
+        let sum: u128 = units.iter().map(|&unit| u128::from(unit).pow(2)).sum();
+        let floor = integer_sqrt(sum / n as u128);
+        let threshold = n as u128 * (4 * floor * (floor + 1) + 1);
+        let expected = (floor + u128::from(
+            4 * sum > threshold || (4 * sum == threshold && floor % 2 != 0)
+        )) as u64;
+
+        // Keep actual values equal, nonzero and comparable to the residual,
+        // to exercise exact subtraction on both sides of the zero origin.
+        let actual = vec![f64::from_bits(63); n];
+        let predicted: Vec<f64> = units.iter().enumerate().map(|(j, &unit)| {
+            if j % 2 == 0 { actual[0] - f64::from_bits(unit) } else { actual[0] + f64::from_bits(unit) }
+        }).collect();
+        assert_eq!(regression_rmse(&actual, &predicted).unwrap().to_bits(), expected, "case {case}");
+        assert_eq!(regression_metrics(&actual, &predicted).unwrap().rmse.to_bits(), expected, "case {case}");
+    }
+
+    // Exact 2.5 rounds down to an even integer; a nonzero 0.5 still
+    // is an output underflow rather than a reported perfect model.
+    assert_eq!(regression_rmse(&[0.0; 4], &[2, 2, 4, 1].map(f64::from_bits)).unwrap().to_bits(), 2);
+    assert_eq!(
+        regression_rmse(&[0.0; 4], &[0, 0, 0, 1].map(f64::from_bits)),
+        Err(EvaluationError::NumericOverflow)
+    );
+    let largest = f64::from_bits(upper);
+    assert_eq!(regression_rmse(&[0.0; 3], &[largest; 3]).unwrap().to_bits(), upper);
+}
