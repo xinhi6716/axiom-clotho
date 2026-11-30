@@ -100,3 +100,52 @@ class RetentionStageBounds(unittest.TestCase):
                 self.assertEqual(endpoints(report["attempted_cohort_bounds"]), (min(a), max(a)))
                 self.assertEqual(endpoints(report["conditional_on_actual_ramp_survival_bounds"]),
                                  (min(b), max(b)))
+
+    def test_resolved_later_clear_sharpens_only_the_conditional_upper_bound(self):
+        flag = "--later-clear-with-unknown-ramp"
+        original = json.loads(cli(128, 16, 8, 14, 7).stdout)
+        result = cli(128, 16, 8, 14, 7, extra=(flag, "4"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["later_clear_with_unknown_ramp"], 4)
+        self.assertEqual(report["attempted_cohort_bounds"], original["attempted_cohort_bounds"])
+        self.assertEqual(endpoints(report["conditional_on_actual_ramp_survival_bounds"]),
+                         (Fraction(14, 112), Fraction(25, 108)))
+        self.assertEqual(report["conditional_bound_extremizing_survivor_counts"],
+                         {"at_lower_bound_witness": 112, "at_upper_bound_witness": 108})
+        self.assertEqual(json.loads(cli(128, 16, 8, 14, 7, extra=(flag, "0")).stdout), original)
+        for extra in ((flag, "-1"), (flag, "4", "--later-failures-with-unknown-ramp", "5")):
+            invalid = cli(128, 16, 8, 14, 7, extra=extra)
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+            self.assertFalse(invalid.stdout)
+
+    def test_bounds_and_witnesses_against_all_compatible_stage_completions(self):
+        cases = 0
+        for n in range(1, 7):
+            for ramp in range(n):
+                for unknown in range(n - ramp):
+                    survivors = n - ramp - unknown
+                    for late in range(survivors + 1):
+                        for censor in range(survivors - late + 1):
+                            for clear in range(1, unknown + 1):
+                                for observed in range(unknown - clear + 1):
+                                    report = BOUNDS(n, ramp, unknown, late, censor, observed, clear)
+                                    choices = ([(0, 2)] * clear + [(0, 1)] * observed
+                                               + [(0, 1, 2)] * (unknown - observed - clear))
+                                    totals, risks = [], []
+                                    for completion in product(*choices):
+                                        denominator = survivors + unknown - completion.count(0)
+                                        for resolved in range(censor + 1):
+                                            numerator = late + resolved + completion.count(1)
+                                            totals.append(Fraction(ramp + completion.count(0) + numerator, n))
+                                            risks.append((Fraction(numerator, denominator), denominator))
+                                    self.assertEqual(endpoints(report["attempted_cohort_bounds"]),
+                                                     (min(totals), max(totals)))
+                                    lower, upper = endpoints(report["conditional_on_actual_ramp_survival_bounds"])
+                                    self.assertEqual((lower, upper),
+                                                     (min(risk for risk, _ in risks), max(risk for risk, _ in risks)))
+                                    witnesses = report["conditional_bound_extremizing_survivor_counts"]
+                                    self.assertIn((lower, witnesses["at_lower_bound_witness"]), risks)
+                                    self.assertIn((upper, witnesses["at_upper_bound_witness"]), risks)
+                                    cases += 1
+        self.assertEqual(cases, 666)

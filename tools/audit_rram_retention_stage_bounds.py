@@ -5,9 +5,10 @@ from math import lcm
 
 
 def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, later_unknown,
-                      later_failures_with_unknown_ramp=0):
+                      later_failures_with_unknown_ramp=0, later_clear_with_unknown_ramp=0):
     """Return sharp rational interval endpoints over all admissible stage completions."""
-    counts = attempted, ramp_failures, ramp_unknown, later_failures, later_unknown, later_failures_with_unknown_ramp
+    counts = (attempted, ramp_failures, ramp_unknown, later_failures, later_unknown,
+              later_failures_with_unknown_ramp, later_clear_with_unknown_ramp)
     if any(type(value) is not int or value < 0 for value in counts) or not attempted:
         raise ValueError("counts must be nonnegative integers and attempted must be positive")
     survivors = attempted - ramp_failures - ramp_unknown
@@ -16,8 +17,8 @@ def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, la
     if later_failures + later_unknown > survivors:
         raise ValueError("later failures and unknowns exceed documented ramp survivors")
 
-    if later_failures_with_unknown_ramp > ramp_unknown:
-        raise ValueError("later failures with unknown ramp exceed unknown ramp dispositions")
+    if later_failures_with_unknown_ramp + later_clear_with_unknown_ramp > ramp_unknown:
+        raise ValueError("later failures and clear dispositions with unknown ramp exceed unknown ramp dispositions")
 
     def interval(lo, hi, denominator):
         return {"lower_numerator": lo, "upper_numerator": hi, "denominator": denominator}
@@ -28,13 +29,16 @@ def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, la
         # ramp to ramp failures, and other ramp unknowns to nonfailing survivors.
         # Including one such failure as a survivor adds one to numerator and
         # denominator, which cannot lower a probability. For the upper bound,
-        # assign every ramp unknown and later unknown to survival then failure.
+        # assign every ramp unknown not known later-clear and every later
+        # unknown to survival then failure. Exclude the known later-clear
+        # units from the survivor cohort by assigning them to ramp failure.
         min_risk_survivors = survivors + ramp_unknown - later_failures_with_unknown_ramp
-        max_risk_survivors = survivors + ramp_unknown
+        max_risk_survivors = survivors + ramp_unknown - later_clear_with_unknown_ramp
         denominator = lcm(min_risk_survivors, max_risk_survivors)
         conditional = interval(
             later_failures * (denominator // min_risk_survivors),
-            (later_failures + later_unknown + ramp_unknown) * (denominator // max_risk_survivors),
+            (later_failures + later_unknown + ramp_unknown - later_clear_with_unknown_ramp)
+            * (denominator // max_risk_survivors),
             denominator,
         )
     report = {
@@ -57,11 +61,13 @@ def identified_bounds(attempted, ramp_failures, ramp_unknown, later_failures, la
     }
     if later_failures_with_unknown_ramp:
         report["later_failures_with_unknown_ramp"] = later_failures_with_unknown_ramp
-        if survivors:
-            report["conditional_bound_extremizing_survivor_counts"] = {
-                "at_lower_bound_witness": min_risk_survivors,
-                "at_upper_bound_witness": max_risk_survivors,
-            }
+    if later_clear_with_unknown_ramp:
+        report["later_clear_with_unknown_ramp"] = later_clear_with_unknown_ramp
+    if survivors and (later_failures_with_unknown_ramp or later_clear_with_unknown_ramp):
+        report["conditional_bound_extremizing_survivor_counts"] = {
+            "at_lower_bound_witness": min_risk_survivors,
+            "at_upper_bound_witness": max_risk_survivors,
+        }
     return report
 
 
@@ -74,6 +80,9 @@ def main():
         parser.add_argument(f"--{option}", type=int, required=True)
     parser.add_argument("--later-failures-with-unknown-ramp", type=int, default=0,
                         help="subset of ramp unknowns with a documented later failure, without known first stage")
+    parser.add_argument("--later-clear-with-unknown-ramp", type=int, default=0,
+                        help=("disjoint subset of ramp unknowns with a resolved clear later-stage disposition; "
+                              "a clear later disposition does not establish ramp survival"))
     args = parser.parse_args()
     try:
         report = identified_bounds(**vars(args))
