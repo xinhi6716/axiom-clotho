@@ -14,6 +14,9 @@ cargo test --manifest-path rust/Cargo.toml --offline --locked
 cargo run --manifest-path rust/Cargo.toml -p clotho-core --example knn_process --offline --locked
 ```
 
+Run these commands from a Git checkout or an unpacked Python source distribution
+(`.tar.gz`). The installed Python wheel does not include the Rust workspace.
+
 Use `clotho_core::knn::KnnRegressor::fit(&features, &targets, k)` and then
 `model.predict(&query_features)`. Rows are `Vec<f64>`; the fitted model owns its
 training data. The example is explicitly synthetic, not an experimental dataset.

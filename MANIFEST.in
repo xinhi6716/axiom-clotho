@@ -16,6 +16,7 @@ include tools/check_rust_parity.py
 include rust/Cargo.toml rust/Cargo.lock rust/clotho-core/Cargo.toml
 recursive-include rust/clotho-core/src *.rs
 recursive-include rust/clotho-core/tests *.rs
+recursive-include rust/clotho-core/examples *.rs
 include rust/clotho-cli/Cargo.toml
 recursive-include rust/clotho-cli/src *.rs
 recursive-include rust/clotho-cli/tests *.rs
