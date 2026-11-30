@@ -13,6 +13,7 @@ import stat
 FIELDS = ("chip", "cell", "episode", "transition", "event_index", "kind",
           "voltage_V", "width_s", "conductance_S", "protocol")
 ROLES = ("pre_read", "write", "post_read")
+ACTION_FIELDS = ("protocol", "read_voltage_V", "write_voltage_V", "write_width_s")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 INDEX = re.compile(r"[0-9]{1,18}", re.ASCII)
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
@@ -71,31 +72,46 @@ def _csv_reader(path):
     return csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
 
 
-def _expected_transitions(path):
-    columns = FIELDS[:4]
+def _expected_transitions(path, *, bind_actions=False):
+    columns = FIELDS[:4] + (ACTION_FIELDS if bind_actions else ())
     reader = _csv_reader(path)
     header = next(reader, [])
     if len(header) != len(columns) or set(header) != set(columns):
-        raise ValueError("roster must have the four identity columns exactly once")
+        raise ValueError("action roster must have exactly its identity and action columns"
+                         if bind_actions else "roster must have the four identity columns exactly once")
     indices = [header.index(name) for name in columns]
-    keys = set()
+    keys = {}
     for count, row in enumerate(reader, 1):
         if count > MAX_ROWS or len(row) != len(columns):
             raise ValueError("roster row limit exceeded or wrong field count")
-        key = tuple(row[i] for i in indices)
+        parts = tuple(row[i] for i in indices)
+        key = parts[:4]
         if not all(IDENTIFIER.fullmatch(s) for s in key):
             raise ValueError("invalid roster identity")
         if key in keys:
             raise ValueError("duplicate roster transition identity")
-        keys.add(key)
+        if bind_actions:
+            protocol, read, write, width = parts[4:]
+            if (not IDENTIFIER.fullmatch(protocol) or number(read) is None
+                    or number(write) is None or number(width, positive=True) is None):
+                raise ValueError("invalid declared action in frozen roster")
+            keys[key] = (protocol, Decimal(read), Decimal(write), Decimal(width))
+        else:
+            keys[key] = None
     if not keys:
         raise ValueError("roster must not be empty")
-    return keys
+    return keys if bind_actions else set(keys)
 
 
-def audit(path, *, expected_path=None, diagnose_joint_chip_support=False):
+def audit(path, *, expected_path=None, expected_actions_path=None,
+          diagnose_joint_chip_support=False):
     """Return redacted counts, rejecting invalid identities and local timelines."""
-    expected = _expected_transitions(expected_path) if expected_path is not None else None
+    if expected_path is not None and expected_actions_path is not None:
+        raise ValueError("supply either a transition roster or an action roster, not both")
+    actions = (_expected_transitions(expected_actions_path, bind_actions=True)
+               if expected_actions_path is not None else None)
+    expected = (set(actions) if actions is not None else
+                _expected_transitions(expected_path) if expected_path is not None else None)
     reader = _csv_reader(path)
     header = next(reader, [])
     if len(header) != len(FIELDS) or set(header) != set(FIELDS):
@@ -148,6 +164,8 @@ def audit(path, *, expected_path=None, diagnose_joint_chip_support=False):
     eligible = []
     read_coverage, action_coverage = [], []
     expected_read_coverage, expected_action_coverage = [], []
+    matched_action_coverage = []
+    action_mismatches, action_field_mismatches = 0, Counter()
     for key, events in transitions.items():
         if key in invalid:
             reasons["noncontiguous_episode_events"] += 1
@@ -168,6 +186,15 @@ def audit(path, *, expected_path=None, diagnose_joint_chip_support=False):
             if expected is not None and key in expected:
                 expected_read_coverage.append((read_signature, key[0]))
                 expected_action_coverage.append((action_signature, key[0]))
+                if actions is not None:
+                    planned = actions[key]
+                    if action_signature == planned:
+                        matched_action_coverage.append((action_signature, key[0]))
+                    else:
+                        action_mismatches += 1
+                        for field, actual, intended in zip(ACTION_FIELDS, action_signature, planned):
+                            if actual != intended:
+                                action_field_mismatches[field] += 1
     report = {
         "schema": "clotho.rram_write_pair_audit.v1",
         "events": count,
@@ -193,11 +220,22 @@ def audit(path, *, expected_path=None, diagnose_joint_chip_support=False):
             "read_condition_coverage": coverage(expected_read_coverage),
             "exact_action_coverage": coverage(expected_action_coverage),
         }
+    if actions is not None:
+        report["expected_action_plan"] = {
+            "matching_structurally_eligible_transitions": len(matched_action_coverage),
+            "mismatching_structurally_eligible_transitions": action_mismatches,
+            "mismatching_transitions_by_action_field": dict(sorted(action_field_mismatches.items())),
+            "matching_exact_action_coverage": coverage(matched_action_coverage),
+        }
     if diagnose_joint_chip_support:
         support = {"all_captured_chips": joint_chip_support(action_coverage, {k[0] for k in transitions})}
         if expected is not None:
             support["expected_roster_chips"] = joint_chip_support(
                 expected_action_coverage, {k[0] for k in expected}
+            )
+        if actions is not None:
+            support["matching_action_roster_chips"] = joint_chip_support(
+                matched_action_coverage, {k[0] for k in actions}
             )
         report["declared_exact_action_joint_chip_support"] = support
     return report
@@ -208,14 +246,17 @@ def main():
     parser.add_argument("csv", type=Path)
     parser.add_argument("--require-shared-action", action="store_true",
                         help="also require a declared exact action shared across chip labels")
-    parser.add_argument("--expected-transitions", type=Path,
+    roster = parser.add_mutually_exclusive_group()
+    roster.add_argument("--expected-transitions", type=Path,
                         help="identity-only CSV roster; require exact captured transition coverage")
+    roster.add_argument("--expected-actions", type=Path,
+                        help="independent CSV roster; require exact transition identities and actions")
     parser.add_argument("--diagnose-joint-chip-support", action="store_true",
                         help="count exact actions supported across every captured or frozen chip")
     args = parser.parse_args()
     try:
         report = audit(args.csv, expected_path=args.expected_transitions,
-                       diagnose_joint_chip_support=args.diagnose_joint_chip_support)
+                       expected_actions_path=args.expected_actions, diagnose_joint_chip_support=args.diagnose_joint_chip_support)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -227,7 +268,12 @@ def main():
     roster = report.get("expected_roster")
     if roster is not None and (roster["missing_expected_transitions"] or roster["unexpected_captured_transitions"]):
         return 1
-    if args.require_shared_action and not report["declared_exact_action_coverage"]["multi_chip_strata"]:
+    action_plan = report.get("expected_action_plan")
+    if action_plan is not None and action_plan["mismatching_structurally_eligible_transitions"]:
+        return 1
+    gate = (action_plan["matching_exact_action_coverage"] if action_plan is not None
+            else report["declared_exact_action_coverage"])
+    if args.require_shared_action and not gate["multi_chip_strata"]:
         return 1
     return 0
 

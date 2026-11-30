@@ -62,3 +62,31 @@ declared transitions structurally eligible; 1 means zero eligible or one or more
 rejected (JSON is still emitted); 2 means the file/timeline is invalid.
 See [native RRAM extraction](RUST_RRAM_EXTRACTION.md) for a separate static I–V
 workflow, not a next-write dataset.
+
+## Check the assigned intervention against the captured triplet
+
+Use `--expected-actions assigned.csv` instead of `--expected-transitions` to
+compare an independently frozen action plan. The CSV includes exactly these
+columns (any order, one row per planned transition):
+
+```csv
+chip,cell,episode,transition,protocol,read_voltage_V,write_voltage_V,write_width_s
+```
+
+The protocol must be identical on all three captured events; both signed read
+voltages must match the planned signed read voltage. The write's signed
+voltage and positive duration must match the planned settings. Equivalent
+decimal spellings match, but values that only round to the same binary64
+float do not. The plan contains no conductance columns. Capture metadata
+checks do not verify waveforms, instrument delivery, or identity provenance.
+
+An otherwise coherent triplet can still mismatch its assignment, for example
+if two valid pulse durations were swapped while retaining the same identities.
+The report distinguishes absent, unexpected, structurally ineligible and
+action-mismatched transitions. Field mismatch counts can overlap. Structural
+coverage remains informational; only eligible expected and exactly matched
+triplets count in `expected_action_plan.matching_exact_action_coverage`, or
+supply `--require-shared-action` in this mode. Optional joint-chip diagnostics
+compare matched support with all frozen chips, including missing ones. Any
+missing, unexpected, ineligible, or mismatched transition produces exit 1;
+malformed input produces exit 2 without an aggregate report.

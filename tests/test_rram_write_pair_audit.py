@@ -9,6 +9,11 @@ import unittest
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "audit_rram_write_pairs.py"
 HEADER = ("chip", "cell", "episode", "transition", "event_index", "kind",
           "voltage_V", "width_s", "conductance_S", "protocol")
+ACTION_HEADER = HEADER[:4] + ("protocol", "read_voltage_V", "write_voltage_V", "write_width_s")
+
+
+def planned(rows):
+    return rows[0][:4] + [rows[0][9], rows[0][6], *rows[1][6:8]]
 
 
 def triplet(chip="chipA", key="t1", start=0):
@@ -21,7 +26,8 @@ def triplet(chip="chipA", key="t1", start=0):
 
 
 class WritePairAudit(unittest.TestCase):
-    def run_rows(self, rows, header=HEADER, extra=(), roster=None):
+    def run_rows(self, rows, header=HEADER, extra=(), roster=None, actions=None,
+                 action_header=ACTION_HEADER):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "input.csv"
             with p.open("w", newline="", encoding="utf-8") as out:
@@ -31,6 +37,11 @@ class WritePairAudit(unittest.TestCase):
                 with roster_path.open("w", newline="", encoding="utf-8") as out:
                     csv.writer(out).writerows([HEADER[:4], *roster])
                 extra = (*extra, "--expected-transitions", str(roster_path))
+            if actions is not None:
+                actions_path = Path(tmp) / "frozen-action-plan.csv"
+                with actions_path.open("w", newline="", encoding="utf-8") as out:
+                    csv.writer(out).writerows([action_header, *actions])
+                extra = (*extra, "--expected-actions", str(actions_path))
             return subprocess.run([sys.executable, str(TOOL), str(p), *extra],
                                   text=True, capture_output=True, check=False)
 
@@ -228,6 +239,85 @@ class WritePairAudit(unittest.TestCase):
         })
         report = json.loads(self.run_rows(a + c).stdout)
         self.assertEqual(report["declared_exact_action_coverage"]["multi_chip_strata"], 0)
+
+    def test_frozen_action_roster_catches_swaps_that_identity_only_accepts(self):
+        a, b, c = triplet(), triplet("chipB"), triplet("chipC")
+        b[1][7] = "8e-7"
+        plan = [planned(a), planned(b), planned(c)]
+        flag = ("--diagnose-joint-chip-support",)
+        ok = self.run_rows(a+b+c, actions=plan, extra=flag)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(json.loads(ok.stdout)["expected_action_plan"]
+                         ["matching_exact_action_coverage"]["multi_chip_strata"], 1)
+
+        # Same roster and three structurally coherent triplets, but two actions
+        # are delivered to the other transition. A real structural pass is not
+        # evidence of planned intervention coverage.
+        a[1][7], b[1][7] = b[1][7], a[1][7]
+        structural = self.run_rows(a+b+c, roster=[row[:4] for row in plan])
+        self.assertEqual(structural.returncode, 0)
+        audited = self.run_rows(a+b+c, actions=plan, extra=flag)
+        self.assertEqual(audited.returncode, 1, audited.stderr)
+        report = json.loads(audited.stdout)
+        self.assertEqual(report["eligible_transitions"], 3)
+        self.assertEqual(report["expected_action_plan"], {
+            "matching_structurally_eligible_transitions": 1,
+            "mismatching_structurally_eligible_transitions": 2,
+            "mismatching_transitions_by_action_field": {"write_width_s": 2},
+            "matching_exact_action_coverage": {
+                "declared_strata": 1, "multi_chip_strata": 0,
+                "eligible_transitions_in_multi_chip_strata": 0,
+            },
+        })
+        self.assertEqual(report["declared_exact_action_joint_chip_support"]
+                         ["matching_action_roster_chips"], {
+            "declared_chip_denominator": 3,
+            "exact_action_strata_by_distinct_chip_count": {"1": 1},
+            "exact_action_strata_supported_by_all_declared_chips": 0,
+        })
+        self.assertNotIn("privateCell", audited.stdout)
+
+        # Matching an action plan is not itself a shared-action result.
+        a[1][7], b[1][7], c[1][7] = "2e-7", "8e-7", "6e-7"
+        disjoint = [planned(x) for x in (a, b, c)]
+        self.assertEqual(self.run_rows(a+b+c, actions=disjoint).returncode, 0)
+        self.assertEqual(self.run_rows(a+b+c, actions=disjoint,
+                         extra=("--require-shared-action",)).returncode, 1)
+
+    def test_action_plan_decimal_and_status_are_independently_checked(self):
+        a, b = triplet(), triplet("chipB")
+        c, d = triplet("chipC"), triplet("chipD")
+        expected = [planned(x) for x in (a, b, c)]
+        expected[0][5:] = ["2.000e-1", "-1.20", "0.000000200"]
+        self.assertEqual(self.run_rows(a+b+c, actions=expected).returncode, 0)
+
+        # Distinct exact values sharing binary64 encodings remain distinct.
+        a[0][6] = a[-1][6] = "0.200000000000000001"
+        a[1][6] = "-1.20000000000000001"
+        for x in a:
+            x[-1] = "actual_protocol"
+        res = self.run_rows(a+b[:2]+d, actions=expected)
+        self.assertEqual(res.returncode, 1)
+        r = json.loads(res.stdout)
+        self.assertEqual(r["expected_roster"], {
+            "expected_transitions": 3, "missing_expected_transitions": 1,
+            "present_expected_ineligible_transitions": 1, "unexpected_captured_transitions": 1,
+        })
+        self.assertEqual(r["expected_action_plan"]["matching_structurally_eligible_transitions"], 0)
+        self.assertEqual(r["expected_action_plan"]["mismatching_structurally_eligible_transitions"], 1)
+        self.assertEqual(r["expected_action_plan"]["mismatching_transitions_by_action_field"],
+                         {"protocol": 1, "read_voltage_V": 1, "write_voltage_V": 1})
+
+    def test_malformed_action_plan_and_incompatible_roster_fail_closed(self):
+        a = triplet()
+        good = planned(a)
+        for cases in ([], [good, good], [good[:-1]], [good[:-1]+["0"]],
+                      [good[:4]+["bad protocol"]+good[5:]], [good[:-2]+["inf",good[-1]]]):
+            got = self.run_rows(a, actions=cases)
+            self.assertEqual((got.returncode, got.stdout), (2, ""))
+        self.assertEqual(self.run_rows(a, actions=[good], roster=[good[:4]]).returncode, 2)
+        self.assertEqual(self.run_rows(a, actions=[good], action_header=ACTION_HEADER[::-1]).returncode, 2)
+        self.assertEqual(self.run_rows(a, actions=[good[::-1]], action_header=ACTION_HEADER[::-1]).returncode, 0)
 
     def test_missing_before_not_inferred(self):
         result = self.run_rows(triplet()[1:])
