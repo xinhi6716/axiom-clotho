@@ -370,16 +370,20 @@ def audit_joint_forecast_timing(
     return JointForecastTimingAudit(feature_report, label_report)
 
 
-def audit_split_raw_ancestors(nodes, *, row_assignments):
+def audit_split_raw_ancestors(nodes, *, row_assignments, raw_origin_aliases=None):
     """Count transitive shared raw origins across independently fixed splits.
 
     Nodes are (node ID, None for a raw observation or nonempty tuple of
     parent IDs for a derivation). Assignments are (row ID, node ID, role),
     using train, calibration, or evaluation. Every contributing physical
     observation and all derivation edges must be independently recorded.
-    No aliases or shared calibration exceptions are inferred. Counts alone
-    cannot establish ancestry completeness or independence of disjoint roots.
-    The report contains aggregates, no IDs, and uses no outcomes or fits.
+    Optionally supply a separately frozen, complete (raw node ID, canonical
+    origin ID) roster to count duplicate exports of a declared observation
+    under distinct raw IDs. Even unused raw nodes need exactly one explicit
+    mapping. Shared membership is counted once per canonical origin after
+    unioning roles. No aliases or shared calibration exceptions are inferred.
+    Counts cannot establish completeness or independence of disjoint roots.
+    The report contains aggregates, no IDs, outcomes or fits.
     """
     def id_ok(value):
         return (type(value) is str and 1 <= len(value) <= 256 and value == value.strip()
@@ -409,6 +413,19 @@ def audit_split_raw_ancestors(nodes, *, row_assignments):
                 _fail("Ancestry graph contains an undeclared parent.")
             child_counts[p] += 1
 
+    alias_by_raw = {}
+    if raw_origin_aliases is not None:
+        raw_nodes = {key for key, upstream in parents.items() if upstream is None}
+        if (type(raw_origin_aliases) not in (tuple, list)
+                or len(raw_origin_aliases) != len(raw_nodes)):
+            _fail("Canonical origin roster must match the complete raw node inventory.")
+        for entry in raw_origin_aliases:
+            if (type(entry) is not tuple or len(entry) != 2 or not all(map(id_ok, entry))
+                    or entry[0] not in raw_nodes or entry[0] in alias_by_raw):
+                _fail("Canonical origin roster requires one valid origin for each distinct raw node.")
+            raw_id, origin_id = entry
+            alias_by_raw[raw_id] = origin_id
+
     if type(row_assignments) not in (tuple, list) or not 1 <= len(row_assignments) <= _MAX_ROWS:
         _fail("Ancestry audit needs a bounded nonempty split roster.")
     roles = {"train": 1, "calibration": 2, "evaluation": 4}
@@ -432,12 +449,16 @@ def audit_split_raw_ancestors(nodes, *, row_assignments):
     stack = [key for key, n in child_counts.items() if not n]
     visited = 0
     root_masks = [0] * 8
+    canonical_masks = {}
     while stack:
         key = stack.pop()
         visited += 1
         upstream = parents[key]
         if upstream is None:
             root_masks[masks[key]] += 1
+            if raw_origin_aliases is not None:
+                canonical = alias_by_raw[key]
+                canonical_masks[canonical] = canonical_masks.get(canonical, 0) | masks[key]
             continue
         for p in upstream:
             masks[p] |= masks[key]
@@ -447,18 +468,36 @@ def audit_split_raw_ancestors(nodes, *, row_assignments):
     if visited != len(parents):
         _fail("Ancestry graph contains a cycle.")
 
-    return {
+    def scope_counts(counts):
+        return {
+            "by_role": {
+                name: sum(count for mask, count in enumerate(counts) if bit & mask)
+                for name, bit in roles.items()
+            },
+            "shared": {
+                "train_calibration": counts[3] + counts[7],
+                "train_evaluation": counts[5] + counts[7],
+                "calibration_evaluation": counts[6] + counts[7],
+                "all_three": counts[7],
+            },
+            "used": sum(counts[1:]),
+        }
+
+    raw = scope_counts(root_masks)
+    result = {
         "assigned_rows": row_counts,
-        "raw_ancestors_by_role": {
-            name: sum(count for mask, count in enumerate(root_masks) if bit & mask)
-            for name, bit in roles.items()
-        },
-        "raw_ancestors_shared": {
-            "train_calibration": root_masks[3] + root_masks[7],
-            "train_evaluation": root_masks[5] + root_masks[7],
-            "calibration_evaluation": root_masks[6] + root_masks[7],
-            "all_three": root_masks[7],
-        },
-        "raw_ancestors_used": sum(root_masks[1:]),
+        "raw_ancestors_by_role": raw["by_role"],
+        "raw_ancestors_shared": raw["shared"],
+        "raw_ancestors_used": raw["used"],
         "independent_ancestry_verified": False,
     }
+    if raw_origin_aliases is not None:
+        combined = [0] * 8
+        for mask in canonical_masks.values():
+            combined[mask] += 1
+        result["canonical_origin_audit"] = {
+            "declared_raw_nodes": len(alias_by_raw),
+            "declared_origins": len(canonical_masks),
+            **scope_counts(combined),
+        }
+    return result
