@@ -548,3 +548,40 @@ fn unit_residual_scale_rmse_matches_full_metric_at_signed_zero_and_subnormal() {
     let reversed = clotho_core::evaluation::regression_rmse(&predictions, &y).unwrap();
     assert_eq!(reversed.to_bits(), expected.to_bits());
 }
+
+#[test]
+fn r2_preserves_one_ulp_normalized_square_loss_when_physical_scales_match() {
+    // SST = 4; residuals are 2, 2^-25, 0 and 0, hence
+    // SSE = 4 + 2^-50 and true R² = -2^-52. A sqrt followed
+    // by squaring rounds the normalized squared ratio to exactly one.
+    let delta = 2.0_f64.powi(-25);
+    for exponent in [-800, 0, 800] {
+        let unit = 2.0_f64.powi(exponent);
+        let truth = [-unit, -unit, unit, unit];
+        let forecast = [unit, (-1.0 + delta) * unit, unit, unit];
+        let score = regression_metrics(&truth, &forecast).unwrap();
+        assert_eq!(score.r2, Some(-f64::EPSILON), "units 2^{exponent}");
+        assert_eq!(score.rmse, unit);
+        let tie = regression_metrics(&truth, &[unit, -unit, unit, unit]).unwrap();
+        assert_eq!(tie.r2, Some(0.0), "units 2^{exponent}");
+    }
+}
+
+#[test]
+fn r2_preserves_small_gain_and_exact_zero_at_matching_scale() {
+    let delta = 2.0_f64.powi(-25);
+    let truth = [-1.0, -1.0, 1.0, 1.0, delta, -delta];
+    let forecast = [1.0, -1.0, 1.0, 1.0, delta, -delta];
+    // SST = 4 + 2δ² and SSE = 4, so the normalized surplus is
+    // δ² / 2. Physical errors and target spread both have scale 2.
+    let surplus = delta * delta / 2.0;
+    assert_eq!(
+        regression_metrics(&truth, &forecast).unwrap().r2,
+        Some(surplus / (1.0 + surplus)),
+    );
+    let exact_tie_forecast = [1.0, -1.0, 1.0, 1.0, 0.0, 0.0];
+    assert_eq!(
+        regression_metrics(&truth, &exact_tie_forecast).unwrap().r2,
+        Some(0.0),
+    );
+}

@@ -298,12 +298,20 @@ pub fn regression_metrics(
         if target_square_sum <= 0.0 {
             return Err(EvaluationError::NumericOverflow);
         }
-        // The factors are one or one half. Taking the square root before
-        // applying physical scales avoids overflow in either raw sum of squares.
-        let error_to_variation = (error_scale / target_scale)
-            * (target_factor / error_factor)
-            * (square_sum / target_square_sum).sqrt();
-        let score = 1.0 - error_to_variation * error_to_variation;
+        let score = if error_scale == target_scale && error_factor == target_factor {
+            // The same physical scale cancels. Taking a square root and
+            // squaring again can round a one-ULP difference to an exact tie.
+            // Subtract the represented sums first; near a tie this
+            // subtraction is exact by Sterbenz's lemma.
+            (target_square_sum - square_sum) / target_square_sum
+        } else {
+            // The factors are one or one half. Taking the square root before
+            // applying physical scales avoids overflow in either raw sum of squares.
+            let error_to_variation = (error_scale / target_scale)
+                * (target_factor / error_factor)
+                * (square_sum / target_square_sum).sqrt();
+            1.0 - error_to_variation * error_to_variation
+        };
         if !score.is_finite() {
             return Err(EvaluationError::NumericOverflow);
         }
