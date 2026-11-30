@@ -2858,7 +2858,19 @@ def exact_matched_assignment_test(observed, *, expected_pairs):
             "p_value_two_sided": Fraction(extreme, effective_designs) if absolute else Fraction(1)}
 
 
-def compare_grouped_read_references(rows, *, expected_maps, references):
+def _map_threshold_success_ceiling(currents, n_hrs, n_lrs):
+    # At a threshold above the entire map, every row predicts HRS. In
+    # decreasing current order, each tied block must cross as one decision.
+    numerator = best = n_hrs * n_lrs
+    for v in sorted(currents, reverse=True):
+        hrs, lrs = currents[v]
+        numerator += lrs * n_hrs - hrs * n_lrs
+        best = max(best, numerator)
+    return Fraction(best, 2 * n_hrs * n_lrs)
+
+
+def compare_grouped_read_references(rows, *, expected_maps, references,
+                                    include_empirical_ceiling=False):
     """Compare two frozen current references on a nested read benchmark.
 
     Each map in expected_maps has (group_id, tuple/list of planned draw IDs).
@@ -2873,10 +2885,17 @@ def compare_grouped_read_references(rows, *, expected_maps, references):
     state-specific success fractions. Weight states, maps within a group,
     and groups equally at their respective levels; never pool all draws.
     The midpoint is a diagnostic label, not an optimal classifier under
-    arbitrary class distributions. References are caller-supplied
+    arbitrary class distributions. The optional retrospective ceiling chooses
+    the best high-current-LRS threshold separately on each labeled map (ties
+    move together, and constant decisions are allowed). It provides an exact
+    balanced-success ceiling and two gaps, not a trainable threshold estimate,
+    an attainable deployment guarantee, or an extra fitted comparator.
+    References are caller-supplied
     out-of-sample predictions; this function cannot certify provenance,
     independence, or the high-current LRS convention for an instrument.
     """
+    if type(include_empirical_ceiling) is not bool:
+        raise ValueError("include_empirical_ceiling must be Boolean.")
     if (type(expected_maps) is not dict or not expected_maps
             or type(references) is not dict or references.keys() != expected_maps.keys()
             or not _bounded_paired_sequence(rows) or len(expected_maps) > len(rows)):
@@ -2900,6 +2919,7 @@ def compare_grouped_read_references(rows, *, expected_maps, references):
         raise ValueError("Observed rows must exhaust the frozen draw roster.")
     # For each state: count, exact sum, correct A, correct B.
     stats = {key: [[0, Fraction(0), 0, 0], [0, Fraction(0), 0, 0]] for key in plan}
+    currents = {key: {} for key in plan} if include_empirical_ceiling else None
     for row in rows:
         if type(row) is not tuple or len(row) != 4:
             raise ValueError("Each draw needs a map, draw ID, Boolean LRS label and current.")
@@ -2915,8 +2935,11 @@ def compare_grouped_read_references(rows, *, expected_maps, references):
         s[1] += v
         s[2] += (v >= ref_a) == lrs
         s[3] += (v >= ref_b) == lrs
+        if currents is not None:
+            currents[map_id].setdefault(v, [0, 0])[int(lrs)] += 1
 
     per_group = {}
+    ceilings_by_group = {}
     for key, (h, l) in stats.items():
         if h[0] == 0 or l[0] == 0:
             raise ValueError("Both HRS and LRS must be observed on every declared map.")
@@ -2926,6 +2949,10 @@ def compare_grouped_read_references(rows, *, expected_maps, references):
         accuracy = [(Fraction(h[i], h[0]) + Fraction(l[i], l[0])) / 2 for i in (2, 3)]
         per_group.setdefault(group, []).append(
             (abs(a - midpoint), abs(b - midpoint), *accuracy, means[1] <= means[0]))
+
+        if currents is not None:
+            ceiling = _map_threshold_success_ceiling(currents[key], h[0], l[0])
+            ceilings_by_group.setdefault(group, []).append(ceiling)
 
     def mean(rows):
         return tuple(sum(col) / len(rows) for col in zip(*rows))
@@ -2937,6 +2964,19 @@ def compare_grouped_read_references(rows, *, expected_maps, references):
         aggregated = mean([v[:4] for v in values])
         aggregates.append(aggregated)
         by_group[group] = {"maps": len(values), **dict(zip(keys, aggregated))}
+    equal_group = dict(zip(keys, mean(aggregates)))
+    if currents is not None:
+        def report_ceiling(record, ceiling):
+            record.update(empirical_threshold_success_ceiling=ceiling,
+                          success_gap_to_ceiling_a=ceiling - record["balanced_success_a"],
+                          success_gap_to_ceiling_b=ceiling - record["balanced_success_b"])
+
+        group_ceilings = []
+        for group, ceilings in ceilings_by_group.items():
+            ceiling = sum(ceilings) / len(ceilings)
+            report_ceiling(by_group[group], ceiling)
+            group_ceilings.append(ceiling)
+        report_ceiling(equal_group, sum(group_ceilings) / len(group_ceilings))
     return {"maps": len(plan), "draws": total,
             "nonincreasing_state_mean_maps": sum(v[4] for g in per_group.values() for v in g),
-            "by_group": by_group, "equal_group": dict(zip(keys, mean(aggregates)))}
+            "by_group": by_group, "equal_group": equal_group}

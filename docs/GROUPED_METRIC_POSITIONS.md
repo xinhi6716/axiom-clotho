@@ -86,3 +86,12 @@ weights both states equally, then maps within each group and groups
 equally. A smaller reference error need not improve read decisions.
 Keep group-level summaries, actual state mis-ordering and all attempts;
 these metrics do not establish out-of-sample status or independent devices.
+
+The optional `include_empirical_ceiling=True` reports the best empirical
+balanced success from a separately chosen, high-current-LRS threshold per
+labeled map. Equal currents cannot be split, constant decisions are permitted,
+and the ceiling and gaps use the same equal-map and equal-group weights as the
+predictions. A low ceiling points to overlap or inversion under this decision
+rule; a large gap points to avoidable *on these same labels* threshold loss.
+Do not use these retrospective thresholds to choose parameters or present
+the ceiling as external predictive accuracy.
