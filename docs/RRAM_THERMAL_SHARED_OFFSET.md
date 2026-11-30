@@ -43,3 +43,20 @@ If no offset can explain a physically possible reported minimum
 anywhere in the episode, the input is rejected as inconsistent rather
 than scored as an excursion. Boundary-crossing or overlapping extrema
 windows are still rejected.
+
+## Binding coverage to a frozen timebase
+
+When monitor times may restart or originate from different clocks, add
+`--require-monitor-timebase` alongside `--require-monitor-identity`.
+Append `clock_id,clock_epoch` after `monitor_id` in both CSVs. The planned
+episode and its admitted monitor intervals must name the same declared
+clock and reset epoch. Only a comparably timed block can count toward
+coverage or against the planned monitor. Blocks with valid but
+nonmatching clock/epoch are counted in `incompatible_timebase_blocks`,
+regardless of their numeric times; those numbers cannot establish
+intersection. Unidentified or malformed clocks/epochs are metadata errors.
+If external calibration translates different origins to one reference
+clock, supply the already validated reference timebase for both files.
+This check does not estimate alignment, prove that a single clock never
+reset, or infer temperature during gaps. Existing inputs and outputs
+are unchanged when this option is omitted.

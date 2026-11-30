@@ -37,9 +37,20 @@ def exact_celsius(value):
     return Fraction(value)
 
 
+def clock_identity(row):
+    key = (row["clock_id"], row["clock_epoch"])
+    if any(not MONITOR_ID.fullmatch(token) or token.casefold() == "unknown" for token in key):
+        raise ValueError("clock and epoch identities must be known")
+    return key
+
+
 def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False,
-          diagnose_gap_topology=False, shared_offset=None):
+          diagnose_gap_topology=False, shared_offset=None, require_monitor_timebase=False):
+    if require_monitor_timebase and not require_monitor_identity:
+        raise ValueError("monitor timebase requires a frozen monitor identity")
     source_field = ("monitor_id",) if require_monitor_identity else ()
+    if require_monitor_timebase:
+        source_field += ("clock_id", "clock_epoch")
     if sensor_error is not None:
         sensor_error = exact_celsius(number(sensor_error))
         if sensor_error < 0:
@@ -51,7 +62,7 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         if offset_lo > offset_hi:
             raise ValueError("offset minimum exceeds maximum")
     plan = {}
-    planned_monitor = {}
+    planned_monitor, planned_clock = {}, {}
     for row in read_csv(plan_path, ("episode", "start_s", "end_s", "min_c", "max_c") + source_field):
         name = row["episode"]
         start, end, low, high = map(number, (row["start_s"], row["end_s"], row["min_c"], row["max_c"]))
@@ -65,10 +76,12 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             if not MONITOR_ID.fullmatch(monitor_id) or monitor_id.lower() == "unknown":
                 raise ValueError("expected monitor identity must be known")
             planned_monitor[name] = monitor_id
+        if require_monitor_timebase:
+            planned_clock[name] = clock_identity(row)
     if not plan:
         raise ValueError("plan must name at least one episode")
     windows = {name: [] for name in plan}
-    wrong_monitor = 0
+    wrong_monitor = incompatible_timebase = 0
     for row in read_csv(monitor_path, ("episode", "start_s", "end_s", "observed_min_c", "observed_max_c") + source_field):
         name = row["episode"]
         start, end, low, high = map(number, (
@@ -82,6 +95,11 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             monitor_id = row["monitor_id"]
             if not MONITOR_ID.fullmatch(monitor_id):
                 raise ValueError("malformed logged monitor identity")
+            if require_monitor_timebase and clock_identity(row) != planned_clock[name]:
+                # The seconds are relative to another clock/epoch; they
+                # cannot establish even temporal overlap here.
+                incompatible_timebase += 1
+                continue
             if monitor_id != planned_monitor[name]:
                 planned_start, planned_end = plan[name][:2]
                 wrong_monitor += start < planned_end and end > planned_start
@@ -157,6 +175,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
     result = {"planned_episodes": len(plan), "by_monitor_status": counts}
     if require_monitor_identity:
         result["wrong_monitor_intersecting_blocks"] = wrong_monitor
+    if require_monitor_timebase:
+        result["incompatible_timebase_blocks"] = incompatible_timebase
     if diagnose_gap_topology:
         result["episodes_by_monitor_gap_pattern"] = dict(patterns)
     if shared_offset is not None:
@@ -178,6 +198,9 @@ def main():
                                   "requires --require-monitor-identity")
     parser.add_argument("--require-monitor-identity", action="store_true",
                         help="require a final monitor_id column in both files; only the planned monitor covers an episode")
+    parser.add_argument("--require-monitor-timebase", action="store_true",
+                        help="require clock_id,clock_epoch after monitor_id in both files; "
+                             "requires --require-monitor-identity")
     parser.add_argument("--diagnose-gap-topology", action="store_true",
                         help="distinguish missing leading, interior, and trailing coverage")
     args = parser.parse_args()
@@ -185,7 +208,8 @@ def main():
         result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
                        require_monitor_identity=args.require_monitor_identity,
                        diagnose_gap_topology=args.diagnose_gap_topology,
-                       shared_offset=args.shared_offset_range_c)
+                       shared_offset=args.shared_offset_range_c,
+                       require_monitor_timebase=args.require_monitor_timebase)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))

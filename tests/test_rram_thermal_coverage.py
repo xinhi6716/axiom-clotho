@@ -7,10 +7,13 @@ import unittest
 
 
 class ThermalCoverageTest(unittest.TestCase):
-    def run_audit(self, plan, monitor, *extra, source=False):
+    def run_audit(self, plan, monitor, *extra, source=False, clock=False):
         with tempfile.TemporaryDirectory() as tmp:
             plan_path, monitor_path = (Path(tmp) / name for name in ("plan.csv", "monitor.csv"))
             suffix = ",monitor_id" if source else ""
+            if clock:
+                suffix += ",clock_id,clock_epoch"
+                extra += ("--require-monitor-timebase",)
             plan_path.write_text("episode,start_s,end_s,min_c,max_c" + suffix + "\n" + plan)
             monitor_path.write_text("episode,start_s,end_s,observed_min_c,observed_max_c" + suffix + "\n" + monitor)
             if source:
@@ -88,6 +91,46 @@ class ThermalCoverageTest(unittest.TestCase):
         self.assertNotIn("otherMonitor", got.stdout)
         self.assertEqual(self.run_audit(plan.replace("plannedMonitor", "unknown"),
                                         monitor, source=True).returncode, 2)
+
+    def test_clock_bound_thermal_coverage_cannot_join_across_resets(self):
+        plan = "A,0,1,20,24,m1,daq,epoch0\nB,0,1,20,24,m1,daq,epoch0\n"
+        blocks = ("A,0,0.5,21,23,m1,daq,epoch0\n"
+                  "A,0.5,1,21,23,m1,daq,epoch1\n"
+                  "B,0,1,21,23,m1,daq,epoch0\n"
+                  "B,0,1,21,23,other,daq,epoch0\n"
+                  "B,0,1,21,23,other,otherClock,epoch0\n"
+                  "A,4,5,21,23,m1,daq,epoch1\n")
+        # Legacy files have no epoch declaration, so the apparent joint
+        # A coverage passes (and B's foreign monitor is only diagnostic).
+        strip = lambda v: "".join(line.rsplit(",", 2)[0] + "\n" for line in v.splitlines())
+        legacy = self.run_audit(strip(plan), strip(blocks), source=True)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        got = self.run_audit(plan, blocks, "--diagnose-gap-topology", source=True, clock=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        result = json.loads(got.stdout)
+        self.assertEqual(result["by_monitor_status"]["complete_in_band"], 1)
+        self.assertEqual(result["by_monitor_status"]["unobserved_gap"], 1)
+        self.assertEqual(result["episodes_by_monitor_gap_pattern"], {"no_gap": 1, "trailing": 1})
+        self.assertEqual(result["incompatible_timebase_blocks"], 3)
+        self.assertEqual(result["wrong_monitor_intersecting_blocks"], 1)
+        self.assertNotIn("otherClock", got.stdout)
+
+    def test_clock_bound_thermal_coverage_validates_clock_metadata_and_coverage(self):
+        plan = "A,0,1,20,24,m,daq,E\n"
+        trace = "A,0,1,21,23,m,daq,E\n"
+        good = self.run_audit(plan, trace, "--shared-offset-range-c", "-1", "1",
+                              source=True, clock=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(json.loads(good.stdout)["incompatible_timebase_blocks"], 0)
+        for invalid_plan, invalid_trace in (
+                (plan.replace(",E", ",UNKNOWN"), trace),
+                (plan, trace.replace(",daq,", ",wrong clock,")),
+                (plan, trace.replace(",E", ",unknown"))):
+            with self.subTest(plan=invalid_plan, trace=invalid_trace):
+                bad = self.run_audit(invalid_plan, invalid_trace, source=True, clock=True)
+                self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        bad = self.run_audit("A,0,1,20,24,daq,E\n", "A,0,1,21,23,daq,E\n", clock=True)
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
 
     def test_gap_topology_distinguishes_no_start_from_mid_episode_dropout(self):
         plan = "".join(f"{key},0,1,20,24\n" for key in "ABCDE")
