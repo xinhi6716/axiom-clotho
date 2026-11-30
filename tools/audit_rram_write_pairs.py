@@ -60,6 +60,32 @@ def joint_chip_support(entries, chips):
     }
 
 
+def exact_action_cell_depth(entries, chips, minimum, *, planned_actions=()):
+    """Count exact actions by their smallest declared distinct-cell count across chips.
+
+    Missing chips contribute zero; fully unobserved actions also contribute
+    zero when a frozen action plan declares them. These are labels, not
+    independently acquired physical replicates.
+    """
+    support = {signature: {} for signature in planned_actions}
+    for signature, (chip, cell) in entries:
+        support.setdefault(signature, {}).setdefault(chip, set()).add(cell)
+    depths = Counter(
+        min(map(len, by_chip.values())) if chips and len(by_chip) == len(chips) else 0
+        for by_chip in support.values()
+    )
+    return {
+        "declared_chip_denominator": len(chips),
+        "minimum_distinct_cells_per_chip": minimum,
+        "exact_action_strata_by_minimum_distinct_cell_count": {
+            str(depth): count for depth, count in sorted(depths.items())
+        },
+        "exact_action_strata_meeting_depth_on_every_declared_chip": sum(
+            count for depth, count in depths.items() if depth >= minimum
+        ),
+    }
+
+
 def _csv_reader(path):
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("input must be a regular file")
@@ -104,10 +130,13 @@ def _expected_transitions(path, *, bind_actions=False):
 
 
 def audit(path, *, expected_path=None, expected_actions_path=None,
-          diagnose_joint_chip_support=False):
+          diagnose_joint_chip_support=False, minimum_cells_per_chip=None):
     """Return redacted counts, rejecting invalid identities and local timelines."""
     if expected_path is not None and expected_actions_path is not None:
         raise ValueError("supply either a transition roster or an action roster, not both")
+    if (minimum_cells_per_chip is not None
+            and (type(minimum_cells_per_chip) is not int or not 1 <= minimum_cells_per_chip <= MAX_ROWS)):
+        raise ValueError(f"minimum cells per chip must be an integer from 1 to {MAX_ROWS}")
     actions = (_expected_transitions(expected_actions_path, bind_actions=True)
                if expected_actions_path is not None else None)
     expected = (set(actions) if actions is not None else
@@ -165,6 +194,7 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
     read_coverage, action_coverage = [], []
     expected_read_coverage, expected_action_coverage = [], []
     matched_action_coverage = []
+    all_action_cells, expected_action_cells, matched_action_cells = [], [], []
     action_mismatches, action_field_mismatches = 0, Counter()
     for key, events in transitions.items():
         if key in invalid:
@@ -183,13 +213,19 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
             action_signature = read_signature + (events[1][1], events[1][4])
             read_coverage.append((read_signature, key[0]))
             action_coverage.append((action_signature, key[0]))
+            if minimum_cells_per_chip is not None:
+                all_action_cells.append((action_signature, key[:2]))
             if expected is not None and key in expected:
                 expected_read_coverage.append((read_signature, key[0]))
                 expected_action_coverage.append((action_signature, key[0]))
+                if minimum_cells_per_chip is not None:
+                    expected_action_cells.append((action_signature, key[:2]))
                 if actions is not None:
                     planned = actions[key]
                     if action_signature == planned:
                         matched_action_coverage.append((action_signature, key[0]))
+                        if minimum_cells_per_chip is not None:
+                            matched_action_cells.append((action_signature, key[:2]))
                     else:
                         action_mismatches += 1
                         for field, actual, intended in zip(ACTION_FIELDS, action_signature, planned):
@@ -238,7 +274,30 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
                 matched_action_coverage, {k[0] for k in actions}
             )
         report["declared_exact_action_joint_chip_support"] = support
+    if minimum_cells_per_chip is not None:
+        depth = {"all_captured_chips": exact_action_cell_depth(
+            all_action_cells, {k[0] for k in transitions}, minimum_cells_per_chip
+        )}
+        if expected is not None:
+            depth["expected_roster_chips"] = exact_action_cell_depth(
+                expected_action_cells, {k[0] for k in expected}, minimum_cells_per_chip
+            )
+        if actions is not None:
+            depth["matching_action_roster_chips"] = exact_action_cell_depth(
+                matched_action_cells, {k[0] for k in actions}, minimum_cells_per_chip,
+                planned_actions=actions.values(),
+            )
+        report["declared_exact_action_cell_depth"] = depth
     return report
+
+
+def _minimum_arg(raw):
+    if len(raw) > len(str(MAX_ROWS)) or not INDEX.fullmatch(raw):
+        raise argparse.ArgumentTypeError(f"must be an integer from 1 to {MAX_ROWS}")
+    parsed = int(raw)
+    if not 1 <= parsed <= MAX_ROWS:
+        raise argparse.ArgumentTypeError(f"must be an integer from 1 to {MAX_ROWS}")
+    return parsed
 
 
 def main():
@@ -253,10 +312,15 @@ def main():
                         help="independent CSV roster; require exact transition identities and actions")
     parser.add_argument("--diagnose-joint-chip-support", action="store_true",
                         help="count exact actions supported across every captured or frozen chip")
+    parser.add_argument("--require-action-cells-per-chip", type=_minimum_arg,
+                        help="require one exact action on at least N distinct declared cells per chip; "
+                             "use only eligible roster-matched transitions when a roster is supplied")
     args = parser.parse_args()
     try:
         report = audit(args.csv, expected_path=args.expected_transitions,
-                       expected_actions_path=args.expected_actions, diagnose_joint_chip_support=args.diagnose_joint_chip_support)
+                       expected_actions_path=args.expected_actions,
+                       diagnose_joint_chip_support=args.diagnose_joint_chip_support,
+                       minimum_cells_per_chip=args.require_action_cells_per_chip)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -275,6 +339,13 @@ def main():
             else report["declared_exact_action_coverage"])
     if args.require_shared_action and not gate["multi_chip_strata"]:
         return 1
+    depth = report.get("declared_exact_action_cell_depth")
+    if depth is not None:
+        cohort = ("matching_action_roster_chips" if args.expected_actions is not None
+                  else "expected_roster_chips" if args.expected_transitions is not None
+                  else "all_captured_chips")
+        if not depth[cohort]["exact_action_strata_meeting_depth_on_every_declared_chip"]:
+            return 1
     return 0
 
 
