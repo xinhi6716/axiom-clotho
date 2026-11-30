@@ -99,3 +99,24 @@ all reads qualify **as of the decision**, not that they qualify now or that
 the decision actually used the certificate. Do not use historical
 qualification to authorize reuse of a retrospectively withdrawn read.
 Missing or uncertain records never establish historical qualification.
+
+
+### Check that the actual read reached the evaluation in time
+
+Add `--read-receipts` with certificate and decision receipts if the decision
+requires the captured read itself. Use the independent destination-receipt
+CSV `read_id,received_earliest_utc,received_latest_utc`, not a filesystem
+timestamp, publication date or the capture timestamp repeated as a receipt.
+All domains are closed. The required order is capture ≤ receipt < decision:
+capture and receipt can share an exact timestamp; receipt and decision cannot.
+For example, with capture at second 7, receipt in [4,9] and decision at
+second 7, each adjacent pair can fit its own condition separately but **no
+single receipt time** can satisfy both. The report distinguishes impossible,
+ambiguous, guaranteed, and missing declarations.
+
+Older counts remain unchanged. The added `valid_and_available_with_received_read`
+count and exit status require the read order to be guaranteed in addition to
+the existing certificate gate (historical withdrawal treatment, if enabled).
+This neither authenticates receipt timing nor verifies the read contents or
+their actual use. It is for past evaluation decisions, not authorization to
+collect a future read.
