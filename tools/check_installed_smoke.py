@@ -115,8 +115,9 @@ def main():
     scripts = Path(sysconfig.get_path('scripts'))
     commands = []
 
-    def command(label, argv, expected=0):
-        result = subprocess.run(list(map(str, argv)), cwd=work, env=env,
+    def command(label, argv, expected=0, extra_env=None):
+        launch_env = env if extra_env is None else dict(env, **extra_env)
+        result = subprocess.run(list(map(str, argv)), cwd=work, env=launch_env,
                                 capture_output=True, text=True, encoding='utf-8',
                                 errors='replace', timeout=90)
         commands.append({'label': label, 'exit_code': result.returncode})
@@ -142,6 +143,22 @@ def main():
     require(result.stdout == '' and 'clotho demo --help' in result.stderr
             and str(forbidden_demo) not in result.stderr and not forbidden_demo.exists(),
             'Abbreviated demo opt-in must fail without output or path disclosure')
+    # Use main entry-point metadata in an isolated launcher rather than
+    # platform-specific distlib stub details. The wrapper and its nested
+    # interpreter launches must not consume stale shell Python layout values.
+    isolated_demo = work / 'demo with stale shell python layout'
+    launch_demo = ('from importlib.metadata import distribution; '
+                   'import sys; '
+                   'entry = next(x for x in distribution("ml-super-calculator").entry_points '
+                   'if x.group == "console_scripts" and x.name == "clotho"); '
+                   'raise SystemExit(entry.load()(sys.argv[1:]))')
+    command('demo-ignores-inherited-python-layout',
+            [sys.executable, '-I', '-c', launch_demo, 'demo', '--output-dir', isolated_demo,
+             '--run-invented-example'],
+            extra_env={'PYTHONHOME': str(work / 'absent Python layout'),
+                       'PYTHONPATH': str(work / 'absent Python search path')})
+    require((isolated_demo / 'COMPLETE.json').is_file(),
+            'Isolated demo did not complete under stale shell layout')
     fixture = source / 'examples/measurement-regression/fixtures'
     inputs = work / 'invented inputs'
     # Later outcomes are absent from the active input tree until after prediction.

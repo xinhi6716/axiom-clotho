@@ -111,11 +111,19 @@ def run_demo(arguments):
     with tempfile.TemporaryDirectory(prefix="ml-workflow-") as directory:
         calculator = Path(directory) / "calculator"
         _snapshot_calculator(calculator)
-        command = [sys.executable, str(calculator / "examples/semiconductor-heldout-walkthrough/run.py"),
+        # The walkthrough host needs only the stdlib. Its nested processes
+        # retain normal installed dependency discovery and explicitly select
+        # the staged calculator source. Do not inherit shell layout overrides
+        # into those processes after this isolated interpreter starts.
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(calculator / "examples/semiconductor-heldout-walkthrough/run.py"),
                    "--semiconductor-source", str(RESOURCE_ROOT / "semiconductor"),
                    "--calculator-source", str(calculator), "--output-dir", str(output),
                    "--run-invented-example"]
-        return subprocess.run(command, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), check=False).returncode
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        for key in ("PYTHONHOME", "PYTHONPATH"):
+            env.pop(key, None)
+        return subprocess.run(command, env=env, check=False).returncode
 
 
 def main(argv=None):

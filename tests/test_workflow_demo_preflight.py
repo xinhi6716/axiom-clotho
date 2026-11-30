@@ -157,7 +157,8 @@ class DemoOutputPreflightTests(unittest.TestCase):
     def test_fresh_destination_preserves_delegation_and_exit_code(self):
         output = self.root / "fresh"
         stage = self.root / "stage"
-        with patch.object(cli, "verify_components") as verify, \
+        with patch.dict(os.environ, {"PYTHONHOME": "other-env", "PYTHONPATH": "other-source", "CLOTHO_TEST_ENV": "kept"}), \
+                patch.object(cli, "verify_components") as verify, \
                 patch.object(cli.tempfile, "TemporaryDirectory") as temporary, \
                 patch.object(cli, "_snapshot_calculator") as snapshot, \
                 patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)) as execute, \
@@ -167,12 +168,15 @@ class DemoOutputPreflightTests(unittest.TestCase):
         verify.assert_called_once_with()
         snapshot.assert_called_once_with(stage / "calculator")
         args, kwargs = execute.call_args
-        self.assertEqual(args[0], [sys.executable,
+        self.assertEqual(args[0], [sys.executable, "-I", "-S", "-B",
             str(stage / "calculator/examples/semiconductor-heldout-walkthrough/run.py"),
             "--semiconductor-source", str(cli.RESOURCE_ROOT / "semiconductor"),
             "--calculator-source", str(stage / "calculator"), "--output-dir", str(output.absolute()),
             "--run-invented-example"])
-        self.assertEqual(kwargs, {"env": dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), "check": False})
+        expected_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CLOTHO_TEST_ENV="kept")
+        expected_env.pop("PYTHONHOME", None)
+        expected_env.pop("PYTHONPATH", None)
+        self.assertEqual(kwargs, {"env": expected_env, "check": False})
         self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
         self.assertFalse(output.exists())
 

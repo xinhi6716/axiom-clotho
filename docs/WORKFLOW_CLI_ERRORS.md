@@ -70,3 +70,9 @@ redacted, modify upstream components, or expand supported input formats.
 See [blank-input setup](WORKFLOW_INIT.md) for the measurement checklist and
 [the RRAM workflow](CLOTHO_CSV_BETA.md) or
 [the FET workflow](FET_DEVICE_REGRESSION.md) for the actual data contracts.
+
+The installed invented `clotho demo` runs its standard-library walkthrough
+in an isolated child interpreter. It does not forward stale `PYTHONHOME`
+or `PYTHONPATH` into that walkthrough's processes. The fitter still requires
+the existing ML packages in the active Python environment; this doesn't
+repair a shell configuration that prevents the CLI itself from launching.
