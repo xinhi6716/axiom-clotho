@@ -194,8 +194,16 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             elif sensor_error is None:
                 outside_band |= seen_low < low or seen_high > high
             else:
-                outside_band |= seen_low + sensor_error < low or seen_high - sensor_error > high
-                uncertain |= seen_low - sensor_error < low or seen_high + sensor_error > high
+                # The true extrema satisfy absolute_zero <= minimum <= maximum.
+                # Since the recorded extrema are ordered and have the same
+                # absolute error bound, the clipped min/max bounds preserve
+                # endpoint order. Both the outer and inner extrema checks are
+                # sharp: any value outside that physical support is impossible.
+                coldest_minimum = max(Fraction(ABSOLUTE_ZERO_C), seen_low - sensor_error)
+                coldest_maximum = max(Fraction(ABSOLUTE_ZERO_C), seen_high - sensor_error)
+                warmest_maximum = seen_high + sensor_error
+                outside_band |= warmest_minimum < low or coldest_maximum > high
+                uncertain |= coldest_minimum < low or warmest_maximum > high
             cursor = right
         if shared_offset is not None and has_block:
             if physical_lo > offset_hi:

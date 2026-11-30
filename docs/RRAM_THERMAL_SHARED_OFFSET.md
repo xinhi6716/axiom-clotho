@@ -23,7 +23,14 @@ constant correction in the closed range. The check does not require or
 infer a common offset across episodes. It cannot authenticate calibration,
 clock synchrony, stable sensor response, or device temperature; do not
 use it for drifting bias or unconstrained random measurement error.
-The independent `--sensor-error-bound-c` model remains separate.
+The independent `--sensor-error-bound-c` model remains separate. Its
+true extrema must be ordered and no colder than −273.15 °C. The lower
+extreme of each recorded-error interval is clipped to this physical
+floor; an interval for the true minimum wholly below that floor is
+invalid. If the planned band starts at absolute zero, an apparent
+excursion supported only by impossible temperatures does not make
+the episode uncertain. This test concerns chamber-monitor metadata,
+not specimen temperature.
 
 A window constrains the correction to
 `[planned_min - observed_min, planned_max - observed_max]`. The check

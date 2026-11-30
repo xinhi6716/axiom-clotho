@@ -193,10 +193,53 @@ class ThermalCoverageTest(unittest.TestCase):
         for args in ((), ("--sensor-error-bound-c", "0")):
             self.assertEqual(self.run_audit(plan, near, *args).returncode, 2)
         got = self.run_audit(plan, near, "--sensor-error-bound-c", "1e-30")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["by_monitor_status"]["complete_in_band"], 1)
+        raised_minimum = plan.replace("-273.15,", "-273.149999999999999999999999999999,")
+        got = self.run_audit(raised_minimum, near, "--sensor-error-bound-c", "1e-30")
         self.assertEqual(got.returncode, 1, got.stderr)
-        self.assertEqual(json.loads(got.stdout)["by_monitor_status"]["uncertain_band"], 1)
+        self.assertEqual(json.loads(got.stdout)["by_monitor_status"]["out_of_band"], 1)
         ignored = "A,1,2,-275,-274\n"
         self.assertEqual(self.run_audit(plan, exact + ignored).returncode, 0)
+
+    def test_independent_sensor_error_matches_ordered_physical_extrema_oracle(self):
+        from collections import Counter
+        from decimal import Decimal
+        from itertools import combinations_with_replacement, product
+
+        absolute_zero = Decimal("-273.15")
+        def token(tick):
+            return str(absolute_zero + Decimal(tick) / 100)
+
+        comparisons = tuple(combinations_with_replacement(range(-3, 5), 2))
+        for bound in (0, 1, 2, 4):
+            expected = Counter(dict.fromkeys(("complete_in_band", "out_of_band",
+                                              "uncertain_band"), 0))
+            plan, monitor = [], []
+            for (minimum, maximum), (observed_min, observed_max) in product(comparisons, repeat=2):
+                if maximum < 0 or observed_min + bound < 0:
+                    continue
+                # Oracle enumerates actual ordered min/max pairs, not clipped
+                # marginal intervals. All vertices and band boundaries are
+                # grid ticks, so their presence/absence decides the same
+                # extremal and crossing cases as the continuous domain.
+                candidates = [minimum <= lo <= hi <= maximum
+                              for lo, hi in combinations_with_replacement(range(5 + bound), 2)
+                              if abs(lo - observed_min) <= bound and abs(hi - observed_max) <= bound]
+                self.assertTrue(candidates)
+                status = ("complete_in_band" if all(candidates) else
+                          "uncertain_band" if any(candidates) else "out_of_band")
+                expected[status] += 1
+                name = f"episode{len(plan)}"
+                plan.append(f"{name},0,1,{token(minimum)},{token(maximum)}\n")
+                monitor.append(f"{name},0,1,{token(observed_min)},{token(observed_max)}\n")
+            with self.subTest(bound=bound):
+                got = self.run_audit("".join(plan), "".join(monitor), "--sensor-error-bound-c",
+                                     str(Decimal(bound) / 100))
+                self.assertEqual(got.returncode, 1, got.stderr)
+                result = json.loads(got.stdout)["by_monitor_status"]
+                self.assertEqual(result, dict(expected, unobserved_gap=0, gap_and_out_of_band=0,
+                                              gap_and_uncertain_band=0))
 
     def test_shared_offset_rejects_jointly_impossible_even_if_individually_possible(self):
         plan = "".join(f"{name},0,1,20,24,m\n" for name in "ABCD")
