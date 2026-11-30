@@ -106,7 +106,10 @@ pub struct BinaryMetrics {
 /// Average-rank ROC AUC uses `O(n)` time and constant additional storage when
 /// the probabilities are monotone, and otherwise `O(n log n)` time and `O(n)`
 /// additional storage. Forecasts with only 0/1 scores also use linear time
-/// and constant additional storage. Metric sums use compensated addition. No inputs are
+/// and constant additional storage. Recognized two-score forecasts likewise
+/// use linear reductions with constant additional storage, including for
+/// fractional scores.
+/// Metric sums use compensated addition. No inputs are
 /// changed, and errors do not include raw row values or indices. A Brier score
 /// that rounds to zero despite a nonzero error returns
 /// [`ClassificationMetricsError::BrierUnderflow`]. Preliminary Brier results
@@ -161,11 +164,11 @@ pub fn binary_metrics(
     let mut predicted_positive = 0_usize;
     let mut loss_sum = CompensatedSum::default();
     let mut brier_sum = CompensatedSum::default();
-    let mut endpoint_counts = None;
+    let mut two_level_counts = None;
 
     if first_other.is_none() && y_true.len() >= 8 {
         let (high_positive, positives, high, loss, brier) = endpoint_sums(y_true, probability);
-        endpoint_counts = Some((high, high_positive));
+        two_level_counts = Some((high, high_positive));
         (actual_positive, loss_sum, brier_sum) = (positives, loss, brier);
         (tp, predicted_positive) = if threshold == 0.0 {
             (positives, y_true.len())
@@ -175,6 +178,10 @@ pub fn binary_metrics(
     } else if constant_fractional {
         (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
             constant_fractional_sums(y_true, probability[0], threshold);
+    } else if let Some(two) = two_score_sums(y_true, probability, threshold) {
+        (tp, actual_positive, predicted_positive, loss_sum, brier_sum) =
+            (two.tp, two.actual, two.predicted, two.loss, two.brier);
+        two_level_counts = Some((two.high_count, two.high_positive));
     } else {
         for (&label, &value) in y_true.iter().zip(probability) {
             let positive = label == 1.0;
@@ -224,8 +231,8 @@ pub fn binary_metrics(
         f1: ratio(twice_tp, twice_tp + fp as f64 + fn_ as f64),
         log_loss: loss_sum.total() / count,
         brier,
-        roc_auc: if let Some((high, high_positive)) = endpoint_counts {
-            endpoint_auc(n_positive, n_negative, high, high_positive)
+        roc_auc: if let Some((high, high_positive)) = two_level_counts {
+            two_level_auc(n_positive, n_negative, high, high_positive)
         } else if constant_fractional {
             // With both classes, every pair contributes exactly half credit.
             (n_positive != 0 && n_negative != 0).then_some(0.5)
@@ -264,6 +271,76 @@ fn constant_fractional_sums(
     }
     let (tp, predicted) = if probability >= threshold { (actual, labels.len()) } else { (0, 0) };
     (tp, actual, predicted, loss, brier)
+}
+
+// Many thresholded/calibrated binary systems emit two confidence levels
+// in arbitrary acquisition order. Hoist only the four per-score/label terms,
+// preserving the original row-wise compensated addition and AUC tie weights.
+struct TwoScoreSums {
+    tp: usize,
+    actual: usize,
+    predicted: usize,
+    loss: CompensatedSum,
+    brier: CompensatedSum,
+    high_count: usize,
+    high_positive: usize,
+}
+
+#[inline(never)]
+fn two_score_sums(labels: &[f64], probabilities: &[f64], threshold: f64) -> Option<TwoScoreSums> {
+    if probabilities.len() < 256 {
+        return None;
+    }
+    let first = probabilities[0];
+    let second = probabilities[1..32].iter().copied().find(|&p| p != first)
+        .unwrap_or(probabilities[probabilities.len() - 1]);
+    if second == first {
+        return None;
+    }
+    // Reject obvious continuous trajectories before doing a second scan.
+    // Every score must still pass the full two-value membership check.
+    if [probabilities.len() / 2, probabilities.len() - 1]
+        .into_iter()
+        .any(|i| probabilities[i] != first && probabilities[i] != second)
+    {
+        return None;
+    }
+    // Keep this separate from compensated addition: a rare third score, even
+    // late in the acquisition, pays only a vectorizable membership pass.
+    if probabilities.iter().fold(false, |other, &p| other | ((p != first) & (p != second))) {
+        return None;
+    }
+    let (low, high) = if first < second { (first, second) } else { (second, first) };
+    let losses = [low, high].map(|score| {
+        let clipped = score.clamp(LOG_LOSS_EPSILON, 1.0 - LOG_LOSS_EPSILON);
+        [-(-clipped).ln_1p(), -clipped.ln()]
+    });
+    let squares = [low, high].map(|score| {
+        let positive_error = score - 1.0;
+        [score * score, positive_error * positive_error]
+    });
+    let mut loss = CompensatedSum::default();
+    let mut brier = CompensatedSum::default();
+    let mut actual = 0;
+    let mut high_count = 0;
+    let mut high_positive = 0;
+    for (&label, &score) in labels.iter().zip(probabilities) {
+        let high_score = score == high;
+        let positive = label == 1.0;
+        actual += usize::from(positive);
+        high_count += usize::from(high_score);
+        high_positive += usize::from(high_score & positive);
+        loss.add(losses[usize::from(high_score)][usize::from(positive)]);
+        brier.add(squares[usize::from(high_score)][usize::from(positive)]);
+    }
+    let (tp, predicted) = if low >= threshold {
+        (actual, labels.len())
+    } else if high >= threshold {
+        (high_positive, high_count)
+    } else {
+        (0, 0)
+    };
+    Some(TwoScoreSums { tp, actual, predicted, loss, brier, high_count, high_positive })
 }
 
 // Endpoints have only four distinct clipped losses. Evaluate the same
@@ -397,7 +474,7 @@ fn ranked_auc(
             high += usize::from(one);
             high_positive += usize::from(one & (label == 1.0));
         }
-        return endpoint_auc(n_positive, n_negative, high, high_positive);
+        return two_level_auc(n_positive, n_negative, high, high_positive);
     }
     // A validated probability can have its sign bit set only for -0.0.
     // Shifting drops that sign (so both zeros tie), preserves all 63 score
@@ -461,8 +538,8 @@ fn few_score_concordance(n: usize, ranked: impl Iterator<Item = u64>) -> Option<
     Some(sum.total())
 }
 
-// The same raw endpoint counts drive AUC for every decision threshold.
-fn endpoint_auc(
+// The same raw two-score counts drive AUC for every decision threshold.
+fn two_level_auc(
     n_positive: usize,
     n_negative: usize,
     high: usize,
@@ -664,6 +741,75 @@ mod tests {
             binary_metrics(&labels, &almost, 0.5),
             Err(ClassificationMetricsError::InvalidProbability),
         );
+    }
+
+    #[test]
+    fn two_score_optimization_preserves_scalar_terms_and_pair_credit() {
+        let almost = f64::from_bits(0.5_f64.to_bits() + 1);
+        for len in [255, 256, 257, 511] {
+            for (low, high) in [(0.1, 0.9), (-0.0, 0.75), (0.5, almost), (0.25, 1.0)] {
+                for order in 0..3 {
+                    let label = |i: usize| f64::from(u8::from((i * 17 + (i % 19) * 11) % 43 < 19));
+                    let probabilities: Vec<_> = (0..len).map(|i| match order {
+                        0 if (i * 19 + (i % 11) * 13) % 62 < 23 => high,
+                        1 if i < 4 => high,
+                        2 if i % 3 == 1 => high,
+                        _ if low == 0.0 && i % 2 == 0 => 0.0,
+                        _ => low,
+                    }).collect();
+                    let y: Vec<_> = (0..len).map(label).collect();
+                    let mut half_credits = 0;
+                    let n_positive = y.iter().filter(|&&a| a == 1.0).count();
+                    for (&yo, &po) in y.iter().zip(&probabilities) {
+                        if yo == 1.0 {
+                            for (&yn, &pn) in y.iter().zip(&probabilities) {
+                                if yn == 0.0 {
+                                    half_credits += if po > pn { 2 } else { usize::from(po == pn) };
+                                }
+                            }
+                        }
+                    }
+                    let expected_auc = half_credits as f64 / (2 * n_positive * (len - n_positive)) as f64;
+                    for threshold in [0.0, low, 0.5, high, 1.0] {
+                        let mut loss = CompensatedSum::default();
+                        let mut brier = CompensatedSum::default();
+                        let mut counts = [0;4];
+                        for (&a, &p) in y.iter().zip(&probabilities) {
+                            let clipped = p.clamp(LOG_LOSS_EPSILON, 1.0 - LOG_LOSS_EPSILON);
+                            loss.add(if a == 1.0 { -clipped.ln() } else { -(-clipped).ln_1p() });
+                            let error = p - a;
+                            brier.add(error * error);
+                            counts[2 * usize::from(a == 1.0) + usize::from(p >= threshold)] += 1;
+                        }
+                        let got = binary_metrics(&y, &probabilities, threshold).unwrap();
+                        assert_eq!([got.tn, got.fp, got.fn_, got.tp], counts);
+                        assert_eq!(got.log_loss.to_bits(), (loss.total() / len as f64).to_bits());
+                        assert_eq!(got.brier.to_bits(), (brier.total() / len as f64).to_bits());
+                        assert_eq!(got.roc_auc.unwrap().to_bits(), expected_auc.to_bits());
+                        assert_eq!(two_score_sums(&y, &probabilities, threshold).is_some(), len >= 256);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn late_third_or_malformed_score_does_not_become_a_two_score_tie() {
+        let n = 256;
+        let mut probabilities: Vec<_> = (0..n).map(|i| if i % 3 == 0 { 0.1 } else { 0.9 }).collect();
+        let mut labels = vec![0.0; n];
+        labels[n - 2] = 1.0;
+        probabilities[n - 2] = f64::from_bits(0.9_f64.to_bits() + 1);
+        assert!(two_score_sums(&labels, &probabilities, 0.9).is_none());
+        assert_eq!(binary_metrics(&labels, &probabilities, 0.9).unwrap().roc_auc, Some(1.0));
+        probabilities[n - 2] = f64::NAN;
+        assert_eq!(binary_metrics(&labels, &probabilities, 0.9),
+            Err(ClassificationMetricsError::InvalidProbability));
+
+        let tiny: Vec<_> = (0..n).map(|i| if i % 3 == 0 { f64::from_bits(1) } else { 0.0 }).collect();
+        assert!(two_score_sums(&[0.0; 256], &tiny, 0.5).is_some());
+        assert_eq!(binary_metrics(&[0.0; 256], &tiny, 0.5),
+            Err(ClassificationMetricsError::BrierUnderflow));
     }
 
     #[test]
