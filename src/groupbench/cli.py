@@ -66,7 +66,7 @@ OUTPUT_NAMES = ("report.html", "manifest.json", "summary.json", "predictions.csv
 
 
 class _ReportOptionOnce(argparse.Action):
-    """An explicit destination or replacement flag cannot be last-wins."""
+    """An explicit artifact destination, replacement flag or pin is single-use."""
 
     def __init__(self, option_strings, dest, **kwargs):
         super().__init__(option_strings, dest, default=argparse.SUPPRESS, **kwargs)
@@ -303,7 +303,7 @@ def _add_verify_parser(sub):
                             epilog="Requires POSIX no-follow file access. Limits: 16 KiB checksums.json; 64 MiB per payload. Exit status: 0 verified, 2 failed.")
     verify.add_argument("run_dir", type=Path, help="Existing evaluation or prediction directory (no symlink components)")
     verify.add_argument("--json", action="store_true", help="Emit one versioned aggregate receipt on stdout")
-    verify.add_argument("--expected-checksums-sha256", metavar="HEX",
+    verify.add_argument("--expected-checksums-sha256", metavar="HEX", action=_ReportOptionOnce,
                         help="Require checksums.json to match an independently recorded SHA-256")
     return verify
 
@@ -315,8 +315,8 @@ def _verify_main(argv):
     args = parser.parse_args(argv)
     _load_dependencies("verify_bundle")
     try:
-        options = {} if args.expected_checksums_sha256 is None else {
-            "expected_checksums_sha256": args.expected_checksums_sha256}
+        expected = getattr(args, "expected_checksums_sha256", None)
+        options = {} if expected is None else {"expected_checksums_sha256": expected}
         result = verify_bundle(args.run_dir, **options)
         if args.json:
             document = {
@@ -358,7 +358,7 @@ def _add_group_forward_validate_parser(sub):
         epilog="Requires idle POSIX no-follow storage. Not proof of training, provenance or scientific validity.",
     )
     parser.add_argument("run_dir", type=Path, help="Existing saved group-forward evaluation bundle")
-    parser.add_argument("--expected-payload-sha256", metavar="HEX",
+    parser.add_argument("--expected-payload-sha256", metavar="HEX", action=_ReportOptionOnce,
                         help="Match temporal_result.json to an independently frozen lowercase SHA-256")
     return parser
 
@@ -371,7 +371,7 @@ def _validate_group_forward_main(argv):
     from .group_time_saved import GroupForwardBundleError, validate_group_forward_evaluation_bundle
     try:
         result = validate_group_forward_evaluation_bundle(
-            args.run_dir, expected_payload_sha256=args.expected_payload_sha256)
+            args.run_dir, expected_payload_sha256=getattr(args, "expected_payload_sha256", None))
     except GroupForwardBundleError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -635,7 +635,7 @@ def _read_qualification_main(argv):
                         help="Read UTF-8 episode JSON from stdin (at most 8,000,000 bytes)")
     parser.add_argument("contract", type=Path,
                         help="Frozen v1 JSON with value_unit, expected_episodes, streak and closed band")
-    parser.add_argument("--expected-contract-sha256", metavar="HEX",
+    parser.add_argument("--expected-contract-sha256", metavar="HEX", action=_ReportOptionOnce,
                         help="Independently frozen digest of the exact contract bytes (at most 8,000,000 bytes)")
     args = parser.parse_args(argv)
 
@@ -647,7 +647,7 @@ def _read_qualification_main(argv):
 
     try:
         # Verify the separate local source exists and parses before consuming a pipe.
-        expected = args.expected_contract_sha256
+        expected = getattr(args, "expected_contract_sha256", None)
         if expected is None:
             contract_text = _read_input(args.contract)
         else:
@@ -965,7 +965,7 @@ The groupbench command is an alias for the same CLI.""",
     evaluation_schema.add_argument("run_dir", type=Path)
     evaluation_schema.add_argument("--require-run-key", action="store_true",
                                    help="Require a consistent declared data/config run key in every schema")
-    evaluation_schema.add_argument("--expected-checksums-sha256", metavar="HEX",
+    evaluation_schema.add_argument("--expected-checksums-sha256", metavar="HEX", action=_ReportOptionOnce,
                                    help="Require checksums.json to match an independently recorded SHA-256")
     fixture = sub.add_parser("fixture", allow_abbrev=False, help="Write a wholly synthetic materials-process CSV")
     destination = fixture.add_mutually_exclusive_group(required=True)
@@ -995,11 +995,12 @@ The groupbench command is an alias for the same CLI.""",
             options = {}
             if args.require_run_key:
                 options["require_run_key"] = True
-            if args.expected_checksums_sha256 is not None:
-                options["expected_checksums_sha256"] = args.expected_checksums_sha256
+            expected = getattr(args, "expected_checksums_sha256", None)
+            if expected is not None:
+                options["expected_checksums_sha256"] = expected
             result = validate_evaluation_bundle(args.run_dir, **options)
             print(f"Evaluation contract {result.contract_version} checked: schema {result.schema_version}, {result.n_rows} rows, {result.n_groups} groups, {result.n_models} models.")
-            if args.expected_checksums_sha256 is not None:
+            if expected is not None:
                 print("Checksum manifest matches the independently supplied SHA-256.")
             print("Saved regression metric consistency only; not scientific validity, source authenticity, model execution or an atomic snapshot.")
             if result.schema_version == "1.4":

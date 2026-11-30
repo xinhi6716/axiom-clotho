@@ -145,6 +145,22 @@ class LightweightVerificationCLITests(unittest.TestCase):
             self.assertIn(b"unrecognized arguments", unsupported.stderr)
         self.assertEqual(self.snapshot(), before)
 
+    @unittest.skipUnless(verification._SAFE_OPEN_SUPPORTED, "Requires POSIX no-follow descriptor access")
+    def test_multiple_pins_never_publish_a_single_pin_receipt(self):
+        folder, _ = self.make_bundle("pinned")
+        trusted = hashlib.sha256((folder / "checksums.json").read_bytes()).hexdigest()
+        wrong = "0" * 64
+        pin = "--expected-checksums-sha256"
+        before = self.snapshot()
+        for route in ROUTES:
+            for first, second in ((wrong, trusted), (trusted, wrong), (trusted, trusted)):
+                result = self.invoke(route, [str(folder), "--json", pin, first, pin + "=" + second])
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"--expected-checksums-sha256 may only be supplied once", result.stderr)
+                self.assertNotIn(first.encode(), result.stderr)
+                self.assertNotIn(second.encode(), result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_console_entrypoint_targets_match_project_declaration(self):
         source = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
         for kind, label, target, _ in ROUTES:

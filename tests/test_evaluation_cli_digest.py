@@ -14,6 +14,24 @@ from groupbench.cli import main
 
 
 class EvaluationCliDigest(unittest.TestCase):
+    def test_all_other_independent_digest_routes_reject_multiplicity(self):
+        cases = (
+            (["validate-evaluation-bundle", "unread-bundle"], "--expected-checksums-sha256"),
+            (["validate-group-forward-bundle", "unread-bundle"], "--expected-payload-sha256"),
+            (["audit-read-qualification", "--stdin", "unread-contract"], "--expected-contract-sha256"),
+        )
+        for command, flag in cases:
+            for second in ("2" * 64, "1" * 64):
+                out, err = StringIO(), StringIO()
+                with self.subTest(command=command[0], second=second[0]), redirect_stdout(out), redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as rejected:
+                        main([*command, flag, "1" * 64, f"{flag}={second}"])
+                self.assertEqual(rejected.exception.code, 2)
+                self.assertIn(f"{flag} may only be supplied once", err.getvalue())
+                self.assertNotIn("1" * 64, err.getvalue())
+                self.assertNotIn(second, err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+
     def test_same_shape_replacement_is_not_the_frozen_evaluation(self):
         data = pd.DataFrame({"group": list("abcd")*2, "x": range(8), "y": range(8)})
         with tempfile.TemporaryDirectory() as work:
