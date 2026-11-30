@@ -20,6 +20,63 @@ def check(rows, header=("trace_id", "time_s", "voltage_V"), *, local=False, extr
 
 
 class BipolarSweepPreflight(unittest.TestCase):
+    def test_frozen_trace_roster_counts_omitted_unexpected_and_invalid_traces(self):
+        good = (0, 1, 0, -1, 0)
+        rows = [(identity, tick, bias)
+                for identity, points in (("traceA", good), ("traceB", (0, 1, 0)),
+                                         ("traceUnexpected", good))
+                for tick, bias in enumerate(points)]
+        self.assertEqual(check(rows).returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.csv"
+            plan.write_text("trace_id\ntraceMissing\ntraceB\ntraceA\n", encoding="utf-8")
+            options = ("--expected-trace-roster", str(plan))
+            run = check(rows, extra=options)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["expected_trace_roster_support"], {
+                "expected_traces": 3,
+                "missing_expected_traces": 1,
+                "unexpected_observed_traces": 1,
+                "present_expected_unrecognized_traces": 1,
+                "recognized_expected_traces": 1,
+                "all_and_only_expected_traces_recognized": False,
+            })
+            self.assertNotIn("traceMissing", run.stdout)
+            self.assertNotIn("traceUnexpected", run.stdout)
+
+            run = check([], extra=options)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            report = json.loads(run.stdout)["expected_trace_roster_support"]
+            self.assertEqual((report["expected_traces"], report["missing_expected_traces"]), (3, 3))
+            self.assertEqual(check([]).returncode, 2)
+
+            for plan_text in ("trace_id\n", "trace_id\ntraceA\ntraceA\n",
+                              "trace_id,current_A\ntraceA,0.000001\n",
+                              "trace_id\n malformed\n"):
+                with self.subTest(plan_text=plan_text):
+                    plan.write_text(plan_text, encoding="utf-8")
+                    run = check(rows, extra=options)
+                    self.assertEqual(run.returncode, 2)
+                    self.assertFalse(run.stdout)
+
+    def test_frozen_trace_roster_respects_both_geometry_modes_and_legacy_report(self):
+        local_points = [(0, 0), (1, 1), (0, 1), (1, 0),
+                        (0, 0), (1, -1), (0, -1), (1, 0)]
+        global_points = list(enumerate((0, 1, -1, 0)))
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "plan.csv"
+            plan.write_text("trace_id\ntraceA\n", encoding="utf-8")
+            for local, points in ((False, global_points), (True, local_points)):
+                rows = [("traceA", tick, bias) for tick, bias in points]
+                run = check(rows, local=local, extra=("--expected-trace-roster", str(plan)))
+                self.assertEqual(run.returncode, 0, run.stderr)
+                report = json.loads(run.stdout)
+                supported = report.pop("expected_trace_roster_support")
+                self.assertTrue(supported["all_and_only_expected_traces_recognized"])
+                self.assertEqual(supported["recognized_expected_traces"], 1)
+                self.assertEqual(report, json.loads(check(rows, local=local).stdout))
+
     def test_distinguishes_measured_middle_zero_plateau_and_bracket(self):
         experiments = (
             (0, 1, 0, -1, 0),

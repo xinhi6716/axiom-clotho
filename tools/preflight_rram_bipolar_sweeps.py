@@ -90,6 +90,39 @@ def csv_records(path, *, expected_sha256=None):
     return csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
 
 
+def expected_trace_ids(path):
+    """Read an independently frozen capture denominator, without outcomes."""
+    reader = csv_records(path)
+    if next(reader, []) != ["trace_id"]:
+        raise ValueError("expected trace roster requires only trace_id")
+    expected = set()
+    for count, row in enumerate(reader, 1):
+        if count > MAX_ROWS or len(row) != 1 or not ID.fullmatch(row[0]):
+            raise ValueError("invalid trace identity or row count in expected trace roster")
+        identity = row[0]
+        if identity in expected:
+            raise ValueError("duplicate trace identity in expected trace roster")
+        expected.add(identity)
+    if not expected:
+        raise ValueError("expected trace roster must not be empty")
+    return expected
+
+
+def trace_roster_support(expected, traces, outcomes):
+    present = traces.keys() & expected
+    recognized = sum(apex is not None for identity, (_, apex) in zip(traces, outcomes)
+                     if identity in present)
+    missing, unexpected = len(expected - present), len(traces) - len(present)
+    return {
+        "expected_traces": len(expected),
+        "missing_expected_traces": missing,
+        "unexpected_observed_traces": unexpected,
+        "present_expected_unrecognized_traces": len(present) - recognized,
+        "recognized_expected_traces": recognized,
+        "all_and_only_expected_traces_recognized": recognized == len(expected) and not unexpected,
+    }
+
+
 def declared_leg_agreement(path, input_ordinals, inferred):
     reader = csv_records(path)
     header = next(reader, [])
@@ -237,7 +270,8 @@ def local_leg_row_support(traces, outcomes, expected):
     return result
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None):
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None):
+    expected = expected_trace_ids(expected_trace_roster) if expected_trace_roster is not None else None
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
     if local_leg_rows is not None and not local_clocks:
@@ -271,7 +305,7 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         traces[identity].append((elapsed, bias))
         if segment_roster is not None:
             trace_records[identity].append(n)
-    if not traces:
+    if not traces and expected is None:
         raise ValueError("no voltage/time traces")
     classify_trace = classify_local_clocks if local_clocks else classify
     outcomes = [classify_trace(trace) for trace in traces.values()]
@@ -282,6 +316,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         "recognized_bipolar_traces_with_repeated_apex": sum(apex is True for _, apex in outcomes),
         "recognized_bipolar_traces_with_unique_apices": sum(apex is False for _, apex in outcomes),
     }
+    if expected is not None:
+        report["expected_trace_roster_support"] = trace_roster_support(expected, traces, outcomes)
     if local_clocks:
         report["clock_interpretation"] = "four_declared_local_clocks"
         report["intersegment_elapsed_time_verified"] = False
@@ -322,6 +358,9 @@ def main():
     parser.add_argument("csv", type=Path)
     parser.add_argument("--confirmed-four-local-segment-clocks", action="store_true",
                         help="confirm a source protocol with three documented rewinds to local zero")
+    parser.add_argument("--expected-trace-roster", type=Path,
+                        help="independent trace_id-only capture plan; fail if any trace is missing, "
+                             "unexpected, or has unrecognized geometry")
     parser.add_argument("--segment-roster", type=Path,
                         help="compare a complete independently declared protocol leg per input data record")
     parser.add_argument("--expected-geometry-sha256",
@@ -343,13 +382,14 @@ def main():
                        segment_roster=args.segment_roster, expected_geometry_sha256=args.expected_geometry_sha256,
                        cadence_spec=args.local_cadence, apex_bands=args.declared_voltage_apex_bands,
                        bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows,
-                       voltage_step_spec=args.local_voltage_step_v)
+                       voltage_step_spec=args.local_voltage_step_v, expected_trace_roster=args.expected_trace_roster)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    support = report.get("expected_trace_roster_support")
+    return int(support is not None and not support["all_and_only_expected_traces_recognized"])
 
 
 if __name__ == "__main__":
