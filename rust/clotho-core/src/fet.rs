@@ -258,16 +258,30 @@ pub fn extract_branch(a: &Acquisition, s: &[Sample], p: Settings) -> Result<Feat
             };
             let (dn, en) = distance(p.criterion_a, near.drain_current_a);
             let (df, ef) = distance(p.criterion_a, far.drain_current_a);
-            let u = near.gate_voltage_v * df;
-            let v = far.gate_voltage_v * dn;
-            // Avoid the unnormalized route when its product scale
-            // would itself lose precision through underflow.
+            let mut near_gate = near.gate_voltage_v;
+            let mut far_gate = far.gate_voltage_v;
+            let mut u = near_gate * df;
+            let mut v = far_gate * dn;
+            let mut scale = 1.0;
+            if (!u.is_normal() || !v.is_normal())
+                && u.abs().max(v.abs()) < 2.0 * f64::MIN_POSITIVE
+            {
+                // Bounded nonzero gates are at least 1e-150, and a nonzero
+                // distance between the bounded currents is at least one
+                // binary64 ulp at that floor. Scaling both gates by 2^128
+                // makes these tiny products normal without overflow. This
+                // preserves the FMA residuals before undoing the exact scale.
+                scale = f64::from_bits((1023 + 128) << 52);
+                near_gate *= scale;
+                far_gate *= scale;
+                u = near_gate * df;
+                v = far_gate * dn;
+            }
             if u.is_normal() && v.is_normal() {
                 // Similar-magnitude opposite-sign terms subtract exactly.
-                let product_error =
-                    near.gate_voltage_v.mul_add(df, -u) + far.gate_voltage_v.mul_add(dn, -v);
-                let offset_error = near.gate_voltage_v * ef + far.gate_voltage_v * en;
-                estimate = ((u + v) + (product_error + offset_error)) / current_span;
+                let product_error = near_gate.mul_add(df, -u) + far_gate.mul_add(dn, -v);
+                let offset_error = near_gate * ef + far_gate * en;
+                estimate = (((u + v) + (product_error + offset_error)) / current_span) / scale;
             }
         }
         let lo = near.gate_voltage_v.min(far.gate_voltage_v);

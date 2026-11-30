@@ -682,3 +682,34 @@ fn narrow_nonflat_log_window_does_not_round_away_fit_residual() {
     let negative = extract_branch(&acquisition(), &rows, policy).unwrap();
     assert_eq!(forward.log_rmse_decades.to_bits(), negative.log_rmse_decades.to_bits());
 }
+
+#[test]
+fn subnormal_distance_products_preserve_criterion_crossing() {
+    let g = 2.0_f64.powi(-496);
+    let ulp = 2.0_f64.powi(-548);
+    for k in 1..=512 {
+        let positive_gate = f64::from_bits(g.to_bits() + k);
+        let mut rows = [
+            (-2.0*g, g),
+            (positive_gate, f64::from_bits(g.to_bits() + 3)),
+            (1.0, 0.01),
+            (2.0, 0.1),
+            (3.0, 1.0),
+        ].into_iter().enumerate().map(|(row, (gate_voltage_v, drain_current_a))| Sample {
+            source_row: row+2, temperature_k: 300.0, drain_voltage_v: 1.0,
+            body_voltage_v: 0.0, gate_voltage_v, drain_current_a,
+        }).collect::<Vec<_>>();
+        let mut s = settings();
+        s.criterion_a = f64::from_bits(g.to_bits() + 2);
+        s.window_min_v = 1.0;
+        // In units of ulp, the exact rational voltage is
+        // (2*(2^52+k)-2^53)/3 = 2*k/3. Rescaling is exact and normal.
+        let expected = ((2*k) as f64 / 3.0) * ulp;
+        for reverse in [false, true] {
+            if reverse { rows.reverse(); }
+            let found = extract_branch(&acquisition(), &rows, s).unwrap();
+            assert_eq!(found.criterion_gate_voltage_v.to_bits(), expected.to_bits(), "k={k} reverse={reverse}: got {:e} expected {:e}", found.criterion_gate_voltage_v, expected);
+            assert_eq!(found.criterion_source_rows, if reverse { vec![3,2] } else { vec![2,3] });
+        }
+    }
+}
