@@ -68,3 +68,65 @@ class PairedWaveformEnergyTests(TestCase):
             result = subprocess.run(command + bad, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
+
+    def test_trusted_blocks_can_identify_sign_lost_by_pooling(self):
+        blocks = [("early", (1, 2), (1, 2), 1), ("late", (4, 5), (4, 5), 1)]
+        report = fixture["frozen_block_report"](blocks, reference=40)
+        self.assertEqual((report["signed_energy_lower"], report["signed_energy_upper"]),
+                         ("44", "46"))
+        self.assertEqual(report["ranking_against_fixed_reference"], "strictly_above")
+        self.assertEqual(fixture["unpaired_energy_interval"]((1, 2, 4, 5), (1, 2, 4, 5)),
+                         (26, 46))
+
+    def test_block_extrema_attained_over_independent_permutations(self):
+        from fractions import Fraction
+        from itertools import permutations, product
+
+        checked = 0
+        v_options = tuple(product((-2, 0, 3), repeat=2))
+        for a, b, c, d in product(v_options, repeat=4):
+            blocks = [("a", a, b, Fraction(2, 3)), ("b", c, d, Fraction(1, 7))]
+            worlds = [sum(dt * sum(x * y for x, y in zip(row[1], order))
+                          for row, order, dt in zip(blocks, orders, (Fraction(2, 3), Fraction(1, 7))))
+                      for orders in product(permutations(b), permutations(d))]
+            report = fixture["frozen_block_report"](blocks)
+            self.assertEqual((Fraction(report["signed_energy_lower"]),
+                              Fraction(report["signed_energy_upper"])), (min(worlds), max(worlds)))
+            checked += 1
+        self.assertEqual(checked, 6561)
+
+    def test_frozen_block_cli_strict_manifest(self):
+        import json
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blocks.json"
+            command = [sys.executable, fixture["__file__"], "--frozen-blocks-json", str(path)]
+            path.write_text('[{"id":"early","voltage":[-1,2],"current":[0.25,"1/3"],'
+                            '"bin_duration":"3/2"}]')
+            good = subprocess.run(command, check=True, capture_output=True, text=True)
+            result = json.loads(good.stdout)
+            self.assertEqual((result["signed_energy_lower"], result["signed_energy_upper"]),
+                             ("1/4", "5/8"))
+            valid = {"id": "a", "voltage": [1], "current": [2], "bin_duration": 1}
+            for invalid in (
+                "[]", "{}", '[{"id":"a","id":"b"}]',
+                json.dumps([valid, valid]), json.dumps([{**valid, "current": []}]),
+                json.dumps([{**valid, "bin_duration": True}]),
+                json.dumps([{**valid, "current": [float("nan")]}]),
+                json.dumps([{**valid, "current": ["1/0"]}]),
+                json.dumps([{**valid, "current": ["1e999999999"]}]),
+                '[{"id":"a","voltage":[1],"current":[1e999999999],"bin_duration":1}]',
+                json.dumps([{**valid, "id": " a"}]), json.dumps([{**valid, "phase": "e"}]),
+            ):
+                with self.subTest(invalid=invalid):
+                    path.write_text(invalid)
+                    bad = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(bad.returncode, 2)
+                    self.assertFalse(bad.stdout)
+            path.write_text(json.dumps([valid]))
+            mixed = subprocess.run(command + ["--voltage=1"], capture_output=True, text=True)
+            self.assertEqual(mixed.returncode, 2)
+            self.assertFalse(mixed.stdout)

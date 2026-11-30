@@ -2,6 +2,8 @@
 import argparse
 import json
 from fractions import Fraction
+from pathlib import Path
+import re
 
 
 def energy(voltage, current):
@@ -33,8 +35,32 @@ def unpaired_energy_interval(voltage, current, *, bin_duration=1):
     return bin_duration * lower, bin_duration * upper
 
 
-def unpaired_report(voltage, current, *, bin_duration, reference=None):
-    lower, upper = unpaired_energy_interval(voltage, current, bin_duration=bin_duration)
+def frozen_block_energy(blocks):
+    """Sharp signed energy when correspondence is known between, not within, blocks.
+
+    Rows are (block ID, voltage multiset, current multiset, duration per bin).
+    Each ID must describe a distinct, complete window under a trusted common
+    assignment for both channels. Durations may vary between windows, never
+    within. No independent energy uncertainty or cross-block overlap is modeled.
+    """
+    bounds = []
+    seen = set()
+    for block_id, voltage, current, duration in blocks:
+        if (type(block_id) is not str or not block_id or block_id != block_id.strip()
+                or block_id in seen):
+            raise ValueError("Require distinct nonempty block identifiers")
+        seen.add(block_id)
+        voltage, current = tuple(voltage), tuple(current)
+        lower, upper = unpaired_energy_interval(voltage, current, bin_duration=duration)
+        bounds.append((block_id, len(voltage), lower, upper))
+    if not bounds:
+        raise ValueError("Require at least one complete block")
+    return tuple(bounds)
+
+
+def _energy_report(lower, upper, reference):
+    if reference is not None and type(reference) not in (int, Fraction):
+        raise ValueError("Require exact reference energy")
     report = {"signed_energy_lower": str(lower), "signed_energy_upper": str(upper)}
     if reference is not None:
         report["contrast_lower"] = str(lower - reference)
@@ -49,6 +75,71 @@ def unpaired_report(voltage, current, *, bin_duration, reference=None):
             ranking = "strict_ranking_not_identified"
         report["ranking_against_fixed_reference"] = ranking
     return report
+
+
+
+def unpaired_report(voltage, current, *, bin_duration, reference=None):
+    lower, upper = unpaired_energy_interval(voltage, current, bin_duration=bin_duration)
+    return _energy_report(lower, upper, reference)
+
+
+def frozen_block_report(blocks, *, reference=None):
+    bounds = frozen_block_energy(blocks)
+    result = _energy_report(sum(low for _, _, low, _ in bounds),
+                            sum(high for _, _, _, high in bounds), reference)
+    result["blocks"] = [{"block_id": name, "bin_count": size,
+                         **_energy_report(low, high, None)}
+                        for name, size, low, high in bounds]
+    return result
+
+
+def _exact_manifest(path):
+    def unique_fields(items):
+        record = {}
+        for key, value in items:
+            if key in record:
+                raise ValueError("Duplicate block manifest field")
+            record[key] = value
+        return record
+
+    def invalid_constant(value):
+        raise ValueError(f"Not an exact finite rational number: {value}")
+
+    def rational_token(text):
+        if len(text) > 128:
+            raise ValueError("Block numeric token exceeds 128 characters")
+        exponent = re.search(r"[eE]([+-]?[0-9]+)$", text.rstrip())
+        if exponent is not None and abs(int(exponent[1])) > 128:
+            raise ValueError("Block numeric exponent exceeds 128")
+        return Fraction(text)
+
+    def number(value):
+        if type(value) in (int, Fraction):
+            return value
+        if type(value) is str:
+            return rational_token(value)
+        raise ValueError("Require exact numeric or rational-string bin values")
+
+    with Path(path).open("rb") as handle:
+        content = handle.read(1_048_577)
+    if len(content) > 1_048_576:
+        raise ValueError("Block manifest exceeds 1 MiB")
+    data = json.loads(content, parse_float=rational_token, parse_int=rational_token,
+                      parse_constant=invalid_constant,
+                      object_pairs_hook=unique_fields)
+    if type(data) is not list or not 1 <= len(data) <= 128:
+        raise ValueError("Expected 1–128 blocks")
+    bin_count = 0
+    for block in data:
+        if type(block) is not dict or set(block) != {"id", "voltage", "current", "bin_duration"}:
+            raise ValueError("Expected block id, voltage, current and bin_duration only")
+        if not all(type(block[key]) is list for key in ("voltage", "current")):
+            raise ValueError("Expected both channel multisets as lists")
+        bin_count += max(len(block["voltage"]), len(block["current"]))
+        if bin_count > 8192:
+            raise ValueError("Block manifest exceeds 8192 total bin pairs")
+        yield (block["id"], tuple(map(number, block["voltage"])),
+               tuple(map(number, block["current"])), number(block["bin_duration"]))
 
 
 def demonstrate():
@@ -82,9 +173,18 @@ def main():
     parser.add_argument("--current", type=channel_values, help="comma-separated current values")
     parser.add_argument("--bin-duration", type=exact_number)
     parser.add_argument("--reference-energy", type=exact_number)
+    parser.add_argument("--frozen-blocks-json", help="trusted, disjoint common channel blocks")
     args = parser.parse_args()
     if all(value is None for value in vars(args).values()):
         report = demonstrate()
+    elif args.frozen_blocks_json is not None:
+        if any(value is not None for value in (args.voltage, args.current, args.bin_duration)):
+            parser.error("choose complete single-window channels or a frozen block manifest")
+        try:
+            report = frozen_block_report(_exact_manifest(args.frozen_blocks_json),
+                                         reference=args.reference_energy)
+        except (ValueError, OSError, ZeroDivisionError, RecursionError) as exc:
+            parser.error(str(exc))
     else:
         if any(value is None for value in (args.voltage, args.current, args.bin_duration)):
             parser.error("supply both complete channel multisets and the common bin duration")

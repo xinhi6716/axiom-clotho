@@ -50,3 +50,33 @@ negative (for example, `--voltage=-1/3,2`). Output is exact rational text.
 Do not apply this result to sums or means alone, missing/clipped bins,
 unequal durations, windows of unknown provenance, or averaged values
 that can conceal within-bin covariance.
+
+## Correspondence lost within independently known blocks
+
+When both complete channels retain a trusted common block label for each
+bin, only pair values **within** that block. Sum the exact minimum and
+maximum from each block, using its own bin duration. The endpoints remain
+attainable because within-block pairings can be chosen independently.
+Different block durations are allowed; within each block the bin duration
+must still be positive and uniform.
+
+For example, two blocks may contain voltage/current multisets `(1,2)` /
+`(1,2)` and `(4,5)` / `(4,5)`. At unit duration the block-aware interval
+is [44,46], but discarding labels creates [26,46]. A fixed reference of
+40 is therefore strictly below every supported block-respecting energy,
+even though the fully unpaired interval cannot establish that ranking.
+
+```json
+[
+  {"id":"early","voltage":[1,2],"current":[1,2],"bin_duration":1},
+  {"id":"late","voltage":[4,5],"current":[4,5],"bin_duration":1}
+]
+```
+
+Save that manifest and pass `--frozen-blocks-json blocks.json --reference-energy 40`.
+The display contains each block's exact signed endpoints and bin count,
+plus combined endpoints and the optional ranking. Separate channel export
+boundaries alone do not verify a common label: do not use these bounds if
+either channel lost block membership, the windows can overlap, or values
+are missing or clipped. Block memberships and timing are supplied by the
+measurement record, not inferred from waveform similarity.
