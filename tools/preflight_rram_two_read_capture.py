@@ -432,27 +432,34 @@ def adc_bank_contrast(groups, lanes):
     }
 
 
+def adc_centered_gain_moments(pairs):
+    """Return integer-scaled centered initial, change and cross moments."""
+    count = len(pairs)
+    x_sum = d_sum = xx = dd = xd = 0
+    for initial, final in pairs.values():
+        delta = final - initial
+        x_sum += initial
+        d_sum += delta
+        xx += initial * initial
+        dd += delta * delta
+        xd += initial * delta
+    return count * xx - x_sum * x_sum, count * dd - d_sum * d_sum, count * xd - x_sum * d_sum
+
+
+def exact_fraction(value):
+    return {"numerator": value.numerator, "denominator": value.denominator}
+
+
 def adc_gain_signature(groups):
     """Separate within-address gain-like changes from uniform additive shifts."""
     count = len(LANES)
     x_variation = d_variation = covariation = identified_groups = 0
     for _, pairs in groups.values():
-        x_sum = d_sum = xx = dd = xd = 0
-        for initial, final in pairs.values():
-            delta = final - initial
-            x_sum += initial
-            d_sum += delta
-            xx += initial * initial
-            dd += delta * delta
-            xd += initial * delta
-        local_x = count * xx - x_sum * x_sum
+        local_x, local_d, local_cross = adc_centered_gain_moments(pairs)
         x_variation += local_x
-        d_variation += count * dd - d_sum * d_sum
-        covariation += count * xd - x_sum * d_sum
+        d_variation += local_d
+        covariation += local_cross
         identified_groups += local_x > 0
-
-    def ratio(value):
-        return {"numerator": value.numerator, "denominator": value.denominator}
 
     # Each moment above is count times the within-address centered moment.
     residual = (Fraction(d_variation * x_variation - covariation * covariation,
@@ -460,10 +467,10 @@ def adc_gain_signature(groups):
                 if x_variation else Fraction(d_variation, count))
     return {
         "nonflat_initial_address_groups": identified_groups,
-        "centered_change_per_initial_code": (ratio(Fraction(covariation, x_variation))
+        "centered_change_per_initial_code": (exact_fraction(Fraction(covariation, x_variation))
                                              if x_variation else None),
-        "centered_change_square_sum_adc_codes_squared": ratio(Fraction(d_variation, count)),
-        "residual_square_sum_after_common_slope_adc_codes_squared": ratio(residual),
+        "centered_change_square_sum_adc_codes_squared": exact_fraction(Fraction(d_variation, count)),
+        "residual_square_sum_after_common_slope_adc_codes_squared": exact_fraction(residual),
         "interpretation": (
             "Subtract each address's mean initial code and mean change before pooling "
             "all lanes. The slope is the exact descriptive change per initial code "
@@ -476,12 +483,60 @@ def adc_gain_signature(groups):
     }
 
 
+def adc_gain_deletion(groups):
+    """Bound the same pooled gain-like slope after deleting each complete address."""
+    total_spread = total_cross = 0
+    for _, pairs in groups.values():
+        spread, _, cross = adc_centered_gain_moments(pairs)
+        total_spread += spread
+        total_cross += cross
+
+    signs = dict.fromkeys(("negative", "zero", "positive", "undefined"), 0)
+    low = high = None
+    # Centering is strictly local. Removing an address subtracts its moments;
+    # don't refit every address subset or allocate a quadratic design matrix.
+    for _, pairs in groups.values():
+        spread, _, cross = adc_centered_gain_moments(pairs)
+        den, num = total_spread - spread, total_cross - cross
+        if not den:
+            signs["undefined"] += 1
+            continue
+        signs["positive" if num > 0 else "negative" if num < 0 else "zero"] += 1
+        if low is None or num * low[1] < low[0] * den:
+            low = num, den
+        if high is None or num * high[1] > high[0] * den:
+            high = num, den
+
+    return {
+        "full_centered_change_per_initial_code": (
+            exact_fraction(Fraction(total_cross, total_spread)) if total_spread else None
+        ),
+        "whole_address_deletions": len(groups),
+        "whole_address_deletion_slope_counts": signs,
+        "min_defined_deletion_slope": exact_fraction(Fraction(*low)) if low is not None else None,
+        "max_defined_deletion_slope": exact_fraction(Fraction(*high)) if high is not None else None,
+        "strict_sign_survives_every_whole_address_deletion": (
+            (total_cross > 0 and signs["positive"] == len(groups))
+            or (total_cross < 0 and signs["negative"] == len(groups))
+        ),
+        "interpretation": (
+            "Recompute the within-address centered pooled slope after excluding all lanes "
+            "at each single address. Undefined deletions, including deletion of the only "
+            "informative address, are counted separately and omitted from exact extrema. "
+            "The strict sign flag requires a nonzero full slope and every deletion to "
+            "have a defined slope of that sign. This is a within-capture sensitivity check, "
+            "not a confidence interval, analog gain calibration, or transfer test."
+        ),
+    }
+
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
           diagnose_common_mode=False, diagnose_code_boundaries=False,
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
-          chip_id=None):
+          diagnose_gain_deletion=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -562,6 +617,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_bank_contrast"] = adc_bank_contrast(groups, adc_bank_plus_lanes)
     if diagnose_gain_signature:
         report["adc_gain_signature"] = adc_gain_signature(groups)
+    if diagnose_gain_deletion:
+        report["adc_gain_deletion"] = adc_gain_deletion(groups)
     return report
 
 
@@ -595,6 +652,8 @@ def main():
                         help="report fixed 8-vs-8 differential; supply eight distinct plus lanes 0–15")
     parser.add_argument("--diagnose-adc-gain-signature", action="store_true",
                         help="describe exact pooled code-dependent gain after centering each address")
+    parser.add_argument("--diagnose-adc-gain-deletion", action="store_true",
+                        help="bound exact gain-like slopes after each whole-address deletion")
     args = parser.parse_args()
     plus = None
     if args.adc_bank_plus_lanes is not None:
@@ -646,6 +705,7 @@ def main():
                                     diagnose_offset_transfer=args.diagnose_adc_offset_transfer,
                                     adc_excursion_limit=excursion_limit, adc_bank_plus_lanes=plus,
                                     diagnose_gain_signature=args.diagnose_adc_gain_signature,
+                                    diagnose_gain_deletion=args.diagnose_adc_gain_deletion,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")

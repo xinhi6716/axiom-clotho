@@ -74,3 +74,93 @@ class ADCGainSignature(unittest.TestCase):
                                  sum(d*d for _, ds in centered for d in ds))
                 self.assertEqual(unpack(r["residual_square_sum_after_common_slope_adc_codes_squared"]),
                                  sum((d - (slope or 0)*x)**2 for xs, ds in centered for x, d in zip(xs, ds)))
+
+
+class ADCGainDeletion(unittest.TestCase):
+    def from_cli(self, blocks, *, include_signature=False, rng=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "one.csv"
+            data = [r for j, (x, y) in enumerate(blocks) for r in rows(3 * j + 1, x, y)]
+            if rng is not None:
+                rng.shuffle(data)
+            capture(path, data)
+            args = ("--capture", "a", "chip", str(path))
+            if include_signature:
+                args += ("--diagnose-adc-gain-signature",)
+            baseline = cli(*args)
+            actual = cli(*args, "--diagnose-adc-gain-deletion")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(actual.returncode, 0, actual.stderr)
+        report = json.loads(actual.stdout)
+        result = report["captures"][0].pop("adc_gain_deletion")
+        self.assertEqual(report, json.loads(baseline.stdout))
+        if include_signature:
+            self.assertEqual(result["full_centered_change_per_initial_code"],
+                             report["captures"][0]["adc_gain_signature"]["centered_change_per_initial_code"])
+        return result
+
+    def test_one_complete_address_can_reverse_the_full_gain_direction(self):
+        x = [10] * 8 + [20] * 8
+        compress = (x, [15] * 16)
+        stretch = (x, [10] * 8 + [35] * 8)
+        r = self.from_cli([compress, compress, stretch], include_signature=True)
+        self.assertEqual(unpack(r["full_centered_change_per_initial_code"]), Fraction(-1, 6))
+        self.assertEqual(unpack(r["min_defined_deletion_slope"]), -1)
+        self.assertEqual(unpack(r["max_defined_deletion_slope"]), Fraction(1, 4))
+        self.assertEqual(r["whole_address_deletion_slope_counts"],
+                         {"negative": 1, "zero": 0, "positive": 2, "undefined": 0})
+        self.assertEqual(r["whole_address_deletions"], 3)
+        self.assertFalse(r["strict_sign_survives_every_whole_address_deletion"])
+
+    def test_undefined_and_exact_zero_are_not_conflated(self):
+        x = [10] * 8 + [20] * 8
+        flat = ([40] * 16, [41, 43] * 8)
+        compress = (x, [15] * 16)
+        controlled = (x, [11] * 8 + [21] * 8)
+        for blocks, counts, ends, safe in [
+            ([flat], (0, 0, 0, 1), (None, None), False),
+            ([compress], (0, 0, 0, 1), (None, None), False),
+            ([flat, compress], (1, 0, 0, 1), (-1, -1), False),
+            ([compress, controlled], (1, 1, 0, 0), (-1, 0), False),
+            ([compress, (x, [16] * 16), flat], (3, 0, 0, 0), (-1, -1), True),
+            ([controlled, controlled], (0, 2, 0, 0), (0, 0), False),
+        ]:
+            with self.subTest(counts=counts):
+                r = self.from_cli(blocks)
+                counts_got = r["whole_address_deletion_slope_counts"]
+                self.assertEqual(tuple(counts_got[k] for k in ("negative", "zero", "positive", "undefined")),
+                                 counts)
+                for key, value in zip(("min_defined_deletion_slope", "max_defined_deletion_slope"), ends):
+                    self.assertEqual(unpack(r[key]) if r[key] is not None else None, value)
+                self.assertIs(r["strict_sign_survives_every_whole_address_deletion"], safe)
+
+    def test_exact_extrema_match_independent_fraction_refits_after_deletion(self):
+        rng = random.Random(8216)
+
+        def fit(group_rows):
+            cross = var = Fraction(0)
+            for x, y in group_rows:
+                d = [end - start for start, end in zip(x, y)]
+                mx, md = Fraction(sum(x), 16), Fraction(sum(d), 16)
+                for xi, di in zip(x, d):
+                    cross += (xi - mx) * (di - md)
+                    var += (xi - mx)**2
+            return cross / var if var else None
+
+        for size in (2, 3, 5, 13, 31):
+            blocks = [(rng.choices(range(2, 65), k=16), rng.choices(range(2, 65), k=16))
+                      for _ in range(size)]
+            # Random extra address-level offset preserves native code support.
+            blocks.append(([20] * 16, [rng.randint(20, 39)] * 16))
+            got = self.from_cli(blocks, include_signature=True, rng=rng)
+            full = fit(blocks)
+            self.assertEqual(unpack(got["full_centered_change_per_initial_code"]), full)
+            expected = [fit(blocks[:i] + blocks[i+1:]) for i in range(len(blocks))]
+            defined = [x for x in expected if x is not None]
+            self.assertEqual(got["whole_address_deletion_slope_counts"],
+                             {"negative": sum(x < 0 for x in defined), "zero": defined.count(0),
+                              "positive": sum(x > 0 for x in defined), "undefined": expected.count(None)})
+            self.assertEqual(unpack(got["min_defined_deletion_slope"]), min(defined))
+            self.assertEqual(unpack(got["max_defined_deletion_slope"]), max(defined))
+            self.assertEqual(got["strict_sign_survives_every_whole_address_deletion"],
+                             full != 0 and all(x is not None and x * full > 0 for x in expected))
