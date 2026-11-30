@@ -69,6 +69,16 @@ def _outcome(gain):
     return "win" if gain > 0 else "harm" if gain < 0 else "tie"
 
 
+def _outcome_transitions(rows, budgets):
+    """Count paired preference signs, not changes in marginal totals."""
+    low, high = budgets
+    outcomes = ("harm", "tie", "win")
+    matrix = {before: dict.fromkeys(outcomes, 0) for before in outcomes}
+    for row in rows:
+        matrix[row["outcomes"][low]][row["outcomes"][high]] += 1
+    return matrix
+
+
 def _expected_pairs(roster):
     _keys(roster, {"schema_version", "unit_repeats"}, "expected roster")
     if type(roster["schema_version"]) is not int or roster["schema_version"] != 1:
@@ -174,6 +184,11 @@ def compare_saved_budgets(document, *, expected_roster=_UNDECLARED_ROSTER):
             "gain_convention": "Positive means B improves over A; interaction = high-budget gain minus low-budget gain.",
             "coverage": coverage,
             "by_budget": summaries, "mean_selector_by_budget_interaction": _output(_mean(interactions)),
+            "outcome_transitions": {
+                "low_budget": budgets[0], "high_budget": budgets[1],
+                "unit_counts": _outcome_transitions(unit_rows, budgets),
+                "repeat_counts": _outcome_transitions(observation_rows, budgets),
+            },
             "units": unit_rows, "observations": observation_rows, "limitations": list(LIMITATIONS)}
 
 

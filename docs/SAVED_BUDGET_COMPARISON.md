@@ -102,6 +102,15 @@ averages gains **equally across units**, not across all repeat rows. Supply
 already computed per-repeat scalar metrics; averaging RMSEs, for example, is
 mean replicate RMSE, not pooled RMSE.
 
+The `outcome_transitions` grids count each matched low-to-high preference
+transition (harm, tie, or win), with the low-budget outcome as the outer key.
+`unit_counts` uses each unit's exact mean gain sign; `repeat_counts` uses each
+matched repeat's exact gain sign and can give more weight to heavily repeated
+units. Both include all nine cells, even when zero. Equal marginal win counts
+can hide complete reversal (one unit goes from win to harm while another goes
+from harm to win); the paired grid distinguishes that from stability. This is
+descriptive turnover, not an estimate of a causal budget effect.
+
 The selector-by-budget interaction for each unit is
 `gain(high budget) - gain(low budget)`; the summary is its equal-unit mean.
 Positive means the descriptive B advantage is larger at the second budget; it
