@@ -63,9 +63,11 @@ local resources, or leave an incomplete output after an I/O interruption.
 Follow that stage's error and bundle contract; a usage message is not scientific
 validation and retrying is not a reason to overwrite an existing output.
 
-The delegated `clotho tabular` and `clotho features` commands retain their own
-parsers and error behavior. This change does not promise their errors are
-redacted, modify upstream components, or expand supported input formats.
+The `clotho features` wrapper also requires exact, nonrepeated options,
+including the complete `--accept-measurement-assumptions` opt-in. Its pinned
+child still supplies help and validates measurements. The delegated
+`clotho tabular` command retains its own parser and error behavior. These
+changes do not modify upstream components or expand supported input formats.
 
 See [blank-input setup](WORKFLOW_INIT.md) for the measurement checklist and
 [the RRAM workflow](CLOTHO_CSV_BETA.md) or

@@ -168,6 +168,26 @@ def main():
     require(config['baselines'] == ['dummy', 'ridge'], 'Unexpected fixture candidates')
     config['max_fits'] = 40  # The already-tested fixture needs exactly 40 planned fits.
     (inputs / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+    # Exact wrapper syntax must guard the pinned child before any extraction.
+    feature_primary, feature_override = work / 'features primary', work / 'features override'
+    feature_args = ('--input-dir', inputs / 'raw', '--output-dir', feature_primary,
+                    '--max-bracket-span-V', '0.11')
+    before_features = snapshot(work)
+    result = command('features-reject-abbreviated-opt-in', cli('clotho', 'features',
+                     *feature_args, '--accept-measurement-assumpt'), expected=2)
+    require(result.stdout == '' and 'clotho features --help' in result.stderr
+            and str(feature_primary) not in result.stderr and snapshot(work) == before_features,
+            'Abbreviated feature opt-in must fail before any write')
+    result = command('features-reject-duplicate-destination', cli('mlcalc-workflow', 'features',
+                     *feature_args, '--output-dir', feature_override,
+                     '--accept-measurement-assumptions'), expected=2)
+    require(result.stdout == '' and 'option --output-dir must be supplied at most once' in result.stderr
+            and str(feature_override) not in result.stderr and snapshot(work) == before_features,
+            'Duplicate feature output option must fail before any write')
+    command('features-exact-options', cli('clotho', 'features', *feature_args,
+                                         '--accept-measurement-assumptions'))
+    require((feature_primary / 'provenance.json').is_file() and not feature_override.exists(),
+            'Expected output from the exact feature invocation only')
     prepared, run_dir, score_dir = (work / n for n in ('prepared bundle', 'run bundle', 'score bundle'))
     command('prepare', cli('clotho', 'prepare', '--input-dir', inputs / 'raw',
                           '--partitions', inputs / 'partitions.csv',

@@ -61,7 +61,17 @@ class StoreOnce(argparse.Action):
 
 
 def run_features(arguments):
-    """Delegate the documented CSV contract unchanged to the stdlib extractor."""
+    """Check exact CLI spellings, then delegate all measurement interpretation."""
+    # Match the pinned extractor's public option names, not its input
+    # semantics. Keep choices, data rules and the public help in the child.
+    # Its argparse otherwise accepts a shortened mandatory opt-in, and
+    # repeats silently choose the last output, input or bracket value.
+    parser = Parser(prog="clotho features", add_help=False)
+    parser.add_argument("-h", "--help", action=StoreOnce, nargs=0, const=True)
+    for option in ("--input-dir", "--output-dir", "--max-bracket-span-V", "--feature-row-unit"):
+        parser.add_argument(option, action=StoreOnce)
+    parser.add_argument("--accept-measurement-assumptions", action=StoreOnce, nargs=0, const=True)
+    parser.parse_args(arguments)
     verify_components()
     script = RESOURCE_ROOT / "semiconductor/examples/measurement-to-features/build_features.py"
     # -S alone still searches the caller's PYTHONPATH. The extractor loads
@@ -144,8 +154,7 @@ def main(argv=None):
             return init_main(arguments[1:])
         if arguments and arguments[0] in ("prepare", "plan", "run", "score"):
             return regression_main(arguments)
-        # Delegate feature parsing to its existing contract, rather than maintaining
-        # a divergent option list. Unknown options still use its safe error parser.
+        # Validate option spellings before delegating the feature contract.
         if arguments and arguments[0] == "features":
             return run_features(arguments[1:])
         if arguments and arguments[0] == "demo":
