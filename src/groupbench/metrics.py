@@ -3104,3 +3104,94 @@ def bound_grouped_read_success_difference(rows, *, expected_maps, references):
     return {"maps": len(plan), "draws": total, "unbounded_draws": n_missing,
             "interval_draws": n_bounded, "unresolved_contrast_draws": n_unresolved,
             "by_group": per_group, "equal_group_b_minus_a_bounds": mean(list(per_group.values()))}
+
+
+def paired_vector_projection_errors(rows, *, expected_vectors):
+    """Separate along-target and orthogonal squared errors on paired vectors.
+
+    expected_vectors maps vector ID to (group ID, frozen channel IDs).
+    Rows are (vector ID, channel ID, target, output A, output B), one per
+    channel. All values are finite binary64. Scores average vectors within
+    groups, then groups equally. Nonzero-energy vectors have exact relative
+    squared error and its decomposition into amplitude and orthogonal
+    terms. Zero-target vectors are counted and retain their absolute error,
+    but they do not contribute to a ratio (empty groups are not zeros).
+
+    Projection uses the held target only to diagnose errors. It neither
+    estimates a deployable correction nor changes either scored output.
+    Channels in a vector must share the caller's physical output units.
+    """
+    if (type(expected_vectors) is not dict or not expected_vectors
+            or not _bounded_paired_sequence(rows) or len(expected_vectors) > len(rows)):
+        raise ValueError("Supply a bounded frozen vector roster and paired channels.")
+    plan, total = {}, 0
+    for key, spec in expected_vectors.items():
+        if not _paired_roster_id(key) or type(spec) is not tuple or len(spec) != 2:
+            raise ValueError("Each vector needs a valid ID, group and channel roster.")
+        group, channels = spec
+        if (not _paired_roster_id(group) or not _bounded_paired_sequence(channels)
+                or len(channels) > len(rows) - total
+                or not all(map(_paired_roster_id, channels))
+                or len(set(channels)) != len(channels)):
+            raise ValueError("Supply unique valid channels for every vector.")
+        plan[key] = group, len(channels), set(channels)
+        total += len(channels)
+    if len(rows) != total:
+        raise ValueError("Observed channels must exhaust the frozen roster.")
+
+    # All pairwise products share the same binary64 quantum squared.
+    units = {k: [0, 0, 0, 0, 0] for k in plan}
+    for row in rows:
+        if type(row) is not tuple or len(row) != 5:
+            raise ValueError("Each channel needs a vector, channel, target and two outputs.")
+        key, channel, y, a, b = row
+        if (not _paired_roster_id(key) or key not in plan or not _paired_roster_id(channel)
+                or channel not in plan[key][2]):
+            raise ValueError("Observed channels must match the frozen roster exactly once.")
+        plan[key][2].remove(channel)
+        y, a, b = map(_paired_binary64_units, (y, a, b))
+        e_a, e_b = a - y, b - y
+        stats = units[key]
+        stats[0] += y * y
+        stats[1] += e_a * e_a
+        stats[2] += e_b * e_b
+        stats[3] += y * e_a
+        stats[4] += y * e_b
+
+    grouped = {}
+    for key, (energy, a, b, dot_a, dot_b) in units.items():
+        group, count, _ = plan[key]
+        den = count * _BINARY64_QUANTUM_DENOMINATOR ** 2
+        absolute = Fraction(a, den), Fraction(b, den)
+        relative = None
+        if energy:
+            loss_a, loss_b = Fraction(a, energy), Fraction(b, energy)
+            amp_a, amp_b = Fraction(dot_a, energy) ** 2, Fraction(dot_b, energy) ** 2
+            relative = loss_a, loss_b, amp_a, amp_b, loss_a - amp_a, loss_b - amp_b
+        grouped.setdefault(group, []).append((absolute, relative))
+
+    names_abs = "channel_mse_a", "channel_mse_b"
+    names_rel = ("relative_squared_error_a", "relative_squared_error_b",
+                 "amplitude_squared_error_a", "amplitude_squared_error_b",
+                 "orthogonal_squared_error_a", "orthogonal_squared_error_b")
+
+    def average(series, names):
+        return dict(zip(names, (sum(col) / len(series) for col in zip(*series)))) if series else None
+
+    per_group, group_abs, group_rel = {}, [], []
+    zero_total = 0
+    for group, records in grouped.items():
+        relative = [x for _, x in records if x is not None]
+        abs_row = average([x for x, _ in records], names_abs)
+        rel_row = average(relative, names_rel)
+        group_abs.append(tuple(abs_row.values()))
+        if rel_row is not None:
+            group_rel.append(tuple(rel_row.values()))
+        zeros = len(records) - len(relative)
+        zero_total += zeros
+        per_group[group] = {"vectors": len(records), "zero_target_vectors": zeros,
+                            "absolute": abs_row, "nonzero_target": rel_row}
+    return {"channel_rows": total, "vectors": len(plan), "zero_target_vectors": zero_total,
+            "nonzero_target_groups": len(group_rel), "by_group": per_group,
+            "equal_group_absolute": average(group_abs, names_abs),
+            "equal_group_nonzero_target": average(group_rel, names_rel)}

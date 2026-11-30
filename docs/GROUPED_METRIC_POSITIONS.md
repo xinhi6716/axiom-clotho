@@ -113,3 +113,15 @@ bounds their paired B-minus-A balanced-success contrast under equal-state,
 equal-map, and equal-group weighting without imputing different currents
 for the two methods. Bounds are sharp for separately varying supports, not
 a confidence interval or a way to infer missing true states.
+
+## Error direction for paired vector outputs
+
+`paired_vector_projection_errors` uses a frozen vector/channel roster to
+separate along-target amplitude error from perpendicular shape error.
+Positive scalar gain can keep cosine similarity at one while materially
+changing channel error. The two dimensionless components exactly sum
+to squared error divided by target energy; groups and then vectors are
+weighted equally at their respective levels. Zero-target vectors retain
+their absolute channel error and are counted but cannot turn the relative
+result into a false zero. The held-target projection is diagnostic only:
+using it to correct held predictions would leak the answer.
