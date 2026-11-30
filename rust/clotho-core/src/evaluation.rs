@@ -339,7 +339,9 @@ pub(crate) fn mse_skill_from_checked_rmse(
 /// Unrepresentable outputs or loss of nonzero differences during normalization
 /// return [`EvaluationError::NumericOverflow`] instead of misleading metrics.
 /// If all nonzero residuals are subnormal, MAE and RMSE are rounded once
-/// from their exact integer-lattice values, ties to even.
+/// from their exact integer-lattice values, ties to even. When the nonzero
+/// target range is also subnormal, R² is rounded once from the exact ratio
+/// of centered target variation minus residual variation to target variation.
 pub fn regression_metrics(
     y_true: &[f64],
     y_pred: &[f64],
@@ -385,6 +387,18 @@ pub fn regression_metrics(
         let (target_scale, target_factor) = difference_scale(target_pairs)?;
         if target_scale == 0.0 {
             return Err(EvaluationError::NumericOverflow);
+        }
+        if error_scale.is_subnormal() {
+            let (minimum, maximum) = y_true.iter().fold(
+                (origin, origin), |(lo, hi), &y| (lo.min(y), hi.max(y)),
+            );
+            if maximum - minimum < f64::MIN_POSITIVE {
+                return Ok(RegressionMetrics {
+                    mae,
+                    rmse,
+                    r2: Some(subnormal_r2(y_true, y_pred, minimum)),
+                });
+            }
         }
         let target_square_sum = if target_factor == 1.0 {
             target_variation(|| y_true.iter().map(|&value| normalize_error(value - origin, target_scale)), count)?
@@ -450,26 +464,32 @@ fn add_lattice_square(total: &mut LatticeSquare, term: u128) {
 }
 
 // Precondition: lhs >= rhs. Words are stored most significant first.
-fn lattice_difference(lhs: LatticeSquare, rhs: LatticeSquare) -> LatticeSquare {
+fn lattice_difference<const N: usize>(lhs: [u64; N], rhs: [u64; N]) -> [u64; N] {
     debug_assert!(lhs >= rhs);
-    let (low, low_borrow) = lhs[2].overflowing_sub(rhs[2]);
-    let (mid, mid_borrow) = lhs[1].overflowing_sub(rhs[1]);
-    let (mid, carry_borrow) = mid.overflowing_sub(u64::from(low_borrow));
-    [lhs[0] - rhs[0] - u64::from(mid_borrow || carry_borrow), mid, low]
+    let mut out = [0; N];
+    let mut borrow = false;
+    for i in (0..N).rev() {
+        let (word, a) = lhs[i].overflowing_sub(rhs[i]);
+        let (word, b) = word.overflowing_sub(u64::from(borrow));
+        out[i] = word;
+        borrow = a || b;
+    }
+    debug_assert!(!borrow);
+    out
 }
 
-fn lattice_double(x: LatticeSquare) -> LatticeSquare {
+fn lattice_double<const N: usize>(x: [u64; N]) -> [u64; N] {
     debug_assert_eq!(x[0] >> 63, 0);
-    [(x[0] << 1) | (x[1] >> 63), (x[1] << 1) | (x[2] >> 63), x[2] << 1]
+    std::array::from_fn(|i| (x[i] << 1) | (x.get(i + 1).copied().unwrap_or(0) >> 63))
 }
 
-// Magnitudes are bounded by 104 bits (52-bit units squared) per
-// square and 64 bits of row count. Normalization and remainder doubling
-// therefore fit with room to spare in three words. The nonzero ratio is
-// normal, so 53 quotient bits and an exact half comparison suffice.
-fn lattice_ratio(mut numerator: LatticeSquare, mut denominator: LatticeSquare) -> f64 {
-    debug_assert_ne!(denominator, [0; 3]);
-    if numerator == [0; 3] {
+// The centered R² path uses at most 104 + 2 * 64 = 232 bits
+// (52-bit coordinates squared, two factors of the row count).
+// The MSE-skill path uses at most 104 + 64 bits. Both leave enough
+// room for normalization and doubling and have a normal nonzero ratio.
+fn lattice_ratio<const N: usize>(mut numerator: [u64; N], mut denominator: [u64; N]) -> f64 {
+    debug_assert_ne!(denominator, [0; N]);
+    if numerator == [0; N] {
         return 0.0;
     }
     let mut exponent = 0_i32;
@@ -517,6 +537,58 @@ fn subnormal_residual_mse_skill(observed: &[f64], model: &[f64], baseline: &[f64
         Some(lattice_ratio(lattice_difference(baseline_sum, model_sum), baseline_sum))
     } else {
         Some(-lattice_ratio(lattice_difference(model_sum, baseline_sum), baseline_sum))
+    }
+}
+
+fn lattice_word_product(words: [u64; 4], factor: u64) -> [u64; 4] {
+    let mut out = [0; 4];
+    let mut carry = 0;
+    for i in (0..4).rev() {
+        let wide = u128::from(words[i]) * u128::from(factor) + carry;
+        out[i] = wide as u64;
+        carry = wide >> 64;
+    }
+    debug_assert_eq!(carry, 0);
+    out
+}
+
+fn subnormal_r2(observed: &[f64], predicted: &[f64], minimum: f64) -> f64 {
+    let mut sum = 0_u128;
+    let mut target_squares = [0; 3];
+    let mut residual_squares = [0; 3];
+    for (&y, &forecast) in observed.iter().zip(predicted) {
+        let z = u128::from((y - minimum).abs().to_bits());
+        let r = u128::from((y - forecast).abs().to_bits());
+        sum += z;
+        add_lattice_square(&mut target_squares, z * z);
+        add_lattice_square(&mut residual_squares, r * r);
+    }
+    let lo = sum as u64;
+    let hi = (sum >> 64) as u64;
+    let words = [0, 0, hi, lo];
+    let a = lattice_word_product(words, lo);
+    let b = lattice_word_product(words, hi);
+    debug_assert_eq!(b[0], 0);
+    let shifted_b = [b[1], b[2], b[3], 0];
+    let mut square_sum = [0; 4];
+    let mut carry = 0;
+    for i in (0..4).rev() {
+        let wide = u128::from(a[i]) + u128::from(shifted_b[i]) + carry;
+        square_sum[i] = wide as u64;
+        carry = wide >> 64;
+    }
+    debug_assert_eq!(carry, 0);
+    let times_rows = |s: LatticeSquare| {
+        lattice_word_product([0, s[0], s[1], s[2]], observed.len() as u64)
+    };
+    // n*SST = n*sum(z²) - sum(z)². In this regime every direct
+    // difference is an exactly represented number of minimum subnormal units.
+    let total = lattice_difference(times_rows(target_squares), square_sum);
+    let error = times_rows(residual_squares);
+    if total >= error {
+        lattice_ratio(lattice_difference(total, error), total)
+    } else {
+        -lattice_ratio(lattice_difference(error, total), total)
     }
 }
 

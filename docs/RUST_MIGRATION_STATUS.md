@@ -226,6 +226,11 @@ hyperparameter names.
   Training fit scores are not held-out generalization estimates.
 - Pooled MAE, RMSE, bias and R²; R² is null for constant/singleton targets.
   R² uses anchored centering to protect large common offsets.
+  When both the direct residual maximum and the nonzero target range are
+  subnormal, the native metric instead computes centered sums exactly on
+  the binary64 lattice and rounds the signed R² once. A tiny nonzero sign
+  can survive even when rounded physical errors cannot distinguish two fits.
+  Ordinary-range arithmetic and existing physical underflow errors are unchanged.
 - Equal-group MAE and **mean of group RMSEs**, not square root of group MSE;
   worst-group MAE; per-group/per-fold summaries.
 - Strict direct-metric input types and arithmetic failure behavior, independent

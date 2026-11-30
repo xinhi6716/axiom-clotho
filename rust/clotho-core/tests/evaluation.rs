@@ -654,3 +654,32 @@ fn subnormal_rmse_matches_independent_integer_square_root_oracle() {
     let largest = f64::from_bits(upper);
     assert_eq!(regression_rmse(&[0.0; 3], &[largest; 3]).unwrap().to_bits(), upper);
 }
+
+#[test]
+fn subnormal_r2_preserves_a_signed_near_tie_with_unchanged_physical_metrics() {
+    let k = 1_u64 << 49;
+    let truth = [0.0, f64::from_bits(2 * k)];
+    let slightly_worse = [-f64::from_bits(k + 1), f64::from_bits(k + 1)];
+    let tie = [-f64::from_bits(k), f64::from_bits(k)];
+    let loss = regression_metrics(&truth, &slightly_worse).unwrap();
+    let equal = regression_metrics(&truth, &tie).unwrap();
+    // SST=2k², SSE=2k²+2 or 2k², all in lattice-square units.
+    assert_eq!(loss.r2, Some(-2.0_f64.powi(-98)));
+    assert_eq!(equal.r2, Some(0.0));
+    assert_eq!(loss.mae.to_bits(), k);
+    assert_eq!(loss.rmse.to_bits(), k);
+    assert_eq!((loss.mae, loss.rmse), (equal.mae, equal.rmse));
+    assert_eq!(regression_metrics(&[truth[1], truth[0]],
+                                  &[slightly_worse[1], slightly_worse[0]]).unwrap(), loss);
+}
+
+#[test]
+fn subnormal_r2_accepts_a_normal_absolute_origin_and_noninteger_target_mean() {
+    let normal = f64::MIN_POSITIVE.to_bits();
+    let at = |offset: i64| f64::from_bits((normal as i64 + offset) as u64);
+    let truth = [at(-3), at(1), at(7)];
+    let forecast = [at(-2), at(-1), at(9)];
+    // Centered pairwise square total = 16 + 100 + 36 = 152.
+    // n*SSE = 3*(1+4+4) = 27.
+    assert_eq!(regression_metrics(&truth, &forecast).unwrap().r2, Some(125.0 / 152.0));
+}
