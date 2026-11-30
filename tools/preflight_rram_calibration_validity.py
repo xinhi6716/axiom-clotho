@@ -68,12 +68,47 @@ def certificate_asof(available, decision):
     return "ambiguous_availability"
 
 
+def capture_validity(earliest, latest, start, end, withdrawal=None):
+    if latest < start:
+        return "before_validity"
+    if earliest >= end:
+        return "expired"
+    if withdrawal is not None and withdrawal < end:
+        if withdrawal <= start or earliest >= withdrawal:
+            return "withdrawn"
+        if withdrawal <= latest:
+            return "straddles_withdrawal"
+    if earliest < start or latest >= end:
+        return "straddles_validity"
+    return "valid"
+
+
+def withdrawal_asof(retrospective, absent, notice, decision):
+    """Return notice status and the possible capture status(es) at decision."""
+    if retrospective == absent:
+        return "no_effect_on_read", (absent,)
+    if decision is None:
+        return "missing_decision_receipt", (absent, retrospective)
+    if notice is None:
+        return "missing_withdrawal_receipt", (absent, retrospective)
+    order = certificate_asof(notice, decision)
+    if order == "available_before_decision":
+        return "known_before_decision", (retrospective,)
+    if order == "not_available_before_decision":
+        return "not_known_before_decision", (absent,)
+    return "ambiguous_notice", (absent, retrospective)
+
+
 def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False,
           withdrawals_path=None, require_planned_range=False, subsecond_utc=False,
-          certificate_receipts_path=None, decision_receipts_path=None):
+          certificate_receipts_path=None, decision_receipts_path=None,
+          withdrawal_receipts_path=None):
     if (certificate_receipts_path is None) != (decision_receipts_path is None):
         raise ValueError
     asof_gate = certificate_receipts_path is not None
+    withdrawal_asof_gate = withdrawal_receipts_path is not None
+    if withdrawal_asof_gate and (withdrawals_path is None or not asof_gate):
+        raise ValueError
     require_range = require_range or require_planned_range
     range_field = ["range"] if require_range else []
     roster = {}
@@ -122,6 +157,10 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                 raise ValueError
             withdrawals[cert] = instant(row["withdrawn_from_utc"], subsecond=subsecond_utc)
 
+    if withdrawal_asof_gate:
+        withdrawal_receipts = closed_receipts(
+            withdrawal_receipts_path, "certificate", "notice", withdrawals, subsecond=subsecond_utc)
+
     evidence = {}
     time_fields = ["capture_earliest_utc", "capture_latest_utc"] if capture_bounds else ["capture_utc"]
     for row in rows(evidence_path, ["read_id", *time_fields, "certificate"] + range_field):
@@ -151,6 +190,12 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                                   "unknown_certificate", "missing_decision_receipt",
                                   "missing_certificate_receipt"), 0)
     combined_eligible = 0
+    if withdrawal_asof_gate:
+        notice_reasons = dict.fromkeys(("no_effect_on_read", "known_before_decision",
+                                       "not_known_before_decision", "ambiguous_notice",
+                                       "missing_decision_receipt", "missing_withdrawal_receipt"), 0)
+        asof_capture_reasons = dict.fromkeys((*reasons, "indeterminate_withdrawal"), 0)
+        asof_eligible = 0
     for key, (scope, expected_range) in roster.items():
         if asof_gate:
             if key not in evidence:
@@ -165,6 +210,7 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
                 availability = certificate_asof(
                     certificate_receipts[evidence[key][2]], decision_receipts[key])
             asof_reasons[availability] += 1
+        capture_window = None
         if key not in evidence:
             status = "missing_read_metadata"
         else:
@@ -181,31 +227,34 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
             else:
                 scope_key = cert_scope + (recorded_range,) if require_range else cert_scope
                 if scope_key not in certificates:
-                    reasons["range_outside_scope"] += 1
-                    continue
-                start, end = certificates[scope_key]
-                withdrawal = withdrawals.get(cert)
-                if latest < start:
-                    status = "before_validity"
-                elif earliest >= end:
-                    status = "expired"
-                elif withdrawal is not None and withdrawal < end and (
-                    withdrawal <= start or earliest >= withdrawal
-                ):
-                    status = "withdrawn"
-                elif withdrawal is not None and withdrawal <= latest and withdrawal < end:
-                    status = "straddles_withdrawal"
-                elif earliest < start or latest >= end:
-                    status = "straddles_validity"
+                    status = "range_outside_scope"
                 else:
-                    status = "valid"
+                    start, end = certificates[scope_key]
+                    capture_window = earliest, latest, start, end
+                    status = capture_validity(*capture_window, withdrawals.get(cert))
         reasons[status] += 1
         if asof_gate and status == "valid" and availability == "available_before_decision":
             combined_eligible += 1
+        if withdrawal_asof_gate:
+            without_withdrawal = (capture_validity(*capture_window)
+                                  if capture_window is not None else status)
+            notice_status, possible = withdrawal_asof(
+                status, without_withdrawal,
+                withdrawal_receipts.get(cert) if capture_window is not None else None,
+                decision_receipts.get(key))
+            notice_reasons[notice_status] += 1
+            asof_status = possible[0] if len(possible) == 1 else "indeterminate_withdrawal"
+            asof_capture_reasons[asof_status] += 1
+            if asof_status == "valid" and availability == "available_before_decision":
+                asof_eligible += 1
     result = {"planned_reads": len(roster), "reads_by_status": reasons}
     if asof_gate:
         result.update(certificate_availability_by_status=asof_reasons,
                       valid_and_available_reads=combined_eligible)
+    if withdrawal_asof_gate:
+        result.update(withdrawal_notice_by_status=notice_reasons,
+                      capture_validity_asof_by_status=asof_capture_reasons,
+                      valid_and_available_asof_reads=asof_eligible)
     return result
 
 
@@ -243,6 +292,9 @@ def main():
     parser.add_argument("--decision-receipts", type=Path,
                         help="CSV: read_id,decision_earliest_utc,decision_latest_utc; "
                              "closed bounds, certificate must be available strictly earlier")
+    parser.add_argument("--withdrawal-receipts", type=Path,
+                        help="optional historical gate; CSV: certificate,notice_earliest_utc,notice_latest_utc; "
+                             "requires withdrawals, certificate receipts and decision receipts")
     args = parser.parse_args()
     try:
         result = audit(args.roster, args.evidence, args.certificates,
@@ -250,11 +302,13 @@ def main():
                        withdrawals_path=args.withdrawals, require_planned_range=args.require_planned_range,
                        subsecond_utc=args.subsecond_utc,
                        certificate_receipts_path=args.certificate_receipts,
-                       decision_receipts_path=args.decision_receipts)
+                       decision_receipts_path=args.decision_receipts,
+                       withdrawal_receipts_path=args.withdrawal_receipts)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))
-    eligible = result.get("valid_and_available_reads", result["reads_by_status"]["valid"])
+    eligible = result.get("valid_and_available_asof_reads",
+                          result.get("valid_and_available_reads", result["reads_by_status"]["valid"]))
     return int(eligible != result["planned_reads"])
 
 

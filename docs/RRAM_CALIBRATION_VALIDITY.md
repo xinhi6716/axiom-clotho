@@ -72,3 +72,30 @@ This gate only tests a declared certificate artifact's availability.
 It does not establish use, receipt authenticity, or when an eventual
 withdrawal was learned; the original effective-withdrawal rules continue
 to govern retrospective validity.
+
+### Reconstruct whether a withdrawal notice could affect a past decision
+
+Use the separate `--withdrawal-receipts` option only when reconstructing
+a frozen historical decision. It requires `--withdrawals`,
+`--certificate-receipts` and `--decision-receipts`. Its CSV header is
+`certificate,notice_earliest_utc,notice_latest_utc`. Provide independent
+closed bounds on the first notice to the receiving decision process, not
+the notice's effective date or a later download. Entries must refer to
+declared withdrawals; an absent entry does not prove the notice arrived late.
+
+For example, a read captured at second 3, a withdrawal effective from
+second 3, a decision at second 4 and its first notice at second 5 give
+two different results. The read is retrospectively withdrawn, but the
+notice could not affect that decision. Only a notice strictly before the
+decision is applied in all possible orderings; equality is not before
+the decision. An ambiguous or missing notice that could change capture
+status gives `indeterminate_withdrawal`. A notice that could not change
+capture status is counted as `no_effect_on_read`.
+
+The original retrospective counts and `valid_and_available_reads` remain
+unchanged. The opt-in report adds notice counts, capture status as of the
+decision, and `valid_and_available_asof_reads`. In this mode exit 0 means
+all reads qualify **as of the decision**, not that they qualify now or that
+the decision actually used the certificate. Do not use historical
+qualification to authorize reuse of a retrospectively withdrawn read.
+Missing or uncertain records never establish historical qualification.

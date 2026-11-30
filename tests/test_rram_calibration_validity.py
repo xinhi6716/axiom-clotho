@@ -11,7 +11,7 @@ import unittest
 class CalibrationValidityTest(unittest.TestCase):
     def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False,
                   withdrawals=None, by_plan_range=False, subsecond=False,
-                  certificate_receipts=None, decision_receipts=None):
+                  certificate_receipts=None, decision_receipts=None, withdrawal_receipts=None):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
@@ -43,6 +43,8 @@ class CalibrationValidityTest(unittest.TestCase):
                  certificate_receipts),
                 ("decision-receipts", "read_id,decision_earliest_utc,decision_latest_utc",
                  decision_receipts),
+                ("withdrawal-receipts", "certificate,notice_earliest_utc,notice_latest_utc",
+                 withdrawal_receipts),
             ):
                 if data is not None:
                     path = Path(directory) / (option + ".csv")
@@ -373,3 +375,78 @@ class CalibrationValidityTest(unittest.TestCase):
             self.assertEqual(classify(a, d), expected)
             count += 1
         self.assertEqual(count, 3025)
+
+    def test_historical_notice_separates_early_tie_overlap_missing_and_no_effect(self):
+        def t(ns):
+            return f"2000-01-01T00:00:05.{ns:09d}Z"
+
+        roster = "".join(f"{key},meter,A,current\n" for key in "ABCDEFG")
+        evidence = "".join(f"{key},{a},{b},{cert}\n" for key, a, b, cert in (
+            ("A", t(0), t(0), "cert"), ("B", t(0), t(0), "cert"),
+            ("C", t(0), t(0), "cert"), ("D", t(0), t(0), "unreceived"),
+            ("E", "2000-01-01T00:00:01Z", "2000-01-01T00:00:01Z", "cert"),
+            ("F", "2000-01-01T00:00:01Z", t(0), "cert"), ("G", t(0), t(0), "cert"),
+        ))
+        template = "{},meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:09Z\n"
+        scopes = template.format("cert") + template.format("unreceived")
+        withdrawals = f"cert,{t(0)}\nunreceived,{t(0)}\n"
+        times = "".join(f"{c},2000-01-01T00:00:02Z,2000-01-01T00:00:02Z\n"
+                        for c in ("cert", "unreceived"))
+        decisions = "".join(f"{k},{t(lo)},{t(hi)}\n" for k, lo, hi in (
+            ("A", 1, 2), ("B", 3, 3), ("C", 3, 5), ("D", 5, 5),
+            ("E", 5, 5), ("F", 5, 5),
+        ))
+        base = dict(withdrawals=withdrawals, certificate_receipts=times, decision_receipts=decisions,
+                    subsecond=True, by_interval=True)
+        legacy = self.run_audit(roster, evidence, scopes, **base)
+        result = self.run_audit(roster, evidence, scopes, **base,
+                                withdrawal_receipts=f"cert,{t(3)},{t(4)}\n")
+        self.assertEqual((legacy.returncode, result.returncode), (1, 1), result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual({k: report[k] for k in json.loads(legacy.stdout)}, json.loads(legacy.stdout))
+        self.assertEqual(report["valid_and_available_reads"], 1)
+        self.assertEqual(report["valid_and_available_asof_reads"], 3)
+        self.assertEqual({k:v for k,v in report["withdrawal_notice_by_status"].items() if v}, {
+            "known_before_decision":1, "not_known_before_decision":2, "ambiguous_notice":1,
+            "missing_decision_receipt":1, "missing_withdrawal_receipt":1, "no_effect_on_read":1,
+        })
+        self.assertEqual({k:v for k,v in report["capture_validity_asof_by_status"].items() if v},
+                         {"valid":3, "straddles_withdrawal":1, "indeterminate_withdrawal":3})
+
+    def test_historical_gate_exit_and_malformed_receipts(self):
+        roster = "A,meter,A,current\n"
+        evidence = "A,2000-01-01T00:00:03Z,cert\n"
+        scopes = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:09Z\n"
+        receipt = "cert,2000-01-01T00:00:05Z,2000-01-01T00:00:05Z\n"
+        kwargs = dict(withdrawals="cert,2000-01-01T00:00:03Z\n",
+                      decision_receipts="A,2000-01-01T00:00:04Z,2000-01-01T00:00:04Z\n",
+                      certificate_receipts="cert,2000-01-01T00:00:02Z,2000-01-01T00:00:02Z\n")
+        legacy = self.run_audit(roster, evidence, scopes, **kwargs)
+        historical = self.run_audit(roster, evidence, scopes, **kwargs, withdrawal_receipts=receipt)
+        self.assertEqual((legacy.returncode, historical.returncode), (1, 0))
+        self.assertEqual(json.loads(historical.stdout)["reads_by_status"]["withdrawn"], 1)
+        for options in (
+            dict(kwargs, withdrawals=None, withdrawal_receipts=receipt),
+            dict(withdrawals=kwargs["withdrawals"], withdrawal_receipts=receipt),
+            dict(kwargs, withdrawal_receipts=receipt + receipt),
+            dict(kwargs, withdrawal_receipts=receipt.replace("cert,", "bad,")),
+            dict(kwargs, withdrawal_receipts=receipt.replace("05Z,", "06Z,")),
+            dict(kwargs, withdrawal_receipts=receipt.replace("05Z,", "05.0000000001Z,"), subsecond=True),
+        ):
+            with self.subTest(options=options):
+                result = self.run_audit(roster, evidence, scopes, **options)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+
+    def test_historical_status_matches_pointwise_notice_decision_worlds(self):
+        module = run_path(str(Path(__file__).resolve().parents[1] /
+                              "tools/preflight_rram_calibration_validity.py"))
+        classify = module["withdrawal_asof"]
+        domains = [(lo, hi) for lo in range(10) for hi in range(lo, 10)]
+        for notice, decision in product(domains, repeat=2):
+            for retrospective, prior in (("withdrawn", "valid"),
+                                         ("straddles_withdrawal", "straddles_validity"),
+                                         ("valid", "valid")):
+                expected = {retrospective if n < d else prior
+                            for n, d in product(range(notice[0], notice[1] + 1),
+                                                range(decision[0], decision[1] + 1))}
+                self.assertEqual(set(classify(retrospective, prior, notice, decision)[1]), expected)
