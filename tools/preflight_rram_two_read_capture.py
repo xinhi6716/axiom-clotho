@@ -392,11 +392,50 @@ def adc_excursion_concentration(groups, limit):
     }
 
 
+def adc_bank_contrast(groups, lanes):
+    """Measure a fixed balanced differential on native paired integer codes."""
+    if (type(lanes) is not frozenset or len(lanes) != len(LANES) // 2
+            or any(type(lane) is not int or lane not in LANES for lane in lanes)):
+        raise ValueError("ADC bank contrast requires eight distinct native plus lanes")
+    names = ("negative", "zero", "positive")
+    transitions = {a: dict.fromkeys(names, 0) for a in names}
+    signed = absolute = maximum = 0
+    for _, pairs in groups.values():
+        sums = [0, 0]
+        for lane, (initial, final) in pairs.items():
+            sign = 1 if lane in lanes else -1
+            sums[0] += sign * initial
+            sums[1] += sign * final
+        before, after = sums
+        transitions[names[(before > 0) - (before < 0) + 1]][
+            names[(after > 0) - (after < 0) + 1]] += 1
+        movement = after - before
+        signed += movement
+        absolute += abs(movement)
+        maximum = max(maximum, abs(movement))
+    return {
+        "declared_plus_lanes": sorted(lanes),
+        "bank_mean_contrast_denominator": len(lanes),
+        "sum_signed_movement_numerator_adc_codes": signed,
+        "sum_absolute_movement_numerator_adc_codes": absolute,
+        "max_absolute_movement_numerator_adc_codes": maximum,
+        "address_groups_by_initial_and_final_contrast_sign": transitions,
+        "interpretation": (
+            "Before and after contrast each equal mean(plus lanes) minus "
+            "mean(complement lanes). Each numerator divided by the shared "
+            "denominator is in ADC codes. Movement is after minus before, "
+            "and uniform additive changes cancel exactly. The lane groups "
+            "are caller declarations; this is not analog calibration, a "
+            "wiring check, or an admission criterion."
+        ),
+    }
+
+
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
           expected_addresses=None, *, reuse_audit=None, relabel_audit=None, lane_audit=None,
           diagnose_common_mode=False, diagnose_code_boundaries=False,
           diagnose_ordinal_stability=False, diagnose_offset_transfer=False,
-          adc_excursion_limit=None, chip_id=None):
+          adc_excursion_limit=None, adc_bank_plus_lanes=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -473,6 +512,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_offset_transfer"] = adc_offset_transfer(groups)
     if adc_excursion_limit is not None:
         report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
+    if adc_bank_plus_lanes is not None:
+        report["adc_bank_contrast"] = adc_bank_contrast(groups, adc_bank_plus_lanes)
     return report
 
 
@@ -502,7 +543,18 @@ def main():
     parser.add_argument("--adc-excursion-limit", metavar="CODES",
                         help="count address-level concentration of absolute ADC changes strictly over "
                              f"this declared integer code limit (0–{MAX_ADC_EXCURSION})")
+    parser.add_argument("--adc-bank-plus-lanes", metavar="L0,L1,...,L7",
+                        help="report fixed 8-vs-8 differential; supply eight distinct plus lanes 0–15")
     args = parser.parse_args()
+    plus = None
+    if args.adc_bank_plus_lanes is not None:
+        tokens = args.adc_bank_plus_lanes.split(",")
+        if (len(tokens) != len(LANES) // 2
+                or any(len(token) > 2 or not INTEGER.fullmatch(token) for token in tokens)):
+            parser.error("ADC bank contrast requires eight distinct native plus lanes")
+        plus = frozenset(map(int, tokens))
+        if len(plus) != len(LANES) // 2 or not plus <= LANES:
+            parser.error("ADC bank contrast requires eight distinct native plus lanes")
     excursion_limit = None
     if args.adc_excursion_limit is not None:
         token = args.adc_excursion_limit
@@ -542,7 +594,8 @@ def main():
                                     diagnose_code_boundaries=args.diagnose_adc_code_boundaries,
                                     diagnose_ordinal_stability=args.diagnose_adc_ordinal_stability,
                                     diagnose_offset_transfer=args.diagnose_adc_offset_transfer,
-                                    adc_excursion_limit=excursion_limit, chip_id=chip_id)})
+                                    adc_excursion_limit=excursion_limit, adc_bank_plus_lanes=plus,
+                                    chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:
