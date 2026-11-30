@@ -49,8 +49,26 @@ an error rather than a narrowed interval.
 For prefix sums (P_i), each aperture bound supplies two constraints on
 (P_j-P_i). All-pairs shortest paths determine both extremes of each bin;
 the observed per-bin endpoints can require different feasible waveforms.
-The maximum of the upper endpoints is a sharp upper bound on the grid
-peak only. This does not identify the smallest jointly feasible peak or a
-true analogue peak inside a bin, and is not appropriate if aperture
+The default maximum of the upper endpoints is a sharp upper bound on the
+grid peak. These individual coordinate bounds alone do not identify the
+smallest jointly feasible peak or a true analogue peak inside a bin, and
+are not appropriate if aperture
 weights, their alignment, bandwidth, or the piecewise-constant hypothesis
 are unsupported.
+
+## Smallest jointly feasible grid peak
+
+With the same JSON, add `--minimize-grid-peak` for up to 32 bins. This does
+not take the maximum of individual lower bounds, which may come from
+different waveforms. For two bins with known sum 3 and qualified cap 3,
+the per-bin interval is [0,3] in each case. The smallest jointly feasible
+peak is 3/2, attained at [3/2,3/2]; the largest possible peak remains 3.
+
+To find the lower endpoint, replace the cap by a shared prospective cap
+(h). Each directed cycle of the prefix graph contributes a constraint
+(w+k h \geq 0) where (k) counts the cap edges. Collapse stretches of fixed
+edges to their shortest paths. In this reduced graph the tightest
+constraint is the negative of its minimum cycle mean. An attaining prefix
+potential then yields the reported exact witness. A lower bound for this
+idealized grid is not evidence that a continuous or misaligned trace has
+the same peak.
