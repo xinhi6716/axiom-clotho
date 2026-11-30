@@ -1,4 +1,4 @@
-"""Build the real source archive and retain runnable synthetic Rust examples."""
+"""Verify real source archives retain runnable examples and validation tools."""
 
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -17,7 +17,7 @@ DOCUMENTED_EXAMPLE = f"{EXAMPLES}/knn_process.rs"
 
 
 class SourceDistributionRustExamplesTests(unittest.TestCase):
-    def test_source_archive_retains_exact_rust_example_sources(self):
+    def test_source_archive_retains_exact_rust_example_and_tool_sources(self):
         try:
             installed = version("setuptools")
         except PackageNotFoundError:
@@ -32,6 +32,13 @@ class SourceDistributionRustExamplesTests(unittest.TestCase):
             for path in (ROOT / EXAMPLES).rglob("*.rs")
             if path.is_file()
         }
+        tools = {
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "tools").glob("*.py")
+            if path.is_file()
+        } | {"tools/doc_version_contract.json"}
+        self.assertIn("tools/check_installed_smoke.py", tools)
+        self.assertIn("tools/preflight_rram_thermal_coverage.py", tools)
         # Build in a disposable copy; the backend writes egg-info in its source.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -61,7 +68,11 @@ class SourceDistributionRustExamplesTests(unittest.TestCase):
                     {name for name in files if name.startswith(EXAMPLES + "/")},
                     paths,
                 )
-                for name in sorted(paths):
+                self.assertEqual(
+                    {name for name in files if name.startswith("tools/")},
+                    tools,
+                )
+                for name in sorted(paths | tools):
                     with self.subTest(path=name), archive.extractfile(files[name]) as file:
                         self.assertEqual(file.read(), (ROOT / name).read_bytes())
                 self.assertTrue({"rust/Cargo.toml", "rust/Cargo.lock",
