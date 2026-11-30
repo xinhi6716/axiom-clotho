@@ -147,6 +147,44 @@ pub fn calibrate_group_max_intervals<'a>(
     numerator: u64,
     denominator: u64,
 ) -> Result<GroupMaxIntervals<'a>, QueryIntervalError> {
+    calibrate_intervals(
+        calibration_roster, calibration_rows, query_roster, query_centers,
+        numerator, denominator, false,
+    )
+}
+
+/// Return the smallest closed interval containing every finite binary64
+/// observation whose rounded residual passes the calibrated cutoff.
+///
+/// For each query center `c`, a finite observation `y` belongs to the returned
+/// interval exactly when `(y - c).abs() <= radius` in binary64 arithmetic.
+/// Unlike [`calibrate_group_max_intervals`], this entry point makes no claim about
+/// real observations not representable in binary64, and does not add an outward
+/// guard. It has the same calibration, input validation, and declared roster
+/// checks. It does not change the coverage assumptions or authenticate groups.
+pub fn calibrate_group_max_exact_intervals<'a>(
+    calibration_roster: &[RowKey<'_>],
+    calibration_rows: &[CalibrationRow<'_>],
+    query_roster: &[RowKey<'a>],
+    query_centers: &[QueryCenter<'_>],
+    numerator: u64,
+    denominator: u64,
+) -> Result<GroupMaxIntervals<'a>, QueryIntervalError> {
+    calibrate_intervals(
+        calibration_roster, calibration_rows, query_roster, query_centers,
+        numerator, denominator, true,
+    )
+}
+
+fn calibrate_intervals<'a>(
+    calibration_roster: &[RowKey<'_>],
+    calibration_rows: &[CalibrationRow<'_>],
+    query_roster: &[RowKey<'a>],
+    query_centers: &[QueryCenter<'_>],
+    numerator: u64,
+    denominator: u64,
+    exact_binary64: bool,
+) -> Result<GroupMaxIntervals<'a>, QueryIntervalError> {
     if query_roster.len() > MAX_CALIBRATION_ROWS || query_centers.len() > MAX_CALIBRATION_ROWS {
         return Err(QueryIntervalError::QueryCapacity);
     }
@@ -212,13 +250,46 @@ pub fn calibrate_group_max_intervals<'a>(
             // the minimum subnormal, so their rounded subtraction is nonzero.
             let guard = if radius == 0.0 { radius } else { step(radius, true) };
             let intervals = match realigned {
-                Some(values) => build_intervals(query_roster, values, radius, guard),
-                None if reversed => build_intervals(query_roster, query_centers.iter().rev().map(|r| r.center), radius, guard),
-                None => build_intervals(query_roster, query_centers.iter().map(|r| r.center), radius, guard),
+                Some(values) => build_intervals(query_roster, values, radius, guard, exact_binary64),
+                None if reversed => build_intervals(query_roster, query_centers.iter().rev().map(|r| r.center), radius, guard, exact_binary64),
+                None => build_intervals(query_roster, query_centers.iter().map(|r| r.center), radius, guard, exact_binary64),
             }?;
             Ok(GroupMaxIntervals::Finite { groups, rank, radius, intervals })
         }
     }
+}
+
+// IEEE binary64 payloads become monotonically ordered integer keys under
+// complementing negative bits and setting the sign bit on nonnegative ones.
+// Signed zeros are adjacent and have identical cutoff membership.
+const SIGN: u64 = 1 << 63;
+
+fn ordered_bits(value: f64) -> u64 {
+    let bits = value.to_bits();
+    if bits & SIGN == 0 { bits | SIGN } else { !bits }
+}
+
+fn from_ordered_bits(key: u64) -> f64 {
+    f64::from_bits(if key & SIGN == 0 { !key } else { key & !SIGN })
+}
+
+fn exact_bounds(center: f64, radius: f64) -> (f64, f64) {
+    let c = ordered_bits(center);
+    let accepted = |key| (from_ordered_bits(key) - center).abs() <= radius;
+    // Rounded subtraction is monotone in its first operand, including the
+    // overflow-to-infinity tails. There is one true run around center.
+    let (mut lower, mut hi) = (ordered_bits(-f64::MAX), c);
+    while lower < hi {
+        let mid = lower + (hi - lower) / 2;
+        if accepted(mid) { hi = mid; } else { lower = mid + 1; }
+    }
+    let (mut lo, mut upper) = (c, ordered_bits(f64::MAX));
+    while lo < upper {
+        let width = upper - lo;
+        let mid = lo + width / 2 + width % 2;
+        if accepted(mid) { lo = mid; } else { upper = mid - 1; }
+    }
+    (from_ordered_bits(lower), from_ordered_bits(upper))
 }
 
 fn build_intervals<'a>(
@@ -226,6 +297,7 @@ fn build_intervals<'a>(
     centers: impl IntoIterator<Item = f64>,
     radius: f64,
     guard: f64,
+    exact_binary64: bool,
 ) -> Result<Vec<QueryInterval<'a>>, QueryIntervalError> {
     roster.iter().copied().zip(centers).map(|(key, center)| {
         // Preserve even a signed-zero center for a point cutoff.
@@ -235,6 +307,8 @@ fn build_intervals<'a>(
             // Subtracting either signed zero cannot change |y|, so no
             // residual guard is needed, even at the maximum finite radius.
             (-radius, radius)
+        } else if exact_binary64 {
+            exact_bounds(center, radius)
         } else {
             (outward_sum(center, -guard, false)?, outward_sum(center, guard, true)?)
         };
