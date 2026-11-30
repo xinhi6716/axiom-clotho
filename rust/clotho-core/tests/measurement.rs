@@ -564,3 +564,40 @@ fn named_join_preserves_validation_before_duplicate_and_cross_roster_errors() {
         Err(JoinError::InvalidIdentity),
     );
 }
+
+#[test]
+fn partition_mismatch_outranks_earlier_group_overlap_in_both_join_paths() {
+    let rows = [key("A", "1"), key("A", "2"), key("B", "3")];
+    let features = rows.iter().map(|identity| DeviceFeatures {
+        identity: identity.clone(), values: vec![1.0],
+    }).collect::<Vec<_>>();
+    let order = vec!["x".to_string()];
+    let named = rows.iter().map(|identity| NamedDeviceFeatures {
+        identity: identity.clone(), values: vec![("x".into(), 1.0)],
+    }).collect::<Vec<_>>();
+    let invalid = [TrainingEndpoint { identity: rows[0].clone(), target: f64::NAN }];
+    let mut parts = rows.iter().enumerate().map(|(i, identity)| DevicePartition {
+        identity: identity.clone(),
+        partition: if i == 1 { Partition::Predict } else { Partition::Train },
+    }).collect::<Vec<_>>();
+    for variant in 0..4 {
+        let mut candidate = parts.clone();
+        match variant {
+            0 => { candidate.pop(); }
+            1 => candidate[2].identity = key("C", "3"),
+            2 => candidate.push(DevicePartition {
+                identity: key("C", "4"), partition: Partition::Train,
+            }),
+            _ => candidate.swap(0, 2),
+        }
+        let expected = Err(if variant == 3 { JoinError::GroupOverlap }
+                           else { JoinError::PartitionMismatch });
+        assert_eq!(prepare_measurements(&features, &candidate, &invalid, 1), expected);
+        assert_eq!(prepare_named_measurements(&order, &named, &candidate, &invalid, 1), expected);
+    }
+    parts[1].partition = Partition::Train;
+    assert_eq!(prepare_measurements(&features, &parts, &invalid, 1),
+               Err(JoinError::EmptyPartition));
+    assert_eq!(prepare_named_measurements(&order, &named, &parts, &invalid, 1),
+               Err(JoinError::EmptyPartition));
+}

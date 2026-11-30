@@ -196,30 +196,37 @@ fn join_measurements<T>(
         }
         Ok(())
     })?;
-    if by_partition.iter().map(|r| r.identity.as_slice()).ne(by_feature.iter().map(&identity)) {
+    let mut feature_keys = by_feature.iter().map(&identity);
+    let mut train_count = 0;
+    let mut group_overlap = false;
+    let mut previous = None;
+    for row in by_partition.iter() {
+        if feature_keys.next() != Some(row.identity.as_slice()) {
+            return Err(JoinError::PartitionMismatch);
+        }
+        train_count += usize::from(row.partition == Partition::Train);
+        // Exact tuple prefixes are contiguous in canonical key order.
+        // Keep walking after an overlap: roster mismatch has precedence.
+        let prefix = &row.identity[..group_prefix];
+        if let Some((last_prefix, last_partition)) = previous {
+            group_overlap |= last_partition != row.partition && last_prefix == prefix;
+        }
+        previous = Some((prefix, row.partition));
+    }
+    if feature_keys.next().is_some() {
         return Err(JoinError::PartitionMismatch);
+    }
+    if train_count == 0 || train_count == partitions.len() {
+        return Err(JoinError::EmptyPartition);
+    }
+    if group_overlap {
+        return Err(JoinError::GroupOverlap);
     }
     let training_keys = || {
         by_partition.iter().filter_map(|row| {
             (row.partition == Partition::Train).then_some(row.identity.as_slice())
         })
     };
-    let train_count = training_keys().count();
-    if train_count == 0 || train_count == partitions.len() {
-        return Err(JoinError::EmptyPartition);
-    }
-    // Lexicographic tuple order keeps every exact prefix contiguous. A
-    // mixed group must contain an adjacent Train/Predict transition.
-    let mut previous = None;
-    for row in by_partition.iter() {
-        let prefix = &row.identity[..group_prefix];
-        if let Some((last_prefix, last_partition)) = previous {
-            if last_partition != row.partition && last_prefix == prefix {
-                return Err(JoinError::GroupOverlap);
-            }
-        }
-        previous = Some((prefix, row.partition));
-    }
     let targets = checked_roster(endpoints, |row| &row.identity, |row| {
         if !valid_id(&row.identity, width) {
             return Err(JoinError::InvalidIdentity);
