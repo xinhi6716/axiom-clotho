@@ -496,6 +496,86 @@ def audit_numeric_group_range_support(training, query, *, training_groups,
     }
 
 
+def audit_numeric_group_neighborhood_support(training, query, *, training_groups,
+                                              radius, minimum_training_groups: int) -> dict:
+    """Compare broad group envelopes with observed-value neighborhoods.
+
+    In common units, a declared group counts once if at least one of its
+    observed values is within the predeclared inclusive absolute radius.
+    A query inside many min–max group ranges can still lack local support:
+    endpoint observations do not certify the unsampled space between them.
+    Conversely a neighborhood may extend slightly beyond a group's range.
+
+    Inputs must be complete finite built-in binary64 floats or exactly
+    representable ints. The radius is a nonnegative distance in those units;
+    zero requires an exact observed match. The endpoint comparisons are exact
+    for the represented inputs, not a tolerance for measurement precision.
+    Return counts only; this is not evidence of density, physical group
+    independence, expected model accuracy, or uncertainty calibration.
+    """
+    from bisect import bisect_left, bisect_right
+
+    from .data import MAX_ROWS, validate_groups
+    from .metrics import _paired_binary64_units
+
+    if any(type(values) not in (list, tuple) or not 1 <= len(values) <= MAX_ROWS
+           for values in (training, query)):
+        raise ValueError("Training and query values require bounded nonempty sequences.")
+    if type(minimum_training_groups) is not int or not 1 <= minimum_training_groups <= MAX_ROWS:
+        raise ValueError("The minimum training group count must be a bounded positive integer.")
+    distance = _paired_binary64_units(radius)
+    if distance < 0:
+        raise ValueError("The group neighborhood radius must be nonnegative.")
+    groups = validate_groups(training_groups, len(training))
+    queries = [_paired_binary64_units(value) for value in query]
+    group_points = {}
+    for value, group in zip(training, groups):
+        group_points.setdefault(group, set()).add(_paired_binary64_units(value))
+
+    local_starts, local_ends, envelope_starts, envelope_ends = [], [], [], []
+    for observations in group_points.values():
+        # Union overlapping closed intervals within each group so that a
+        # densely sampled group cannot contribute more than one vote.
+        ordered = sorted(observations)
+        envelope_starts.append(ordered[0])
+        envelope_ends.append(ordered[-1])
+        start, end = ordered[0] - distance, ordered[0] + distance
+        for x in ordered[1:]:
+            next_start = x - distance
+            if next_start > end:
+                local_starts.append(start)
+                local_ends.append(end)
+                start = next_start
+            end = x + distance
+        local_starts.append(start)
+        local_ends.append(end)
+    for endpoints in (local_starts, local_ends, envelope_starts, envelope_ends):
+        endpoints.sort()
+
+    zero = below = local_met = envelope_met = envelope_only = local_only = 0
+    for x in queries:
+        local = bisect_right(local_starts, x) - bisect_left(local_ends, x)
+        envelope = bisect_right(envelope_starts, x) - bisect_left(envelope_ends, x)
+        local_pass, envelope_pass = local >= minimum_training_groups, envelope >= minimum_training_groups
+        zero += local == 0
+        below += 0 < local < minimum_training_groups
+        local_met += local_pass
+        envelope_met += envelope_pass
+        envelope_only += envelope_pass and not local_pass
+        local_only += local_pass and not envelope_pass
+    return {
+        "n_training_rows": len(training), "n_query_rows": len(queries),
+        "n_declared_training_groups": len(group_points),
+        "minimum_training_groups": minimum_training_groups,
+        "n_query_rows_without_nearby_training_group": zero,
+        "n_query_rows_with_nearby_group_support_below_threshold": below,
+        "n_query_rows_meeting_threshold_in_observed_neighborhood": local_met,
+        "n_query_rows_meeting_threshold_in_group_envelopes": envelope_met,
+        "n_query_rows_meeting_only_envelope_threshold": envelope_only,
+        "n_query_rows_meeting_only_neighborhood_threshold": local_only,
+    }
+
+
 def quantize_positive_operand(value: Fraction, step: Fraction) -> Fraction | None:
     """Snap a positive exact-rational operand to the zero-origin uniform lattice.
 
