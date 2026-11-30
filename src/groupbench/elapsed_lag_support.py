@@ -131,20 +131,7 @@ class EditionReleaseWindow:
     latest_tick: int
 
 
-def possible_asof_editions(
-    history: Iterable[EditionReleaseWindow], cutoff_tick: int
-) -> tuple[str | None, ...]:
-    """List possible newest editions released strictly before the cutoff.
-
-    Each input row is one edition of the same observation, in externally
-    declared, strictly increasing release order. Ticks are integers on a common
-    unit and epoch. The returned sequence is in order, with None if no release
-    is possible before the cutoff in at least one feasible timeline. A singleton
-    result is forced by these assumptions, not proof of actual release or
-    completeness. An infeasible history is rejected rather than adjudicated.
-    """
-    if type(cutoff_tick) is not int:
-        raise ValueError("cutoff must be an integer tick")
+def _ordered_release_extrema(history):
     rows = tuple(history)
     seen = set()
     earliest = []
@@ -170,6 +157,24 @@ def possible_asof_editions(
         tick = min(row.latest_tick, latest[-1] - 1) if latest else row.latest_tick
         latest.append(tick)
     latest.reverse()
+    return rows, earliest, latest
+
+
+def possible_asof_editions(
+    history: Iterable[EditionReleaseWindow], cutoff_tick: int
+) -> tuple[str | None, ...]:
+    """List possible newest editions released strictly before the cutoff.
+
+    Each input row is one edition of the same observation, in externally
+    declared, strictly increasing release order. Ticks are integers on a common
+    unit and epoch. The returned sequence is in order, with None if no release
+    is possible before the cutoff in at least one feasible timeline. A singleton
+    result is forced by these assumptions, not proof of actual release or
+    completeness. An infeasible history is rejected rather than adjudicated.
+    """
+    if type(cutoff_tick) is not int:
+        raise ValueError("cutoff must be an integer tick")
+    rows, earliest, latest = _ordered_release_extrema(history)
 
     # The two extremal schedules bracket every feasible schedule componentwise.
     # Raising timestamps from earliest to latest, rightmost first and one tick
@@ -179,6 +184,48 @@ def possible_asof_editions(
     high_count = bisect_left(earliest, cutoff_tick)
     return ((None,) if low_count == 0 else ()) + tuple(
         row.edition_id for row in rows[max(0, low_count - 1) : high_count]
+    )
+
+
+@dataclass(frozen=True)
+class EditionCountChange:
+    """Sharp count bounds for one ordered release ledger and two cutoffs."""
+
+    earlier_count_bounds: tuple[int, int]
+    later_count_bounds: tuple[int, int]
+    new_editions_bounds: tuple[int, int]
+
+
+def bound_edition_count_change(
+    history: Iterable[EditionReleaseWindow], earlier_cutoff_tick: int, later_cutoff_tick: int
+) -> EditionCountChange:
+    """Bound how many editions can become visible between two issue ticks.
+
+    Use the same scope, clock and strictly ordered edition windows as
+    possible_asof_editions. Visibility is strict: the newly visible ticks
+    form [earlier_cutoff_tick, later_cutoff_tick). Every integer count in
+    the returned change interval is attainable on a single shared release
+    timeline. This does not verify source completeness or use of an edition.
+    """
+    if (type(earlier_cutoff_tick) is not int or type(later_cutoff_tick) is not int
+            or later_cutoff_tick < earlier_cutoff_tick):
+        raise ValueError("cutoffs must be ordered integer ticks")
+    _, earliest, latest = _ordered_release_extrema(history)
+    a, b = earlier_cutoff_tick, later_cutoff_tick
+    lo_a, hi_a = bisect_left(latest, a), bisect_left(earliest, a)
+    lo_b, hi_b = bisect_left(latest, b), bisect_left(earliest, b)
+
+    # For the minimum, set the first hi_a editions to their earliest
+    # times and the remainder to their latest times. For the maximum,
+    # keep the first lo_a editions early and delay the remainder of the
+    # earliest timeline just enough to start at a with distinct ticks.
+    # Both witnesses preserve all windows and order. Integer unit moves
+    # through the earliest feasible timeline connect the witnesses and
+    # change this window count by at most one, proving no gaps.
+    return EditionCountChange(
+        earlier_count_bounds=(lo_a, hi_a),
+        later_count_bounds=(lo_b, hi_b),
+        new_editions_bounds=(max(0, lo_b - hi_a), min(b - a, hi_b - lo_a)),
     )
 
 
