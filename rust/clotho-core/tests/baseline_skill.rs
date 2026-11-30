@@ -96,3 +96,62 @@ fn near_tied_normal_rmse_preserves_small_signed_skill_across_scales() {
         }
     }
 }
+
+#[test]
+fn normal_rmse_tie_does_not_hide_uniform_squared_error_advantage() {
+    use clotho_core::evaluation::regression_rmse;
+
+    let a = 1.0_f64;
+    let b = f64::from_bits(a.to_bits() + 1);
+    let observed = [0.0; 2];
+    let model = [a, a];
+    let reference = [a, b];
+    assert_eq!(regression_rmse(&observed, &model), Ok(a));
+    assert_eq!(regression_rmse(&observed, &reference), Ok(a));
+
+    let one = 1_u128 << 52;
+    let base_sse = one * one + (one + 1) * (one + 1);
+    let model_sse = 2 * one * one;
+    let want = (base_sse - model_sse) as f64 / base_sse as f64;
+    let result = regression_mse_skill(&observed, &model, &reference).unwrap().unwrap();
+    assert!(result > 0.0 && (result / want - 1.0).abs() < 4e-15,
+            "{result} instead of {want}");
+}
+
+#[test]
+fn tied_normal_rmse_skill_agrees_with_integer_sse_under_uniform_order() {
+    use clotho_core::evaluation::regression_rmse;
+
+    let mut checked = 0;
+    let mut state = 0x8b14_ae7f_db69_c037_u64;
+    for exp_bits in [22, 123, 570, 777, 1023, 1243, 1720, 2019] {
+        for len in [2, 3, 4, 5, 16, 33] {
+            let observed = vec![0.0; len];
+            for change in 0..len {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let significand = (1_u128 << 52) + ((state >> 17) & ((1_u64 << 46) - 1)) as u128;
+                let step = 1 + (state as u128 & 1);
+                let a = f64::from_bits(((exp_bits as u64) << 52) + (significand as u64 - (1 << 52)));
+                let b = f64::from_bits(a.to_bits() + step as u64);
+                let fixed = vec![a; len];
+                let mut larger = fixed.clone();
+                larger[change] = if change % 2 == 0 { b } else { -b };
+                if regression_rmse(&observed, &fixed) != regression_rmse(&observed, &larger) {
+                    continue;
+                }
+                checked += 1;
+                let fixed_sse = len as u128 * significand * significand;
+                let delta = (significand + step) * (significand + step) - significand * significand;
+                let larger_sse = fixed_sse + delta;
+                for (m, base, target) in [
+                    (&fixed, &larger, delta as f64 / larger_sse as f64),
+                    (&larger, &fixed, -(delta as f64 / fixed_sse as f64)),
+                ] {
+                    let got = regression_mse_skill(&observed, m, base).unwrap().unwrap();
+                    assert!((got / target - 1.0).abs() < 4e-15, "{got} vs {target}");
+                }
+            }
+        }
+    }
+    assert!(checked >= 400, "only {checked} RMSE collisions");
+}

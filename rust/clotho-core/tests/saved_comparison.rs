@@ -313,3 +313,26 @@ fn paired_scores_keep_independent_scales_and_validate_before_arithmetic() {
         Err(SavedComparisonError::Numeric(EvaluationError::NonFinite))
     );
 }
+
+#[test]
+fn saved_interface_retains_uniform_error_advantage_despite_a_normal_rmse_tie() {
+    let ids = ["a", "b"];
+    let observed = [0.0, 0.0];
+    let one = 1.0_f64;
+    let model = [one, one];
+    let baseline = [one, f64::from_bits(one.to_bits() + 1)];
+    let report = compare_saved_regression(
+        series(&ids, &observed), series(&ids, &model), series(&ids, &baseline),
+    ).unwrap();
+    assert_eq!(report.model_rmse, report.baseline_rmse);
+    assert!(report.mse_skill.unwrap() > 0.0, "{report:?}");
+
+    // Mixed per-row wins, including exact cancellations, retain the old
+    // behaviour instead of promoting a tiny rounded difference.
+    let mixed_1 = [baseline[1], one];
+    let mixed_2 = [one, baseline[1]];
+    let report = compare_saved_regression(
+        series(&ids, &observed), series(&ids, &mixed_1), series(&ids, &mixed_2),
+    ).unwrap();
+    assert_eq!(report.mse_skill, Some(0.0));
+}

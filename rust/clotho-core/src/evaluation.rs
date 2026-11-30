@@ -184,6 +184,8 @@ pub(crate) fn paired_validated_rmse(
 /// When both errors are nonzero, subnormal RMSE values are rejected: rounding
 /// their physical-unit values can materially corrupt the squared-error ratio.
 /// Exact perfect-model and perfect-baseline cases retain their usual semantics.
+/// If both normal RMSEs round equally, the function can recover a nonzero
+/// score when all exactly represented residual magnitudes favor the same arm.
 pub fn regression_mse_skill(
     y_true: &[f64],
     y_pred: &[f64],
@@ -196,7 +198,7 @@ pub fn regression_mse_skill(
         // The scalar path avoids the paired setup for very short cohorts.
         let model_rmse = regression_rmse(y_true, y_pred)?;
         let baseline_rmse = regression_rmse(y_true, baseline)?;
-        return mse_skill_from_checked_rmse(model_rmse, baseline_rmse);
+        return paired_mse_skill_from_checked_rmse(y_true, y_pred, baseline, model_rmse, baseline_rmse);
     }
     if y_true.iter().chain(y_pred).any(|value| !value.is_finite()) {
         return Err(EvaluationError::NonFinite);
@@ -207,7 +209,82 @@ pub fn regression_mse_skill(
         return Err(EvaluationError::NonFinite);
     }
     let (model_rmse, baseline_rmse) = paired_validated_rmse(y_true, y_pred, baseline)?;
-    mse_skill_from_checked_rmse(model_rmse, baseline_rmse)
+    paired_mse_skill_from_checked_rmse(y_true, y_pred, baseline, model_rmse, baseline_rmse)
+}
+
+// Retry only a rounded normal-RMSE tie and only when exact per-row
+// residuals all order the same way. A mixed-sign paired SSE difference
+// can suffer cancellation and is not interpreted by this fallback.
+pub(crate) fn paired_mse_skill_from_checked_rmse(
+    observed: &[f64],
+    model: &[f64],
+    baseline: &[f64],
+    model_rmse: f64,
+    baseline_rmse: f64,
+) -> Result<Option<f64>, EvaluationError> {
+    let ordinary = mse_skill_from_checked_rmse(model_rmse, baseline_rmse)?;
+    if model_rmse != baseline_rmse || !model_rmse.is_normal() || model == baseline {
+        return Ok(ordinary);
+    }
+    Ok(tied_normal_rmse_skill(observed, model, baseline, model_rmse).or(ordinary))
+}
+
+fn tied_normal_rmse_skill(
+    observed: &[f64],
+    model: &[f64],
+    baseline: &[f64],
+    rmse: f64,
+) -> Option<f64> {
+    // Power-of-two scaling is exact while normal; using the RMSE
+    // exponent keeps the typical residual order-unity.
+    let unit = f64::from_bits(rmse.to_bits() & (0x7ff_u64 << 52));
+    let normalize_exact_residual = |actual: f64, pred: f64| -> Option<f64> {
+        let diff = actual - pred;
+        if !diff.is_finite() {
+            return None;
+        }
+        if diff == 0.0 {
+            return Some(0.0);
+        }
+        // TwoDiff checks whether rounding the original subtraction could
+        // have changed an error ordering. Nonfinite intermediates also fail.
+        let pv = actual - diff;
+        let av = diff + pv;
+        if (actual - av) + (pv - pred) != 0.0 {
+            return None;
+        }
+        let scaled = diff.abs() / unit;
+        scaled.is_normal().then_some(scaled)
+    };
+
+    let mut gaps = CompensatedSum::default();
+    let mut base_squares = CompensatedSum::default();
+    let mut direction = 0_i8;
+    for ((&actual, &pred), &reference) in observed.iter().zip(model).zip(baseline) {
+        let m = normalize_exact_residual(actual, pred)?;
+        let b = normalize_exact_residual(actual, reference)?;
+        base_squares.add(b * b);
+        if b == m {
+            continue;
+        }
+        let sign = if b > m { 1 } else { -1 };
+        if direction != 0 && direction != sign {
+            return None;
+        }
+        direction = sign;
+        // Factor before rounding squares or roots. For close residuals
+        // the subtraction is exact by Sterbenz's lemma.
+        let gap = (b - m).abs() * (b + m);
+        if !gap.is_finite() || gap == 0.0 {
+            return None;
+        }
+        gaps.add(gap);
+    }
+    if direction == 0 {
+        return None;
+    }
+    let score = f64::from(direction) * (gaps.total() / base_squares.total());
+    (score.is_finite() && score != 0.0).then_some(score)
 }
 
 // Both operands must come from successful regression_rmse reductions.
