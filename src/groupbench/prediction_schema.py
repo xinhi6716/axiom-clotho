@@ -136,6 +136,8 @@ def _support(support, feature_schema, n_train, n_pred):
     per_feature_flagged = []
     numeric_unsupported = 0
     seen_training_unseen_capacity = 0
+    all_missing_feature_query_missing = []
+    other_query_missing_capacity = 0
     for spec, item in zip(feature_schema, features):
         item = _object(item)
         if item.get("name") != spec["name"] or item.get("kind") not in ("numeric", "categorical"):
@@ -152,6 +154,10 @@ def _support(support, feature_schema, n_train, n_pred):
         expected = "unavailable_all_missing" if all_missing else "observed_non_missing_values"
         if item.get("training_support") != expected or unsupported != (n_pred - missing if all_missing else 0):
             _fail("feature missingness/support counts are inconsistent.")
+        if all_missing:
+            all_missing_feature_query_missing.append(missing)
+        else:
+            other_query_missing_capacity += missing
         components["missing_value"].append(missing)
         components["non_missing_value_in_all_missing_training_feature"].append(unsupported)
         if item["kind"] == "numeric":
@@ -197,6 +203,24 @@ def _support(support, feature_schema, n_train, n_pred):
     if counts["unseen_category"] > (counts["non_missing_value_in_all_missing_training_feature"]
                                     + seen_training_unseen_capacity):
         _fail("aggregate unseen count exceeds unsupported and observed-category capacity.")
+    # On an all-missing training feature, an unsupported query row is
+    # precisely a row that is not missing there. The complement of the
+    # aggregate unsupported union is therefore the *common intersection*
+    # of the corresponding query missing sets.
+    if all_missing_feature_query_missing:
+        size = len(all_missing_feature_query_missing)
+        incidence = sum(all_missing_feature_query_missing)
+        intersection = n_pred - counts["non_missing_value_in_all_missing_training_feature"]
+        missing_union = counts["missing_value"]
+        minimum = max(max(all_missing_feature_query_missing), intersection,
+                      missing_union - other_query_missing_capacity)
+        maximum = min(missing_union, incidence)
+        # Outside the common intersection each row in the bucket union
+        # occurs in one to size-1 sets. Bound total incidence without
+        # asserting actual per-row memberships or cross-feature disjointness.
+        if (minimum > maximum or incidence < minimum + (size - 1) * intersection
+                or incidence > (size - 1) * maximum + intersection):
+            _fail("aggregate missing and unsupported counts contradict all-missing feature complements.")
     if any_flag < max(per_feature_flagged, default=0):
         _fail("aggregate union is below a feature's necessarily distinct flagged rows.")
 

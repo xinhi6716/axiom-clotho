@@ -652,6 +652,45 @@ class PredictionSchemaTests(unittest.TestCase):
         self.assertEqual(accepted["non_missing_value_in_all_missing_training_feature"], 1)
         self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
 
+    def test_all_missing_complements_reconcile_aggregate_counts_in_real_bundle(self):
+        import pandas as pd
+        from groupbench import fit_predict
+
+        training = pd.DataFrame({"g": ["a", "b", "c", "d"], "y": [1, 2, 3, 4],
+                                 "a": pd.Series([None] * 4, dtype=object),
+                                 "b": pd.Series([None] * 4, dtype=object)})
+        query = pd.DataFrame({"a": ["new", None], "b": [None, "new"]})
+        fit_predict(training, query, target="y", group="g", baselines=("dummy",),
+                    inner_splits=2).write(self.root, overwrite=True)
+        self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
+        value = json.loads((self.root / "manifest.json").read_text())
+        csv = (self.root / "predictions.csv").read_bytes()
+        actual = value["input_support"]["row_flag_counts"]
+        self.assertEqual((actual["missing_value"], actual["unseen_category"],
+                          actual["non_missing_value_in_all_missing_training_feature"]), (2, 2, 2))
+        for changed in ({"unseen_category": 1, "non_missing_value_in_all_missing_training_feature": 1},
+                        {"missing_value": 1}):
+            with self.subTest(changed=changed):
+                impossible = copy.deepcopy(value)
+                impossible["input_support"]["row_flag_counts"].update(changed)
+                write_bundle(self.root, impossible, csv=csv)
+                self.assertEqual(verify_bundle(self.root).bundle_type, "prediction")
+                with self.assertRaisesRegex(ValueError, "contradict all-missing feature complements"):
+                    validate_prediction_bundle_schema(self.root)
+
+        # The two all-missing features may have identical missing sets;
+        # a separate supported feature then supplies missingness on the
+        # other query row without enlarging their unsupported union.
+        training["c"] = ["known"] * 4
+        query["b"] = query["a"]
+        query["c"] = [None, "known"]
+        fit_predict(training, query, target="y", group="g", baselines=("dummy",),
+                    inner_splits=2).write(self.root, overwrite=True)
+        actual = json.loads((self.root / "manifest.json").read_text())["input_support"]["row_flag_counts"]
+        self.assertEqual((actual["missing_value"], actual["unseen_category"],
+                          actual["non_missing_value_in_all_missing_training_feature"]), (2, 1, 1))
+        self.assertEqual(validate_prediction_bundle_schema(self.root).n_predictions, 2)
+
     def test_support_missingness_constraints(self):
         for update in ({"training_missing_count": 4}, {"prediction_missing_count": 2},
                        {"prediction_non_missing_without_training_values_count": 1},

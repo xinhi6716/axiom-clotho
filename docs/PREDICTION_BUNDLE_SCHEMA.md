@@ -49,6 +49,10 @@ for the byte-only verifier; it limits this explicitly selected consumer.
   count as unseen; only numeric unsupported rows can raise the unsupported
   union above the unseen count. Unrelated flags can overlap. An aggregate
   union is **not** assumed to equal the sum of its component counts.
+  The complement of the aggregated unsupported rows is the common
+  intersection of query missing sets over all-missing training features.
+  Its size and the reported missing union must allow the observed per-feature
+  missing incidences; missingness on other features can enlarge the union.
 
 Unknown extra manifest/feature metadata is allowed but **not schema validated**.
 All JSON rejects duplicate keys, nonfinite values, numeric tokens longer than
