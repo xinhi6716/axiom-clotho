@@ -8,13 +8,25 @@ from pathlib import Path
 import re
 
 
-UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+UTC_BASE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+UTC_SECOND = re.compile(UTC_BASE + r"Z")
+UTC_NANOSECOND = re.compile(rf"({UTC_BASE})(?:[.]([0-9]{{1,9}}))?Z")
 
 
-def instant(value):
-    if not UTC_SECOND.fullmatch(value):
+def instant(value, *, subsecond=False):
+    if not subsecond:
+        if not UTC_SECOND.fullmatch(value):
+            raise ValueError
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ"), 0
+    match = UTC_NANOSECOND.fullmatch(value)
+    if match is None:
         raise ValueError
-    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    seconds, fraction = match.groups()
+    # Parse the calendar independently; datetime's fractional precision is
+    # microseconds. Comparing (calendar second, integer ns) preserves the
+    # half-open endpoints exactly without any float or epoch conversion.
+    nanos = int((fraction or "").ljust(9, "0"))
+    return datetime.strptime(seconds, "%Y-%m-%dT%H:%M:%S"), nanos
 
 
 def rows(path, fields):
@@ -36,7 +48,7 @@ def known_scope(row):
 
 
 def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture_bounds=False,
-          withdrawals_path=None, require_planned_range=False):
+          withdrawals_path=None, require_planned_range=False, subsecond_utc=False):
     require_range = require_range or require_planned_range
     range_field = ["range"] if require_range else []
     roster = {}
@@ -55,7 +67,8 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
     certificates = {}
     known_scopes = set()
     for row in rows(cert_path, ["certificate", "instrument", "channel", "measurand", "from_utc", "until_utc"] + range_field):
-        start, end = instant(row["from_utc"]), instant(row["until_utc"])
+        start = instant(row["from_utc"], subsecond=subsecond_utc)
+        end = instant(row["until_utc"], subsecond=subsecond_utc)
         scope = known_scope(row)
         if row["certificate"].casefold() == "unknown":
             raise ValueError
@@ -76,7 +89,7 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
             cert = row["certificate"]
             if cert not in known_ids or cert in withdrawals:
                 raise ValueError
-            withdrawals[cert] = instant(row["withdrawn_from_utc"])
+            withdrawals[cert] = instant(row["withdrawn_from_utc"], subsecond=subsecond_utc)
 
     evidence = {}
     time_fields = ["capture_earliest_utc", "capture_latest_utc"] if capture_bounds else ["capture_utc"]
@@ -84,8 +97,8 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
         key = row["read_id"]
         if key not in roster or key in evidence:
             raise ValueError
-        earliest = instant(row[time_fields[0]])
-        latest = instant(row[time_fields[-1]])
+        earliest = instant(row[time_fields[0]], subsecond=subsecond_utc)
+        latest = instant(row[time_fields[-1]], subsecond=subsecond_utc)
         if earliest > latest:
             raise ValueError
         evidence[key] = earliest, latest, row["certificate"], row.get("range")
@@ -143,8 +156,8 @@ def audit(roster_path, evidence_path, cert_path, *, require_range=False, capture
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Supply trusted scope rows and explicitly linked read metadata at exact UTC-second "
-        "resolution. Validity uses [from_utc, until_utc); do not round ambiguous capture times. "
+        "Supply trusted scope rows and explicitly linked read metadata. "
+        "Validity uses [from_utc, until_utc); do not round ambiguous capture times. "
         "The unknown marker is case-insensitive and cannot establish scope or certificate identity. "
         "This does not authenticate certificates or establish measurement accuracy."
     ))
@@ -163,6 +176,9 @@ def main():
     parser.add_argument("--capture-time-bounds", action="store_true",
                         help="replace capture_utc with capture_earliest_utc,capture_latest_utc; "
                              "use independently established closed UTC bounds, not rounded point times")
+    parser.add_argument("--subsecond-utc", action="store_true",
+                        help="allow 1–9 fractional UTC digits (or whole seconds) in all timing fields; "
+                             "default accepts whole UTC seconds only")
     parser.add_argument("--withdrawals", type=Path,
                         help="independent whole-certificate withdrawal CSV: certificate,withdrawn_from_utc; "
                              "one effective UTC instant per known certificate, applying to every scope and range")
@@ -170,7 +186,8 @@ def main():
     try:
         result = audit(args.roster, args.evidence, args.certificates,
                        require_range=args.require_recorded_range, capture_bounds=args.capture_time_bounds,
-                       withdrawals_path=args.withdrawals, require_planned_range=args.require_planned_range)
+                       withdrawals_path=args.withdrawals, require_planned_range=args.require_planned_range,
+                       subsecond_utc=args.subsecond_utc)
     except (OSError, csv.Error, ValueError):
         parser.exit(2, "invalid calibration metadata: check input schemas and declarations\n")
     print(json.dumps(result, sort_keys=True))

@@ -8,7 +8,7 @@ import unittest
 
 class CalibrationValidityTest(unittest.TestCase):
     def run_audit(self, roster, evidence, scopes, *, by_range=False, by_interval=False,
-                  withdrawals=None, by_plan_range=False):
+                  withdrawals=None, by_plan_range=False, subsecond=False):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, str(Path(__file__).resolve().parents[1] /
                        "tools/preflight_rram_calibration_validity.py")]
@@ -17,6 +17,8 @@ class CalibrationValidityTest(unittest.TestCase):
                 command.append("--require-planned-range")
             if by_range:
                 command.append("--require-recorded-range")
+            if subsecond:
+                command.append("--subsecond-utc")
             if by_interval:
                 command.append("--capture-time-bounds")
             capture = "capture_earliest_utc,capture_latest_utc" if by_interval else "capture_utc"
@@ -201,3 +203,72 @@ class CalibrationValidityTest(unittest.TestCase):
             self.assertEqual(got.returncode, 2)
             self.assertEqual(got.stdout, "")
             self.assertEqual(got.stderr, "invalid calibration metadata: check input schemas and declarations\n")
+
+    def test_exact_subsecond_supported_without_rounding_across_calendar_boundary(self):
+        before = "1999-12-31T23:59:59.999999998Z"
+        inclusive_start = "1999-12-31T23:59:59.999999999Z"
+        midnight = "2000-01-01T00:00:00Z"
+        after_midnight = "2000-01-01T00:00:00.000000001Z"
+        expiry = "2000-01-01T00:00:00.000000002Z"
+        roster = "".join(f"{name},meter,A,current\n" for name in "ABCDEFGH")
+        scopes = f"cert,meter,A,current,{inclusive_start},{expiry}\n"
+        bounds = [(before, before), (before, inclusive_start), (inclusive_start, midnight),
+                  (midnight, after_midnight), (after_midnight, expiry), (expiry, expiry),
+                  (after_midnight, after_midnight)]
+        evidence = "".join(f"{key},{lo},{hi},cert\n"
+                           for key, (lo, hi) in zip("ABCDEFG", bounds))
+        prior = self.run_audit(roster, evidence, scopes, by_interval=True)
+        self.assertEqual((prior.returncode, prior.stdout), (2, ""))
+        got = self.run_audit(roster, evidence, scopes, by_interval=True, subsecond=True)
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout), {
+            "planned_reads": 8,
+            "reads_by_status": {"before_validity": 1, "expired": 1, "missing_read_metadata": 1,
+                                "scope_mismatch": 0, "straddles_validity": 2,
+                                "unknown_certificate": 0, "valid": 3},
+        })
+        clipped = self.run_audit(roster, evidence, scopes, by_interval=True, subsecond=True,
+                                 withdrawals=f"cert,{after_midnight}\n")
+        self.assertEqual(clipped.returncode, 1, clipped.stderr)
+        self.assertEqual(json.loads(clipped.stdout)["reads_by_status"], {
+            "before_validity": 1, "expired": 1, "missing_read_metadata": 1,
+            "scope_mismatch": 0, "straddles_validity": 1,
+            "straddles_withdrawal": 1, "unknown_certificate": 0,
+            "valid": 1, "withdrawn": 2,
+        })
+
+    def test_subsecond_equivalence_and_precision_rejections_apply_to_all_sidecars(self):
+        roster = "X,meter,A,current\n"
+        scope = "cert,meter,A,current,2024-02-29T23:59:59.2Z,2024-03-01T00:00:00Z\n"
+        capture = "2024-02-29T23:59:59.200000000Z"
+        got = self.run_audit(roster, f"X,{capture},cert\n", scope, subsecond=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        got = self.run_audit(roster, f"X,{capture},cert\n", scope, subsecond=True,
+                             withdrawals="cert,2024-02-29T23:59:59.20Z\n")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["reads_by_status"]["withdrawn"], 1)
+        normal = "2024-02-29T23:59:58Z"
+        for malformed in ("2024-02-29T23:59:59.2000000000Z", "2024-02-29T23:59:59.Z",
+                          "2024-02-29T23:59:59,2Z", "2024-02-29T23:59:59.2+00:00",
+                          "2024-02-29T23:59:60.2Z", "2023-02-29T23:59:59.2Z",
+                          "2024-02-29T23:59:59.２Z"):
+            for log, certs, withdrawn in (
+                    (f'X,"{malformed}",cert\n', scope, None),
+                    (f"X,{normal},cert\n", scope.replace("2024-02-29T23:59:59.2Z",
+                                                        '"' + malformed + '"'), None),
+                    (f"X,{normal},cert\n", scope, f'cert,"{malformed}"\n')):
+                with self.subTest(value=malformed, log=log, certs=certs, withdrawn=withdrawn):
+                    result = self.run_audit(roster, log, certs, withdrawals=withdrawn,
+                                            subsecond=True)
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
+
+    def test_subsecond_option_does_not_change_whole_second_reports(self):
+        roster = "A,meter,A,current\n"
+        scope = "cert,meter,A,current,2000-01-01T00:00:01Z,2000-01-01T00:00:03Z\n"
+        evidence = "A,2000-01-01T00:00:01Z,cert\n"
+        withdrawal = "cert,2000-01-01T00:00:02Z\n"
+        first = self.run_audit(roster, evidence, scope, withdrawals=withdrawal)
+        second = self.run_audit(roster, evidence, scope, withdrawals=withdrawal, subsecond=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual((second.returncode, second.stdout, second.stderr),
+                         (first.returncode, first.stdout, first.stderr))
