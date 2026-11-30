@@ -575,6 +575,107 @@ def adc_offset_embargo(groups, radius):
     }
 
 
+def adc_initial_code_offset(groups, min_fit_addresses):
+    """Compare exact held-address forecasts only where the starting code has support."""
+    if type(min_fit_addresses) is not int or min_fit_addresses < 1:
+        raise ValueError("minimum initial-code fit addresses must be positive")
+
+    radius = MAX_ADC_EXCURSION
+    global_hist = [0] * (2 * radius + 1)
+    code_hist = defaultdict(lambda: [0] * (2 * radius + 1))
+    code_rows, code_addresses = Counter(), Counter()
+    for _, pairs in groups.values():
+        observed = set()
+        for start, end in pairs.values():
+            shift = end - start + radius
+            global_hist[shift] += 1
+            code_hist[start][shift] += 1
+            code_rows[start] += 1
+            observed.add(start)
+        code_addresses.update(observed)
+
+    def median(hist, count):
+        rank = (count - 1) // 2
+        for i, frequency in enumerate(hist):
+            if rank < frequency:
+                return i - radius
+            rank -= frequency
+        raise AssertionError("ADC median rank is outside the training histogram")
+
+    candidates = ("persistence", "pooled_offset", "initial_code_offset")
+    outcomes = ("lower_error", "equal_error", "higher_error")
+    pairs_of_methods = ((2, 0), (2, 1), (1, 0))
+    comparisons = {f"{candidates[i]}_vs_{candidates[j]}": dict.fromkeys(outcomes, 0)
+                   for i, j in pairs_of_methods}
+    lane_support = Counter()
+    total_errors = dict.fromkeys(candidates, 0)
+    address_counts = dict.fromkeys(("full", "partial", "none"), 0)
+    scored_lanes = 0
+    for _, pairs in groups.values():
+        held_by_code = defaultdict(list)
+        for start, end in pairs.values():
+            held_by_code[start].append(end - start + radius)
+        supported = []
+        for code, shifts in held_by_code.items():
+            support = code_addresses[code] - 1
+            lane_support[support] += len(shifts)
+            if support >= min_fit_addresses:
+                supported.append((code, shifts))
+
+        n = sum(len(shifts) for _, shifts in supported)
+        address_counts["full" if n == len(LANES) else "partial" if n else "none"] += 1
+        if not n:
+            continue
+        # The ordinary pooled comparator uses all other addresses, including
+        # lanes whose starting codes are not evaluated at this held address.
+        # All three distances are then measured on the *same* supported lanes.
+        for shifts in held_by_code.values():
+            for shift in shifts:
+                global_hist[shift] -= 1
+        pooled = median(global_hist, (len(groups) - 1) * len(LANES))
+        for shifts in held_by_code.values():
+            for shift in shifts:
+                global_hist[shift] += 1
+
+        errors = [0, 0, 0]
+        for code, shifts in supported:
+            hist = code_hist[code]
+            for shift in shifts:
+                hist[shift] -= 1
+            conditional = median(hist, code_rows[code] - len(shifts))
+            for shift in shifts:
+                hist[shift] += 1
+                target = shift - radius
+                for i, pred in enumerate((0, pooled, conditional)):
+                    errors[i] += abs(pred - target)
+        scored_lanes += n
+        for method, error in zip(candidates, errors):
+            total_errors[method] += error
+        for i, j in pairs_of_methods:
+            diff = errors[i] - errors[j]
+            comparisons[f"{candidates[i]}_vs_{candidates[j]}"][
+                outcomes[1 + (diff > 0) - (diff < 0)]
+            ] += 1
+
+    return {
+        "minimum_distinct_fit_addresses_per_initial_code": min_fit_addresses,
+        "native_lane_pairs_by_distinct_fit_address_support":
+            {str(n): count for n, count in sorted(lane_support.items())},
+        "address_groups_by_initial_code_support": address_counts,
+        "scored_native_lane_pairs": scored_lanes,
+        "unsupported_native_lane_pairs": len(groups) * len(LANES) - scored_lanes,
+        "same_supported_lane_abs_error_sum_adc_codes": total_errors if scored_lanes else None,
+        "same_supported_address_comparisons": comparisons,
+        "interpretation": (
+            "Fit pooled or initial-code lower medians on other addresses only. "
+            "Compare unbounded forecasts and persistence on the same supported "
+            "lanes; every native lane remains in the support denominator. "
+            "Initial code is available at prediction but is not a physical device "
+            "covariate or evidence of calibration or transfer across captures."
+        ),
+    }
+
+
 def adc_excursion_concentration(groups, limit):
     """Count address-level concentration above a declared per-lane code budget."""
     if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
@@ -803,7 +904,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
           adc_bottleneck_limit=None, diagnose_offset_projection=False,
-          adc_offset_embargo_radius=None, chip_id=None):
+          adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -885,6 +986,9 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
             groups, diagnose_projection=diagnose_offset_projection)
     if adc_offset_embargo_radius is not None:
         report["adc_offset_embargo"] = adc_offset_embargo(groups, adc_offset_embargo_radius)
+    if adc_initial_code_min_fit_addresses is not None:
+        report["adc_initial_code_offset"] = adc_initial_code_offset(
+            groups, adc_initial_code_min_fit_addresses)
     if adc_excursion_limit is not None:
         report["adc_excursion_concentration"] = adc_excursion_concentration(groups, adc_excursion_limit)
     if adc_bank_plus_lanes is not None:
@@ -932,6 +1036,9 @@ def main():
     parser.add_argument("--adc-offset-embargo-radius", metavar="DISTANCE",
                         help="score offset transfer after excluding all addresses within an "
                              "inclusive numerical distance of each held address")
+    parser.add_argument("--adc-initial-code-min-fit-addresses", metavar="MIN_ADDRESSES",
+                        help="compare starting-code-conditioned offset forecasts only on lanes "
+                             "with this many distinct other addresses for their exact ADC code")
     parser.add_argument("--adc-excursion-limit", metavar="CODES",
                         help="count address-level concentration of absolute ADC changes strictly over "
                              f"this declared integer code limit (0–{MAX_ADC_EXCURSION})")
@@ -952,6 +1059,12 @@ def main():
         if not INTEGER.fullmatch(token):
             parser.error("ADC offset embargo radius must be an unsigned native address distance")
         embargo_radius = int(token)
+    initial_code_minimum = None
+    if args.adc_initial_code_min_fit_addresses is not None:
+        token = args.adc_initial_code_min_fit_addresses
+        if not INTEGER.fullmatch(token) or int(token) == 0:
+            parser.error("minimum initial-code fit addresses must be positive")
+        initial_code_minimum = int(token)
     plus = None
     if args.adc_bank_plus_lanes is not None:
         tokens = args.adc_bank_plus_lanes.split(",")
@@ -1014,6 +1127,7 @@ def main():
                                     adc_bottleneck_limit=bottleneck_limit,
                                     diagnose_offset_projection=args.diagnose_adc_offset_projection,
                                     adc_offset_embargo_radius=embargo_radius,
+                                    adc_initial_code_min_fit_addresses=initial_code_minimum,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")

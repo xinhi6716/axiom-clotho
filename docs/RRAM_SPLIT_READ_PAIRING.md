@@ -89,3 +89,24 @@ accepted-code output projection. Numerical addresses need not represent
 physical proximity or shared circuitry, and the within-capture comparison
 does not establish physical calibration, a chronological test, or transfer
 between chips.
+
+## ADC starting-code support and held-address conditional offsets
+
+Use `--adc-initial-code-min-fit-addresses N` to compare persistence, the
+ordinary pooled lower-median shift, and a lower-median shift at each exact
+starting ADC code. Declare positive `N` before reading outcomes. For each
+held address, neither comparator trains on any lane from that address.
+Repeated lanes at another address count as **one** support address for a code,
+but all of their signed shifts enter the lower-median fit. The ordinary
+pooled fit uses all other-address shifts, even at codes not evaluated on the
+held address.
+
+All three errors use the same lanes whose starting code occurs at least
+`N` other addresses. The report keeps unsupported lanes in the support
+denominator, counts full/partial/empty address support, and leaves errors null
+when no lane qualifies. To require complete support, check that
+`unsupported_native_lane_pairs` is zero. Address-level comparisons sum
+absolute errors over the same supported lanes in that address. No interpolation,
+fallback at unseen codes, clamping, or numerical address embargo is applied
+in this diagnostic. It does not establish hardware calibration, causal
+dependence on the starting code, cross-capture transfer, or retention.
