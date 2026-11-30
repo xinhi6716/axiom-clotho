@@ -1,3 +1,4 @@
+from fractions import Fraction
 import json
 from pathlib import Path
 import subprocess
@@ -37,6 +38,44 @@ class ThermalCoverageTest(unittest.TestCase):
             "by_monitor_status": {"complete_in_band": 1, "unobserved_gap": 2,
                                   "out_of_band": 1, "gap_and_out_of_band": 1},
         })
+
+    def test_gap_durations_are_exact_and_cannot_be_filled_by_a_wrong_timebase(self):
+        fixed = "m1,daq,epoch0"
+        plan = "".join(f"{name},0,1,20,24,{fixed}\n" for name in "ABC")
+        monitor = (
+            f"A,0.500000000000000000000000000001,1,21,23,{fixed}\n"
+            f"A,0,0.5,21,23,{fixed}\n"
+            f"B,0.4,0.5,12,15,{fixed}\n"
+            "B,0.5,1,21,23,m1,daq,epoch1\n"
+            "B,0,0.4,21,23,wrong,daq,epoch0\n"
+        )
+        old = self.run_audit(plan, monitor, source=True, clock=True)
+        got = self.run_audit(plan, monitor, "--diagnose-gap-duration", source=True, clock=True)
+        self.assertEqual((old.returncode, got.returncode), (1, 1), got.stderr)
+        result = json.loads(got.stdout)
+        duration = result.pop("monitor_duration_support")
+        self.assertEqual(result, json.loads(old.stdout))
+        self.assertEqual(duration.pop("unit"), "seconds")
+        self.assertEqual(duration.pop("denominator"), "sum_of_planned_episode_durations")
+        tiny = Fraction(1, 10**30)
+        self.assertEqual({k: Fraction(v["numerator"], v["denominator"]) for k, v in duration.items()},
+                         {"planned": 3, "observed": Fraction(11, 10) - tiny,
+                          "unobserved": Fraction(19, 10) + tiny,
+                          "largest_contiguous_unobserved_within_episode": 1})
+        self.assertNotIn(fixed, got.stdout)
+
+    def test_gap_duration_preserves_a_tiny_interval_at_large_clock_readings(self):
+        start = "1000000000000000000"
+        end = start + ".000000000000000000000000000001"
+        plan = f"A,{start},{end},20,24\n"
+        got = self.run_audit(plan, plan, "--diagnose-gap-duration")
+        self.assertEqual(got.returncode, 0, got.stderr)
+        duration = json.loads(got.stdout)["monitor_duration_support"]
+        self.assertEqual(duration["observed"], {"numerator": 1, "denominator": 10**30})
+        self.assertEqual(duration["unobserved"], {"numerator": 0, "denominator": 1})
+        excessive = self.run_audit("A,0,1e200,20,24\n", "", "--diagnose-gap-duration")
+        self.assertEqual(excessive.returncode, 2)
+        self.assertEqual(excessive.stdout, "")
 
     def test_complete_and_invalid_boundary_overlap_or_episode(self):
         plan = "A,1,2,20,24\n"

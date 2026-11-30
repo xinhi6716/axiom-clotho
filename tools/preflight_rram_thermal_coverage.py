@@ -30,11 +30,19 @@ def number(token):
     return value
 
 
-def exact_celsius(value):
+def exact_decimal(value, quantity):
     parts = value.as_tuple()
     if abs(parts.exponent) > 120 or len(parts.digits) > 120:
-        raise ValueError("Celsius metadata exceeds exact arithmetic limits")
+        raise ValueError(f"{quantity} metadata exceeds exact arithmetic limits")
     return Fraction(value)
+
+
+def exact_celsius(value):
+    return exact_decimal(value, "Celsius")
+
+
+def rational_record(value):
+    return {"numerator": value.numerator, "denominator": value.denominator}
 
 
 def clock_identity(row):
@@ -45,7 +53,8 @@ def clock_identity(row):
 
 
 def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False,
-          diagnose_gap_topology=False, shared_offset=None, require_monitor_timebase=False):
+          diagnose_gap_topology=False, shared_offset=None, require_monitor_timebase=False,
+          diagnose_gap_duration=False):
     if require_monitor_timebase and not require_monitor_identity:
         raise ValueError("monitor timebase requires a frozen monitor identity")
     source_field = ("monitor_id",) if require_monitor_identity else ()
@@ -70,6 +79,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             raise ValueError("invalid or duplicate planned episode")
         if sensor_error is not None or shared_offset is not None:
             low, high = map(exact_celsius, (low, high))
+        if diagnose_gap_duration:
+            start, end = (exact_decimal(value, "time") for value in (start, end))
         plan[name] = (start, end, low, high)
         if require_monitor_identity:
             monitor_id = row["monitor_id"]
@@ -104,14 +115,24 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
                 planned_start, planned_end = plan[name][:2]
                 wrong_monitor += start < planned_end and end > planned_start
                 continue
+        if diagnose_gap_duration:
+            start, end = (exact_decimal(value, "time") for value in (start, end))
         windows[name].append((start, end, low, high))
     counts = {"complete_in_band": 0, "unobserved_gap": 0, "out_of_band": 0, "gap_and_out_of_band": 0}
     if sensor_error is not None or shared_offset is not None:
         counts.update(uncertain_band=0, gap_and_uncertain_band=0)
     joint_conflict = 0
     patterns = Counter()
+    planned_duration = gap_duration = longest_gap = Fraction(0)
+
+    def record_gap(duration):
+        nonlocal gap_duration, longest_gap
+        gap_duration += duration
+        longest_gap = max(longest_gap, duration)
     for name, (start, end, low, high) in plan.items():
         cursor = start
+        if diagnose_gap_duration:
+            planned_duration += end - start
         leading = interior = has_block = outside_band = uncertain = False
         if shared_offset is not None:
             physical_lo = offset_lo
@@ -134,6 +155,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             if left < cursor:
                 raise ValueError("overlapping monitor intervals within planned window")
             if left > cursor:
+                if diagnose_gap_duration:
+                    record_gap(left - cursor)
                 if has_block:
                     interior = True
                 else:
@@ -161,6 +184,8 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
             joint_conflict += (outside_band and all_local_nonempty
                                and band_lo <= offset_hi and band_hi >= physical_lo)
         trailing = cursor < end
+        if diagnose_gap_duration and trailing:
+            record_gap(end - cursor)
         gap = leading or interior or trailing
         if diagnose_gap_topology:
             present = [label for label, exists in (("leading", leading), ("interior", interior),
@@ -179,6 +204,15 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         result["incompatible_timebase_blocks"] = incompatible_timebase
     if diagnose_gap_topology:
         result["episodes_by_monitor_gap_pattern"] = dict(patterns)
+    if diagnose_gap_duration:
+        result["monitor_duration_support"] = {
+            "unit": "seconds",
+            "denominator": "sum_of_planned_episode_durations",
+            "planned": rational_record(planned_duration),
+            "observed": rational_record(planned_duration - gap_duration),
+            "unobserved": rational_record(gap_duration),
+            "largest_contiguous_unobserved_within_episode": rational_record(longest_gap),
+        }
     if shared_offset is not None:
         result["episodes_with_joint_offset_conflict"] = joint_conflict
     return result
@@ -203,13 +237,17 @@ def main():
                              "requires --require-monitor-identity")
     parser.add_argument("--diagnose-gap-topology", action="store_true",
                         help="distinguish missing leading, interior, and trailing coverage")
+    parser.add_argument("--diagnose-gap-duration", action="store_true",
+                        help="report exact elapsed coverage of the planned windows; observed includes all "
+                             "eligible blocks, even out-of-band, and does not imply specimen temperature")
     args = parser.parse_args()
     try:
         result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
                        require_monitor_identity=args.require_monitor_identity,
                        diagnose_gap_topology=args.diagnose_gap_topology,
                        shared_offset=args.shared_offset_range_c,
-                       require_monitor_timebase=args.require_monitor_timebase)
+                       require_monitor_timebase=args.require_monitor_timebase,
+                       diagnose_gap_duration=args.diagnose_gap_duration)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))
