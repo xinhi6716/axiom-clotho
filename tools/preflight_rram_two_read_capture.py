@@ -67,39 +67,54 @@ class ADCAddressRelabel:
         self.profiles = defaultdict(Counter)
         self.address_counts = Counter()
         self.population = 0
+        self.chip_population = Counter()
+        self.chip_address_counts = Counter()
 
-    def observe(self, groups):
+    def observe(self, groups, chip_id):
         self.address_counts.update(groups.keys())
+        self.chip_address_counts.update((chip_id, address) for address in groups)
         capture_size = len(groups)
         self.population += capture_size
+        self.chip_population[chip_id] += capture_size
         by_profile = defaultdict(list)
         for address, (_, pairs) in groups.items():
             by_profile[ordered_profile(pairs)].append(address)
         for profile, addresses in by_profile.items():
             k = len(addresses)
-            self.profiles[profile].update((address, k, capture_size) for address in addresses)
+            self.profiles[profile].update((chip_id, address, k, capture_size) for address in addresses)
 
     def report(self):
         matched_profiles = matched_pairs = participating_rows = 0
         eligible_partner_sum = comparable_rows = 0
+        same_chip_eligible_sum = same_chip_match_sum = 0
         for entries in self.profiles.values():
             population = sum(entries.values())
             by_address = Counter()
-            for (address, _, _), count in entries.items():
+            by_chip = Counter()
+            by_chip_address = Counter()
+            for (chip, address, _, _), count in entries.items():
                 by_address[address] += count
+                by_chip[chip] += count
+                by_chip_address[chip, address] += count
             # For one occurrence, remove its capture and its address
             # from possible partners. Their intersection is that one
             # occurrence, since addresses are unique in a capture.
             partners = 0
-            for (address, same_capture, capture_size), count in entries.items():
+            for (chip, address, same_capture, capture_size), count in entries.items():
                 # The all-profile denominator must subtract the whole
                 # capture size, not just the number sharing this profile.
                 opportunities = self.population - capture_size - self.address_counts[address] + 1
                 eligible_partner_sum += opportunities * count
+                # The same subtraction applies in the declared-chip subset:
+                # every capture entry belongs to exactly one declared chip.
+                chip_opportunities = self.chip_population[chip] - capture_size - self.chip_address_counts[chip, address] + 1
+                same_chip_eligible_sum += chip_opportunities * count
                 if opportunities:
                     comparable_rows += count
                 eligible = population - same_capture - by_address[address] + 1
                 partners += eligible * count
+                chip_matches = by_chip[chip] - same_capture - by_chip_address[chip, address] + 1
+                same_chip_match_sum += chip_matches * count
                 if eligible:
                     participating_rows += count
             matched_profiles += bool(partners)
@@ -110,7 +125,18 @@ class ADCAddressRelabel:
             "matched_ordered_profiles": matched_profiles,
             "matched_cross_capture_cross_address_pairs": matched_pairs,
             "address_groups_with_a_cross_capture_cross_address_match": participating_rows,
+            "pairs_by_declared_chip_relation": {
+                "same_declared_chip": {
+                    "eligible_pairs": same_chip_eligible_sum // 2,
+                    "matched_pairs": same_chip_match_sum // 2,
+                },
+                "different_declared_chips": {
+                    "eligible_pairs": (eligible_partner_sum - same_chip_eligible_sum) // 2,
+                    "matched_pairs": matched_pairs - same_chip_match_sum // 2,
+                },
+            },
             "interpretation": (
+                "Chip strata use declared labels, not verified physical identity. "
                 "Eligible pairs use different capture entries and numerical addresses. "
                 "Exact ordered ADC matches exclude elapsed time. "
                 "Review address remapping or quantization before drawing lineage conclusions."
@@ -150,7 +176,7 @@ class ADCProfileReuse:
 
 
 def audit(path, seen_files, seen_payloads, seen_observables, expected_address_range=None,
-          expected_addresses=None, *, reuse_audit=None, relabel_audit=None):
+          expected_addresses=None, *, reuse_audit=None, relabel_audit=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -206,7 +232,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
     if reuse_audit is not None:
         reuse_audit.observe(groups)
     if relabel_audit is not None:
-        relabel_audit.observe(groups)
+        relabel_audit.observe(groups, chip_id)
     return {
         "complete_address_groups": len(groups),
         "native_paired_rows": len(groups) * len(LANES),
@@ -256,7 +282,7 @@ def main():
             seen.add(key)
             reports.append({"capture_id": capture_id, "chip_id": chip_id,
                             **audit(Path(filename), files, payloads, observables, expected, plans.get(key),
-                                    reuse_audit=reuse, relabel_audit=relabel)})
+                                    reuse_audit=reuse, relabel_audit=relabel, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:

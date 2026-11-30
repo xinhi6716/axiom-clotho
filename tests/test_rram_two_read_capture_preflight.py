@@ -301,8 +301,9 @@ class TwoReadCapturePreflight(unittest.TestCase):
                     elapsed = f"1.00{step}"
                     capture(path, [row for address, profile in specs
                                    for row in group(address, elapsed, profile)])
-                    args.extend(("--capture", f"capture{step}", "chip", str(path)))
-                    flattened.extend((step, address, profile) for address, profile in specs)
+                    chip = f"chip{step % 2}"
+                    args.extend(("--capture", f"capture{step}", chip, str(path)))
+                    flattened.extend((step, address, profile, chip) for address, profile in specs)
                 result = cli(*args, "--diagnose-adc-address-relabel")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 reported = json.loads(result.stdout)["adc_address_relabel"]
@@ -313,5 +314,13 @@ class TwoReadCapturePreflight(unittest.TestCase):
                 self.assertEqual(reported["address_groups_with_a_cross_capture_cross_address_opportunity"],
                                  len({item for pair in opportunities for item in pair}))
                 self.assertEqual(reported["matched_cross_capture_cross_address_pairs"], len(matches))
+                strata = reported["pairs_by_declared_chip_relation"]
+                self.assertEqual(set(strata), {"same_declared_chip", "different_declared_chips"})
+                for name, same in (("same_declared_chip", True), ("different_declared_chips", False)):
+                    self.assertEqual(strata[name], {
+                        "eligible_pairs": sum((a[3] == b[3]) == same for a, b in opportunities),
+                        "matched_pairs": sum((a[3] == b[3]) == same for a, b in matches),
+                    })
+                self.assertIn("not verified physical identity", reported["interpretation"])
                 self.assertEqual(reported["address_groups_with_a_cross_capture_cross_address_match"],
                                  len({item for pair in matches for item in pair}))
