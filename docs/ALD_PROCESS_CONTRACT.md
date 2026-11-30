@@ -203,3 +203,16 @@ For an already reviewed unresolved source conflict, the separate
 [evidence-quarantine preview](EVIDENCE_QUARANTINE.md) checks exact
 source/recipe-group/endpoint isolation without reading quantity values. It is
 not run automatically by this ALD helper and does not resolve source evidence.
+
+### Check whether one missing design cell breaks a contrast
+
+`audit_two_factor_contrast_fragility(records, a_levels=..., b_levels=...,
+within_factor="A", from_level=..., to_level=...)` takes the same additive
+design as the structural support audit. It returns
+`not_estimable`, `single_cell_loss_fragile`, or
+`single_cell_loss_robust`, with the zero-based positions and recorded
+multiplicity of any essential A×B cell. Loss means dropping that entire
+cell, not a single row. A square of four observed cells can preserve a
+contrast after one cell disappears, but a tail connected by one bridge
+cannot; repeating the bridge cell does not create another path. This is
+a connectivity result, not a precision, power, or causal assessment.

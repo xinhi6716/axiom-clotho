@@ -614,3 +614,82 @@ def audit_two_factor_additive_design(records, *, a_levels, b_levels) -> TwoFacto
         tuple((i, j, counts[i, j]) for i, j in sorted(counts)),
         tuple((tuple(left), tuple(right)) for left, right in components.values()),
     )
+
+
+@dataclass(frozen=True)
+class TwoFactorContrastSupport:
+    """Exact single-cell fragility under the stated additive design."""
+
+    status: str
+    # Each entry is (zero-based A position, B position, recorded count).
+    essential_cells: tuple[tuple[int, int, int], ...]
+
+
+def audit_two_factor_contrast_fragility(
+    records, *, a_levels, b_levels, within_factor, from_level, to_level
+) -> TwoFactorContrastSupport:
+    """Identify each distinct observed cell whose loss breaks a level contrast.
+
+    Uses exactly the structural additive-design assumptions of
+    audit_two_factor_additive_design. Removing a cell means removing all its
+    records, so repetition in a cell is not an alternate design path.
+    'single_cell_loss_robust' means any one distinct cell can be deleted
+    without making this contrast inestimable. It says nothing about joint
+    removals, causal effects, measurement precision or subject independence.
+    """
+    support = audit_two_factor_additive_design(records, a_levels=a_levels, b_levels=b_levels)
+    if not _member(within_factor, ("A", "B")):
+        raise ValueError("Contrast factor must be A or B.")
+    offset = len(a_levels)
+    levels = a_levels if within_factor == "A" else b_levels
+    start_at = 0 if within_factor == "A" else offset
+    if (not _identity(from_level) or not _identity(to_level) or from_level == to_level
+            or from_level not in levels or to_level not in levels):
+        raise ValueError("Contrast needs two distinct declared levels of one factor.")
+    source = start_at + levels.index(from_level)
+    target = start_at + levels.index(to_level)
+    n = offset + len(b_levels)
+    graph = [[] for _ in range(n)]
+    for cell, (i, j, _) in enumerate(support.cell_counts):
+        graph[i].append((offset + j, cell))
+        graph[offset + j].append((i, cell))
+
+    # Iterative depth-first bridge search (long alternating designs need no
+    # recursion). For a bridge, the child's DFS discovery interval is exactly
+    # the component cut off from source when the edge is removed.
+    enter = [-1] * n
+    low = [-1] * n
+    enter[source] = low[source] = 0
+    clock = 1
+    stack = [(source, -1, iter(graph[source]))]
+    cuts = []
+    while stack:
+        vertex, parent_cell, edges = stack[-1]
+        edge = next(edges, None)
+        if edge is None:
+            stack.pop()
+            if stack:
+                parent = stack[-1][0]
+                if low[vertex] > enter[parent]:
+                    cuts.append((enter[vertex], clock, parent_cell))
+                low[parent] = min(low[parent], low[vertex])
+            continue
+        neighbor, cell = edge
+        if cell == parent_cell:
+            continue
+        if enter[neighbor] == -1:
+            enter[neighbor] = low[neighbor] = clock
+            clock += 1
+            stack.append((neighbor, cell, iter(graph[neighbor])))
+        else:
+            low[vertex] = min(low[vertex], enter[neighbor])
+
+    if enter[target] == -1:
+        return TwoFactorContrastSupport("not_estimable", ())
+    essential = tuple(
+        support.cell_counts[cell]
+        for cell in sorted(cell for lo, hi, cell in cuts if lo <= enter[target] < hi)
+    )
+    return TwoFactorContrastSupport(
+        "single_cell_loss_fragile" if essential else "single_cell_loss_robust", essential
+    )
