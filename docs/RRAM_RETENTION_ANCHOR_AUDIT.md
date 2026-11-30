@@ -455,3 +455,12 @@ statistical independence assumed). A missing minus potential is not
 ground. Disjoint intervals contradict agreement under the declared bounds;
 touching or overlapping outer intervals do not certify actual voltage,
 polarity, or electrical compliance. No timing admission changes.
+
+An independently verified count of attempts with a failure in **either** stage
+can also constrain the same fixed roster: pass `--verified-final-failures N`
+to `audit_rram_retention_stage_bounds.py`. This must not be a late-only count
+or be inferred from the incomplete dispositions. It fixes the attempted
+cohort's numerator and yields sharp compatible ramp-survivor counts and
+late-failure risk bounds. If a survivor total is also supplied, both totals
+must be jointly feasible. If zero survivors remains possible, any reported
+conditional bounds apply only to completions with nonempty survivor cohorts.
