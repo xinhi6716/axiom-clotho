@@ -4,7 +4,7 @@
 //! consistent roster construction; the code cannot verify those assumptions.
 //! Finite intervals conservatively contain every finite binary64 observation
 //! accepted by the rounded residual-score threshold; they may be wider than
-//! that set.
+//! that set. Zero-centered intervals exactly match the rounded-score test.
 use crate::group_max_calibration::{
     calibrate_group_max, valid_key, CalibrationRow, GroupMaxCutoff, GroupMaxError, RowKey,
     MAX_CALIBRATION_ROWS,
@@ -211,13 +211,10 @@ pub fn calibrate_group_max_intervals<'a>(
             // For zero, distinct finite binary64 values differ by at least
             // the minimum subnormal, so their rounded subtraction is nonzero.
             let guard = if radius == 0.0 { radius } else { step(radius, true) };
-            if !guard.is_finite() {
-                return Err(QueryIntervalError::NonfiniteBound);
-            }
             let intervals = match realigned {
-                Some(values) => build_intervals(query_roster, values, guard),
-                None if reversed => build_intervals(query_roster, query_centers.iter().rev().map(|r| r.center), guard),
-                None => build_intervals(query_roster, query_centers.iter().map(|r| r.center), guard),
+                Some(values) => build_intervals(query_roster, values, radius, guard),
+                None if reversed => build_intervals(query_roster, query_centers.iter().rev().map(|r| r.center), radius, guard),
+                None => build_intervals(query_roster, query_centers.iter().map(|r| r.center), radius, guard),
             }?;
             Ok(GroupMaxIntervals::Finite { groups, rank, radius, intervals })
         }
@@ -227,12 +224,17 @@ pub fn calibrate_group_max_intervals<'a>(
 fn build_intervals<'a>(
     roster: &[RowKey<'a>],
     centers: impl IntoIterator<Item = f64>,
+    radius: f64,
     guard: f64,
 ) -> Result<Vec<QueryInterval<'a>>, QueryIntervalError> {
     roster.iter().copied().zip(centers).map(|(key, center)| {
         // Preserve even a signed-zero center for a point cutoff.
-        let (lower, upper) = if guard == 0.0 {
+        let (lower, upper) = if radius == 0.0 {
             (center, center)
+        } else if center == 0.0 {
+            // Subtracting either signed zero cannot change |y|, so no
+            // residual guard is needed, even at the maximum finite radius.
+            (-radius, radius)
         } else {
             (outward_sum(center, -guard, false)?, outward_sum(center, guard, true)?)
         };
