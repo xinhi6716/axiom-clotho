@@ -102,12 +102,25 @@ impl std::error::Error for RramError {}
 fn bounded(x: f64) -> bool {
     x.is_finite() && (x == 0.0 || (1e-150..=1e150).contains(&x.abs()))
 }
+#[inline(never)]
 fn id(x: &str) -> bool {
-    !x.is_empty()
-        && x.trim() == x
-        && x.chars().count() <= 128
-        && !x.chars().any(|c| c.is_control())
-        && !x.starts_with(['=', '+', '-', '@'])
+    let bytes = x.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if matches!(first, b'=' | b'+' | b'-' | b'@') {
+        return false;
+    }
+    if x.is_ascii() {
+        // Other ASCII whitespace is already a control character. Byte
+        // length and scalar count coincide for this common instrument path.
+        bytes.len() <= 128
+            && first != b' '
+            && bytes[bytes.len() - 1] != b' '
+            && !bytes.iter().any(u8::is_ascii_control)
+    } else {
+        x.trim() == x && x.chars().count() <= 128 && !x.chars().any(char::is_control)
+    }
 }
 fn settings(p: Settings) -> Result<(), RramError> {
     if !p.assumptions_accepted || !bounded(p.max_bracket_span_v) || p.max_bracket_span_v <= 0.0 {
@@ -320,7 +333,34 @@ fn median(values: &mut [f64]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::median;
+    use super::{id, median};
+
+    #[test]
+    fn acquisition_ids_match_scalar_contract_across_boundaries() {
+        fn scalar(s: &str) -> bool {
+            !s.is_empty()
+                && s.trim() == s
+                && s.chars().count() <= 128
+                && !s.chars().any(char::is_control)
+                && !s.starts_with(['=', '+', '-', '@'])
+        }
+        // ASCII control/space trimming, spreadsheet markers and Unicode
+        // scalars are distinct cases. Interior ASCII/Unicode space is legal.
+        for c in (0..=0x3000).chain([0x2028, 0x2029, 0x1f642, 0x10ffff])
+            .filter_map(char::from_u32)
+        {
+            for sample in [c.to_string(), format!("{}word", c),
+                           format!("a{}b", c), format!("word{}", c)] {
+                assert_eq!(id(&sample), scalar(&sample), "{sample:?}");
+            }
+        }
+        for value in ["a", "測", "🧪", "a🧪", " ", "💡 ", "=é"] {
+            for n in [0, 1, 16, 127, 128, 129, 256] {
+                let sample = value.repeat(n);
+                assert_eq!(id(&sample), scalar(&sample), "{sample:?}");
+            }
+        }
+    }
 
     #[test]
     fn selection_median_matches_full_sort_for_both_parities_and_orderings() {
