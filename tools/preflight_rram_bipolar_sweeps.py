@@ -328,7 +328,60 @@ def local_return_grid_support(traces, outcomes):
     return report
 
 
-def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None, compare_local_return_grids=False, voltage_slew_spec=None):
+def local_return_duration_support(traces, outcomes, limits):
+    """Compare durations over the same exact voltage interval, never across clocks."""
+    if len(limits) != 2 or any(not TOKEN.fullmatch(x) for x in limits):
+        raise ValueError("return-duration ratio band needs two exact fixed-point bounds")
+    lo, hi = map(Fraction, limits)
+    if not 0 < lo <= hi:
+        raise ValueError("return-duration ratio bounds must be positive and ordered")
+    def tally():
+        return dict.fromkeys(("below", "within", "above"), 0)
+    report = {
+        "ratio_definition": "return_elapsed_over_outbound_elapsed",
+        "traces_with_usable_local_geometry": 0,
+        "traces_without_usable_local_geometry": 0,
+        "by_polarity": {sign: {"single_step_spans": tally(),
+                               "spans_with_unmatched_interior_rows": tally(),
+                               "traces_with_any_span_outside_band": 0}
+                        for sign in ("positive", "negative")},
+        "physical_time_unit_verified": False,
+        "cross_reset_duration_verified": False,
+    }
+    for points, (status, _) in zip(traces.values(), outcomes):
+        if status != "four_local_clock_segments_with_matched_voltage_edges":
+            report["traces_without_usable_local_geometry"] += 1
+            continue
+        report["traces_with_usable_local_geometry"] += 1
+        legs = [{}]
+        previous = None
+        for t, v in points:
+            if previous is not None and t < previous:
+                legs.append({})
+            legs[-1][v] = (len(legs[-1]), Fraction(t))
+            previous = t
+        for polarity, index in (("positive", 0), ("negative", 2)):
+            outbound, back = legs[index:index + 2]
+            landmarks = sorted(outbound.keys() & back.keys())
+            bucket = report["by_polarity"][polarity]
+            has_outside = False
+            for left, right in zip(landmarks, landmarks[1:]):
+                o1, ot1 = outbound[left]
+                o2, ot2 = outbound[right]
+                r1, rt1 = back[left]
+                r2, rt2 = back[right]
+                outbound_dt, return_dt = abs(ot2 - ot1), abs(rt2 - rt1)
+                matched_steps = abs(o2 - o1) == 1 and abs(r2 - r1) == 1
+                span = "single_step_spans" if matched_steps else "spans_with_unmatched_interior_rows"
+                result = ("below" if return_dt < lo * outbound_dt else
+                          "above" if return_dt > hi * outbound_dt else "within")
+                bucket[span][result] += 1
+                has_outside |= result != "within"
+            bucket["traces_with_any_span_outside_band"] += has_outside
+    return report
+
+
+def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sha256=None, cadence_spec=None, apex_bands=None, bracket_limit=None, local_leg_rows=None, voltage_step_spec=None, expected_trace_roster=None, compare_local_return_grids=False, voltage_slew_spec=None, return_duration_ratio_band=None):
     expected = expected_trace_ids(expected_trace_roster) if expected_trace_roster is not None else None
     if bracket_limit is not None and local_clocks:
         raise ValueError("middle-zero bracket diagnostic requires global-clock geometry")
@@ -336,6 +389,8 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         raise ValueError("local leg row counts require confirmed local clocks")
     if compare_local_return_grids and not local_clocks:
         raise ValueError("return-grid comparison requires confirmed local clocks")
+    if return_duration_ratio_band is not None and not local_clocks:
+        raise ValueError("return-duration comparison requires confirmed local clocks")
     steps = declared_cadences(voltage_step_spec, "voltage step")
     if steps and not local_clocks:
         raise ValueError("local voltage step requires confirmed local clocks")
@@ -418,6 +473,9 @@ def audit(path, *, local_clocks=False, segment_roster=None, expected_geometry_sh
         )
     if compare_local_return_grids:
         report["local_return_grid_support"] = local_return_grid_support(traces, outcomes)
+    if return_duration_ratio_band is not None:
+        report["local_return_duration_support"] = local_return_duration_support(
+            traces, outcomes, return_duration_ratio_band)
     return report
 
 
@@ -453,6 +511,9 @@ def main():
     parser.add_argument("--compare-local-return-voltage-grids", action="store_true",
                         help="count exact shared and one-sided interior voltages within each trace/polarity; "
                              "requires confirmed local clocks, excludes zeros and the shared apex")
+    parser.add_argument("--local-return-duration-ratio-band", nargs=2, metavar=("MIN", "MAX"),
+                        help="closed return/outbound duration ratio band at common voltage landmarks; "
+                             "requires confirmed local clocks, diagnostic only")
     args = parser.parse_args()
     try:
         report = audit(args.csv, local_clocks=args.confirmed_four_local_segment_clocks,
@@ -461,7 +522,8 @@ def main():
                        bracket_limit=args.maximum_middle_zero_bracket_v, local_leg_rows=args.expected_local_leg_rows,
                        voltage_step_spec=args.local_voltage_step_v, expected_trace_roster=args.expected_trace_roster,
                        compare_local_return_grids=args.compare_local_return_voltage_grids,
-                       voltage_slew_spec=args.local_voltage_slew)
+                       voltage_slew_spec=args.local_voltage_slew,
+                       return_duration_ratio_band=args.local_return_duration_ratio_band)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
