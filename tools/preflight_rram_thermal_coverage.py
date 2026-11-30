@@ -1,7 +1,7 @@
 """Audit declared chamber-monitor intervals, not device temperature or retention."""
 import argparse
 import csv
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import json
@@ -52,9 +52,31 @@ def clock_identity(row):
     return key
 
 
+def shared_group_status(episodes, offset_hi):
+    """Summarize observed support under one common correction for this group."""
+    observed = [row for row in episodes if row is not None]
+    if not observed:
+        return "no_observed_blocks"
+    lo = max(row[0] for row in observed)
+    band_lo = max(row[1] for row in observed)
+    band_hi = min(row[2] for row in observed)
+    if max(lo, band_lo) > min(offset_hi, band_hi):
+        # An observed contradiction is conclusive even if other blocks are missing.
+        if all(max(lo, low) <= min(offset_hi, high) for _, low, high, _ in observed):
+            return "cross_episode_offset_conflict"
+        return "incompatible_observed_band"
+    if len(observed) != len(episodes) or any(row[3] for row in observed):
+        return "incomplete_observation"
+    if band_lo <= lo and offset_hi <= band_hi:
+        return "complete_in_band"
+    return "possible_not_certified"
+
+
 def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identity=False,
           diagnose_gap_topology=False, shared_offset=None, require_monitor_timebase=False,
-          diagnose_gap_duration=False):
+          diagnose_gap_duration=False, diagnose_cross_episode_offset=False):
+    if diagnose_cross_episode_offset and (shared_offset is None or not require_monitor_timebase):
+        raise ValueError("cross-episode offset requires the shared offset range and monitor timebase")
     if require_monitor_timebase and not require_monitor_identity:
         raise ValueError("monitor timebase requires a frozen monitor identity")
     source_field = ("monitor_id",) if require_monitor_identity else ()
@@ -123,6 +145,7 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         counts.update(uncertain_band=0, gap_and_uncertain_band=0)
     joint_conflict = 0
     patterns = Counter()
+    calibration_groups = defaultdict(list)
     planned_duration = gap_duration = longest_gap = Fraction(0)
 
     def record_gap(duration):
@@ -197,6 +220,9 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         if uncertain and not outside_band:
             key = "gap_and_uncertain_band" if gap else "uncertain_band"
         counts[key] += 1
+        if diagnose_cross_episode_offset:
+            key = (planned_monitor[name], *planned_clock[name])
+            calibration_groups[key].append((physical_lo, band_lo, band_hi, gap) if has_block else None)
     result = {"planned_episodes": len(plan), "by_monitor_status": counts}
     if require_monitor_identity:
         result["wrong_monitor_intersecting_blocks"] = wrong_monitor
@@ -215,6 +241,12 @@ def audit(plan_path, monitor_path, *, sensor_error=None, require_monitor_identit
         }
     if shared_offset is not None:
         result["episodes_with_joint_offset_conflict"] = joint_conflict
+    if diagnose_cross_episode_offset:
+        result["cross_episode_offset_support"] = {
+            "monitor_timebases": len(calibration_groups),
+            "by_status": dict(Counter(shared_group_status(rows, offset_hi)
+                                      for rows in calibration_groups.values())),
+        }
     return result
 
 
@@ -240,6 +272,9 @@ def main():
     parser.add_argument("--diagnose-gap-duration", action="store_true",
                         help="report exact elapsed coverage of the planned windows; observed includes all "
                              "eligible blocks, even out-of-band, and does not imply specimen temperature")
+    parser.add_argument("--diagnose-cross-episode-offset", action="store_true",
+                        help="assume one stable correction per planned monitor/clock/epoch across episodes; "
+                             "requires a shared offset range and frozen monitor timebase")
     args = parser.parse_args()
     try:
         result = audit(args.plan, args.monitor, sensor_error=args.sensor_error_bound_c,
@@ -247,7 +282,8 @@ def main():
                        diagnose_gap_topology=args.diagnose_gap_topology,
                        shared_offset=args.shared_offset_range_c,
                        require_monitor_timebase=args.require_monitor_timebase,
-                       diagnose_gap_duration=args.diagnose_gap_duration)
+                       diagnose_gap_duration=args.diagnose_gap_duration,
+                       diagnose_cross_episode_offset=args.diagnose_cross_episode_offset)
     except (OSError, ValueError, InvalidOperation, csv.Error):
         parser.exit(2, "invalid thermal metadata: check input files and declared intervals\n")
     print(json.dumps(result, sort_keys=True))

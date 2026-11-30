@@ -60,3 +60,26 @@ clock, supply the already validated reference timebase for both files.
 This check does not estimate alignment, prove that a single clock never
 reset, or infer temperature during gaps. Existing inputs and outputs
 are unchanged when this option is omitted.
+
+## Check one correction across complete or incomplete episodes
+
+When calibration evidence justifies an unchanged additive correction across
+episodes, add `--diagnose-cross-episode-offset` with
+`--shared-offset-range-c MIN MAX --require-monitor-identity --require-monitor-timebase`.
+The extra diagnostic intersects observed band constraints for each exact
+planned monitor, clock and epoch; changing any one starts a separate group.
+The shared physical correction domain is restricted by all observed minima
+before checking compatibility. Two individually possible episodes taking the
+same nominal band [20,24] can require corrections [1,2] and [−2,−1],
+respectively, and thus contradict the shared model. The diagnostic counts
+this as `cross_episode_offset_conflict` when each episode is independently
+possible within the same physical correction domain. An already-incompatible
+episode contributes `incompatible_observed_band` instead.
+
+Observed conflicts are reported even if part of the plan is unobserved.
+Otherwise a gap means `incomplete_observation` (or `no_observed_blocks` if
+nothing eligible was recorded); compatible and complete groups are counted as
+`possible_not_certified` unless every physically possible correction stays
+in band. Existing episode counts and exit status remain unchanged; no monitor
+identifiers are returned. Matching metadata alone cannot establish calibration
+stability, specimen temperature, or tolerance to unobserved excursions.
