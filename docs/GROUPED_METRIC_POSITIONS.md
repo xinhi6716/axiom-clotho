@@ -95,3 +95,11 @@ predictions. A low ceiling points to overlap or inversion under this decision
 rule; a large gap points to avoidable *on these same labels* threshold loss.
 Do not use these retrospective thresholds to choose parameters or present
 the ceiling as external predictive accuracy.
+
+When hardware or deployment requires one common threshold, opt into
+`include_shared_empirical_ceiling=True` to report both ceilings and their
+difference under the same weighting. Tied currents cross the shared cutoff
+simultaneously even if they are from different groups. A nonzero difference
+quantifies the retrospective cost of enforcing one cutoff on these maps;
+it neither establishes that per-map thresholds generalize nor licenses fitting
+on the labeled evaluation cohort.

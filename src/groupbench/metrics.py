@@ -2869,8 +2869,28 @@ def _map_threshold_success_ceiling(currents, n_hrs, n_lrs):
     return Fraction(best, 2 * n_hrs * n_lrs)
 
 
+def _shared_read_threshold_success_ceiling(plan, stats, currents, group_sizes):
+    # Sweep a single threshold over the entire cohort. Contributions at
+    # identical currents must cross together, even from different maps.
+    increments = {}
+    for key, current_counts in currents.items():
+        group = plan[key][0]
+        h, l = stats[key]
+        common = 2 * len(group_sizes) * group_sizes[group]
+        hrs_weight, lrs_weight = Fraction(1, common * h[0]), Fraction(1, common * l[0])
+        for value, (nh, nl) in current_counts.items():
+            increment = nl * lrs_weight - nh * hrs_weight
+            increments[value] = increments.get(value, 0) + increment
+    score = best = Fraction(1, 2)
+    for value in sorted(increments, reverse=True):
+        score += increments[value]
+        best = max(best, score)
+    return best
+
+
 def compare_grouped_read_references(rows, *, expected_maps, references,
-                                    include_empirical_ceiling=False):
+                                    include_empirical_ceiling=False,
+                                    include_shared_empirical_ceiling=False):
     """Compare two frozen current references on a nested read benchmark.
 
     Each map in expected_maps has (group_id, tuple/list of planned draw IDs).
@@ -2890,12 +2910,16 @@ def compare_grouped_read_references(rows, *, expected_maps, references,
     move together, and constant decisions are allowed). It provides an exact
     balanced-success ceiling and two gaps, not a trainable threshold estimate,
     an attainable deployment guarantee, or an extra fitted comparator.
+    The shared option reports both ceilings and their difference, the
+    empirical cost of requiring one common threshold across maps.
     References are caller-supplied
     out-of-sample predictions; this function cannot certify provenance,
     independence, or the high-current LRS convention for an instrument.
     """
     if type(include_empirical_ceiling) is not bool:
         raise ValueError("include_empirical_ceiling must be Boolean.")
+    if type(include_shared_empirical_ceiling) is not bool:
+        raise ValueError("include_shared_empirical_ceiling must be Boolean.")
     if (type(expected_maps) is not dict or not expected_maps
             or type(references) is not dict or references.keys() != expected_maps.keys()
             or not _bounded_paired_sequence(rows) or len(expected_maps) > len(rows)):
@@ -2919,7 +2943,8 @@ def compare_grouped_read_references(rows, *, expected_maps, references,
         raise ValueError("Observed rows must exhaust the frozen draw roster.")
     # For each state: count, exact sum, correct A, correct B.
     stats = {key: [[0, Fraction(0), 0, 0], [0, Fraction(0), 0, 0]] for key in plan}
-    currents = {key: {} for key in plan} if include_empirical_ceiling else None
+    want_ceiling = include_empirical_ceiling or include_shared_empirical_ceiling
+    currents = {key: {} for key in plan} if want_ceiling else None
     for row in rows:
         if type(row) is not tuple or len(row) != 4:
             raise ValueError("Each draw needs a map, draw ID, Boolean LRS label and current.")
@@ -2976,7 +3001,13 @@ def compare_grouped_read_references(rows, *, expected_maps, references,
             ceiling = sum(ceilings) / len(ceilings)
             report_ceiling(by_group[group], ceiling)
             group_ceilings.append(ceiling)
-        report_ceiling(equal_group, sum(group_ceilings) / len(group_ceilings))
+        per_map_ceiling = sum(group_ceilings) / len(group_ceilings)
+        report_ceiling(equal_group, per_map_ceiling)
+        if include_shared_empirical_ceiling:
+            shared = _shared_read_threshold_success_ceiling(
+                plan, stats, currents, {group: len(maps) for group, maps in per_group.items()})
+            equal_group.update(empirical_shared_threshold_success_ceiling=shared,
+                               empirical_cost_of_shared_threshold=per_map_ceiling - shared)
     return {"maps": len(plan), "draws": total,
             "nonincreasing_state_mean_maps": sum(v[4] for g in per_group.values() for v in g),
             "by_group": by_group, "equal_group": equal_group}
