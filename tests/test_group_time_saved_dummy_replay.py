@@ -182,3 +182,40 @@ class SavedTemporalExactIntegerReplayTests(unittest.TestCase):
                 self.assertEqual(validate_group_forward_evaluation_bundle(out).n_tested_rows, 3)
                 _reseal_last_dummy(plan, out, 10.0)
                 self.assertEqual(validate_group_forward_evaluation_bundle(out).n_tested_rows, 3)
+
+
+class SavedTemporalConstantRidgeReplayTests(unittest.TestCase):
+    def test_resealed_ridge_fails_for_a_reconstructible_constant_training_roster(self):
+        for targets, expected in (([2.0, 2.0, 2.0], 2), ([-3.0, -3.0, -3.0], 2),
+                                  ([2.0, 2.0, -1.0], 0)):
+            with self.subTest(targets=targets), tempfile.TemporaryDirectory() as tmp:
+                plan, out = _three_target_bundle(tmp, targets)
+                self.assertEqual(plan.folds[-1].train.rows, (0, 1, 2))
+                self.assertEqual(validate_group_forward_evaluation_bundle(out).n_tested_rows, 3)
+                path = out / "temporal_result.json"
+                envelope = json.loads(path.read_bytes())
+                document = envelope["result"]
+                rows = document["predictions"]
+                self.assertEqual(rows[-1]["observed"], 50.0)
+                if expected:
+                    self.assertEqual(rows[-1]["prediction_ridge_alpha_1"], targets[0])
+                rows[-1]["prediction_ridge_alpha_1"] += 1.0
+                document["metrics"] = _metrics(rows, plan)
+                raw = _canonical(envelope)
+                path.write_bytes(raw)
+                (out / "checksums.json").write_bytes(_canonical({
+                    "algorithm": "sha256",
+                    "files": {"temporal_result.json": hashlib.sha256(raw).hexdigest()}
+                }))
+                self.assertEqual(verify_bundle(out).bundle_type, "temporal_evaluation")
+                before = {p.name: p.read_bytes() for p in out.iterdir()}
+                run = subprocess.run(
+                    [sys.executable, "-m", "groupbench", "validate-group-forward-bundle", str(out)],
+                    env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+                    capture_output=True, text=True, timeout=45)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                if expected:
+                    self.assertEqual(run.stdout, "")
+                    self.assertIn("Saved temporal bundle is invalid", run.stderr)
+                    self.assertNotIn(str(out), run.stderr)
+                self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, before)

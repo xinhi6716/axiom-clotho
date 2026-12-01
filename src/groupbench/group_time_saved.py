@@ -578,7 +578,7 @@ def _metric_equal(saved, expected, *, field=None):
         _equal(saved, expected, "Saved metric identities, counts, order or nulls are inconsistent.")
 
 
-def _check_reconstructible_target_means(folds, records, dummy_by_window):
+def _check_reconstructible_baseline_predictions(folds, records, dummy_by_window):
     # Training rosters are forward and only expand. A one-row fit has
     # revealed that row's target numerically, even if the warm-up row is
     # absent from the held prediction roster. Compare means numerically
@@ -589,6 +589,8 @@ def _check_reconstructible_target_means(folds, records, dummy_by_window):
     warmup_target = struct.unpack("<d", dummy_by_window[folds[0].index])[0]
     observed = {row["row_position"]: row["observed"] for row in records}
     observed[warmup] = warmup_target
+    varying_ridge_windows = {row["window_index"] for row in records
+                             if row["prediction_ridge_alpha_1"] != row["prediction_dummy_mean"]}
     for fold in folds[1:]:
         training = fold.train.rows
         if len(training) < 2 or any(index not in observed for index in training):
@@ -609,6 +611,15 @@ def _check_reconstructible_target_means(folds, records, dummy_by_window):
         actual = struct.unpack("<d", dummy_by_window[fold.index])[0]
         if not math.isfinite(expected) or actual != expected:
             _reject("Saved Dummy mean disagrees with reconstructible training targets.")
+        # With an exact constant target mean, Ridge centers every target to
+        # zero, giving zero coefficients regardless of retained feature data.
+        # Use the exact-integer bound so all supported numeric reductions are
+        # exact and no reconstructed feature vector or backend fit is needed.
+        target = targets[0]
+        if (fold.index in varying_ridge_windows and target.is_integer()
+                and len(targets) * abs(int(target)) <= 2**53
+                and all(value == target for value in targets)):
+            _reject("Saved Ridge predictions disagree with reconstructible constant training targets.")
 
 
 def _check_document(document):
@@ -683,7 +694,7 @@ def _check_document(document):
     except (ValueError, TypeError, OverflowError, FloatingPointError):
         _reject("Saved metric arithmetic is unsupported or nonfinite; rescale numeric units.")
     _metric_equal(document["metrics"], expected)
-    _check_reconstructible_target_means(plan.folds, records, dummy_by_window)
+    _check_reconstructible_baseline_predictions(plan.folds, records, dummy_by_window)
     return plan
 
 

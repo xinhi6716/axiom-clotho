@@ -143,8 +143,12 @@ exact retained bytes, not a reserialization.
    targets are integers and their exact sum of absolute magnitudes is at most
    2⁵³. The latter bound makes every intermediate binary64 sum exact regardless
    of reduction order; only the final division can round. Other longer
-   reductions and missing targets are not reconstructed. This checks internal
-   consistency, not the authenticity of the retained targets or an actual fit.
+   reductions and missing targets are not reconstructed. When an entirely
+   reconstructible training roster has one repeated integer target and the
+   same exact-summation bound holds, the Ridge intercept must equal that
+   target and the slopes must be zero, so every saved Ridge prediction in
+   that window must also match it. This checks internal consistency, not the
+   authenticity of the retained targets or an actual fit.
    Untested predictions are prohibited.
 5. **Metrics from retained values.** Recompute pooled metrics directly across
    tested rows, per-window scores in window order, and per-group scores in first
