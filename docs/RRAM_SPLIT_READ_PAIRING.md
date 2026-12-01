@@ -238,3 +238,23 @@ range of forecast offsets across their deletion scenarios as an integer or a
 rational string, or null when there are no robust addresses. This is a finite roster
 sensitivity diagnostic, not a confidence interval, independent validation, or
 a claim about future time gaps. The original bracket report is unchanged.
+
+### Restrict both ADC comparison fits to strictly shorter elapsed durations
+
+Use `--adc-elapsed-past-window RADIUS_SECONDS MIN_ADDRESSES` with a fixed
+positive radius and minimum distinct local donor addresses. For a held
+address at elapsed duration (t), the local fit uses the exact half-open
+interval `[t - radius, t)`; the pooled comparator uses *all* strictly shorter
+durations. Require at least one older donor outside the window so their fit
+rosters differ. No equal-duration address is included in either fit,
+regardless of its identity or CSV order; the whole tied block is scored
+before it becomes eligible for any longer-duration address.
+
+The three forecasts (local lower median, all shorter lower median, and
+persistence) share the same supported lanes and retained full denominator.
+The report separates insufficient local coverage from a missing outside
+donor. All losses are in native ADC codes, with exact address-level comparisons
+and no projection. Eligibility is entirely duration- and roster-based.
+Elapsed duration is not an acquisition timestamp: this assesses duration
+ordering only, not whether shorter-duration measurements were chronologically
+available, a causal effect, calibration, or cross-capture transfer.
