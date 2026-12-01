@@ -1,0 +1,40 @@
+# Audit explicit sub-sweep coverage
+
+Use this to qualify inputs before reporting a complete-sweep metric. Supply IDs
+and ordinals from independent sequence metadata, not from the table width, a
+voltage sort, or an export's nominal dimension metadata. For example, the
+[B1500 abnormal stop procedure](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=332)
+can advance the outer variable when a subordinate sweep ends early.
+
+```sh
+python tools/check_sweep_coverage.py plan.csv samples.csv --require-complete
+```
+
+The plan CSV header is `sub_sweep_id,expected_points,termination`. Use one row
+per planned sub-sweep, including completely absent ones. The ID is a unique
+nonblank string without whitespace or controls. `expected_points` comes from
+the intended protocol and defines one-based ordinals. Termination is declared
+from acquisition evidence: `completed`, `truncated`, or `unknown`. Neither the
+presence of the last ordinal nor the count of exported rows proves completion.
+
+The sample CSV header is `sub_sweep_id,ordinal,current_status,current_A`.
+Point ordinals may appear in any file order but must be unique within the named
+sub-sweep and lie within its plan. Status is explicitly supplied:
+
+- `observed`: qualified finite decimal current in A, including measured zero.
+- `missing`: no current was supplied; the current field must be blank.
+- `invalid`: a row was recorded but its current is disqualified.
+- `unknown`: evidence is insufficient to establish that the current qualifies.
+
+For `invalid` and `unknown`, the value may be blank, or may retain a finite
+decimal for provenance. Those states never count as qualified observations.
+Translate raw status flags before producing this input, retaining the original
+export separately. This checker does not interpret instrument status codes.
+
+The report separates absent ordinals (inclusive ranges), present rows with
+missing/invalid/unknown current, and declared termination. It marks a block as
+eligible for complete-sweep scoring only if acquisition is declared completed
+and every planned ordinal has qualified current. The report does not compute a
+metric or verify that the supplied identities and declarations are authentic.
+It returns 2 for malformed input; otherwise 0 unless `--require-complete` is
+set and at least one sub-sweep is ineligible (1, with the same JSON report).

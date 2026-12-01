@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Audit explicitly identified sub-sweeps and their one-based point coverage.
+
+See docs/SWEEP_COVERAGE.md for the two input schemas and output semantics.
+"""
+import argparse
+import csv
+import json
+import re
+import sys
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+
+PLAN_COLUMNS = ("sub_sweep_id", "expected_points", "termination")
+SAMPLE_COLUMNS = ("sub_sweep_id", "ordinal", "current_status", "current_A")
+TERMINATIONS = ("completed", "truncated", "unknown")
+CURRENT_STATES = ("observed", "missing", "invalid", "unknown")
+ID_PATTERN = re.compile(r"[^\s\x00-\x1f\x7f]+")
+
+
+def rows(stream, fields, name):
+    reader = csv.reader(stream, strict=True)
+    if next(reader, None) != list(fields):
+        raise ValueError(f"{name}: expected header {','.join(fields)}")
+    for record in reader:
+        context = f"{name}: line {reader.line_num}"
+        if len(record) != len(fields):
+            raise ValueError(f"{context}: expected {len(fields)} columns")
+        yield context, record
+
+
+def positive_int(token, context, field):
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", token):
+        raise ValueError(f"{context}: {field} must be a positive integer (max 999999999)")
+    return int(token)
+
+
+def validate_current(status, token, context):
+    if status not in CURRENT_STATES:
+        raise ValueError(f"{context}: unrecognized current_status {status!r}")
+    if status == "missing" and token:
+        raise ValueError(f"{context}: missing current must be blank")
+    if status == "observed" or token:
+        if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", token):
+            raise ValueError(f"{context}: supplied current_A must be a finite decimal")
+        try:
+            value = Decimal(token)
+        except InvalidOperation as exc:
+            raise ValueError(f"{context}: supplied current_A must be a finite decimal") from exc
+        if not value.is_finite():
+            raise ValueError(f"{context}: supplied current_A must be a finite decimal")
+
+
+def missing_ranges(ordinals, expected):
+    gaps = []
+    previous = 0
+    for ordinal in sorted(ordinals):
+        if ordinal > previous + 1:
+            gaps.append([previous + 1, ordinal - 1])
+        previous = ordinal
+    if previous < expected:
+        gaps.append([previous + 1, expected])
+    return gaps
+
+
+def audit(plan_stream, sample_stream):
+    plan = {}
+    for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
+        if not ID_PATTERN.fullmatch(key) or key in plan:
+            raise ValueError(f"{context}: empty, malformed or duplicate sub_sweep_id {key!r}")
+        if termination not in TERMINATIONS:
+            raise ValueError(f"{context}: unrecognized termination {termination!r}")
+        plan[key] = (positive_int(count, context, "expected_points"), termination, {})
+    if not plan:
+        raise ValueError("plan requires at least one sub-sweep")
+    for context, (key, step, status, current) in rows(sample_stream, SAMPLE_COLUMNS, "samples"):
+        if key not in plan:
+            raise ValueError(f"{context}: unplanned sub_sweep_id {key!r}")
+        expected, _, points = plan[key]
+        ordinal = positive_int(step, context, "ordinal")
+        if ordinal > expected or ordinal in points:
+            raise ValueError(f"{context}: out-of-plan or duplicate ordinal {ordinal} for {key!r}")
+        validate_current(status, current, context)
+        points[ordinal] = status
+    blocks = []
+    for key, (expected, termination, points) in plan.items():
+        counts = Counter(points.values())
+        observed = counts["observed"]
+        blocks.append({
+            "sub_sweep_id": key,
+            "termination": termination,
+            "expected_points": expected,
+            "rows_present": len(points),
+            "ordinals_absent": expected - len(points),
+            "absent_ordinal_ranges": missing_ranges(points, expected),
+            "present_by_current_status": {status: counts[status] for status in CURRENT_STATES},
+            "rows_complete": len(points) == expected,
+            "current_coverage_complete": observed == expected,
+            "eligible_for_complete_sweep_scoring": termination == "completed" and observed == expected,
+        })
+    return {
+        "sub_sweep_count": len(blocks),
+        "expected_points": sum(row["expected_points"] for row in blocks),
+        "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
+        "all_sub_sweeps_eligible": all(row["eligible_for_complete_sweep_scoring"] for row in blocks),
+        "sub_sweeps": blocks,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", help="explicit planned sub-sweep and termination CSV")
+    parser.add_argument("samples", help="explicit ordinal and current status CSV")
+    parser.add_argument("--require-complete", action="store_true",
+                        help="return 1 if any planned sub-sweep is not eligible; still write report")
+    args = parser.parse_args(argv)
+    try:
+        with open(args.plan, newline="", encoding="utf-8-sig") as plan:
+            with open(args.samples, newline="", encoding="utf-8-sig") as samples:
+                result = audit(plan, samples)
+    except (OSError, ValueError, csv.Error) as exc:
+        print(f"sweep coverage: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(args.require_complete and not result["all_sub_sweeps_eligible"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
