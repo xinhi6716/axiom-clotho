@@ -46,3 +46,15 @@ and every planned ordinal has qualified current. The report does not compute a
 metric or verify that the supplied identities and declarations are authentic.
 It returns 2 for malformed input; otherwise 0 unless `--require-complete` is
 set and at least one sub-sweep is ineligible (1, with the same JSON report).
+
+### Bind an independently recorded plan
+
+For confirmatory use, record the SHA-256 of the exact plan bytes before
+samples or outcomes are inspected. Supply it with `--plan-sha256 HEX`.
+The checker verifies the digest before parsing the same bytes and emits
+`plan_sha256` only when verified. A shortened roster, a modified termination
+label, or even a changed newline convention fails with exit status 2 and
+no JSON. The digest pins the roster to the declared value; a digest computed
+after editing the plan is not evidence of predeclaration. In particular,
+if termination is only assigned at acquisition, a digest of that file
+pins the resulting record, not the earlier timing of its design.

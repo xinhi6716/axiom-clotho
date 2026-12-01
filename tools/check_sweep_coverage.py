@@ -5,6 +5,8 @@ See docs/SWEEP_COVERAGE.md for the two input schemas and output semantics.
 """
 import argparse
 import csv
+import hashlib
+import io
 import json
 import re
 import sys
@@ -121,15 +123,28 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", help="explicit planned sub-sweep and termination CSV")
     parser.add_argument("samples", help="explicit ordinal and current status CSV")
+    parser.add_argument("--plan-sha256",
+                        help="independently recorded SHA-256 of the original planned roster bytes")
     parser.add_argument("--require-complete", action="store_true",
                         help="return 1 if any planned sub-sweep is not eligible; still write report")
     parser.add_argument("--acquisition-order", action="store_true",
                         help="validate per-sweep ordinal order when file order is acquisition order")
     args = parser.parse_args(argv)
     try:
-        with open(args.plan, newline="", encoding="utf-8-sig") as plan:
-            with open(args.samples, newline="", encoding="utf-8-sig") as samples:
-                result = audit(plan, samples, acquisition_order=args.acquisition_order)
+        if args.plan_sha256 is None:
+            plan = open(args.plan, newline="", encoding="utf-8-sig")
+        else:
+            if not re.fullmatch(r"[0-9a-f]{64}", args.plan_sha256):
+                raise ValueError("expected lowercase 64-digit plan SHA-256")
+            with open(args.plan, "rb") as original:
+                raw = original.read()
+            if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
+                raise ValueError("plan SHA-256 mismatch")
+            plan = io.StringIO(raw.decode("utf-8-sig"), newline="")
+        with plan, open(args.samples, newline="", encoding="utf-8-sig") as samples:
+            result = audit(plan, samples, acquisition_order=args.acquisition_order)
+        if args.plan_sha256 is not None:
+            result["plan_sha256"] = args.plan_sha256
     except (OSError, ValueError, csv.Error) as exc:
         print(f"sweep coverage: {exc}", file=sys.stderr)
         return 2
