@@ -55,3 +55,12 @@ blank lines, and quoted multiline fields affect this location; the
 zero-based measurement index is unchanged. Auxiliary-only trailing rows
 remain outside the selected trace. Combine this option with
 `--source-sha256` to pin the exact source bytes you use to look up a record.
+
+If neither selected channel declares Dimension1, a trailing record that
+contains only other channel values does not prove an I/V slot exists at
+that index. Conversion rejects this ambiguous extent even when the auxiliary
+channel is not selected as status. Blank I/V records before a later populated
+I/V row, or wholly blank trailing records with no auxiliary-only tail, still
+retain their original index. Export both selected dimensions to distinguish
+an actual trailing I/V blank from auxiliary padding; the archive reader
+remains available for the unprojected records.

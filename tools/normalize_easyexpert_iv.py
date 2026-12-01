@@ -48,6 +48,20 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError(f"ambiguous I/V extent: one selected channel declares Dimension1 "
                              f"{declared}, but the other is undeclared and the block contains "
                              f"{parsed} Data Value rows")
+    if voltage_size is None and current_size is None:
+        v_col, i_col = channels[voltage][0], channels[current][0]
+        first_auxiliary_tail = None
+        for sample in report["samples"]:
+            values = sample["values"]
+            if values[v_col].strip() or values[i_col].strip():
+                # Auxiliaries on earlier blank I/V rows are interior, not tail.
+                first_auxiliary_tail = None
+            elif first_auxiliary_tail is None and any(value.strip() for value in values):
+                first_auxiliary_tail = sample["source_line_end"]
+        if first_auxiliary_tail is not None:
+            raise ValueError(
+                f"line {first_auxiliary_tail}: ambiguous I/V extent: neither selected channel "
+                "declares Dimension1 and trailing rows contain only other channel values")
     # A longer auxiliary vector can keep the tagged block going beyond both
     # selected vectors. Preserve interior blank records, not auxiliary tail rows.
     selected_count = voltage_size if voltage_size is not None else parsed
