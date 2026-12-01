@@ -90,6 +90,23 @@ impl PairedAbsoluteErrorSum {
     }
 
     pub(crate) fn mean(self, rows: usize) -> Option<(f64, Ordering)> {
+        self.rounded_ratio(rows as u64)
+    }
+
+    /// Average two exact means with no rounding or overflow of either input.
+    pub(crate) fn midpoint_mean(&self, rows: usize, other: &Self, other_rows: usize)
+        -> (Option<f64>, Ordering)
+    {
+        let (r, s) = (rows as u64, other_rows as u64);
+        let combined = Self {
+            positive: scaled_sum(&self.positive, s, &other.positive, r),
+            negative: scaled_sum(&self.negative, s, &other.negative, r),
+        };
+        let sign = combined.direction();
+        (combined.rounded_ratio(2 * r * s).map(|(value, _)| value), sign)
+    }
+
+    fn rounded_ratio(self, divisor: u64) -> Option<(f64, Ordering)> {
         let direction = self.direction();
         let (mut larger, smaller) = match direction {
             Ordering::Equal => return Some((0.0, direction)),
@@ -104,10 +121,28 @@ impl PairedAbsoluteErrorSum {
             borrow = borrow_a || borrow_b;
         }
         debug_assert!(!borrow);
-        let value = rounded_mean(larger, rows as u64)?;
+        let value = rounded_mean(larger, divisor)?;
         let value = if value != 0.0 && direction == Ordering::Less { -value } else { value };
         Some((value, direction))
     }
+}
+
+fn scaled_sum(a: &ExactMagnitude, a_rows: u64, b: &ExactMagnitude, b_rows: u64)
+    -> ExactMagnitude
+{
+    // At most 20,000 source rows (across the two midpoint groups);
+    // each same-sign term is < 2^2098 and is scaled by at most 20,000.
+    // Even collecting all terms leaves spare bits in 34 limbs.
+    let mut carry = 0_u128;
+    let mut combined = ExactMagnitude::default();
+    for i in 0..WORDS {
+        let value = u128::from(a.0[i]) * u128::from(a_rows)
+            + u128::from(b.0[i]) * u128::from(b_rows) + carry;
+        combined.0[i] = value as u64;
+        carry = value >> 64;
+    }
+    debug_assert_eq!(carry, 0);
+    combined
 }
 
 fn add_word(sum: &mut Magnitude, mut slot: usize, mut amount: u64) {
@@ -120,7 +155,7 @@ fn add_word(sum: &mut Magnitude, mut slot: usize, mut amount: u64) {
 }
 
 fn rounded_mean(mut quotient: Magnitude, divisor: u64) -> Option<f64> {
-    // Per-limb division is exact, with remainder < divisor <= 20,000.
+    // Per-limb division is exact, with remainder < divisor <= 2 * 20,000^2.
     let mut remainder = 0_u64;
     for word in quotient.iter_mut().rev() {
         let dividend = (u128::from(remainder) << 64) | u128::from(*word);

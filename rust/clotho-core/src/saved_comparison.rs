@@ -504,3 +504,56 @@ pub fn compare_saved_grouped_mae_range<'a>(
         best: summary(best, n_best),
     })
 }
+
+/// The descriptive median of exact within-group paired MAE advantages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedGroupedMaeMedian<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    pub n_groups: usize,
+    /// Exact median rounded once to binary64, absent on rounding overflow.
+    pub mae_advantage: Option<f64>,
+    /// Exact median advantage versus zero, before rounding.
+    pub direction: Ordering,
+}
+
+/// Compare fixed saved predictions with equal weight per declared group.
+///
+/// Each group contributes its exact mean of baseline minus model absolute
+/// errors. For even group counts take the arithmetic midpoint of the two
+/// exact central means, without separately rounding them. This is a
+/// descriptive statistic, not a confidence interval or unit identity check.
+pub fn compare_saved_grouped_mae_median<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+    group_labels: &[&'a str],
+) -> Result<SavedGroupedMaeMedian<'a>, SavedGroupMarginError> {
+    validate_triplet(observed, model, baseline)?;
+    let sums = sum_grouped_mae(observed, model, baseline, group_labels, None)?;
+    let n_groups = sums.len();
+    let mut indexes: Vec<_> = (0..n_groups).collect();
+    let compare = |&a: &usize, &b: &usize| {
+        sums[a].2.cmp_mean(sums[a].1, &sums[b].2, sums[b].1)
+    };
+    let (left, upper, _) = indexes.select_nth_unstable_by(n_groups / 2, compare);
+    let upper = *upper;
+    let (_, upper_rows, upper_sum) = &sums[upper];
+    let (mae_advantage, direction) = if n_groups % 2 == 0 {
+        let lower = *left.iter().max_by(|a, b| compare(a, b)).expect("even nonempty group count");
+        let (_, lower_rows, lower_sum) = &sums[lower];
+        lower_sum.midpoint_mean(*lower_rows, upper_sum, *upper_rows)
+    } else {
+        (
+            upper_sum.clone().mean(*upper_rows).map(|(value, _)| value),
+            upper_sum.direction(),
+        )
+    };
+    Ok(SavedGroupedMaeMedian {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        n_groups,
+        mae_advantage,
+        direction,
+    })
+}
