@@ -1,0 +1,131 @@
+from collections import Counter
+from fractions import Fraction
+import importlib.util
+import json
+from pathlib import Path
+from random import Random
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "tools" / "audit_held_voltage_support.py"
+SPEC = importlib.util.spec_from_file_location("audit_held_voltage_support", SCRIPT)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+def brute(doc):
+    """Independently enumerate donors and check exact Fraction membership."""
+    floor = doc["minimum_other_devices"]
+    points = Counter()
+    eligible = {}
+    for query in doc["held"]:
+        summary = eligible.setdefault(query["device"], [])
+        for raw in query["voltages"]:
+            if raw is None:
+                points["missing_voltage"] += 1
+                summary.append(False)
+                continue
+            v = Fraction(raw)
+            a, b = set(), set()
+            for row in doc["training"]:
+                if row["device"] == query["device"]:
+                    continue
+                if any(Fraction(lo) <= v <= Fraction(hi) for lo, hi in row["intervals"]):
+                    a.add(row["device"])
+                    if row["slot"] == query["slot"]:
+                        b.add(row["device"])
+            category = "both_supported" if len(b) >= floor else (
+                "pooled_only_supported" if len(a) >= floor else "neither_supported")
+            points[category] += 1
+            summary.append(len(b) >= floor)
+    groups = Counter("full" if all(flags) else "partial" if any(flags) else "none"
+                     for flags in eligible.values())
+    return (points, groups)
+
+
+def witness():
+    return {
+        "schema_version": 1,
+        "voltage_unit": "V",
+        "minimum_other_devices": 2,
+        "training": [
+            {"device": "device-a", "slot": "early", "intervals": [["0", "1"]]},
+            {"device": "device-a", "slot": "late", "intervals": [["1", "3"]]},
+            {"device": "device-b", "slot": "early", "intervals": [["1", "2"]]},
+            {"device": "device-c", "slot": "late", "intervals": [["0", "2"]]},
+        ],
+        "held": [
+            {"device": "held-out", "slot": "early", "voltages": ["1", "2", "5", None]},
+            {"device": "device-a", "slot": "early", "voltages": ["1"]},
+            {"device": "held-out", "slot": "late", "voltages": ["2"]},
+        ],
+    }
+
+
+class VoltageSupportTests(unittest.TestCase):
+    def test_exact_against_independent_membership_oracle(self):
+        rng = Random(81723)
+        for _ in range(650):
+            def num(n):
+                return ("-" if n < 0 else "") + f"{abs(n)//10}.{abs(n)%10}"
+
+            rows, held = [], []
+            for i in range(6):
+                for j in range(3):
+                    if i < 5 and rng.randrange(3):
+                        ranges = [sorted([rng.randrange(-20, 20), rng.randrange(-20, 20)])
+                                  for _ in range(rng.randrange(1, 5))]
+                        rows.append({"device": f"d{i}", "slot": f"s{j}",
+                                     "intervals": [list(map(num, limits)) for limits in ranges]})
+                    if rng.randrange(3):
+                        held.append({"device": f"d{i}", "slot": f"s{j}",
+                                     "voltages": [num(rng.randrange(-20, 20)) if rng.randrange(10)
+                                                  else None for _ in range(rng.randrange(1, 6))]})
+            self.assertTrue(rows and held)
+            d = {"schema_version": 1, "voltage_unit": "V", "minimum_other_devices": rng.randrange(1, 6),
+                 "training": rows, "held": held}
+            result = MODULE.audit(d)
+            p, g = brute(d)
+            self.assertEqual(Counter(result["point_support"]), p)
+            self.assertEqual(Counter(result["paired_support_by_device"]), g)
+            self.assertEqual(result["held_points"], sum(p.values()))
+            self.assertEqual(result["held_devices"], sum(g.values()))
+
+    def test_deduplicate_and_preserve_decimal_boundaries(self):
+        doc = witness()
+        self.assertEqual(MODULE.audit(doc)["point_support"], {
+            "both_supported": 2, "pooled_only_supported": 2, "neither_supported": 1,
+            "missing_voltage": 1,
+        })
+        doc["held"] = [{"device": "held-out", "slot": "early",
+                       "voltages": ["1", "1.000000000000000000000001"]}]
+        self.assertEqual(MODULE.audit(doc)["point_support"]["both_supported"], 1)
+        doc["training"] = doc["training"][:2]
+        self.assertEqual(MODULE.audit(doc)["point_support"]["neither_supported"], 2)
+
+    def test_cli_partial_full_and_malformed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            name = Path(tmp) / "manifest.json"
+            cmd = [sys.executable, "-I", str(SCRIPT), str(name)]
+            d = witness()
+            name.write_text(json.dumps(d), encoding="utf-8")
+            got = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertNotIn("device-a", got.stdout + got.stderr)
+            d["held"] = [{"device": "held-out", "slot": "early", "voltages": ["1"]}]
+            name.write_text(json.dumps(d), encoding="utf-8")
+            got = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertEqual(json.loads(got.stdout)["paired_support_by_device"]["full"], 1)
+            d["held"][0]["outcome"] = "must-not-appear"
+            name.write_text(json.dumps(d), encoding="utf-8")
+            bad = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stdout, "")
+            self.assertNotIn("must-not-appear", bad.stderr)
+            name.write_text('{"schema_version":1,"schema_version":1}', encoding="utf-8")
+            bad = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 2)
