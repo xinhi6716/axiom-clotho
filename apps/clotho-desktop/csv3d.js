@@ -304,7 +304,9 @@ async function read(file){
       try{s=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{try{s=new TextDecoder('big5',{fatal:true}).decode(bytes);encoding='Big5';}catch{throw Error('無法解碼。請在試算表中另存為 UTF-8 CSV。');}}
     }
     if(s.includes('\u0000'))throw Error('這不是支援的文字 CSV；請另存成 UTF-8 CSV，不要直接匯入 XLSX。');
-    display(s,file.name,(file.name==='3d_sweep_demo.csv'&&s.startsWith('voltage_v,device_step,current_na,direction,trace\n'))?'sweep':null,encoding);
+    // An uploaded filename and header do not establish acquisition topology.
+    // Line and grouping presets belong only to the built-in example button.
+    display(s,file.name,null,encoding);
   }catch(e){if(id===request)status('無法匯入：'+e.message+(graph?.hasPoints?' 下方保留上一份圖。':''),true);}
 }
 $('file').onchange=e=>{read(e.target.files[0]);e.target.value='';};

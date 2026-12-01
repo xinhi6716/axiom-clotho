@@ -31,6 +31,16 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('reset').click();assert.equal(render(),before);
   t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
+  // An arbitrary upload must not choose line topology based on a filename.
+  // Even the exact packaged sample uses presets only via its button above.
+  const sweepUpload=fs.readFileSync(path.join(__dirname,'samples','3d_sweep_demo.csv'));
+  for(const name of ['renamed.csv','3d_sweep_demo.csv']){
+    t('file').onchange({target:{files:[csv(name,sweepUpload)]}});await new Promise(setImmediate);
+    assert.match(txt(t('status')),/469 筆/);
+    assert.equal(t('mode').value,'scatter',name+' must start in scatter mode');
+    assert.equal(t('group').value,-1,name+' must not infer a group');
+  }
+  render();
   // A pointer event may arrive between importing a new dataset and painting it.
   const lastPoint=()=>actions.filter(([name])=>name==='arc').at(-1)[1];
   const moveTo=([clientX,clientY])=>t('plot').events.pointermove({clientX,clientY});

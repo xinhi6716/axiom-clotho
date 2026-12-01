@@ -2,7 +2,7 @@
 
 **[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**。Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`（使用 Windows 的 HTML 檔案關聯），或用 Edge / Chrome 開啟同資料夾的 `index.html`。macOS / Linux 也可直接開啟 `index.html`。不要只複製單一 HTML 檔，請保留相鄰檔案。
 
-三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。
+三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。 手動選檔或拖曳匯入一律先顯示散點，不從檔名或表頭推定連線順序；需要連線時，請自行選擇曲線模式和分組欄。內建「掃描曲線範例」按鈕仍會套用已知範例的分組設定。
 
 使用連線模式並指定分組欄時，空白分組值只當獨立散點（仍受抽樣上限），不推定為同一條曲線。像 `NA` 這樣的非空白字串仍是有效分組名稱。引號內的文字空白會保留，例如 `"A "` 不會與 `A` 併成一組；純空白仍視為沒有分組值，數值解析可接受前後空白。
 
