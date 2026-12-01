@@ -1,6 +1,6 @@
 # Axiom Clotho｜CSV 3D 工作台
 
-**[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**。Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`，或用 Edge / Chrome 開啟同資料夾的 `index.html`。macOS / Linux 也可直接開啟 `index.html`。不要只複製單一 HTML 檔，請保留相鄰檔案。
+**[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**。Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`（使用 Windows 的 HTML 檔案關聯），或用 Edge / Chrome 開啟同資料夾的 `index.html`。macOS / Linux 也可直接開啟 `index.html`。不要只複製單一 HTML 檔，請保留相鄰檔案。
 
 三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。
 
