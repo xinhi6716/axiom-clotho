@@ -11,10 +11,12 @@ import json
 from pathlib import Path
 
 if __package__:
+    from .audit_calibration_reference_support import frozen_references, reference_support
     from .calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from .epoch_linkage import read_epoch_linkage
     from .paired_planned_mae import classify
 else:
+    from audit_calibration_reference_support import frozen_references, reference_support
     from calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from epoch_linkage import read_epoch_linkage
     from paired_planned_mae import classify
@@ -76,6 +78,27 @@ class OffsetSweep:
                 event = next(change, None)
             result[point] = value + slope * (point - prior)
         return result
+
+
+def reference_extrema(lower, upper, support):
+    """Assess only component endpoints and knots within closed support."""
+    points = {end for interval in support for end in interval}
+    components = iter(support)
+    lo, hi = next(components)
+    for knot in sorted(lower.jumps.keys() | upper.jumps.keys()):
+        while knot > hi:
+            interval = next(components, None)
+            if interval is None:
+                break
+            lo, hi = interval
+        else:
+            if lo <= knot:
+                points.add(knot)
+            continue
+        break
+    minimum = min((value, x) for x, value in lower.at_points(points).items())
+    maximum = min((-value, x) for x, value in upper.at_points(points).items())
+    return minimum[0], -maximum[0], {None: [str(minimum[1]), str(maximum[1])]}
 
 
 def linked_extrema(lower, upper, difference):
@@ -155,7 +178,8 @@ def epoch_domains(raw, expected, planned):
 
 def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=None, margin="0",
           *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None,
-          max_epoch_difference=None, links_bytes=None, links_digest=None):
+          max_epoch_difference=None, links_bytes=None, links_digest=None,
+          references_bytes=None, references_digest=None, max_invalid=None):
     """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
@@ -166,6 +190,11 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     if tolerance < 0:
         raise ValueError("margin must be nonnegative")
     epochs = epochs_bytes is not None
+    frozen_refs = references_bytes is not None
+    if frozen_refs != (references_digest is not None) or frozen_refs != (max_invalid is not None):
+        raise ValueError("provide references manifest, its SHA-256, and max-invalid together")
+    if frozen_refs and epochs:
+        raise ValueError("frozen references require a scalar offset, not epochs")
     frozen_link = links_bytes is not None
     if frozen_link != (links_digest is not None):
         raise ValueError("provide both links manifest and its SHA-256")
@@ -203,6 +232,13 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         hi = exact_decimal(offset_high, "offset upper")
         if lo > hi:
             raise ValueError("offset lower exceeds upper")
+        if frozen_refs:
+            refs = frozen_references(references_bytes, references_digest)
+            reference_components = reference_support((lo, hi), refs, max_invalid)
+            if not reference_components:
+                raise ValueError("reference constraints leave no feasible common offset")
+            hard_domain = lo, hi
+            lo, hi = reference_components[0][0], reference_components[-1][1]
         groups, domains = dict.fromkeys(pending), {None: (lo, hi)}
     lower_sweeps = {key: OffsetSweep(*limits) for key, limits in domains.items()}
     upper_sweeps = ({key: OffsetSweep(*limits) for key, limits in domains.items()}
@@ -237,6 +273,11 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
 
     if linked:
         low_total, high_total, witnesses = linked_extrema(lower_sweeps, upper_sweeps, difference)
+    elif frozen_refs:
+        low_total, high_total, witnesses = reference_extrema(
+            lower_sweeps[None], upper_sweeps[None], reference_components)
+        hull_low = lower_sweeps[None].extrema()[0][0]
+        hull_high = upper_sweeps[None].extrema()[1][0]
     else:
         low_total = high_total = Fraction(0)
         witnesses = {}
@@ -250,7 +291,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     chosen = "epoch_offset" if epochs else "common_offset"
     assumptions = ("frozen_signed_loading_times_linked_epoch_offsets" if linked else
                    "frozen_signed_loading_times_partitioned_epoch_offsets"
-                   if epochs else "frozen_loading_times_one_common_offset")
+                   if epochs else "frozen_loading_times_one_reference_constrained_common_offset"
+                   if frozen_refs else "frozen_loading_times_one_common_offset")
     report = {
         "schema_version": 1,
         "contrast": "MAE_A_minus_MAE_B",
@@ -276,7 +318,15 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
             report["links_sha256"] = links_digest
             report["linked_epochs"] = [epoch_a, epoch_b]
     else:
-        report["offset_domain_exact"] = list(map(str, domains[None]))
+        if frozen_refs:
+            report["offset_domain_exact"] = list(map(str, hard_domain))
+            report["references_sha256"] = references_digest
+            report["max_invalid"] = max_invalid
+            report["offset_support_components_exact"] = [list(map(str, c)) for c in reference_components]
+            report["offset_hull_bounds_exact"] = list(map(str, (hull_low, hull_high)))
+            report["offset_hull_decision"] = classify(hull_low, hull_high, tolerance)
+        else:
+            report["offset_domain_exact"] = list(map(str, domains[None]))
         report["witness_offsets_exact"] = witnesses[None]
     return report
 
@@ -288,6 +338,9 @@ def main(argv=None):
     parser.add_argument("--roster-sha256", required=True)
     parser.add_argument("--offset-low")
     parser.add_argument("--offset-high")
+    parser.add_argument("--references", type=Path, help="frozen calibration reference intervals for scalar offset")
+    parser.add_argument("--references-sha256", help="independently recorded reference manifest digest")
+    parser.add_argument("--max-invalid", type=int, help="external upper bound on invalid reference intervals")
     parser.add_argument("--epochs", type=Path, help="frozen per-slot calibration epoch assignment")
     parser.add_argument("--epochs-sha256", help="independently recorded epoch manifest digest")
     linkage = parser.add_mutually_exclusive_group()
@@ -307,7 +360,10 @@ def main(argv=None):
                            epochs_digest=args.epochs_sha256,
                            max_epoch_difference=args.max_epoch_difference,
                            links_bytes=args.links.read_bytes() if args.links else None,
-                           links_digest=args.links_sha256)
+                           links_digest=args.links_sha256,
+                           references_bytes=args.references.read_bytes() if args.references else None,
+                           references_digest=args.references_sha256,
+                           max_invalid=args.max_invalid)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
