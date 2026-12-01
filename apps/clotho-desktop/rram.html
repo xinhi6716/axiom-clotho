@@ -21,7 +21,7 @@
 <svg id="plot" viewBox="0 0 900 292" role="img" aria-label="按 step 順序連線的電壓與電流曲線"></svg>
 <p class="sub muted" id="curveCoverage"></p>
 <p class="sub muted" id="coverage"></p></div></section>
-<footer><details><summary>匯入格式、演示順序與這個模型做了什麼</summary><p>用 samples 內任一份 UTF-8 CSV 當模板。split 用 train 或 test；同一 recipe 和 device 不能跨切分。current 欄在測試資料可留白；此時仍能預測。有界模型在每次脈衝後把狀態限制在 0–1；加總模型不裁切。兩組只以 train 擬合，同用四變數線性讀取頭、同一批留出資料。曲線依 step 排序連線，電流單位跟輸入一致。</p><p>演示從 ① 開始，點 ② 看同一假設何時會輸，再匯入 samples/04_predict_no_truth.csv 展示沒有答案也能預測。內建案例為合成資料；沒有執行 TabPFN。</p></details></footer>
+<footer><details><summary>匯入格式、演示順序與這個模型做了什麼</summary><p>用 samples 內任一份 CSV 當模板。支援 UTF-8 或含 BOM 的 UTF-16 CSV。split 用 train 或 test；同一 recipe 和 device 不能跨切分。current 欄在測試資料可留白；此時仍能預測。有界模型在每次脈衝後把狀態限制在 0–1；加總模型不裁切。兩組只以 train 擬合，同用四變數線性讀取頭、同一批留出資料。曲線依 step 排序連線，電流單位跟輸入一致。</p><p>演示從 ① 開始，點 ② 看同一假設何時會輸，再匯入 samples/04_predict_no_truth.csv 展示沒有答案也能預測。內建案例為合成資料；沒有執行 TabPFN。</p></details></footer>
 </main>
 <script src="model.js" defer></script><script src="examples.js" defer></script><script src="app.js" defer></script>
 </body></html>

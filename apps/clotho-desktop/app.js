@@ -64,6 +64,17 @@ function draw(){
  }
  $("plot").innerHTML=svg+isolatedTruth;
 }
+function measurementText(buffer){
+ const b=new Uint8Array(buffer);
+ const le=b[0]===0xff&&b[1]===0xfe, be=b[0]===0xfe&&b[1]===0xff;
+ if((le&&b[2]===0&&b[3]===0)||(b[0]===0&&b[1]===0&&b[2]===0xfe&&b[3]===0xff))
+  throw Error("不支援 UTF-32 編碼；請另存為 UTF-8 CSV");
+ try{
+  const decoded=new TextDecoder(le?"utf-16le":be?"utf-16be":"utf-8",{fatal:true}).decode(b);
+  if(decoded.includes("\u0000"))throw Error("NUL");
+  return decoded;
+ }catch{throw Error("CSV 編碼無效；請另存為 UTF-8 或含 BOM 的 UTF-16 CSV");}
+}
 function example(key){
  request++; $("file").value="";currentText=globalThis.ClothoExamples[key];currentName=descriptions[key];run("");
 }
@@ -72,11 +83,13 @@ $("file").addEventListener("change",async e=>{
  const file=e.target.files[0];if(!file)return;
  e.target.value=""; // allow importing the same file after editing its contents
  const serial=++request;
+ result=null; // a hidden result must not remain available to the download handler
  $("rerun").disabled=true;$("results").hidden=true;status("正在讀取 "+file.name);
  try {
   if(file.size>5_000_000)throw Error("CSV 檔案上限 5 MB");
-  const contents=await file.text();
+  const buffer=await file.arrayBuffer();
   if(serial!==request)return;
+  const contents=measurementText(buffer);
   const preferredDevice=file.name===currentName?$("device").value:"";
   currentText=contents;currentName=file.name;run(preferredDevice);
  }catch(e){if(serial===request){result=null;status(e.message,true);}}

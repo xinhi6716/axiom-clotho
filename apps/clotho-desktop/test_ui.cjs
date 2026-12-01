@@ -6,12 +6,16 @@ const names=["status","metricB","metricA","metricD","device","coverage","curveCo
 const elements=Object.fromEntries(names.map(n=>[n,make()]));
 const examples=Object.keys(global.ClothoExamples).map(k=>make({dataset:{example:k}}));
 let exported,filename;
-const e=(name,txt)=>({target:{value:name,files:[{size:Buffer.byteLength(txt),name,text:async()=>txt}]}});
+const e=(name,txt)=> {
+ const bytes=Buffer.isBuffer(txt)?txt:Buffer.from(txt);
+ return {target:{value:name,files:[{size:bytes.length,name,text:async()=>bytes.toString("utf8"),
+  arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)}]}};
+};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  ClothoModel:m,ClothoExamples:global.ClothoExamples,
  document:{getElementById:q=>elements[q],querySelectorAll:()=>examples,createElement:()=>({click(){filename=this.download;}})},
  Option:class {constructor(label,value){this.textContent=label;this.value=value;}},
- URL:{createObjectURL:x=>(exported=x,"blob:test"),revokeObjectURL(){}},Blob,setTimeout:f=>f()
+ URL:{createObjectURL:x=>(exported=x,"blob:test"),revokeObjectURL(){}},Blob,TextDecoder,Uint8Array,setTimeout:f=>f()
 });
 (async()=>{
  const el=elements;
@@ -64,6 +68,34 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  testInput[held]=testInput[held].replace(/1e-400$/,"-0.00e10");
  await el.file.f.change(e("numeric-edge.csv",testInput.join("\n")));
  assert.equal(el.results.hidden,false);assert.match(el.coverage.textContent,/有真值 1\/32/);
+ const encodingFixture=csv.replace(/test_n4_01/g,"0001");
+ const le=Buffer.from(encodingFixture,"utf16le");
+ for(const data of [Buffer.concat([Buffer.from([255,254]),le]),
+                    Buffer.concat([Buffer.from([254,255]),Buffer.from(le).swap16()])]){
+  await el.file.f.change(e("sheet.csv",data));
+  assert.equal(el.results.hidden,false);
+  assert.match(el.status.textContent,/sheet.csv。完成訓練/);
+  assert.ok(m.run(m.parse(encodingFixture)).devices.has("0001"));
+  el.device.value="0001";el.device.f.change();
+  el.download.f.click();assert.match(await exported.text(),/0001/);
+  assert.match(el.coverage.textContent,/0\/32/);
+ }
+ for(const invalid of [Buffer.from([255,254,0x61]),Buffer.from([0xef,0xbb,0xbf,0xc0,0xaf]),
+                      Buffer.from([0xff,0xfe,0,0]),Buffer.from(csv.replace("split","spl\0it"))]){
+  await el.file.f.change(e("invalid-encoding.csv",invalid));
+  assert.equal(el.results.hidden,true);
+  assert.match(el.status.textContent,/編碼/);
+ }
+ // A newer built-in example wins over a delayed file read and cannot export stale data.
+ let release;
+ const delayed=e("slow.csv",csv);
+ delayed.target.files[0].arrayBuffer=()=>new Promise(resolve=>{release=resolve;});
+ const pending=el.file.f.change(delayed);
+ const previousExport=exported;el.download.f.click();assert.equal(exported,previousExport);
+ examples[0].f.click();
+ release(new TextEncoder().encode(csv).buffer);
+ await pending;
+ assert.equal(el.metricD.textContent,"−89.9%");
  await el.file.f.change(e("broken.csv","wrong header"));assert.ok(el.results.hidden);assert.match(el.status.textContent,/表頭/);
  examples[0].f.click();assert.equal(el.metricD.textContent,"−89.9%");
  console.log("PASS: UI bootstrap, three controls, imported file, device chart, export, error/recovery (DOM test harness).");
