@@ -31,6 +31,21 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('reset').click();assert.equal(render(),before);
   t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
+  // A pointer event may arrive between importing a new dataset and painting it.
+  const lastPoint=()=>actions.filter(([name])=>name==='arc').at(-1)[1];
+  const moveTo=([clientX,clientY])=>t('plot').events.pointermove({clientX,clientY});
+  const oldPoint=lastPoint();
+  moveTo(oldPoint);assert.equal(t('tip').hidden,false);
+  t('file').onchange({target:{files:[csv('smaller.csv',Buffer.from('new_x,new_y,new_z\n50,60,70'))]}});
+  await new Promise(setImmediate);
+  assert.doesNotThrow(()=>moveTo(oldPoint),'old hit targets may refer to nonexistent rows in the new dataset');
+  assert.equal(t('tip').hidden,true,'no stale hit target before repaint');
+  render();moveTo(lastPoint());
+  assert.equal(t('tip').hidden,false);
+  assert.match(t('tip').textContent,/資料列 1.*new_x: 50/s);
+  t('reset').click();
+  moveTo(lastPoint());
+  assert.equal(t('tip').hidden,true,'reset must invalidate hit targets until repaint');
   const good=Buffer.from('\uFEFF電壓,深度,電流,代號\r\n1.2,0,1e-8,"甲,含逗號"\r\n2.3,1,NA,"乙""測試"\r\n3.2,2,2e-8,"丙\n測試"\r\n');
   t('file').onchange({target:{files:[csv('my-data.csv',good)]}});await new Promise(setImmediate);
   assert.match(txt(t('legend')),/2 點.*略過 1/);
@@ -77,6 +92,13 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.doesNotMatch(txt(t('legend')),/Infinity/);
   const ticks=JSON.parse(render()).filter(([name])=>name==='fillText').map(([,args])=>args[0]);
   for(const tick of ['1000000','1000000.5','1000001'])assert.ok(ticks.includes(tick),'missing X tick '+tick);
+  // Full finite binary64 spans are supported even when (high - low) itself overflows.
+  const wide=Buffer.from('x,y,z,c\n-1.7976931348623157e308,0,0,-1.7976931348623157e308\n0,1,1,0\n1.7976931348623157e308,2,2,1.7976931348623157e308');
+  t('file').onchange({target:{files:[csv('wide.csv',wide)]}});await new Promise(setImmediate);
+  assert.match(txt(t('legend')),/-1\.79769e\+308.*1\.79769e\+308.*3 點/);
+  const wideArcs=JSON.parse(render()).filter(([name])=>name==='arc').slice(-3).map(([,args])=>args);
+  assert.ok(wideArcs.every(args=>args.every(Number.isFinite)),'extreme finite values must project to finite points');
+  assert.equal(new Set(wideArcs.map(args=>args.slice(0,2).join(','))).size,3);
   // A real decimal outside binary64 must not become a measured zero or alter color semantics.
   const small=Buffer.from('x,y,z,c\n1,0,0,0\n-1e-999,1,1,2\n+0.000e-999,2,2,1e-999\n5e-324,3,3,5e-324');
   t('file').onchange({target:{files:[csv('out-of-range.csv',small)]}});await new Promise(setImmediate);
@@ -115,5 +137,5 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.equal(lineToCount(),gridLines+6000,'none of the sampled two-point traces may be reduced to a single point');
   t('file').onchange({target:{files:[csv('text.csv',Buffer.from('a,b,c\nx,y,z'))]}});await new Promise(setImmediate);
   assert.match(txt(t('hint')),/沒有可繪圖/);assert.equal(t('download').disabled,true);
-  console.log('PASS: canvas draw calls, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

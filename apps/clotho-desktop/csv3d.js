@@ -201,7 +201,12 @@ function recalibrate(){
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
-function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});}
+function schedule(){
+  // A queued repaint may refer to different data, axes, or screen coordinates.
+  // Do not pair a point from the last frame with the current dataset.
+  shown=[];$('tip').hidden=true;
+  if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});
+}
 function render(){
   const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(window.devicePixelRatio||1,2.5);
   if(!w||!h)return;
