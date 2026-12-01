@@ -5,7 +5,7 @@ import csv
 import json
 from pathlib import Path
 
-from preflight_rram_split_read_pairing import MAX_ROWS, TOKEN, roster
+from preflight_rram_split_read_pairing import MAX_ROWS, TOKEN, metadata_csv, roster
 
 UNITS = {"chip": 1, "address": 2, "cell": 3, "episode": 4}
 
@@ -83,6 +83,46 @@ def lot_support(path, fit, evaluation, calibration=None):
     return result
 
 
+def checked_wafer_roster(path, chip_ids):
+    identity, reader = metadata_csv(path)
+    if next(reader, []) != ["chip", "lot", "wafer"]:
+        raise ValueError("wafer roster requires exactly chip,lot,wafer")
+    by_chip = {}
+    unresolved = {"unknown", "unreported", "not_reported"}
+    for i, row in enumerate(reader, 1):
+        if (i > MAX_ROWS or len(row) != 3
+                or any(not TOKEN.fullmatch(label) or label.casefold() in unresolved for label in row)):
+            raise ValueError("wafer roster requires bounded resolved chip, lot and wafer identities")
+        chip, lot, wafer = row
+        if chip in by_chip or chip not in chip_ids:
+            raise ValueError("wafer roster repeats a chip or declares an unrostered chip")
+        by_chip[chip] = lot, wafer
+    if by_chip.keys() != chip_ids:
+        raise ValueError("wafer roster must cover every declared chip in every role")
+    return identity, by_chip
+
+
+def wafer_support(roles, by_chip):
+    """Count intersections using a wafer identifier scoped by its declared lot."""
+    from itertools import combinations
+    labeled = {role: [by_chip[key[0]] for key in roster] for role, roster in roles.items()}
+    by_role = {role: set(rows) for role, rows in labeled.items()}
+    pairs = {}
+    for left, right in combinations(by_role, 2):
+        shared = by_role[left] & by_role[right]
+        pairs[left + "_vs_" + right] = {
+            "shared_wafer_units": len(shared),
+            "right_rows_on_shared_wafers": sum(key in shared for key in labeled[right]),
+        }
+    return {
+        "identity": "declared_lot_and_wafer",
+        "declared_wafers_by_role": {role: len(keys) for role, keys in by_role.items()},
+        "role_pairs": pairs,
+        "all_declared_wafer_roles_disjoint":
+            not any(info["shared_wafer_units"] for info in pairs.values()),
+    }
+
+
 def calibration_support(fit, calibration, evaluation, unit):
     depth = UNITS[unit]
 
@@ -125,8 +165,11 @@ def main():
                         help="require this many distinct fit units at the chosen level for each evaluation condition")
     condition_mode.add_argument("--require-held-conditions", action="store_true",
                                 help="all evaluation condition labels must be absent from fit and any calibration roster")
-    parser.add_argument("--require-disjoint-lots", type=Path,
-                        help="independent chip,lot roster; lot labels must be globally scoped within the cohort")
+    genealogy = parser.add_mutually_exclusive_group()
+    genealogy.add_argument("--require-disjoint-lots", type=Path,
+                           help="independent chip,lot roster; lot labels must be globally scoped within the cohort")
+    genealogy.add_argument("--require-disjoint-wafers", type=Path,
+                           help="independent chip,lot,wafer roster; wafer labels are scoped by lot")
     parser.add_argument("--calibration-roster", type=Path,
                         help="third roster; require all three splits to be pairwise disjoint at the declared unit")
     args = parser.parse_args()
@@ -134,15 +177,27 @@ def main():
     if minimum is not None and minimum < 1:
         parser.error("minimum fit units per condition must be positive")
     try:
-        _, fit = roster(args.fit_roster)
-        _, evaluation = roster(args.evaluation_roster)
+        fit_file, fit = roster(args.fit_roster)
+        eval_file, evaluation = roster(args.evaluation_roster)
         report = support(fit, evaluation, args.disjoint_at)
-        calibration = roster(args.calibration_roster)[1] if args.calibration_roster is not None else None
+        cal_file, calibration = (roster(args.calibration_roster) if args.calibration_roster is not None
+                                 else (None, None))
         if calibration is not None:
             report["declared_calibration_disjointness"] = calibration_support(
                 fit, calibration, evaluation, args.disjoint_at)
         if args.require_disjoint_lots is not None:
             report["declared_lot_support"] = lot_support(args.require_disjoint_lots, fit, evaluation, calibration)
+        if args.require_disjoint_wafers is not None:
+            roles = {"fit": fit}
+            if calibration is not None:
+                roles["calibration"] = calibration
+            roles["evaluation"] = evaluation
+            wafer_file, by_chip = checked_wafer_roster(
+                args.require_disjoint_wafers, {key[0] for rows in roles.values() for key in rows})
+            role_file_ids = [x for x in (fit_file, cal_file, eval_file, wafer_file) if x is not None]
+            if len(role_file_ids) != len(set(role_file_ids)):
+                raise ValueError("wafer and role rosters must be distinct input files")
+            report["declared_wafer_support"] = wafer_support(roles, by_chip)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
@@ -162,8 +217,10 @@ def main():
         "shared_declared_lots", "shared_fit_calibration_lots", "shared_calibration_evaluation_lots"))
     shared_calibration = any(item["shared_units"]
                              for item in report.get("declared_calibration_disjointness", {}).values())
+    shared_wafers = not report.get("declared_wafer_support", {}).get(
+        "all_declared_wafer_roles_disjoint", True)
     return int(not report["declared_split_disjoint_at_required_unit"] or failed_support
-               or shared_lots or shared_calibration)
+               or shared_lots or shared_calibration or shared_wafers)
 
 
 if __name__ == "__main__":
