@@ -40,3 +40,24 @@ device; absolute errors are 0 for lookup and 1 for a fixed-zero reference.
 Under double-cold holdout its fit-only fallback is −1, giving errors 2 and 1.
 Changing the evaluation setting can therefore reverse the model ordering;
 this example is not a result on measured silicon.
+
+## Check the rows the two arms report after execution
+
+Log exact row IDs at each model boundary. For each named arm, write a JSON
+object with five arrays: `fit`, `tune`, `preprocess_fit`, `calibrate`, and
+`predict`. Use an empty array only for a stage that consumes no rows. Here
+calibration means fitted model calibration, not permission to query the
+held hardware epoch. Log unique row IDs even if a stage iterates over data
+for multiple passes.
+
+```sh
+python tools/audit_rram_crossed_consumption.py roster.csv logged-arms.json \
+  --held-device device-B --held-epoch epoch-2
+```
+
+The audit independently regenerates the plan from the original roster and
+held IDs. It rejects fitting-side use of either cross-edge, missing or extra
+held predictions, and different training row sets across arms. It returns 0
+for agreement, 1 for a reported mismatch, and 2 for invalid input. Generate
+the log at actual data boundaries: self-reported IDs cannot prove what code
+consumed, and this gate does not certify feature availability.
