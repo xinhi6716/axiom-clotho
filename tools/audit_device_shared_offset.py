@@ -42,19 +42,47 @@ def _domain(offset_low, offset_high):
     return low, high
 
 
-def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high):
+def _residual_limits(predictions, residuals_bytes, residuals_digest):
+    if residuals_bytes is None and residuals_digest is None:
+        return None
+    if (residuals_bytes is None or residuals_digest is None
+            or not DIGEST.fullmatch(residuals_digest)
+            or hashlib.sha256(residuals_bytes).hexdigest() != residuals_digest):
+        raise ValueError("residuals SHA-256 mismatch")
+    stream = io.StringIO(residuals_bytes.decode("utf-8-sig"), newline="")
+    limits = {}
+    for line, key, (raw,) in keyed_rows(stream, ("device", "slot", "residual_limit"), "residuals"):
+        if key not in predictions:
+            raise ValueError(f"{line}: residual key not in frozen roster {key!r}")
+        limit = exact_decimal(raw, line)
+        if limit < 0:
+            raise ValueError(f"{line}: residual limit must be nonnegative")
+        limits[key] = limit
+    missing = predictions.keys() - limits.keys()
+    if missing:
+        raise ValueError(f"residuals missing {len(missing)} frozen slots; first: {min(missing)!r}")
+    return limits
+
+
+def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high, *,
+          residuals_bytes=None, residuals_digest=None):
     """Return sharp empirical bounds when target = reading + the same offset."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
     low, high = _domain(offset_low, offset_high)
     groups = dict.fromkeys((device for device, _ in predictions), None)
-    grouped = _device_intervals(predictions, readings, band_radius, groups, {None: (low, high)})
-    minimum, maximum = _extrema(grouped[None], low, high)
+    limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
+    guaranteed, possible = _device_intervals(
+        predictions, readings, band_radius, groups, {None: (low, high)}, limits)
+    minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high)
+    annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
     devices = len(groups)
     return {
         "schema_version": 1,
         "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
-        "assumption": "one_common_additive_offset_target_equals_reading_plus_offset",
+        "assumption": ("one_common_additive_offset_target_equals_reading_plus_offset" if limits is None
+                       else "one_common_additive_offset_with_cartesian_slot_residuals"),
+        **annotation,
         "roster_sha256": digest,
         "radius_exact": str(band_radius),
         "offset_domain_exact": [str(low), str(high)],
@@ -66,21 +94,42 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
     }
 
 
-def _device_intervals(predictions, readings, band_radius, groups, domains):
+def _residual_annotation(digest):
+    return {
+        "residuals_sha256": digest,
+        "residual_assumption": "target_equals_reading_plus_offset_plus_slot_residual_cartesian_symmetric_limits",
+    }
+
+
+def _device_intervals(predictions, readings, band_radius, groups, domains, limits):
     pending = predictions.copy()
-    by_epoch = defaultdict(dict)
+    guaranteed = defaultdict(dict)
+    possible = defaultdict(dict) if limits is not None else guaranteed
     for line, key, (raw,) in keyed_rows(readings, READINGS, "readings"):
         if key not in pending:
             raise ValueError(f"{line}: reading key not in frozen roster {key!r}")
         center = pending.pop(key) - exact_decimal(raw, line)
         epoch = groups[key[0]]
-        intervals = by_epoch[epoch]
-        a, b = intervals.get(key[0], domains[epoch])
-        intervals[key[0]] = max(a, center - band_radius), min(b, center + band_radius)
+        device = key[0]
+        limit = limits[key] if limits is not None else 0
+        sides = ((guaranteed[epoch], band_radius - limit),)
+        if limits is not None:
+            sides += ((possible[epoch], band_radius + limit),)
+        for intervals, width in sides:
+            a, b = intervals.get(device, domains[epoch])
+            # A negative width creates an empty interval even before intersecting.
+            intervals[device] = max(a, center - width), min(b, center + width)
     if pending:
         raise ValueError(f"readings missing {len(pending)} frozen slots; first: {min(pending)!r}")
 
-    return by_epoch
+    return guaranteed, possible
+
+
+def _coverage_extrema(guaranteed, possible, low, high):
+    minimum, maximum = _extrema(guaranteed, low, high)
+    if guaranteed is not possible:
+        _, maximum = _extrema(possible, low, high)
+    return minimum, maximum
 
 
 def _extrema(intervals, low, high):
@@ -115,7 +164,8 @@ def _extrema(intervals, low, high):
     return min_pair, max_pair
 
 
-def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, epochs_digest):
+def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, epochs_digest, *,
+                 residuals_bytes=None, residuals_digest=None):
     """Bound coverage under a Cartesian product of closed epoch-offset ranges."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
@@ -139,11 +189,13 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
     if unseen:
         raise ValueError(f"epochs missing {len(unseen)} frozen slots; first: {min(unseen)!r}")
 
-    grouped = _device_intervals(predictions, readings, band_radius, groups, domains)
+    limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
+    guaranteed, possible = _device_intervals(predictions, readings, band_radius, groups, domains, limits)
+    annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
     totals = [0, 0]
     per_epoch = {}
-    for epoch, intervals in grouped.items():
-        pairs = _extrema(intervals, *domains[epoch])
+    for epoch, intervals in guaranteed.items():
+        pairs = _coverage_extrema(intervals, possible[epoch], *domains[epoch])
         counts = [pair[0] for pair in pairs]
         for index, count in enumerate(counts):
             totals[index] += count
@@ -156,8 +208,10 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
     return {
         "schema_version": 1,
         "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
-        "assumption": "one_additive_offset_per_epoch_cartesian_product_of_epoch_ranges",
+        "assumption": ("one_additive_offset_per_epoch_cartesian_product_of_epoch_ranges" if limits is None
+                       else "one_additive_offset_per_epoch_cartesian_epoch_ranges_and_slot_residuals"),
         "roster_sha256": digest,
+        **annotation,
         "epochs_sha256": epochs_digest,
         "radius_exact": str(band_radius),
         "slot_count": len(predictions),
@@ -178,7 +232,11 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--epochs", type=Path, help="frozen epoch assignment and offset range CSV")
     parser.add_argument("--epochs-sha256")
+    parser.add_argument("--residuals", type=Path, help="frozen symmetric slot residual limits CSV")
+    parser.add_argument("--residuals-sha256")
     args = parser.parse_args(argv)
+    if (args.residuals is None) != (args.residuals_sha256 is None):
+        parser.error("--residuals and --residuals-sha256 must be provided together")
     if args.epochs is not None:
         if args.epochs_sha256 is None or args.offset_low is not None or args.offset_high is not None:
             parser.error("--epochs requires --epochs-sha256 and replaces --offset-low/--offset-high")
@@ -187,12 +245,15 @@ def main(argv=None):
     try:
         with args.readings.open(encoding="utf-8-sig", newline="") as readings:
             roster = args.roster.read_bytes()
+            residuals = ({} if args.residuals is None else {
+                "residuals_bytes": args.residuals.read_bytes(), "residuals_digest": args.residuals_sha256,
+            })
             if args.epochs is None:
                 report = audit(roster, args.roster_sha256, readings, args.radius,
-                               args.offset_low, args.offset_high)
+                               args.offset_low, args.offset_high, **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
-                                      args.epochs.read_bytes(), args.epochs_sha256)
+                                      args.epochs.read_bytes(), args.epochs_sha256, **residuals)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

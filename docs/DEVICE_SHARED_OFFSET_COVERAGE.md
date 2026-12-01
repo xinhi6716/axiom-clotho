@@ -58,3 +58,30 @@ overall minimum and maximum, respectively, when combined into offset vectors.
 With radius 0.5 and the two devices in the example above, the upper bound
 changes from 1/2 to 1 only if each device belongs to a different epoch and the
 separate offsets truly can vary across their full ranges.
+
+## Bounded slot residuals
+
+In either offset mode, optionally add `--residuals residuals.csv
+--residuals-sha256 YOUR_RECORDED_SHA256`. The exact CSV header is
+`device,slot,residual_limit`. Include every frozen slot exactly once, including
+explicit zeros, and freeze the exact bytes independently of the scored readings.
+Limits must be finite nonnegative decimals, in the reading units. This models
+`target = reading + offset + residual`, with each residual in its symmetric
+closed interval. The allowed joint residuals are the Cartesian product of those
+intervals conditional on the offsets; this is not probabilistic independence.
+A standard deviation or percentile is not a hard bound.
+
+At any given offset, a slot is guaranteed covered within radius
+`radius - residual_limit` (empty if negative) and possibly covered within
+`radius + residual_limit`. Intersect the corresponding bands separately for
+each whole device. Minimizing the guaranteed count and maximizing the possible
+count over allowed offsets gives sharp bounds: residual coordinates for
+distinct slots may be chosen separately. The reported witness offsets attain
+the bounds with some permitted choice of residuals, not with every residual.
+Per-epoch mode still requires each device to belong to a single epoch and
+assumes a Cartesian product of the epoch offset ranges.
+
+For predictions 0 and 2 (two one-slot devices), readings 0 and 0, offset
+in [0,2], and radius 1, zero residuals yield [1/2,1]. Limits of 0.5 widen
+that to [0,1]: at offset 1, residuals +0.5 and -0.5 miss both bands, while
+two zero residuals hit their closed boundaries.

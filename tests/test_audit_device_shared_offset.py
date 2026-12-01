@@ -138,3 +138,77 @@ class EpochOffsetAudit(unittest.TestCase):
             result = subprocess.run(cmd, capture_output=True, check=True)
             self.assertEqual(json.loads(result.stdout), self.run_case())
             self.assertEqual(subprocess.run(cmd + ["--offset-low", "0"], capture_output=True).returncode, 2)
+
+
+class BoundedResidualCoverage(unittest.TestCase):
+    def test_exact_product_grid(self):
+        from itertools import product
+
+        f = Fraction
+        rng = random.Random(168)
+        for _ in range(200):
+            rows = [(rng.choice("ABC"), k, rng.randrange(-3, 4), rng.randrange(2))
+                    for k in range(rng.randrange(1, 5))]
+            radius = rng.randrange(3)
+            predictions = (ROSTER + "".join(f"{d},{k},{p}\n" for d, k, p, h in rows)).encode()
+            readings = READINGS + "".join(f"{d},{k},0\n" for d, k, p, h in rows)
+            limits = ("device,slot,residual_limit\n" +
+                      "".join(f"{d},{k},{h}\n" for d, k, p, h in rows)).encode()
+            result = audit(predictions, hashlib.sha256(predictions).hexdigest(), io.StringIO(readings),
+                           str(radius), "-2", "2", residuals_bytes=limits,
+                           residuals_digest=hashlib.sha256(limits).hexdigest())
+
+            def counts(offset):
+                for errors in product(*(range(-4*h, 4*h+1) for d, k, p, h in rows)):
+                    devices = {}
+                    for (d, k, p, _), error in zip(rows, errors):
+                        devices[d] = devices.get(d, True) and abs(p-offset-f(error, 4)) <= radius
+                    yield sum(devices.values())
+
+            # Integer bounds and centers give integer offset knots. Half-steps
+            # cover open cells, and quarter-steps cover the resulting residual cells.
+            observed = [n for k in range(-4, 5) for n in counts(f(k, 2))]
+            self.assertEqual(result["covered_device_count_bounds"], [min(observed), max(observed)])
+            low, high = map(f, result["witness_offsets_exact"])
+            self.assertEqual([min(counts(low)), max(counts(high))], [min(observed), max(observed)])
+
+    def test_cli_common_and_epochs_and_fail_closed(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_device_shared_offset.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, readings, residuals, epochs = [root / name for name in ("p", "y", "h", "e")]
+            plan.write_text(ROSTER + "A,0,0\nB,0,2\n")
+            readings.write_text(READINGS + "A,0,0\nB,0,0\n")
+            epochs.write_text("device,slot,epoch,offset_lower,offset_upper\nA,0,1,0,0\nB,0,2,2,2\n")
+            base = [sys.executable, str(script), str(plan), str(readings), "--radius", "1",
+                    "--roster-sha256", hashlib.sha256(plan.read_bytes()).hexdigest()]
+            common = ["--offset-low", "0", "--offset-high", "2"]
+
+            def cli(params):
+                return subprocess.run(base + params, capture_output=True)
+
+            def bounds(params):
+                p = cli(params)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                return json.loads(p.stdout)["coverage_bounds_exact"]
+
+            def with_limits(rows):
+                residuals.write_text("device,slot,residual_limit\n" + rows)
+                return ["--residuals", str(residuals), "--residuals-sha256",
+                        hashlib.sha256(residuals.read_bytes()).hexdigest()]
+
+            self.assertEqual(bounds(common), ["1/2", "1"])
+            self.assertEqual(bounds(common + with_limits("A,0,0\nB,0,0\n")), ["1/2", "1"])
+            self.assertEqual(bounds(common + with_limits("A,0,.5\nB,0,.5\n")), ["0", "1"])
+            epoch_args = ["--epochs", str(epochs), "--epochs-sha256",
+                          hashlib.sha256(epochs.read_bytes()).hexdigest()]
+            self.assertEqual(bounds(epoch_args + with_limits("A,0,2\nB,0,1\n")), ["1/2", "1"])
+
+            for rows in ("A,0,0\n", "A,0,-1\nB,0,0\n", "A,0,0\nA,0,0\n",
+                         "C,0,1\nA,0,1\nB,0,0\n"):
+                p = cli(common + with_limits(rows))
+                self.assertEqual((p.returncode, p.stdout), (2, b""))
+            args = with_limits("A,0,0\nB,0,0\n")
+            for params in (args[:-2], args[:-1] + ["0"*64]):
+                p = cli(common + params)
+                self.assertEqual((p.returncode, p.stdout), (2, b""))
