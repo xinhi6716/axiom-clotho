@@ -198,3 +198,24 @@ If both conditions fail, insufficient inside support takes precedence.
 The outside condition only ensures the donor sets differ, not that their
 medians or errors differ. No matched-time fallback, clipping, capture
 admission change, or prediction of physical timing effects is implied.
+
+### Compare interpolation only within a two-sided elapsed bracket
+
+Use `--adc-elapsed-bracket-offset MAX_SIDE_GAP_SECONDS` to test linear
+interpolation rather than assume a nearest neighbor is sufficient. Freeze the
+positive maximum side gap before inspecting code changes. For each held address,
+choose the closest strictly earlier and strictly later donor time, and require
+each gap to be at most the declared limit. An exact-time match is not a strict
+side. Use all addresses and lanes at each side's time for lower median code
+changes; interpolate between the two offsets by their exact elapsed distances.
+Insufficient brackets never produce an extrapolated prediction.
+
+On the identical supported lane roster, compare against the nearer of the same
+two donor times (pool both complete time buckets on an exact tie), a pooled
+lower median using every other address, and persistence. The held address never
+enters any fit. Report missing-side and over-limit groups separately, with the
+original full lane denominator split into scored and unsupported counts. Paired
+address comparisons use exact rational absolute loss; aggregate loss sums are
+floating-point approximations of the same absolute losses. The diagnostic uses
+ADC codes, does not clip forecasts, and is not proof of a timing mechanism or
+transfer to another capture.
