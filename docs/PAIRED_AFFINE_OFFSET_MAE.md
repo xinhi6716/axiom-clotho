@@ -112,3 +112,23 @@ The report records the link digest and the two epoch names as listed in
 the file. Do not pass `--max-epoch-difference` together with `--links`.
 The digest binds the bytes to the audit; it does not establish that the
 bound is physically justified.
+
+### Sensitivity to the certificate fault budget
+
+Use `--all-reference-budgets` instead of `--max-invalid` with the same
+pinned scalar reference manifest. The JSON profile runs from zero to
+all certificate rows invalid. It identifies the smallest feasible
+budget separately: an empty support makes no directional claim.
+Each feasible budget reports exact bounds, strict-margin decision, and
+attainable witnesses (smallest offset on ties). These are sensitivity
+results, not a rule for choosing an acceptable budget after scoring.
+A certificate row is the fault unit here; correlated rows must not be
+misrepresented as separate physical units. The grouped standalone
+support format is not accepted by this paired profile.
+
+The profile scans reference and loss knots once and records the exact
+number of excluded rows at each candidate. Where a continuous affine
+loss changes linearly between knots, an admissible open cell's endpoints
+are also admissible: the reference intervals are closed. Prefix extrema
+then give every larger budget without solving it again. This argument
+does not extend to discontinuous device coverage.

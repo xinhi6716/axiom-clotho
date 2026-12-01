@@ -101,6 +101,46 @@ def reference_extrema(lower, upper, support):
     return minimum[0], -maximum[0], {None: [str(minimum[1]), str(maximum[1])]}
 
 
+def reference_budget_profile(lower, upper, refs, margin):
+    """Exact nested extrema for every certificate-row fault budget."""
+    starts, ends = Counter(), Counter()
+    for a, b in refs:
+        a, b = max(a, lower.low), min(b, lower.high)
+        if a <= b:
+            starts[a] += 1
+            ends[b] += 1
+    # On each open cell the fault count is constant and the losses are
+    # affine. Closed endpoints have at least its depth, so they suffice
+    # for these continuous extrema (unlike stepwise coverage objectives).
+    knots = {lower.low, lower.high, *starts, *ends, *lower.jumps, *upper.jumps}
+    lv, uv = lower.at_points(knots), upper.at_points(knots)
+    minimum, maximum = [None] * (len(refs) + 1), [None] * (len(refs) + 1)
+    depth = 0
+    for x in sorted(knots):
+        depth += starts[x]
+        k = len(refs) - depth
+        low, high = (lv[x], x), (-uv[x], x)
+        if minimum[k] is None or low < minimum[k]:
+            minimum[k] = low
+        if maximum[k] is None or high < maximum[k]:
+            maximum[k] = high
+        depth -= ends[x]
+    best_lo = best_hi = None
+    result = []
+    for k, (low, high) in enumerate(zip(minimum, maximum)):
+        row = {"max_invalid": k, "status": "EMPTY_REFERENCE_SUPPORT"}
+        if low is not None:
+            best_lo = low if best_lo is None else min(best_lo, low)
+            best_hi = high if best_hi is None else min(best_hi, high)
+        if best_lo is not None:
+            lo, hi = best_lo[0], -best_hi[0]
+            row.update(status="FEASIBLE", bounds_exact=[str(lo), str(hi)],
+                       decision=classify(lo, hi, margin),
+                       witness_offsets_exact=[str(best_lo[1]), str(best_hi[1])])
+        result.append(row)
+    return result
+
+
 def linked_extrema(lower, upper, difference):
     """Extrema at feasible vertices of the clipped two-axis knot rectangles."""
     x_name, y_name = sorted(lower)
@@ -179,7 +219,8 @@ def epoch_domains(raw, expected, planned):
 def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=None, margin="0",
           *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None,
           max_epoch_difference=None, links_bytes=None, links_digest=None,
-          references_bytes=None, references_digest=None, max_invalid=None):
+          references_bytes=None, references_digest=None, max_invalid=None,
+          all_reference_budgets=False):
     """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
@@ -191,8 +232,10 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         raise ValueError("margin must be nonnegative")
     epochs = epochs_bytes is not None
     frozen_refs = references_bytes is not None
-    if frozen_refs != (references_digest is not None) or frozen_refs != (max_invalid is not None):
-        raise ValueError("provide references manifest, its SHA-256, and max-invalid together")
+    if all_reference_budgets and max_invalid is not None:
+        raise ValueError("choose max-invalid or all-reference-budgets, not both")
+    if frozen_refs != (references_digest is not None) or frozen_refs != (max_invalid is not None or all_reference_budgets):
+        raise ValueError("provide references manifest, its SHA-256, and max-invalid or all-reference-budgets together")
     if frozen_refs and epochs:
         raise ValueError("frozen references require a scalar offset, not epochs")
     frozen_link = links_bytes is not None
@@ -234,11 +277,12 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
             raise ValueError("offset lower exceeds upper")
         if frozen_refs:
             refs = frozen_references(references_bytes, references_digest)
-            reference_components = reference_support((lo, hi), refs, max_invalid)
-            if not reference_components:
-                raise ValueError("reference constraints leave no feasible common offset")
-            hard_domain = lo, hi
-            lo, hi = reference_components[0][0], reference_components[-1][1]
+            if not all_reference_budgets:
+                reference_components = reference_support((lo, hi), refs, max_invalid)
+                if not reference_components:
+                    raise ValueError("reference constraints leave no feasible common offset")
+                hard_domain = lo, hi
+                lo, hi = reference_components[0][0], reference_components[-1][1]
         groups, domains = dict.fromkeys(pending), {None: (lo, hi)}
     lower_sweeps = {key: OffsetSweep(*limits) for key, limits in domains.items()}
     upper_sweeps = ({key: OffsetSweep(*limits) for key, limits in domains.items()}
@@ -271,6 +315,23 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     if pending:
         raise ValueError(f"readings missing {len(pending)} frozen slots; first: {min(pending)!r}")
 
+    if all_reference_budgets:
+        profile = reference_budget_profile(lower_sweeps[None], upper_sweeps[None], refs, tolerance)
+        return {
+            "schema_version": 1,
+            "contrast": "MAE_A_minus_MAE_B",
+            "weighting": "equal_device_then_equal_planned_slot",
+            "roster_sha256": digest,
+            "references_sha256": references_digest,
+            "fault_unit": "one_reference_interval_row",
+            "bounded_residuals": bounded_residuals,
+            "slot_count": slots,
+            "device_count": len(devices),
+            "margin": str(tolerance),
+            "offset_domain_exact": [str(x) for x in domains[None]],
+            "minimum_feasible_max_invalid": next(r["max_invalid"] for r in profile if r["status"] == "FEASIBLE"),
+            "reference_budget_profile": profile,
+        }
     if linked:
         low_total, high_total, witnesses = linked_extrema(lower_sweeps, upper_sweeps, difference)
     elif frozen_refs:
@@ -340,7 +401,10 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--references", type=Path, help="frozen calibration reference intervals for scalar offset")
     parser.add_argument("--references-sha256", help="independently recorded reference manifest digest")
-    parser.add_argument("--max-invalid", type=int, help="external upper bound on invalid reference intervals")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--max-invalid", type=int, help="external upper bound on invalid reference intervals")
+    budget.add_argument("--all-reference-budgets", action="store_true",
+                        help="report deterministic decision sensitivity from zero to all reference rows invalid")
     parser.add_argument("--epochs", type=Path, help="frozen per-slot calibration epoch assignment")
     parser.add_argument("--epochs-sha256", help="independently recorded epoch manifest digest")
     linkage = parser.add_mutually_exclusive_group()
@@ -363,7 +427,8 @@ def main(argv=None):
                            links_digest=args.links_sha256,
                            references_bytes=args.references.read_bytes() if args.references else None,
                            references_digest=args.references_sha256,
-                           max_invalid=args.max_invalid)
+                           max_invalid=args.max_invalid,
+                           all_reference_budgets=args.all_reference_budgets)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
