@@ -31,5 +31,27 @@ Changing only the second loading to -1 leaves every marginal interval
 unchanged but also makes the shared-offset decision ambiguous. A narrower
 result is trustworthy only when external evidence supports the signed
 loadings, the common measurement linkage, and its offset range. Missing
-readings, additional noise, or independently drifting epochs require
-another analysis.
+readings or independently drifting epochs require another analysis.
+
+## Optional independently bounded residuals
+
+For `target = reading + offset_loading * offset + residual`, add a
+`residual_bound` column after `offset_loading` in the **frozen** roster and
+pass `--bounded-residuals`. Every row then requires a finite nonnegative
+bound, expressed in target units, on the absolute residual. The admissible
+set contains every combination of residuals within their row bounds at a
+fixed offset. This does not mean probabilistic independence. A standard
+deviation or percentile is not a hard bound.
+
+At each offset a row's paired loss is monotone in its target, so endpoint
+residuals minimize or maximize it independently. The tool sweeps the two
+resulting affine-loss profiles separately. Witness offsets are for the
+respective extremizing residual choices, not generally for the zero-residual
+readings. The marginal box allows different offsets per slot as well.
+
+In the example above, permitting residuals of magnitude 1 on the first two
+slots (0 on the third) changes the shared interval from `[-1,-1]` to
+`[-7/3,1/3]`, without changing predictions, nominal readings, or loadings.
+All-zero residual bounds recover the original calculation. Do not enable
+this option without externally justified bounds; common residual factors
+or missing readouts require other models.

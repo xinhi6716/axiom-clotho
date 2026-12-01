@@ -81,3 +81,64 @@ class AffineOffsetMaeTests(unittest.TestCase):
                 bad = subprocess.run(cmd+[sha], capture_output=True)
                 self.assertEqual(bad.returncode, 2)
                 self.assertFalse(bad.stdout)
+
+
+def bounded(rows, lo="-1", hi="1", margin="0"):
+    roster = ("device,slot,prediction_a,prediction_b,offset_loading,residual_bound\n"
+              + "".join(f"{d},{i},{a},{b},{s},{h}\n" for d, i, a, b, s, _, h in rows)).encode()
+    y = READINGS + "".join(f"{d},{i},{z}\n" for d, i, _, _, _, z, _ in rows)
+    return audit(roster, hashlib.sha256(roster).hexdigest(), io.StringIO(y), lo, hi, margin,
+                 bounded_residuals=True)
+
+
+class BoundedResidualTests(unittest.TestCase):
+    def test_credible_residuals_can_destroy_a_conclusion(self):
+        rows = [("01", 0, 0, 8, 1, 4, 1), ("1", 0, 8, 0, 1, 4, 1), ("2", 0, 0, 3, 0, 0, 0)]
+        nominal = run([r[:-1] for r in rows])
+        self.assertEqual(nominal["common_offset_bounds_exact"], ["-1", "-1"])
+        self.assertEqual(bounded(rows)["common_offset_bounds_exact"], ["-7/3", "1/3"])
+        self.assertEqual(bounded(rows)["common_offset_decision"], "NO_CERTIFIED_ADVANTAGE")
+        zero = bounded([(*r[:-1], 0) for r in rows])
+        for key in ("common_offset_bounds_exact", "marginal_box_bounds_exact", "witness_offsets_exact"):
+            self.assertEqual(zero[key], nominal[key])
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            bounded([(*rows[0][:-1], -1)])
+
+    def test_exact_grid_with_cartesian_residual_choices(self):
+        from itertools import product
+        rng = random.Random(2026120202)
+        for _ in range(180):
+            rows = [(rng.choice("AB"), i, *(rng.randrange(-3, 4) for _ in range(2)),
+                     rng.choice([-2, -1, 0, 1, 2]), rng.randrange(-3, 4), rng.randrange(2))
+                    for i in range(rng.randrange(1, 6))]
+            n = Counter(d for d, *_ in rows)
+            x = [Q(i, 2) for i in range(-2, 3)]
+            def values(x):
+                for residual in product(*[(-row[-1], row[-1]) for row in rows]):
+                    ys = [z + s*x + h for (_, _, _, _, s, z, _), h in zip(rows, residual)]
+                    yield sum((abs(y-a)-abs(y-b)) / (len(n)*n[d])
+                              for (d, _, a, b, *_), y in zip(rows, ys))
+            sets = [list(values(offset)) for offset in x]
+            lower, upper = min(map(min, sets)), max(map(max, sets))
+            got = bounded(rows)
+            self.assertEqual(list(map(Q, got["common_offset_bounds_exact"])), [lower, upper])
+            wl, wu = map(Q, got["witness_offsets_exact"])
+            self.assertEqual(min(values(wl)), lower)
+            self.assertEqual(max(values(wu)), upper)
+
+    def test_explicit_cli_mode_and_digest_pin(self):
+        script = Path(__file__).resolve().parents[1] / "tools/paired_affine_offset_mae.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            path, readings = Path(tmp, "manifest.csv"), Path(tmp, "readings.csv")
+            path.write_text(HEADER.rstrip() + ",residual_bound\nA,1,0,2,0,1\n", encoding="utf-8")
+            readings.write_text(READINGS + "A,1,0\n", encoding="utf-8")
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            args = [sys.executable, str(script), str(path), str(readings), "--offset-low", "0",
+                    "--offset-high", "0", "--roster-sha256", sha]
+            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 2)
+            result = subprocess.run(args + ["--bounded-residuals"], check=True, capture_output=True)
+            self.assertEqual(json.loads(result.stdout)["common_offset_bounds_exact"], ["-2", "0"])
+            path.write_text(path.read_text().replace(",0,1\n", ",0,0\n"))
+            bad = subprocess.run(args + ["--bounded-residuals"], capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(b"SHA-256 mismatch", bad.stderr)
