@@ -1,7 +1,7 @@
 "use strict";
 (function (root) {
   const fields = "split,recipe,device,step,voltage,pulse_1,pulse_2,current".split(",");
-  const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  const decimal = /^[+-]?((?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i;
   function parse(source) {
     if (typeof source !== "string" || source.length > 5_000_000) throw Error("CSV 上限為 5 MB");
     const lines = source.replace(/^\uFEFF/,"").split(/\r\n|\n|\r/);
@@ -24,7 +24,10 @@
       if(role!=="train" && role!=="test") bad("split 只能填 train 或 test");
       if(!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(device)) bad("device 請使用英數開頭及英數、點、底線或連字號");
       function num(s,label,limit){
-        const x=Number(s); if(!decimal.test(s)||!Number.isFinite(x)||Math.abs(x)>limit) bad(label+" 須為有限數字，絕對值不得超過 "+limit);
+        const digits=decimal.exec(s), x=Number(s);
+        if(!digits||!Number.isFinite(x)||Math.abs(x)>limit) bad(label+" 須為有限數字，絕對值不得超過 "+limit);
+        // Inspect only the significand: a zero with a nonzero exponent is still zero.
+        if(x===0&&/[1-9]/.test(digits[1])) bad(label+" 的非零值下溢為 0，請調整單位或數值量級");
         return x;
       }
       const recipe=num(recipeText,"recipe",1e9), v=num(vText,"voltage",1e6), p1=num(p1Text,"pulse_1",1e3), p2=num(p2Text,"pulse_2",1e3);

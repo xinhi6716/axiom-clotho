@@ -36,6 +36,15 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  const lone=el.plot.innerHTML.match(/<circle[^>]*fill="#13241d"\/>/g)??[];
  assert.equal(lone.length,2);
  assert.ok(el.plot.innerHTML.lastIndexOf(lone[1])>el.plot.innerHTML.lastIndexOf('stroke="#a04930"'));
+ const testInput=csv.trimEnd().split(/\r?\n/);
+ const held=testInput.findIndex(row=>row.startsWith("test,"));
+ testInput[held]+="1e-400";
+ await el.file.f.change(e("numeric-edge.csv",testInput.join("\n")));
+ assert.ok(el.results.hidden);
+ assert.match(el.status.textContent,new RegExp("第 "+(held+1)+" 行：current.*下溢"));
+ testInput[held]=testInput[held].replace(/1e-400$/,"-0.00e10");
+ await el.file.f.change(e("numeric-edge.csv",testInput.join("\n")));
+ assert.equal(el.results.hidden,false);assert.match(el.coverage.textContent,/有真值 1\/32/);
  await el.file.f.change(e("broken.csv","wrong header"));assert.ok(el.results.hidden);assert.match(el.status.textContent,/表頭/);
  examples[0].f.click();assert.equal(el.metricD.textContent,"−89.9%");
  console.log("PASS: UI bootstrap, three controls, imported file, device chart, export, error/recovery (DOM test harness).");

@@ -30,6 +30,25 @@ assert.throws(()=>m.parse(s.replace(/(^|\n)test,-4,/, "$1test,-2,")),/同一配�
 assert.throws(()=>m.parse(s+"\n"+s.split(/\r?\n/)[1]),/step/);
 assert.throws(()=>m.parse(s.replace(/(^|\n)train,/, "$1other,")),/split/);
 assert.throws(()=>m.run(known.map(r=>({...r,v:r.role==="train"?0:r.v}))),/資訊不足/);
+// A decimal that rounds all the way to zero must not be accepted as a known zero,
+// a zero pulse or a valid integer step. Real zero and nonzero subnormals differ.
+const testRowIndex=s.split(/\r?\n/).findIndex(line=>line.startsWith("test,"));
+const replaceTestField=(field,value)=>{
+ const lines=s.split(/\r?\n/), cells=lines[testRowIndex].split(",");
+ cells[field]=value;lines[testRowIndex]=cells.join(",");return lines.join("\n");
+};
+for(const [field,name] of [[1,"recipe"],[3,"step"],[4,"voltage"],[5,"pulse_1"],[6,"pulse_2"],[7,"current"]]){
+ for(const value of ["1e-400", "-.2E-400", "2e-324"])assert.throws(
+  ()=>m.parse(replaceTestField(field,value)),new RegExp("第 "+(testRowIndex+1)+" 行："+name+".*下溢")
+ );
+}
+for(const value of ["0","-0","0.00e10","-000.00E-400"]){
+ const r=m.parse(replaceTestField(7,value)).find(row=>row.role==="test");
+ assert.ok(r.current===0);
+}
+assert.equal(m.parse(replaceTestField(7,"5e-324")).find(row=>row.role==="test").current,Number.MIN_VALUE);
+assert.equal(m.parse(replaceTestField(7,"")).find(row=>row.role==="test").current,null);
+
 // Multiplying only the training voltage by k should divide all held predictions by k.
 // The old QR silently returned about 21% error under this transformation at k=1e-161.
 const scaleTrainingVoltage=k=>s.split(/\r?\n/).map(line=>{
