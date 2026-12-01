@@ -483,6 +483,28 @@ def _finite(value, category):
         _reject(f"Execution produced nonfinite or invalid {category}.")
 
 
+def _boundary_digest(phase, frame, target=None):
+    """Bind the exact normalized view seen at a trusted pipeline call site."""
+    matrix = frame.to_numpy(copy=False)
+    missing = np.isnan(matrix)
+    values = matrix.copy()
+    values[missing] = 0.0
+    payload = {
+        "positions": tuple(frame.index),
+        "position_dtype": str(frame.index.dtype),
+        "columns": tuple(frame.columns),
+        "dtypes": tuple(str(dtype) for dtype in frame.dtypes),
+        "shape": tuple(frame.shape),
+        "values": values.astype("<f8", copy=False).tobytes(order="C"),
+        "missing": missing.astype(np.uint8, copy=False).tobytes(order="C"),
+    }
+    if target is not None:
+        payload["target_dtype"] = str(target.dtype)
+        payload["target_shape"] = tuple(target.shape)
+        payload["target_values"] = target.astype("<f8", copy=False).tobytes(order="C")
+    return _digest("pipeline-boundary:" + phase, payload)
+
+
 def _learned_state(pipeline, recipe_index, train, test):
     _validate_fitted_numeric_state(pipeline)
     preprocessing = pipeline.named_steps["preprocess"]
@@ -588,6 +610,9 @@ def evaluate_group_forward_baselines(X, y, *, row_groups, plan, feature_allowlis
     A preview's matching execution digest is mandatory before pipeline creation.
     A failed run returns no partial success and performs no retry or replacement.
     Error counts distinguish attempted fits from returned pipeline.fit calls.
+    At each dispatch, check typed, ordered values against the detached slice
+    before model construction. This detects local argument mutation, not
+    estimator-internal data use or upstream feature provenance.
     """
     prepared = _prepare(X, y, row_groups, plan, feature_allowlist, metadata_columns)
     if (type(expected_execution_sha256) is not str
@@ -599,12 +624,20 @@ def evaluate_group_forward_baselines(X, y, *, row_groups, plan, feature_allowlis
     try:
         with threadpool_limits(limits=1):
             for job in prepared.jobs:
-                train, test = prepared.X.iloc[list(job.train)], prepared.X.iloc[list(job.test)]
+                train = prepared.X.iloc[list(job.train)].copy(deep=True)
+                test = prepared.X.iloc[list(job.test)].copy(deep=True)
+                train_target = prepared.y[list(job.train)]
+                fit_digest = _boundary_digest("fit", train, train_target)
+                query_digest = _boundary_digest("query", test)
                 pipeline = make_pipeline(train, _candidate(job.recipe_index), 0)
+                if _boundary_digest("fit", train, train_target) != fit_digest:
+                    _reject("Training view changed before pipeline fit.")
                 attempted += 1
-                pipeline.fit(train, prepared.y[list(job.train)])
+                pipeline.fit(train, train_target)
                 completed += 1
                 _learned_state(pipeline, job.recipe_index, train, test)
+                if _boundary_digest("query", test) != query_digest:
+                    _reject("Query view changed before pipeline predict.")
                 prediction = np.asarray(pipeline.predict(test))
                 if prediction.shape != (len(job.test),) or prediction.dtype.kind != "f" or prediction.dtype.itemsize > 8:
                     _reject("Prediction vector must be one-dimensional float64-compatible test-row values.")

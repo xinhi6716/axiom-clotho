@@ -936,6 +936,65 @@ class ForwardEvaluationIdentityAndFailureTests(TemporalContractTestCase):
         self.assertFalse(hasattr(caught.exception, "result"))
         write.assert_not_called()
 
+    def test_train_dispatch_rejects_value_dtype_and_order_mutations(self):
+        for mutation in ("numeric", "dtype", "positions", "position-dtype", "signed-zero"):
+            with self.subTest(mutation=mutation):
+                arguments = handwritten_fixture()
+                digest = preview(arguments).bindings["execution_sha256"]
+                original_make = temporal.make_pipeline
+
+                def make(train, *args, **kwargs):
+                    pipeline = original_make(train, *args, **kwargs)
+                    if mutation == "numeric":
+                        train.iloc[0, 0] = 31.
+                    elif mutation == "dtype":
+                        train["x"] = train["x"].astype("float32")
+                    elif mutation == "positions":
+                        train.index = train.index[::-1]
+                    elif mutation == "position-dtype":
+                        train.index = train.index.astype("float64")
+                    else:
+                        train.iloc[0, 0] = -0.
+                    return pipeline
+
+                with patch.object(temporal, "make_pipeline", side_effect=make), \
+                        patch.object(Pipeline, "fit", autospec=True) as fit:
+                    with self.assertRaises(GroupForwardEvaluationError) as caught:
+                        evaluate(arguments, digest)
+                    fit.assert_not_called()
+                self.assertEqual(caught.exception.attempted_fits, 0)
+                self.assertEqual(caught.exception.completed_fits, 0)
+
+    def test_query_dispatch_rejects_pre_predict_mutation_without_returning_result(self):
+        arguments = handwritten_fixture()
+        digest = preview(arguments).bindings["execution_sha256"]
+        original_state = temporal._learned_state
+        original_make = temporal.make_pipeline
+        seen = []
+
+        def make(*args, **kwargs):
+            pipeline = original_make(*args, **kwargs)
+            original_predict = pipeline.predict
+
+            def predict(test):
+                seen.append(test.copy(deep=True))
+                return original_predict(test)
+
+            pipeline.predict = predict
+            return pipeline
+
+        def mutate(pipeline, recipe_index, train, test):
+            original_state(pipeline, recipe_index, train, test)
+            test["x"] = [np.nan] + test["x"].iloc[1:].tolist()
+
+        with patch.object(temporal, "_learned_state", side_effect=mutate), \
+                patch.object(temporal, "make_pipeline", side_effect=make):
+            with self.assertRaises(GroupForwardEvaluationError) as caught:
+                evaluate(arguments, digest)
+        self.assertEqual(seen, [])
+        self.assertEqual(caught.exception.attempted_fits, 1)
+        self.assertEqual(caught.exception.completed_fits, 1)
+
     def test_model_construction_failure_does_not_claim_a_pipeline_fit(self):
         arguments = handwritten_fixture()
         digest = preview(arguments).bindings["execution_sha256"]
