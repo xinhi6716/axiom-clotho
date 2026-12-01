@@ -258,3 +258,42 @@ pub fn compare_saved_absolute_error_order<'a>(
     }
     Ok(result)
 }
+
+/// Equal-row paired MAE improvement on a strict declared roster.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedMaeAdvantage<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    /// Baseline MAE minus model MAE in original target units. Rounded
+    /// once from the exact contrast of the represented binary64 values.
+    pub mae_advantage: f64,
+    /// Exact advantage compared with zero before rounding. `Greater`
+    /// favors the model, and `Less` favors the baseline, even when a
+    /// nonzero mean rounds to zero.
+    pub direction: Ordering,
+}
+
+/// Compute mean paired absolute-error improvement on a complete declared cohort.
+///
+/// Uses every equal-weight row, with no refitting or subtraction of rounded
+/// standalone MAEs. Even individual errors outside binary64 range are allowed
+/// if the final rounded contrast is finite. Returns `NumericOverflow` if
+/// rounding the contrast would produce infinity. This is descriptive effect
+/// size on the declared roster, not an independence or provenance check,
+/// confidence interval, weighting by physical device, or claim of significance.
+pub fn compare_saved_mae_advantage<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+) -> Result<SavedMaeAdvantage<'a>, SavedComparisonError> {
+    validate_triplet(observed, model, baseline)?;
+    let mut sum = crate::saved_mae_lattice::PairedAbsoluteErrorSum::default();
+    for ((&actual, &prediction), &reference) in
+        observed.values.iter().zip(model.values).zip(baseline.values)
+    {
+        sum.add(actual, prediction, reference);
+    }
+    let n_rows = observed.values.len();
+    let (mae_advantage, direction) = sum.mean(n_rows).ok_or(EvaluationError::NumericOverflow)?;
+    Ok(SavedMaeAdvantage { contract: observed.contract, n_rows, mae_advantage, direction })
+}

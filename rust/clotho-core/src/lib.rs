@@ -26,6 +26,7 @@ pub mod measurement;
 pub mod rram;
 
 pub mod saved_comparison;
+mod saved_mae_lattice;
 
 pub mod group_max_calibration;
 

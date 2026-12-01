@@ -1,0 +1,130 @@
+//! Exact arithmetic on the binary64 lattice for the saved paired MAE contrast.
+
+use std::cmp::Ordering;
+
+// At most four finite terms per row, and the saved contract bounds rows by
+// 20,000. Each term occupies at most 2,098 bits in units of 2^-1074;
+// 34 limbs leave enough room for even the sum of all same-sign terms.
+const WORDS: usize = 34;
+type Magnitude = [u64; WORDS];
+
+#[derive(Default)]
+pub(crate) struct PairedAbsoluteErrorSum {
+    positive: ExactMagnitude,
+    negative: ExactMagnitude,
+}
+
+struct ExactMagnitude(Magnitude);
+
+impl Default for ExactMagnitude {
+    fn default() -> Self {
+        Self([0; WORDS])
+    }
+}
+
+impl PairedAbsoluteErrorSum {
+    pub(crate) fn add(&mut self, truth: f64, candidate: f64, baseline: f64) {
+        // |truth - baseline| - |truth - candidate|, ordered without
+        // subtracting; collect exact signed terms without rounding any error.
+        self.difference(truth, baseline, true);
+        self.difference(truth, candidate, false);
+    }
+
+    fn difference(&mut self, a: f64, b: f64, positive: bool) {
+        if a != b {
+            let a_positive = (a > b) == positive;
+            self.term(a, a_positive);
+            self.term(b, !a_positive);
+        }
+    }
+
+    fn term(&mut self, term: f64, plus: bool) {
+        let bits = term.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as usize;
+        let mantissa = (bits & ((1 << 52) - 1)) | (u64::from(exponent != 0) << 52);
+        let sum = if plus == term.is_sign_positive() {
+            &mut self.positive.0
+        } else {
+            &mut self.negative.0
+        };
+        let shift = exponent.saturating_sub(1);
+        let offset = shift % 64;
+        add_word(sum, shift / 64, mantissa << offset);
+        if offset != 0 {
+            add_word(sum, shift / 64 + 1, mantissa >> (64 - offset));
+        }
+    }
+
+    pub(crate) fn mean(self, rows: usize) -> Option<(f64, Ordering)> {
+        let direction = self.positive.0.iter().rev().cmp(self.negative.0.iter().rev());
+        let (mut larger, smaller) = match direction {
+            Ordering::Equal => return Some((0.0, direction)),
+            Ordering::Greater => (self.positive.0, self.negative.0),
+            Ordering::Less => (self.negative.0, self.positive.0),
+        };
+        let mut borrow = false;
+        for (left, right) in larger.iter_mut().zip(smaller) {
+            let (difference, borrow_a) = left.overflowing_sub(right);
+            let (difference, borrow_b) = difference.overflowing_sub(u64::from(borrow));
+            *left = difference;
+            borrow = borrow_a || borrow_b;
+        }
+        debug_assert!(!borrow);
+        let value = rounded_mean(larger, rows as u64)?;
+        let value = if value != 0.0 && direction == Ordering::Less { -value } else { value };
+        Some((value, direction))
+    }
+}
+
+fn add_word(sum: &mut Magnitude, mut slot: usize, mut amount: u64) {
+    while amount != 0 {
+        let (next, carry) = sum[slot].overflowing_add(amount);
+        sum[slot] = next;
+        amount = u64::from(carry);
+        slot += 1;
+    }
+}
+
+fn rounded_mean(mut quotient: Magnitude, divisor: u64) -> Option<f64> {
+    // Per-limb division is exact, with remainder < divisor <= 20,000.
+    let mut remainder = 0_u64;
+    for word in quotient.iter_mut().rev() {
+        let dividend = (u128::from(remainder) << 64) | u128::from(*word);
+        *word = (dividend / u128::from(divisor)) as u64;
+        remainder = (dividend % u128::from(divisor)) as u64;
+    }
+
+    let highest = quotient.iter().rposition(|&word| word != 0)
+        .map_or(0, |i| 64 * i + 63 - quotient[i].leading_zeros() as usize);
+    if highest > 2097 {
+        return None;
+    }
+    let shift = highest.saturating_sub(52);
+    let slot = shift / 64;
+    let offset = shift % 64;
+    let significand = (quotient[slot] >> offset)
+        | if offset == 0 { 0 } else { quotient[slot + 1] << (64 - offset) };
+    let half_order = if shift == 0 {
+        (2 * remainder).cmp(&divisor)
+    } else {
+        let half_slot = (shift - 1) / 64;
+        let half_mask = 1_u64 << ((shift - 1) % 64);
+        if quotient[half_slot] & half_mask == 0 {
+            Ordering::Less
+        } else if remainder != 0 || quotient[half_slot] & (half_mask - 1) != 0
+            || quotient[..half_slot].iter().any(|&word| word != 0)
+        {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    };
+    let floor = if highest < 52 {
+        significand
+    } else {
+        (((highest - 51) as u64) << 52) | (significand & ((1 << 52) - 1))
+    };
+    let round_up = half_order == Ordering::Greater || (half_order == Ordering::Equal && floor % 2 == 1);
+    let value = f64::from_bits(floor + u64::from(round_up));
+    value.is_finite().then_some(value)
+}
