@@ -299,7 +299,7 @@ pub fn compare_saved_mae_advantage<'a>(
 }
 
 
-/// Input errors for grouped practical-margin clearance.
+/// Input errors shared by the grouped saved MAE comparisons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SavedGroupMarginError {
     Comparison(SavedComparisonError),
@@ -370,11 +370,43 @@ pub fn compare_saved_grouped_mae_margin<'a>(
     group_labels: &[&'a str],
     margin: f64,
 ) -> Result<SavedGroupedMaeMargin<'a>, SavedGroupMarginError> {
-    use crate::saved_mae_lattice::PairedAbsoluteErrorSum;
     validate_triplet(observed, model, baseline)?;
     if !margin.is_finite() || margin < 0.0 {
         return Err(SavedGroupMarginError::InvalidMargin);
     }
+    let sums = sum_grouped_mae(observed, model, baseline, group_labels, Some(margin))?;
+    let mut result = SavedGroupedMaeMargin {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        margin: if margin == 0.0 { 0.0 } else { margin },
+        above_margin: 0,
+        equal_margin: 0,
+        below_margin: 0,
+        groups: Vec::with_capacity(sums.len()),
+    };
+    for (group, n_rows, sum) in sums {
+        let clearance = sum.direction();
+        match clearance {
+            Ordering::Greater => result.above_margin += 1,
+            Ordering::Equal => result.equal_margin += 1,
+            Ordering::Less => result.below_margin += 1,
+        }
+        result.groups.push(SavedGroupMaeMargin { group, n_rows, clearance });
+    }
+    Ok(result)
+}
+
+
+type GroupMaeSum<'a> = (&'a str, usize, crate::saved_mae_lattice::PairedAbsoluteErrorSum);
+
+fn sum_grouped_mae<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+    group_labels: &[&'a str],
+    margin: Option<f64>,
+) -> Result<Vec<GroupMaeSum<'a>>, SavedGroupMarginError> {
+    use crate::saved_mae_lattice::PairedAbsoluteErrorSum;
     if group_labels.len() != observed.values.len() {
         return Err(SavedGroupMarginError::GroupCountMismatch);
     }
@@ -395,25 +427,80 @@ pub fn compare_saved_grouped_mae_margin<'a>(
         let (_, count, sum) = &mut sums[index];
         *count += 1;
         sum.add(observed.values[i], model.values[i], baseline.values[i]);
-        sum.subtract_margin(margin);
+        if let Some(margin) = margin {
+            sum.subtract_margin(margin);
+        }
     }
-    let mut result = SavedGroupedMaeMargin {
+    Ok(sums)
+}
+
+/// A tied-extremum representative and its descriptive exact-order metadata.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedGroupMaeExtreme<'a> {
+    /// First exact tie in the literal roster.
+    pub group: &'a str,
+    pub n_rows: usize,
+    pub tied_groups: usize,
+    /// Rounded once to binary64, absent if rounding would overflow.
+    pub mae_advantage: Option<f64>,
+    /// Exact representative advantage versus zero before rounding.
+    pub direction: Ordering,
+}
+
+/// The smallest and largest exact within-group paired MAE advantage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedGroupedMaeRange<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    pub n_groups: usize,
+    pub worst: SavedGroupMaeExtreme<'a>,
+    pub best: SavedGroupMaeExtreme<'a>,
+}
+
+/// Descriptive worst and best group effects on a fixed complete roster.
+///
+/// Positive means baseline MAE minus model MAE is positive. Groups are
+/// compared after division by their own row counts, before any rounding.
+/// Reports first-seen group and exact tie counts, not a confidence interval,
+/// ranking from rounded standalone MAEs, or physical identity verification.
+pub fn compare_saved_grouped_mae_range<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+    group_labels: &[&'a str],
+) -> Result<SavedGroupedMaeRange<'a>, SavedGroupMarginError> {
+    validate_triplet(observed, model, baseline)?;
+    let sums = sum_grouped_mae(observed, model, baseline, group_labels, None)?;
+    let (mut worst, mut best) = (0, 0);
+    let (mut n_worst, mut n_best) = (1, 1);
+    for i in 1..sums.len() {
+        let (count, sum) = (sums[i].1, &sums[i].2);
+        match sum.cmp_mean(count, &sums[worst].2, sums[worst].1) {
+            Ordering::Less => (worst, n_worst) = (i, 1),
+            Ordering::Equal => n_worst += 1,
+            Ordering::Greater => (),
+        }
+        match sum.cmp_mean(count, &sums[best].2, sums[best].1) {
+            Ordering::Greater => (best, n_best) = (i, 1),
+            Ordering::Equal => n_best += 1,
+            Ordering::Less => (),
+        }
+    }
+    let summary = |index: usize, tied_groups| {
+        let (group, n_rows, sum) = &sums[index];
+        SavedGroupMaeExtreme {
+            group,
+            n_rows: *n_rows,
+            tied_groups,
+            direction: sum.direction(),
+            mae_advantage: sum.clone().mean(*n_rows).map(|(value, _)| value),
+        }
+    };
+    Ok(SavedGroupedMaeRange {
         contract: observed.contract,
         n_rows: observed.values.len(),
-        margin: if margin == 0.0 { 0.0 } else { margin },
-        above_margin: 0,
-        equal_margin: 0,
-        below_margin: 0,
-        groups: Vec::with_capacity(sums.len()),
-    };
-    for (group, n_rows, sum) in sums {
-        let clearance = sum.direction();
-        match clearance {
-            Ordering::Greater => result.above_margin += 1,
-            Ordering::Equal => result.equal_margin += 1,
-            Ordering::Less => result.below_margin += 1,
-        }
-        result.groups.push(SavedGroupMaeMargin { group, n_rows, clearance });
-    }
-    Ok(result)
+        n_groups: sums.len(),
+        worst: summary(worst, n_worst),
+        best: summary(best, n_best),
+    })
 }

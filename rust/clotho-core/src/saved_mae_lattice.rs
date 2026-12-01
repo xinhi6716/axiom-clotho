@@ -8,12 +8,13 @@ use std::cmp::Ordering;
 const WORDS: usize = 34;
 type Magnitude = [u64; WORDS];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PairedAbsoluteErrorSum {
     positive: ExactMagnitude,
     negative: ExactMagnitude,
 }
 
+#[derive(Clone)]
 struct ExactMagnitude(Magnitude);
 
 impl Default for ExactMagnitude {
@@ -62,6 +63,30 @@ impl PairedAbsoluteErrorSum {
 
     pub(crate) fn subtract_margin(&mut self, margin: f64) {
         self.term(margin, false);
+    }
+
+    /// Compare signed means as unrounded rationals. Both divisors are in
+    /// 1..=20,000; the largest cross products add at most 16 carry bits
+    /// beyond the raw superaccumulator's populated term bits.
+    pub(crate) fn cmp_mean(&self, rows: usize, other: &Self, other_rows: usize) -> Ordering {
+        let (r, s) = (rows as u128, other_rows as u128);
+        let (mut lcarry, mut rcarry) = (0, 0);
+        let mut order = Ordering::Equal;
+        for i in 0..WORDS {
+            // self * other_rows - other * rows: move negative signed
+            // terms to the opposite side and compare unsigned sums.
+            let left = u128::from(self.positive.0[i]) * s
+                + u128::from(other.negative.0[i]) * r + lcarry;
+            let right = u128::from(self.negative.0[i]) * s
+                + u128::from(other.positive.0[i]) * r + rcarry;
+            let limb_order = (left as u64).cmp(&(right as u64));
+            if limb_order != Ordering::Equal {
+                order = limb_order;
+            }
+            lcarry = left >> 64;
+            rcarry = right >> 64;
+        }
+        lcarry.cmp(&rcarry).then(order)
     }
 
     pub(crate) fn mean(self, rows: usize) -> Option<(f64, Ordering)> {
