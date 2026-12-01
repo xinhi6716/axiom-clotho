@@ -6,7 +6,16 @@ const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
 const num=s=>/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):NaN;
 const missing=s=>!s||/^(?:na|n\/a|null|nan)$/i.test(s);
-const fmt=n=>Number(n.toPrecision(5)).toString();
+function labels(values){
+  const distinct=new Set(values).size;
+  // Round the displayed labels only when finite, distinct values remain distinguishable.
+  for(let p=5;p<17;p++){
+    const rounded=values.map(n=>Number(n.toPrecision(p)));
+    if(rounded.every(Number.isFinite)&&new Set(rounded).size===distinct)return rounded.map(String);
+  }
+  return values.map(String);
+}
+const ticks=(lo,hi)=>labels([lo,lo===hi?lo:Number.isFinite(hi-lo)?lo+(hi-lo)/2:lo/2+hi/2,hi]);
 const el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
 function parse(raw){
   const s=raw.replace(/^\uFEFF/,''); if(!s.trim()) throw Error('檔案沒有內容。');
@@ -117,7 +126,7 @@ function recalibrate(){
   if(n>0){
     if(ci>=0){
       legend.append(el('b',label(ci)));
-      if(cont&&colRange[0]!==Infinity){const sw=el('span','');sw.className='gradient';legend.append(el('span',fmt(colRange[0])),sw,el('span',fmt(colRange[1])));}
+      if(cont&&colRange[0]!==Infinity){const sw=el('span','');sw.className='gradient';const [lo,hi]=labels(colRange);legend.append(el('span',lo),sw,el('span',hi));}
       else if(!cont){let i=0;for(const [k] of seen){if(i>=cats.length){legend.append(el('span','其餘類別：灰色'));break;}const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}}
       if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
     }
@@ -154,11 +163,12 @@ function render(){
   for(let i=0;i<3;i++){
     const pos=[-1,-1,-1];pos[i]=1;const end=proj(pos);
     l(origin,end,axisColors[i],1.6);
-    for(const t of [0,.5,1]){
-      const spot=pos.slice();spot[i]=2*t-1;const p=proj(spot);
+    const tickLabels=ticks(...graph.ranges[i]);
+    for(let j=0;j<3;j++){
+      const spot=pos.slice();spot[i]=j-1;const p=proj(spot);
       ctx.fillStyle=axisColors[i];ctx.beginPath();ctx.arc(p.x,p.y,2.3,0,Math.PI*2);ctx.fill();
-      if(w>450&&(t!==0||i===0)){ctx.font='11px ui-monospace,monospace';ctx.textAlign=i===2?'right':'center';ctx.textBaseline='middle';
-        const [lo,hi]=graph.ranges[i];ctx.fillText(fmt(lo*(1-t)+hi*t),p.x+(i===2?-8:0),p.y+(i===2?0:13));}
+      if(w>450&&(j!==0||i===0)){ctx.font='11px ui-monospace,monospace';ctx.textAlign=i===2?'right':'center';ctx.textBaseline='middle';
+        ctx.fillText(tickLabels[j],p.x+(i===2?-8:0),p.y+(i===2?0:13));}
     }
     ctx.fillStyle=axisColors[i];ctx.font='bold 13px system-ui';ctx.textAlign=i===2?'center':end.x<origin.x?'right':'left';ctx.textBaseline='middle';
     const axisName=label(graph.xyz[i]);ctx.fillText(axisLabels[i]+' · '+(axisName.length>17?axisName.slice(0,16)+'…':axisName),end.x+(i===2?0:end.x<origin.x?-10:10),end.y+(i===2?-13:-6));

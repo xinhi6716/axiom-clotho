@@ -55,6 +55,12 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('bad-excel.csv',badExcel)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/第 3 筆有 2 欄/);
   assert.equal(t('chartTitle').textContent,'sep=; × Y × Z');
+  const precision=Buffer.from('x,y,z,c\n1000000,0,0,1.7976931348623157e308\n1000001,1,1,1.7976931348623155e308');
+  t('file').onchange({target:{files:[csv('precision.csv',precision)]}});await new Promise(setImmediate);
+  assert.match(txt(t('legend')),/1\.7976931348623155e\+308.*1\.7976931348623157e\+308/);
+  assert.doesNotMatch(txt(t('legend')),/Infinity/);
+  const ticks=JSON.parse(render()).filter(([name])=>name==='fillText').map(([,args])=>args[0]);
+  for(const tick of ['1000000','1000000.5','1000001'])assert.ok(ticks.includes(tick),'missing X tick '+tick);
   const gaps=Buffer.from('x,y,z,note\r\n1,2,3,"two\nlines"\r\n,,,\r\n\r\n3,4,5,b\r\n"","","",""\r\n5,6,7,c\r\n6,7,8,d');
   t('file').onchange({target:{files:[csv('gaps.csv',gaps)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/gaps\.csv.*6 筆.*4 欄/);
