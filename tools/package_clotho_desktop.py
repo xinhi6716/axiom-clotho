@@ -88,6 +88,8 @@ def build(expected):
 
 def publish(path, expected):
     """Validate an on-disk sibling before atomically replacing the destination."""
+    if path.is_symlink():
+        raise ValueError("Archive output may not be a symlink")
     payload = build(expected)
     temporary = None
     try:
@@ -122,7 +124,9 @@ def main():
         if args.check:
             verify(args.output, expected)
         else:
-            path = args.output.resolve()
+            # Resolve directory aliases only, never the output leaf: otherwise
+            # atomic replacement would target a symlink's referent.
+            path = args.output.parent.resolve() / args.output.name
             if any(path == (APP / name).resolve() for name in FILES):
                 raise ValueError("Output would overwrite a package source")
             publish(path, expected)

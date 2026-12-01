@@ -1,5 +1,7 @@
 import io
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -65,6 +67,44 @@ class DesktopPackageTests(unittest.TestCase):
                     desktop.publish(target, {"demo.txt": b"replacement"})
             desktop.verify(target, old)
             self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_cli_build_refuses_output_symlink_without_modifying_target(self):
+        for exists in (True, False):
+            with self.subTest(target_exists=exists), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "distribution.zip"
+                target = root / "unrelated.txt"
+                if exists:
+                    target.write_bytes(b"keep these unrelated bytes")
+                try:
+                    output.symlink_to(target)
+                except (NotImplementedError, OSError) as exc:
+                    self.skipTest(f"No symlink support: {exc}")
+                result = subprocess.run(
+                    [sys.executable, str(Path(desktop.__file__)), "--output", str(output)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("output may not be a symlink", result.stderr)
+                self.assertTrue(output.is_symlink())
+                if exists:
+                    self.assertEqual(target.read_bytes(), b"keep these unrelated bytes")
+                else:
+                    self.assertFalse(target.exists())
+
+    def test_cli_check_can_read_archive_via_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "distribution.zip"
+            try:
+                output.symlink_to(desktop.DEFAULT_ZIP)
+            except (NotImplementedError, OSError) as exc:
+                self.skipTest(f"No symlink support: {exc}")
+            result = subprocess.run(
+                [sys.executable, str(Path(desktop.__file__)), "--check", "--output", str(output)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            self.assertTrue(output.is_symlink())
 
     def test_launcher_normalized_and_unlisted_files_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
