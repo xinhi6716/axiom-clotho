@@ -3,9 +3,11 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 import json
+from itertools import combinations
+import re
 from pathlib import Path
 
-from preflight_rram_split_read_pairing import MAX_ROWS, TOKEN, metadata_csv, roster
+from preflight_rram_split_read_pairing import INDEX, MAX_ROWS, TOKEN, metadata_csv, roster
 
 UNITS = {"chip": 1, "address": 2, "cell": 3, "episode": 4}
 
@@ -104,7 +106,6 @@ def checked_wafer_roster(path, chip_ids):
 
 def wafer_support(roles, by_chip):
     """Count intersections using a wafer identifier scoped by its declared lot."""
-    from itertools import combinations
     labeled = {role: [by_chip[key[0]] for key in roster] for role, roster in roles.items()}
     by_role = {role: set(rows) for role, rows in labeled.items()}
     pairs = {}
@@ -120,6 +121,78 @@ def wafer_support(roles, by_chip):
         "role_pairs": pairs,
         "all_declared_wafer_roles_disjoint":
             not any(info["shared_wafer_units"] for info in pairs.values()),
+    }
+
+
+def checked_waveform_fingerprints(path, expected):
+    """Require one independently declared complete acquisition fingerprint per episode."""
+    identity, reader = metadata_csv(path)
+    fields = ["chip", "address", "lane", "episode", "waveform_sha256"]
+    if next(reader, []) != fields:
+        raise ValueError("waveform fingerprints require exactly " + ",".join(fields))
+    fingerprints = {}
+    for i, row in enumerate(reader, 1):
+        if i > MAX_ROWS or len(row) != len(fields):
+            raise ValueError("waveform fingerprints exceed row limit or have wrong field count")
+        chip, address, lane, episode, digest = row
+        if (not TOKEN.fullmatch(chip) or not TOKEN.fullmatch(episode)
+                or not INDEX.fullmatch(address) or not INDEX.fullmatch(lane)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest, flags=re.ASCII)):
+            raise ValueError("waveform fingerprints require resolved keys and lowercase SHA-256")
+        key = chip, int(address), int(lane), episode
+        if key in fingerprints or key not in expected:
+            raise ValueError("waveform fingerprints repeat a key or declare an unrostered episode")
+        fingerprints[key] = digest
+    if fingerprints.keys() != expected:
+        raise ValueError("waveform fingerprints must cover every declared episode in every role")
+    return identity, fingerprints
+
+
+def waveform_alias_support(roles, fingerprints, unit):
+    """Close over declared groups and exact saved waveform digest equivalence."""
+    depth = UNITS[unit]
+    parents = {}
+    size = {}
+    first_by_digest = {}
+
+    def root(key):
+        while key != parents[key]:
+            parents[key] = parents[parents[key]]
+            key = parents[key]
+        return key
+
+    for key, digest in fingerprints.items():
+        group = key[:depth]
+        if group not in parents:
+            parents[group] = group
+            size[group] = 1
+        first = first_by_digest.setdefault(digest, group)
+        a, b = root(first), root(group)
+        if a != b:
+            if size[a] < size[b]:
+                a, b = b, a
+            parents[b] = a
+            size[a] += size[b]
+
+    rows_by_role = {role: Counter(root(key[:depth]) for key in rows)
+                    for role, rows in roles.items()}
+    direct_by_role = {role: {fingerprints[key] for key in rows} for role, rows in roles.items()}
+    role_pairs = {}
+    for left, right in combinations(roles, 2):
+        shared_components = rows_by_role[left].keys() & rows_by_role[right].keys()
+        role_pairs[left + "_vs_" + right] = {
+            "direct_shared_waveform_digests": len(direct_by_role[left] & direct_by_role[right]),
+            "shared_alias_components": len(shared_components),
+            "right_rows_on_shared_alias_components": sum(
+                rows_by_role[right][component] for component in shared_components),
+        }
+    return {
+        "declared_episodes_with_fingerprints": len(fingerprints),
+        "declared_groups": len(parents),
+        "alias_components": sum(key == parent for key, parent in parents.items()),
+        "role_pairs": role_pairs,
+        "all_alias_components_disjoint": not any(
+            pair["shared_alias_components"] for pair in role_pairs.values()),
     }
 
 
@@ -172,6 +245,8 @@ def main():
                            help="independent chip,lot,wafer roster; wafer labels are scoped by lot")
     parser.add_argument("--calibration-roster", type=Path,
                         help="third roster; require all three splits to be pairwise disjoint at the declared unit")
+    parser.add_argument("--waveform-fingerprints", type=Path,
+                        help="complete predeclared episode-to-payload SHA-256 metadata; audit alias closure")
     args = parser.parse_args()
     minimum = args.minimum_fit_units_per_condition
     if minimum is not None and minimum < 1:
@@ -187,17 +262,25 @@ def main():
                 fit, calibration, evaluation, args.disjoint_at)
         if args.require_disjoint_lots is not None:
             report["declared_lot_support"] = lot_support(args.require_disjoint_lots, fit, evaluation, calibration)
-        if args.require_disjoint_wafers is not None:
+        if args.require_disjoint_wafers or args.waveform_fingerprints:
             roles = {"fit": fit}
             if calibration is not None:
                 roles["calibration"] = calibration
             roles["evaluation"] = evaluation
+        if args.require_disjoint_wafers is not None:
             wafer_file, by_chip = checked_wafer_roster(
                 args.require_disjoint_wafers, {key[0] for rows in roles.values() for key in rows})
             role_file_ids = [x for x in (fit_file, cal_file, eval_file, wafer_file) if x is not None]
             if len(role_file_ids) != len(set(role_file_ids)):
                 raise ValueError("wafer and role rosters must be distinct input files")
             report["declared_wafer_support"] = wafer_support(roles, by_chip)
+        if args.waveform_fingerprints is not None:
+            expected = set().union(*(rows.keys() for rows in roles.values()))
+            digest_file, fingerprints = checked_waveform_fingerprints(args.waveform_fingerprints, expected)
+            file_ids = [x for x in (fit_file, cal_file, eval_file, digest_file) if x is not None]
+            if len(file_ids) != len(set(file_ids)):
+                raise ValueError("waveform fingerprint and role rosters must be distinct input files")
+            report["declared_waveform_alias_support"] = waveform_alias_support(roles, fingerprints, args.disjoint_at)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: could not read UTF-8 roster CSV\n")
     except ValueError as exc:
@@ -219,8 +302,10 @@ def main():
                              for item in report.get("declared_calibration_disjointness", {}).values())
     shared_wafers = not report.get("declared_wafer_support", {}).get(
         "all_declared_wafer_roles_disjoint", True)
+    shared_waveforms = not report.get("declared_waveform_alias_support", {}).get(
+        "all_alias_components_disjoint", True)
     return int(not report["declared_split_disjoint_at_required_unit"] or failed_support
-               or shared_lots or shared_calibration or shared_wafers)
+               or shared_lots or shared_calibration or shared_wafers or shared_waveforms)
 
 
 if __name__ == "__main__":
