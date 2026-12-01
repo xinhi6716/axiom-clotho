@@ -142,19 +142,43 @@ function sampleLines(raw){
   }
   const extra=limit-cost, capacity=selected.reduce((n,s)=>n+s.length-endpointCount(s),0);
   const sample=[];
-  let seen=0,allocated=0;
+  let seen=0,allocated=0,unprotected=0;
   for(const s of selected){
     const ends=endpointCount(s);
     seen+=s.length-ends;
     const next=capacity?Math.floor(Math.min(extra,capacity)*seen/capacity):0;
     const count=ends+next-allocated;allocated=next;
-    if(count===1)sample.push(s[0]);
-    else for(let i=0;i<count;i++)sample.push(s[Math.floor(i*(s.length-1)/(count-1))]);
+    if(count===s.length){for(const p of s)sample.push(p);continue;}
+    const last=s.length-1, required=new Set([0,last]);
+    // Prefer endpoints if they already realize a regional extremum.
+    for(let axis=0;axis<3;axis++){
+      let lo=s[0].v[axis]<=s[last].v[axis]?0:last;
+      let hi=s[0].v[axis]>=s[last].v[axis]?0:last;
+      for(let i=1;i<last;i++){
+        if(s[i].v[axis]<s[lo].v[axis])lo=i;
+        if(s[i].v[axis]>s[hi].v[axis])hi=i;
+      }
+      required.add(lo).add(hi);
+    }
+    if(required.size>count){
+      unprotected++;
+      // Preserve evenly spaced acquisition positions when the assigned
+      // budget cannot preserve every extremum as well as both endpoints.
+      for(let i=0;i<count;i++)sample.push(s[Math.floor(i*last/(count-1))]);
+      continue;
+    }
+    for(const i of required)sample.push(s[i]);
+    const remaining=count-required.size;
+    if(!remaining)continue;
+    const candidates=[];
+    for(let i=1;i<last;i++)if(!required.has(i))candidates.push(i);
+    for(let i=0;i<remaining;i++)sample.push(s[candidates[Math.floor((i+.5)*candidates.length/remaining)]]);
   }
   // Rendering connects a segment in its original acquisition order.
   sample.sort((a,b)=>a.k-b.k);
-  return {sample,shown:selected.length,total:segments.length};
+  return {sample,shown:selected.length,total:segments.length,unprotected};
 }
+
 function recalibrate(){
   const ds=dataset, xyz=IDs.map(id=>Number($(id).value)), ci=Number($('color').value), gi=Number($('group').value), line=$('mode').value==='line';
   $('groupWrap').hidden=$('modeNote').hidden=!line;
@@ -199,7 +223,9 @@ function recalibrate(){
       if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
       if(invalidColor)legend.append(el('span','顏色數值超出範圍：灰藍'));
     }
-    const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
+    const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+
+      (sampled.unprotected?sampled.unprotected.toLocaleString('zh-TW')+' 段點數不足，未保證各軸極值；':'保留所顯示分段的各軸極值；')+
+      sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
       n>limit?'・等距抽樣（保留首尾；'+n.toLocaleString('zh-TW')+' 筆有效）':'';
     legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')+
       (anonymousGroups?'・'+anonymousGroups.toLocaleString('zh-TW')+' 筆有效資料缺少分組值，不連線':'')));

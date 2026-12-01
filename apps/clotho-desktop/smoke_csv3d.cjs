@@ -172,6 +172,28 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.match(txt(t('legend')),/12,000 點.*分段抽樣.*2\/2 段.*12,001 筆有效/);
   const strokes=JSON.parse(render()).filter(([name])=>name==='lineTo').length;
   assert.equal(strokes,gridLines+11998,'sampled data must retain two separately connected traces');
+  // A one-row current spike just before the final sample was erased by
+  // fixed-stride decimation, even though it set the vertical axis range.
+  const spikeHeader='x,y,z\n', pulse=i=>[i,i===11999?1000:0,-i].join(',');
+  const plotPulse=async (name, indices)=>{
+    t('file').onchange({target:{files:[csv(name,Buffer.from(spikeHeader+indices.map(pulse).join('\n')))]}});
+    await new Promise(setImmediate);
+    t('mode').value='line';t('mode').onchange();
+    return JSON.parse(render()).filter(([name])=>name==='arc').map(([,args])=>args.slice(0,2).join(','));
+  };
+  const referencePulse=(await plotPulse('pulse-reference.csv',[0,11999,12000])).slice(-3);
+  const largePulse=(await plotPulse('sparse-pulse.csv',Array.from({length:12001},(_,i)=>i))).slice(-12000);
+  assert.equal(largePulse.length,12000);
+  assert.ok(referencePulse.every(p=>largePulse.includes(p)),'decimation must retain the spike and both endpoints');
+  assert.match(txt(t('legend')),/分段抽樣.*保留.*各軸極值/);
+  // At two points per segment, preserving both ends takes the whole budget.
+  const scarce=Buffer.from('x,y,z,device\n'+Array.from({length:18000},(_,i)=>
+    [i,i%3===1?1:0,-i,'G'+Math.floor(i/3)].join(',')).join('\n'));
+  t('file').onchange({target:{files:[csv('too-many-spikes.csv',scarce)]}});await new Promise(setImmediate);
+  t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
+  assert.match(txt(t('legend')),/12,000 點.*6,000 段點數不足，未保證各軸極值.*6,000\/6,000 段/);
+  assert.equal(lineToCount(),gridLines+6000,'scarce budgets must not sacrifice segment endpoints');
+
   // With more segments than two endpoints each can fit, retain whole segments
   // and tell the reader precisely how many remain visible.
   const denseSegments=Buffer.from('x,y,z,device\n'+Array.from({length:12002},(_,i)=>
