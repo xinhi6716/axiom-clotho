@@ -57,19 +57,43 @@
   // Householder QR with column pivoting. Only train values are copied here.
   function fit(x,target){
     const a=x.map((r,i)=>[...r,target[i]]), n=a.length, permutation=[0,1,2,3];
-    const norm=(j,start)=>Math.sqrt(a.reduce((s,r,i)=>i<start?s:s+r[j]**2,0));
-    const tol=Math.max(...permutation.map(j=>norm(j,0)))*1e-10;
+    const minNormal=2**-1022;
+    const outsideRange=()=>{throw Error("訓練資料超出數值計算範圍，請調整電壓單位或資料量級。");};
+    const norm=(j,start)=>{
+      let squared=0, nonzero=false;
+      for(let k=start;k<n;k++){
+        const value=a[k][j];
+        nonzero ||= value!==0;
+        squared+=value**2;
+      }
+      if(!Number.isFinite(squared))outsideRange();
+      // Allow a subnormal norm in an unused candidate, but not its use as a pivot.
+      return {length:Math.sqrt(squared), unsafe:nonzero&&squared<minNormal};
+    };
+    const tol=Math.max(...permutation.map(j=>norm(j,0).length))*1e-10;
     for(let i=0;i<4;i++){
-      let k=i;
-      for(let j=i+1;j<4;j++)if(norm(j,i)>norm(k,i))k=j;
+      let k=i, pivot=norm(i,i);
+      for(let j=i+1;j<4;j++){
+        const candidate=norm(j,i);
+        if(candidate.length>pivot.length||(candidate.length===pivot.length&&candidate.unsafe&&!pivot.unsafe)){
+          k=j; pivot=candidate;
+        }
+      }
       if(k!==i){for(const r of a) [r[k],r[i]]=[r[i],r[k]];[permutation[k],permutation[i]]=[permutation[i],permutation[k]];}
-      const length=norm(i,i);
+      const {length,unsafe}=pivot;
+      if(unsafe)outsideRange();
       if(length<=tol)throw Error("訓練資料的資訊不足。請至少提供不同配方及不同脈衝歷程。");
       const v=a.slice(i).map(r=>r[i]); v[0]+=a[i][i]>=0?length:-length;
       const ss=v.reduce((s,t)=>s+t*t,0);
+      if(!Number.isFinite(ss)||ss<minNormal)outsideRange();
       for(let j=i;j<5;j++){
         let dot=0; for(let k=i;k<n;k++)dot+=a[k][j]*v[k-i];
-        for(let k=i;k<n;k++)a[k][j]-=(2*dot/ss)*v[k-i];
+        const factor=2*dot/ss;
+        if(!Number.isFinite(factor))outsideRange();
+        for(let k=i;k<n;k++){
+          a[k][j]-=factor*v[k-i];
+          if(!Number.isFinite(a[k][j]))outsideRange();
+        }
       }
     }
     const b=[0,0,0,0], result=[0,0,0,0];

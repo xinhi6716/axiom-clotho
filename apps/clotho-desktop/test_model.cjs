@@ -30,4 +30,22 @@ assert.throws(()=>m.parse(s.replace(/(^|\n)test,-4,/, "$1test,-2,")),/同一配�
 assert.throws(()=>m.parse(s+"\n"+s.split(/\r?\n/)[1]),/step/);
 assert.throws(()=>m.parse(s.replace(/(^|\n)train,/, "$1other,")),/split/);
 assert.throws(()=>m.run(known.map(r=>({...r,v:r.role==="train"?0:r.v}))),/資訊不足/);
-console.log("PASS: four CSVs, NumPy parity, held-label isolation, actual re-fit, BOM, malformed rejects, and export.");
+// Multiplying only the training voltage by k should divide all held predictions by k.
+// The old QR silently returned about 21% error under this transformation at k=1e-161.
+const scaleTrainingVoltage=k=>s.split(/\r?\n/).map(line=>{
+ if(!line.startsWith("train,"))return line;
+ const cells=line.split(",");cells[4]=String(Number(cells[4])*k);return cells.join(",");
+}).join("\n");
+const rescaled=m.run(m.parse(scaleTrainingVoltage(1e-120)));
+for(const [name,device] of base.devices)device.rows.forEach((r,i)=>{
+ const p=rescaled.devices.get(name).rows[i];
+ for(const col of ["bounded","additive"])assert.ok(Math.abs(p[col]*1e-120-r[col])<1e-12);
+});
+for(const voltageScale of [1e-161,1e-162,1e-310]){
+ const tiny=m.parse(scaleTrainingVoltage(voltageScale));
+ assert.ok(tiny.some(r=>r.role==="train"&&r.v!==0));
+ assert.throws(()=>m.run(tiny),/數值計算範圍/);
+}
+// Protect the callable model API if it receives a finite but extreme design outside CSV limits.
+assert.throws(()=>m.run(known.map(r=>({...r,v:r.role==="train"?r.v*1e155:r.v}))),/數值計算範圍/);
+console.log("PASS: four CSVs, NumPy parity, held-label isolation, actual re-fit, BOM, malformed rejects, export, and QR numerical range.");
