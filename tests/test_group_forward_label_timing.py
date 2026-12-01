@@ -162,3 +162,44 @@ class ForwardParentIsolationTests(TestCase):
         forged = replace(plan, folds=(first, replace(second, test=first.test)))
         with self.assertRaisesRegex(ValueError, 'canonical membership'):
             temporal.audit_group_forward_parent_isolation(forged, parent_by_group=mapping)
+
+    def test_run_wide_holdout_rejects_retraining_on_a_uniquely_tested_parent(self):
+        plan = self.make_plan(first_ready=12)
+        mapping = [("initial", "wafer-a"), ("early", "wafer-b"),
+                   ("late", "wafer-d"), ("unused", "wafer-c")]
+        # No co-occurrence within a fold and each parent has only one test
+        # appearance. The early label later becomes train-eligible.
+        rolling = temporal.audit_group_forward_parent_isolation(
+            plan, parent_by_group=mapping, require_unique_test_window_per_parent=True,
+        )
+        self.assertEqual(rolling.fold_train_parent_counts, (1, 2))
+        with self.assertRaisesRegex(ValueError, 'across forward folds.*fold 1'):
+            temporal.audit_group_forward_parent_isolation(
+                plan, parent_by_group=mapping, require_unique_test_window_per_parent=True,
+                require_run_wide_holdout=True,
+            )
+        held = temporal.audit_group_forward_parent_isolation(
+            self.make_plan(), parent_by_group=mapping, require_run_wide_holdout=True,
+        )
+        self.assertEqual(held.fold_train_parent_counts, (1, 1))
+        self.assertEqual(held.n_tested_parents, 2)
+        with self.assertRaisesRegex(ValueError, 'run-wide holdout.*boolean'):
+            temporal.audit_group_forward_parent_isolation(plan, parent_by_group=mapping,
+                                                           require_run_wide_holdout=1)
+
+    def test_run_wide_holdout_uses_physical_parents_not_group_names(self):
+        plan = plan_group_forward_windows(
+            ["initial", "sibling", "early", "late"],
+            group_spans=[GroupSpan("initial", 0, 2, 4), GroupSpan("sibling", 8, 9, 13),
+                         GroupSpan("early", 10, 11, 30), GroupSpan("late", 20, 21, 30)],
+            windows=[TimeWindow(10, 15), TimeWindow(20, 24)], clock_id="bench",
+            time_unit="ticks", gap=2,
+        )
+        self.assertEqual(plan.folds[0].test.groups, ("early",))
+        self.assertEqual(plan.folds[1].train.groups, ("initial", "sibling"))
+        mapping = [("initial", "a"), ("sibling", "b"), ("early", "b"), ("late", "d")]
+        temporal.audit_group_forward_parent_isolation(plan, parent_by_group=mapping,
+                                                       require_unique_test_window_per_parent=True)
+        with self.assertRaisesRegex(ValueError, 'across forward folds.*fold 1'):
+            temporal.audit_group_forward_parent_isolation(plan, parent_by_group=mapping,
+                                                           require_run_wide_holdout=True)

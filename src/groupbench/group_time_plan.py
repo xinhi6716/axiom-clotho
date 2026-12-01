@@ -388,6 +388,7 @@ def audit_group_forward_parent_isolation(
     plan: GroupForwardWindowPlan, *,
     parent_by_group: list[tuple[GroupIdentity, GroupIdentity]] | tuple[tuple[GroupIdentity, GroupIdentity], ...],
     require_unique_test_window_per_parent: bool = False,
+    require_run_wide_holdout: bool = False,
 ) -> ForwardParentIsolationAudit:
     """Require train/test parent disjointness in each canonical forward fold.
 
@@ -396,11 +397,18 @@ def audit_group_forward_parent_isolation(
     Without the optional uniqueness policy, the same parent may be tested
     in several windows if no train/test parent overlaps within each fold.
     Such repeated test appearances are counted, not treated as independent.
+    With ``require_run_wide_holdout=True``, no parent may appear in
+    training anywhere in the evaluation if it is tested in any window.
+    This is stricter than rolling-origin replay that can train on earlier
+    tested groups once their labels arrive. The uniqueness option pertains
+    only to repeated test windows and does not imply run-wide holdout.
     This audit neither replans windows nor verifies physical identity.
     """
     plan = _canonical_label_plan(plan)
     if type(require_unique_test_window_per_parent) is not bool:
         raise ValueError("The unique-test-window policy must be an explicit boolean.")
+    if type(require_run_wide_holdout) is not bool:
+        raise ValueError("The run-wide holdout policy must be an explicit boolean.")
     keys = set(plan.total.groups)
     if type(parent_by_group) not in (list, tuple) or len(parent_by_group) != len(keys):
         raise ValueError("Parent bindings must cover each plan group exactly, including unused groups.")
@@ -422,11 +430,17 @@ def audit_group_forward_parent_isolation(
         parents[group] = parent
 
     training_counts, test_counts, tested, repeated = [], [], set(), set()
+    used_for_training = set()
     for fold in plan.folds:
         train_parents = {parents[group] for group in fold.train.groups}
         test_parents = {parents[group] for group in fold.test.groups}
         if train_parents & test_parents:
             raise ValueError(f"Declared parents overlap training and test in forward fold {fold.index}.")
+        if require_run_wide_holdout:
+            if train_parents & tested or test_parents & used_for_training:
+                raise ValueError(f"Declared parents overlap training and test across forward folds "
+                                 f"(run-wide holdout fails at fold {fold.index}).")
+            used_for_training.update(train_parents)
         overlap = tested & test_parents
         if overlap and require_unique_test_window_per_parent:
             raise ValueError(f"A declared parent is tested in more than one window (fold {fold.index}).")
