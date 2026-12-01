@@ -161,11 +161,13 @@ function recalibrate(){
   const hint=$('hint'),legend=$('legend');legend.replaceChildren();$('tip').hidden=true;
   const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
   let skipped=0,cont=ci>=0&&ds.columns[ci].values>0&&ds.columns[ci].decimalValues===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
-  let invalidColor=0;
+  let invalidColor=0, anonymousGroups=0;
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
-      if(!v.every(Number.isFinite)){skipped++;if(line)breaks.set(g,(breaks.get(g)||0)+1);continue;}
+      const unassigned=line&&gi>=0&&g==='';
+      if(!v.every(Number.isFinite)){skipped++;if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);continue;}
+      if(unassigned)anonymousGroups++;
       for(let i=0;i<3;i++){ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);}
       const c=ci<0?'':r.row[ci], f=cont?num(c):NaN;
       if(ci>=0&&!missing(c)){
@@ -174,7 +176,9 @@ function recalibrate(){
           else invalidColor++;
         }else if(!seen.has(c)&&seen.size<=cats.length)seen.set(c,seen.size);
       }
-      raw.push({v,k,c,f,key:JSON.stringify([g,breaks.get(g)||0])});
+      // Unknown group IDs never imply the same device. A numeric singleton
+      // key cannot collide with the serialized keys of named segments.
+      raw.push({v,k,c,f,key:unassigned?k:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
   const n=raw.length;
@@ -197,7 +201,8 @@ function recalibrate(){
     }
     const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
       n>limit?'・等距抽樣（保留首尾；'+n.toLocaleString('zh-TW')+' 筆有效）':'';
-    legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')));
+    legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')+
+      (anonymousGroups?'・'+anonymousGroups.toLocaleString('zh-TW')+' 筆有效資料缺少分組值，不連線':'')));
   }
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
   hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';

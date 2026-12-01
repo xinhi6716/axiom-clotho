@@ -119,6 +119,18 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('bad-gap.csv',badGap)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/第 3 筆有 2 欄/);
   assert.match(txt(t('legend')),/4 點.*略過 2/);
+  // An empty selected grouping value is unknown, not a shared trajectory ID.
+  // Literal strings that resemble missing-value markers remain real IDs.
+  const anonymous=Buffer.from('x,y,z,device\n0,0,0,NA\n1,1,1,\n2,2,2,NA\n3,3,3,"  "\n4,4,4,A\n5,5,5,\n6,6,6,A');
+  t('file').onchange({target:{files:[csv('anonymous.csv',anonymous)]}});await new Promise(setImmediate);
+  t('mode').value='line';t('mode').onchange();
+  const ungroupedLines=lineToCount();
+  const markerCalls=()=>JSON.parse(render()).filter(([name])=>name==='arc');
+  const ungroupedMarkers=markerCalls();
+  t('group').value=3;t('group').onchange();
+  assert.equal(ungroupedLines-lineToCount(),4,'only the two known device pairs may be joined');
+  assert.match(txt(t('legend')),/7 點.*3 筆有效資料缺少分組值/);
+  assert.deepEqual(markerCalls(),ungroupedMarkers,'grouping must keep all seven rows visible');
   // Scatter decimation should use its full point budget and retain both end
   // rows; old stride 2 skipped the last row and spent only half the budget.
   const endpoints='x,y,z\n0,0,0\n12001,12001,12001';
