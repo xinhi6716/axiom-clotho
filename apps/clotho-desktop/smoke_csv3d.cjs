@@ -119,6 +119,19 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('bad-gap.csv',badGap)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/第 3 筆有 2 欄/);
   assert.match(txt(t('legend')),/4 點.*略過 2/);
+  // Scatter decimation should use its full point budget and retain both end
+  // rows; old stride 2 skipped the last row and spent only half the budget.
+  const endpoints='x,y,z\n0,0,0\n12001,12001,12001';
+  t('file').onchange({target:{files:[csv('scatter-endpoints.csv',Buffer.from(endpoints))]}});await new Promise(setImmediate);
+  const endpointArcs=JSON.parse(render()).filter(([name])=>name==='arc').slice(-2)
+    .map(([,args])=>args.slice(0,2).join(','));
+  const scatter=Buffer.from('x,y,z\n'+Array.from({length:12002},(_,i)=>[i,i,i].join(',')).join('\n'));
+  t('file').onchange({target:{files:[csv('scatter-over-budget.csv',scatter)]}});await new Promise(setImmediate);
+  assert.match(txt(t('legend')),/12,000 點.*保留首尾.*12,002 筆有效/);
+  const scatterArcs=JSON.parse(render()).filter(([name])=>name==='arc').slice(-12000)
+    .map(([,args])=>args.slice(0,2).join(','));
+  assert.equal(new Set(scatterArcs).size,12000,'sampled point positions should be distinct');
+  assert.ok(endpointArcs.every(point=>scatterArcs.includes(point)),'both valid boundary rows must be plotted');
   // Whole-file stride 2 used to pick only A and erase the entire interleaved B trace.
   const interleaved=Buffer.from('x,y,z,device\n'+Array.from({length:12001},(_,i)=>
     [i,i%2,i*2,i%2?'B':'A'].join(',')).join('\n'));

@@ -177,10 +177,14 @@ function recalibrate(){
       raw.push({v,k,c,f,key:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
-  const n=raw.length, stride=Math.max(1,Math.ceil(n/limit));
+  const n=raw.length;
   const sampled=line&&n>limit?sampleLines(raw):null;
   const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?(Number.isFinite(p.f)?colorRamp(interval(...colRange,p.f)):'#8694aa'):cats[seen.get(p.c)]||'#a0acbf';
-  const displayPoints=sampled?sampled.sample:stride>1?raw.filter((_,i)=>i%stride===0):raw;
+  // Place a fixed-size scatter sample across the *entire* valid acquisition order.
+  // A ceil(n/limit) stride abruptly halved the visible points just over the cap
+  // and could omit the last valid row (even though its range was still used).
+  const displayPoints=sampled?sampled.sample:n>limit?
+    Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
   graph={points,ranges,xyz,line,ci,hasPoints:n>0};
   if(n>0){
@@ -192,7 +196,7 @@ function recalibrate(){
       if(invalidColor)legend.append(el('span','顏色數值超出範圍：灰藍'));
     }
     const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
-      stride>1?'・等距抽樣（'+n.toLocaleString('zh-TW')+' 筆有效）':'';
+      n>limit?'・等距抽樣（保留首尾；'+n.toLocaleString('zh-TW')+' 筆有效）':'';
     legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')));
   }
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
