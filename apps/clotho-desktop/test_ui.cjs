@@ -42,6 +42,33 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  assert.ok(el.plot.innerHTML.lastIndexOf(lone[1])>el.plot.innerHTML.lastIndexOf('stroke="#a04930"'));
  // Per-curve status is distinct from globally scored points.
  assert.match(el.curveCoverage.textContent,/有真值 4\/160/);
+ // Upload through the real entry point: nearby binary64 voltages should not
+ // share a printed label, or invent extra grid lines between adjacent floats.
+ const zeroTrain=trainOnly.map((row,i)=>i?row.replace(/,[^,]*$/,",0"):row);
+ const axisCases=[
+  {name:"adjacent", volts:[1,1+Number.EPSILON], currents:[0,0],
+   x:[1,1+Number.EPSILON], y:[0]},
+  {name:"tiny", volts:[5e-324,1e-323], currents:[-5e-324,0],
+   x:[5e-324,1e-323], y:[-5e-324,0]},
+  {name:"constant", volts:[123.25,123.25], currents:[0,0],
+   x:[123.25], y:[0]},
+  {name:"ordinary", volts:[-.5,.5], currents:[-2,2],
+   x:[-.5,-.25,0,.25,.5], y:[-2,-1,0,1,2]},
+ ];
+ for(const {name,volts,currents,x,y} of axisCases){
+  const rows=volts.map((v,i)=>["test",9,"axis",i,v,0,0,currents[i]].join(","));
+  await el.file.f.change(e(name+".csv",[...zeroTrain,...rows].join("\n")));
+  assert.equal(el.results.hidden,false,el.status.textContent);
+  const chart=el.plot.innerHTML;
+  assert.doesNotMatch(chart,/NaN|Infinity/);
+  const xt=[...chart.matchAll(/<text x="([^"]+)" y="257"[^>]*>([^<]+)<\/text>/g)];
+  const yt=[...chart.matchAll(/<text x="93" y="([^"]+)"[^>]*>([^<]+)<\/text>/g)];
+  assert.deepEqual(xt.map(m=>Number(m[2])),x,name+" voltage labels");
+  assert.deepEqual(yt.map(m=>Number(m[2])),y,name+" current labels");
+  assert.equal(new Set(xt.map(m=>m[1])).size,x.length);
+  assert.equal(new Set(yt.map(m=>m[1])).size,y.length);
+  if(x.length===1)assert.equal(Number(xt[0][1]),476);
+ }
  const selectedDevice=[...m.run(m.parse(csv)).devices.keys()][2];
  await el.file.f.change(e("same.csv",csv));
  el.device.value=selectedDevice;

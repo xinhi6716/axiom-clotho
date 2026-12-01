@@ -23,6 +23,18 @@ function run(preferredDevice=$("device").value){
   status(currentName+"。完成訓練 "+result.trainCount+" 點、"+result.trainDevices+" 條序列，預測 "+result.testCount+" 點、"+result.devices.size+" 條序列。");
  }catch(e){result=null;$("results").hidden=true;$("rerun").disabled=true;status(e.message,true);}
 }
+// Interpolation can produce a repeated float at very small spans. Label each
+// representable tick once and retain enough digits to distinguish adjacent ticks.
+function axis(lo,hi){
+ const span=hi-lo, unit=v=>lo===hi?.5:(v-lo)/span;
+ const values=[...new Set([lo,...[.25,.5,.75].map(t=>lo+span*t),hi])];
+ let labels=values.map(String);
+ for(let digits=4;digits<17;digits++){
+  const rounded=values.map((v,i)=>i===0||i===values.length-1?v:Number(v.toPrecision(digits)));
+  if(new Set(rounded).size===values.length){labels=rounded.map(String);break;}
+ }
+ return {unit,ticks:values.map((value,i)=>({value,label:labels[i]}))};
+}
 function draw(){
  if(!result)return;
  const d=result.devices.get($("device").value);
@@ -36,15 +48,18 @@ function draw(){
   loX=Math.min(loX,r.v);hiX=Math.max(hiX,r.v);
   for(const n of [r.current,r.bounded,r.additive])if(n!==null){loY=Math.min(loY,n);hiY=Math.max(hiY,n);}
  }
- if(loX===hiX){loX-=.5;hiX+=.5;}
- const m=loY===hiY?Math.max(1,Math.abs(loY)*.1):(hiY-loY)*.08;
- loY-=m;hiY+=m;
- const x=v=>102+(v-loX)/(hiX-loX)*748, y=i=>235-(i-loY)/(hiY-loY)*195;
- const tick=v=>Number(v.toPrecision(4)).toString();
+ const voltage=axis(loX,hiX), current=axis(loY,hiY);
+ // Leave vertical padding in pixels, not data units: subnormal spans have no
+ // fractional representable padding, and a constant column has one real tick.
+ const x=v=>102+voltage.unit(v)*748, y=i=>222-current.unit(i)*169;
  let svg='<g fill="#526359" font-size="13"><text x="102" y="20">電流（依輸入單位）</text><path d="M102 40V235H850" stroke="#6d8275" fill="none"/>';
- for(let j=0;j<=4;j++){
-  const vx=loX+(hiX-loX)*j/4,vy=loY+(hiY-loY)*j/4;
-  svg+='<line x1="102" x2="850" y1="'+y(vy)+'" y2="'+y(vy)+'" stroke="#dde7df"/><text x="93" y="'+(y(vy)+4)+'" text-anchor="end">'+tick(vy)+'</text><text x="'+x(vx)+'" y="257" text-anchor="middle">'+tick(vx)+'</text>';
+ for(const {value,label} of current.ticks){
+  const py=y(value),fit=label.length>12?' textLength="84" lengthAdjust="spacingAndGlyphs"':'';
+  svg+='<line x1="102" x2="850" y1="'+py+'" y2="'+py+'" stroke="#dde7df"/><text x="93" y="'+(py+4)+'" text-anchor="end"'+fit+'>'+label+'</text>';
+ }
+ for(const {value,label} of voltage.ticks){
+  const fit=label.length>16?' textLength="102" lengthAdjust="spacingAndGlyphs"':'';
+  svg+='<text x="'+x(value)+'" y="257" text-anchor="middle"'+fit+'>'+label+'</text>';
  }
  svg+='<text x="480" y="280" text-anchor="middle">讀取電壓（V）</text></g>';
  let isolatedTruth="";
