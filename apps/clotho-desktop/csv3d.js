@@ -258,8 +258,16 @@ async function read(file){
     if(file.size>15*1024*1024)throw Error('檔案超過 15 MiB。請拆成較小的 CSV。');
     status('正在讀取 '+file.name+'…');
     const bytes=new Uint8Array(await file.arrayBuffer());if(id!==request)return;
-    let s,encoding='UTF-8';
-    try{s=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{try{s=new TextDecoder('big5',{fatal:true}).decode(bytes);encoding='Big5';}catch{throw Error('無法解碼。請在試算表中另存為 UTF-8 CSV。');}}
+    const utf16=bytes[0]===0xff&&bytes[1]===0xfe?'UTF-16LE':
+      bytes[0]===0xfe&&bytes[1]===0xff?'UTF-16BE':null;
+    let s,encoding=utf16||'UTF-8';
+    if(utf16){
+      // A BOM is an explicit choice of encoding; never reinterpret malformed UTF-16 as Big5.
+      try{s=new TextDecoder(utf16,{fatal:true}).decode(bytes);}
+      catch{throw Error(utf16+' 檔案不完整或有無效字元，請重新匯出。');}
+    }else{
+      try{s=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{try{s=new TextDecoder('big5',{fatal:true}).decode(bytes);encoding='Big5';}catch{throw Error('無法解碼。請在試算表中另存為 UTF-8 CSV。');}}
+    }
     if(s.includes('\u0000'))throw Error('這不是支援的文字 CSV；請另存成 UTF-8 CSV，不要直接匯入 XLSX。');
     display(s,file.name,(file.name==='3d_sweep_demo.csv'&&s.startsWith('voltage_v,device_step,current_na,direction,trace\n'))?'sweep':null,encoding);
   }catch(e){if(id===request)status('無法匯入：'+e.message+(graph?.hasPoints?' 下方保留上一份圖。':''),true);}

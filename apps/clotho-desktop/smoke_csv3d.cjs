@@ -48,6 +48,22 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('preamble.csv',preamble)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/preamble\.csv.*2 筆.*3 欄/);
   assert.equal(t('chartTitle').textContent,'x × y × z');
+  // Excel's Unicode Text export uses BOM-marked UTF-16 and tab-separated columns.
+  const utf16le=Buffer.from('\uFEFF時間\t電壓\t電流\t註記\r\n1\t0\t1e-9\t"含\t分隔"\r\n2\t2\t3e-9\t乙','utf16le');
+  for(const [codec,buf] of [['UTF-16LE',utf16le],['UTF-16BE',Buffer.from(utf16le).swap16()]]){
+    t('file').onchange({target:{files:[csv(codec+'.txt',buf)]}});await new Promise(setImmediate);
+    assert.match(txt(t('status')),new RegExp(codec+'\\.txt.*2 筆.*4 欄.*'+codec));
+    assert.equal(t('chartTitle').textContent,'時間 × 電壓 × 電流');
+    assert.equal(t('table').children[1].children[0].children[3].textContent,'含\t分隔');
+  }
+  const badUnicode=Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('a,b,c\n1,2,3\n','utf16le'),Buffer.from([0x61])]);
+  t('file').onchange({target:{files:[csv('truncated.txt',badUnicode)]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入.*UTF-16LE.*下方保留上一份圖/);
+  assert.equal(t('chartTitle').textContent,'時間 × 電壓 × 電流');
+  const noBom=Buffer.from('x,y,z\n1,2,3','utf16le');
+  t('file').onchange({target:{files:[csv('no-bom.txt',noBom)]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入.*UTF-8 CSV/);
+  assert.equal(t('chartTitle').textContent,'時間 × 電壓 × 電流');
   const literal=Buffer.from('"sep=;",Y,Z\n1,2,3\n4,5,6');
   t('file').onchange({target:{files:[csv('literal.csv',literal)]}});await new Promise(setImmediate);
   assert.equal(t('chartTitle').textContent,'sep=; × Y × Z');

@@ -7,7 +7,7 @@
 ## 現場演示：先畫圖，再做機器學習
 
 1. 開啟內建示範，拖曳旋轉、滾輪縮放。X、Y、Z 是三個位置維度；可用顏色表示第四欄。顏色不是另一條空間軸。
-2. 把自己的 CSV 拖進視窗，選欄位。不需要 Clotho 的 RRAM 表頭。建議以 UTF-8 儲存，第一行使用不同的欄名，並準備至少三欄數值。若要依時間或掃描步驟連線，先依順序排列資料；無順序的樣本請用散點。
+2. 把自己的 CSV 拖進視窗，選欄位。不需要 Clotho 的 RRAM 表頭。建議以 UTF-8 儲存；也支援 Big5 與有 BOM 的 UTF-16。第一行使用不同的欄名，並準備至少三欄數值。若要依時間或掃描步驟連線，先依順序排列資料；無順序的樣本請用散點。
 3. [開啟 Colab 教學](https://colab.research.google.com/github/xinhi6716/axiom-clotho/blob/main/apps/clotho-desktop/Clotho_CSV_ML_Colab.ipynb)：從檢查欄位、清理數值、看 3D 圖，到切分資料、訓練模型並和簡單基準比較。也可從倉庫下載 `Clotho_CSV_ML_Colab.ipynb`，在 Colab 用「檔案 → 上傳筆記本」開啟。第一次從內建範例開始；練習時再換成非敏感 CSV。Colab 使用 Google 的雲端執行環境，和離線工作台不同。
 
 工作台的 CSV 在瀏覽器本機處理，不上傳、不用登入，也不需要 Python。工作台是資料探索工具，不會替任意 CSV 自動訓練模型。若要示範 Clotho 既有的 RRAM 模型，按工作台裡的 RRAM 連結，或開 `rram.html`。
