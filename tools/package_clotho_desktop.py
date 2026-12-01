@@ -14,6 +14,10 @@ APP = Path(__file__).resolve().parents[1] / "apps" / "clotho-desktop"
 DEFAULT_ZIP = APP / "downloads" / "Clotho_Interactive_Windows.zip"
 PREFIX = "Clotho_Interactive/"
 STAMP = (2026, 12, 1, 0, 0, 0)  # Fixed ZIP metadata, not build time.
+# Keep the download readable by ZIP extractors that support only the common
+# Store and Deflate methods. Python's zipfile also reads BZIP2 and LZMA.
+PORTABLE_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+DOS_VOLUME_OR_DIRECTORY = 0x08 | 0x10
 # Explicit allowlist: never accidentally bundle a user's CSV or a test artifact.
 FILES = (
     "START_Clotho.cmd",
@@ -61,8 +65,11 @@ def verify(archive, expected):
         if missing or extra:
             raise ValueError(f"Archive file list differs: missing={missing}; extra={extra}")
         for entry in entries:
-            if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
+            unix_type = stat.S_IFMT(entry.external_attr >> 16)
+            if unix_type not in (0, stat.S_IFREG) or entry.external_attr & DOS_VOLUME_OR_DIRECTORY:
                 raise ValueError(f"Archive entry is not a regular file: {entry.filename}")
+            if entry.compress_type not in PORTABLE_METHODS:
+                raise ValueError(f"Archive entry does not use Store or Deflate: {entry.filename}")
             data = expected[entry.filename]
             if entry.file_size != len(data) or zipped.read(entry) != data:
                 raise ValueError(f"Archive payload differs: {entry.filename}")
@@ -108,7 +115,7 @@ def main():
     parser.add_argument("--output", type=Path, default=DEFAULT_ZIP,
                         help="ZIP to write or verify (default: desktop download)")
     parser.add_argument("--check", action="store_true",
-                        help="verify the archive file list and exact uncompressed bytes without writing")
+                        help="verify Windows ZIP compatibility, file list and exact payloads without writing")
     args = parser.parse_args()
     try:
         expected = source_bytes()

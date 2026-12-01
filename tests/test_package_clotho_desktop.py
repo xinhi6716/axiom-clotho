@@ -78,6 +78,38 @@ class DesktopPackageTests(unittest.TestCase):
             self.assertEqual(source[desktop.PREFIX + "START_Clotho.cmd"], b"one\r\ntwo\r\n")
             self.assertNotIn(desktop.PREFIX + "samples/not-for-publication.csv", source)
 
+    def test_nonportable_compression_rejected_even_with_exact_payload(self):
+        expected = {"demo.txt": b"same"}
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.subTest(method=method):
+                archive = io.BytesIO()
+                with zipfile.ZipFile(archive, "w") as zipped:
+                    zipped.writestr("demo.txt", b"same", compress_type=method)
+                with zipfile.ZipFile(archive) as zipped:
+                    self.assertEqual(zipped.read("demo.txt"), b"same")
+                with self.assertRaisesRegex(ValueError, "does not use Store or Deflate"):
+                    desktop.verify(archive, expected)
+
+    def test_dos_directory_attribute_rejected_even_with_exact_payload(self):
+        expected = {"demo.txt": b"same"}
+        archive = io.BytesIO()
+        info = zipfile.ZipInfo("demo.txt")
+        info.create_system = 0
+        info.external_attr = 0x10  # DOS directory, even without a trailing slash.
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr(info, b"same")
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            desktop.verify(archive, expected)
+
+    def test_windows_portable_stored_and_deflate_compression_accepted(self):
+        expected = {"demo.txt": b"same"}
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            with self.subTest(method=method):
+                archive = io.BytesIO()
+                with zipfile.ZipFile(archive, "w") as zipped:
+                    zipped.writestr("demo.txt", b"same", compress_type=method)
+                desktop.verify(archive, expected)
+
     def test_modified_duplicate_and_extra_entries_rejected(self):
         expected = {"demo.txt": b"same"}
         for entries, message in [
