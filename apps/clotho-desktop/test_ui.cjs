@@ -2,7 +2,7 @@
 const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm"),assert=require("node:assert/strict");
 const m=require("./model.js");require("./examples.js");
 const make=(start={})=>({...start,value:"",f:{},addEventListener(k,fn){this.f[k]=fn;},replaceChildren(...options){this.value=options[0].value;}});
-const names=["status","metricB","metricA","metricD","device","coverage","results","rerun","pulses","plot","file","download"];
+const names=["status","metricB","metricA","metricD","device","coverage","curveCoverage","results","rerun","pulses","plot","file","download"];
 const elements=Object.fromEntries(names.map(n=>[n,make()]));
 const examples=Object.keys(global.ClothoExamples).map(k=>make({dataset:{example:k}}));
 let exported,filename;
@@ -36,6 +36,25 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  const lone=el.plot.innerHTML.match(/<circle[^>]*fill="#13241d"\/>/g)??[];
  assert.equal(lone.length,2);
  assert.ok(el.plot.innerHTML.lastIndexOf(lone[1])>el.plot.innerHTML.lastIndexOf('stroke="#a04930"'));
+ // Per-curve status is distinct from globally scored points.
+ assert.match(el.curveCoverage.textContent,/有真值 4\/160/);
+ const selectedDevice=[...m.run(m.parse(csv)).devices.keys()][2];
+ await el.file.f.change(e("same.csv",csv));
+ el.device.value=selectedDevice;
+ el.device.f.change();
+ assert.match(el.curveCoverage.textContent,/有真值 0\/4/);
+ assert.match(el.curveCoverage.textContent,/未評分/);
+ el.rerun.f.click();
+ assert.equal(el.device.value,selectedDevice);
+ const partial=csv.trimEnd().split(/\r?\n/);
+ const chosen=partial.findIndex(row=>row.startsWith("test,")&&row.split(",")[2]===selectedDevice);
+ partial[chosen]+="0";
+ await el.file.f.change(e("same.csv",partial.join("\n")));
+ assert.equal(el.device.value,selectedDevice); // same edited file, same curve
+ assert.match(el.curveCoverage.textContent,/有真值 1\/4/);
+ assert.match(el.curveCoverage.textContent,/有界 MAE .*；加總 MAE /);
+ await el.file.f.change(e("other.csv",csv));
+ assert.notEqual(el.device.value,selectedDevice);
  const testInput=csv.trimEnd().split(/\r?\n/);
  const held=testInput.findIndex(row=>row.startsWith("test,"));
  testInput[held]+="1e-400";

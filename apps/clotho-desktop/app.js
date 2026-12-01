@@ -9,7 +9,7 @@ const descriptions={
 let currentText="", currentName="", result=null, request=0;
 function status(s,err=false){$("status").textContent=s;$("status").className="status "+(err?"error":"muted");}
 function format(n){return n===null?"未評分":n===0?"0":Math.abs(n)<.001||Math.abs(n)>=10000?n.toExponential(3):n.toFixed(4);}
-function run(){
+function run(preferredDevice=$("device").value){
  try{
   result=M.run(M.parse(currentText));
   const [b,a]=result.mae, d=a>0?(b/a-1)*100:null;
@@ -17,6 +17,7 @@ function run(){
   $("metricD").textContent=b===null?"未評分":d===null?(b===a?"持平":"基準 MAE 為 0"):Math.abs(d)<.05?"持平":(d>0?"+":"−")+Math.abs(d).toFixed(1)+"%";
   $("metricD").className="metric "+(d<-.05?"good":d>.05?"bad":"");
   $("device").replaceChildren(...[...result.devices.values()].map(r=>new Option(r.name+"｜配方 "+r.recipe,r.name)));
+  if(result.devices.has(preferredDevice))$("device").value=preferredDevice;
   $("coverage").textContent="評分：有真值 "+result.observed+"/"+result.testCount+" 點，涵蓋 "+result.scoredDevices+"/"+result.devices.size+" 條序列、"+result.scoredRecipes+"/"+result.testRecipes+" 個測試配方。MAE 先對序列平均，再對配方等權平均。";
   $("results").hidden=false;$("rerun").disabled=false;draw();
   status(currentName+"。完成訓練 "+result.trainCount+" 點、"+result.trainDevices+" 條序列，預測 "+result.testCount+" 點、"+result.devices.size+" 條序列。");
@@ -25,6 +26,10 @@ function run(){
 function draw(){
  if(!result)return;
  const d=result.devices.get($("device").value);
+ const known=d.rows.filter(r=>r.current!==null);
+ const localMAE=key=>known.reduce((sum,r)=>sum+Math.abs(r[key]-r.current),0)/known.length;
+ $("curveCoverage").textContent="這條序列：有真值 "+known.length+"/"+d.rows.length+" 點；"+
+  (known.length?"有界 MAE "+format(localMAE("bounded"))+"；加總 MAE "+format(localMAE("additive")):"未評分。");
  $("pulses").textContent="配方 "+d.recipe+"　脈衝 "+d.p1+"、"+d.p2;
  let loX=Infinity,hiX=-Infinity,loY=Infinity,hiY=-Infinity;
  for(const r of d.rows){
@@ -60,7 +65,7 @@ function draw(){
  $("plot").innerHTML=svg+isolatedTruth;
 }
 function example(key){
- request++; $("file").value="";currentText=globalThis.ClothoExamples[key];currentName=descriptions[key];run();
+ request++; $("file").value="";currentText=globalThis.ClothoExamples[key];currentName=descriptions[key];run("");
 }
 document.querySelectorAll("[data-example]").forEach(b=>b.addEventListener("click",()=>example(b.dataset.example)));
 $("file").addEventListener("change",async e=>{
@@ -72,10 +77,11 @@ $("file").addEventListener("change",async e=>{
   if(file.size>5_000_000)throw Error("CSV 檔案上限 5 MB");
   const contents=await file.text();
   if(serial!==request)return;
-  currentText=contents;currentName=file.name;run();
+  const preferredDevice=file.name===currentName?$("device").value:"";
+  currentText=contents;currentName=file.name;run(preferredDevice);
  }catch(e){if(serial===request){result=null;status(e.message,true);}}
 });
-$("rerun").addEventListener("click",run);
+$("rerun").addEventListener("click",()=>run());
 $("device").addEventListener("change",draw);
 $("download").addEventListener("click",()=>{
  if(!result)return;
