@@ -37,6 +37,49 @@ class SharedOffsetTests(unittest.TestCase):
                 w = D(witness.numerator)/D(witness.denominator)
                 self.assertEqual(vals[w],extreme)
 
+    def test_pooled_tie_can_hide_opposing_groups(self):
+        x, r = docs([["a", "g", 9, -9, 0], ["b", "h", -9, 9, 0],
+                     ["c", "zero", 10, 10, 0]])
+        plain = compare(x, r, offset_bounds=(0, 2))
+        self.assertNotIn("group_direction_robustness_counts", plain)
+        audited = compare(x, r, offset_bounds=(0, 2), group_robustness=True)
+        self.assertEqual(audited.pop("group_direction_robustness_counts"), {
+            "always_candidate_more": 1, "always_reference_more": 1,
+            "always_tied": 1, "candidate_more_or_tied": 0,
+            "reference_more_or_tied": 0, "both_directions_possible": 0,
+        })
+        self.assertEqual(audited, plain)
+        self.assertEqual(plain["concurrent_count_difference_bounds"], (0, 0))
+
+    def test_group_bounds_oracle_including_tied_transitions_and_closed_domain(self):
+        from collections import Counter
+        from random import Random
+        rng = Random(120201)
+        outcomes = set()
+        for _ in range(240):
+            rows = [[str(i), str(i % 6), *rng.choices(range(-4, 6), k=3)]
+                    for i in range(1, 41)]
+            low = rng.randrange(-4, 3)
+            high = rng.randrange(low, 5)
+            schedule, roster = docs(rows)
+            actual = compare(schedule, roster, offset_bounds=(low, high), group_robustness=True)
+            expected = Counter()
+            for group in set(row[1] for row in rows):
+                subset = [row for row in rows if row[1] == group]
+                signs = set()
+                for tick in range(low, high + 1):
+                    delta = sum((c + tick < cut) - (r + tick < cut) for _, _, r, c, cut in subset)
+                    signs.add((delta > 0) - (delta < 0))
+                names = {frozenset([1]): "always_candidate_more",
+                         frozenset([-1]): "always_reference_more",
+                         frozenset([0]): "always_tied",
+                         frozenset([0, 1]): "candidate_more_or_tied",
+                         frozenset([-1, 0]): "reference_more_or_tied"}
+                expected[names.get(frozenset(signs), "both_directions_possible")] += 1
+                outcomes.update(expected)
+            self.assertEqual(Counter(actual["group_direction_robustness_counts"]), expected)
+        self.assertEqual(len(outcomes), 6)
+
     def test_missing_duplicate_nonphysical_booleans_or_bad_offset_rejected(self):
         x,r=docs([['a','g',0,0,0]])
         for limits in ((2,1),(True,1),(0,None),(-1,),()):
@@ -80,6 +123,13 @@ class SharedOffsetCliTests(unittest.TestCase):
                     self.assertEqual(report["concurrent_count_difference_bounds"], [-1, 0])
                     self.assertEqual(report["attaining_offsets_exact"], ["0", "1"])
                     self.assertNotIn("private-", ok.stdout)
+                    grouped = run(cmd, "schedule", "roster", "bounds", "--group-robustness")
+                    self.assertEqual((grouped.returncode, grouped.stderr), (0, ""))
+                    grouped_report = json.loads(grouped.stdout)
+                    self.assertEqual(grouped_report.pop("group_direction_robustness_counts")
+                                     ["reference_more_or_tied"], 1)
+                    self.assertEqual(grouped_report, report)
+                    self.assertNotIn("private-", grouped.stdout)
                     self.assertIn(cmd, run("--help").stdout)
                     self.assertEqual(run("compare-control-availability", "--help").returncode, 0)
                     for args in (("schedule", "roster", "wrong-unit"), ("schedule", "roster", "invalid"),

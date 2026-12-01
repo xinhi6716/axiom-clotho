@@ -211,6 +211,28 @@ associations per document. It does not score outcomes, verify actual control
 availability or show that an updated policy improves forecasts.
 
 
+### CLI: group robustness for shared release-clock uncertainty
+
+```sh
+mlcalc compare-release-count-shared-offset schedule.json associations.json offsets.json --group-robustness
+clotho tabular compare-release-count-shared-offset schedule.json associations.json offsets.json --group-robustness
+```
+
+A schedule row lists `[row_id, group, reference_release, candidate_release, forecast_cutoff]`.
+Use the same independent association roster as above and specify, for example,
+`{"schema_version":1,"time_unit":"s","offset_bounds":[-0.1,0.1]}`. The common
+offset adds to both release clocks; a release at the cutoff does not count.
+
+The optional flag adds counts of groups where the candidate or reference has
+more timely releases at **every** admissible offset, where the arms always
+tie, where one direction or a tie is possible, and where both directions are
+possible. For example, zero pooled difference over the entire offset domain
+can hide one group that always improves and another that always worsens.
+Reported counts do not identify the groups. The same offset domain applies
+to all groups, but extrema for different groups need not occur at the same
+offset. The audit checks the declared roster and timing model; it does not
+verify clock metadata, use of a control, or forecasting quality.
+
 ### CLI: audit adjacent gaps against frozen cadence bounds
 
 ```sh

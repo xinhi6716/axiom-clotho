@@ -390,7 +390,20 @@ def compare_control_availability(schedule, roster):
     }
 
 
-def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
+def _release_count_extrema(difference, events, lo):
+    # Tied transitions are applied as a batch: an intermediate state in which
+    # only one arm has crossed a common edge is impossible.
+    minimum = maximum = (difference, lo)
+    for edge, change in sorted(events.items()):
+        difference += change
+        if difference < minimum[0]:
+            minimum = difference, edge
+        if difference > maximum[0]:
+            maximum = difference, edge
+    return minimum, maximum
+
+
+def compare_release_count_shared_offset(schedule, roster, *, offset_bounds, group_robustness=False):
     """Sharp candidate-minus-reference usable row counts under a common offset.
 
     On the frozen (row ID, group) roster, supply matching schedule rows
@@ -401,6 +414,9 @@ def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
     count. This is a count on the declared cohort, not accuracy or evidence
     that clocks actually share this offset. Different alignment models
     (e.g. per-device offset, drift, or uncertain cutoff) require a new audit.
+    Optional group robustness classifies each group's bounds on the same
+    admissible offset domain, then counts these classifications without IDs.
+    Group extrema need not occur at the same offset.
     """
     if type(offset_bounds) not in (list, tuple) or len(offset_bounds) != 2:
         raise ValueError("Supply two closed offset bounds")
@@ -411,6 +427,7 @@ def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
     rows = _document(schedule, {"time_unit", "rows"}, "rows")
     _label(schedule["time_unit"])
     seen, events = set(), Counter()
+    group_difference, group_events = Counter(), defaultdict(Counter)
     difference = 0
     for row in rows:
         if type(row) is not list or len(row) != 5:
@@ -420,30 +437,50 @@ def compare_release_count_shared_offset(schedule, roster, *, offset_bounds):
             raise ValueError("Schedule contradicts frozen associations")
         seen.add(ident)
         reference, candidate, cutoff = (_number(x, "Timestamp") for x in row[2:])
+        if group_robustness:
+            group_difference.setdefault(group, 0)
         for release, sign in ((reference, -1), (candidate, 1)):
             edge = cutoff - release
             if edge > lo:
                 difference += sign
+                if group_robustness:
+                    group_difference[group] += sign
                 if edge <= hi:
                     events[edge] -= sign
+                    if group_robustness:
+                        group_events[group][edge] -= sign
     if len(seen) != len(expected):
         raise ValueError("Schedule omits declared associations")
 
-    # A tied transition is simultaneous and must be applied as a batch:
-    # observing one arm before a common tied edge creates impossible states.
-    min_result = max_result = (difference, lo)
-    for edge, change in sorted(events.items()):
-        difference += change
-        if difference < min_result[0]:
-            min_result = difference, edge
-        if difference > max_result[0]:
-            max_result = difference, edge
-    return {
+    min_result, max_result = _release_count_extrema(difference, events, lo)
+    report = {
         "n_rows": len(seen),
         "n_groups": len(set(expected.values())),
         "concurrent_count_difference_bounds": (min_result[0], max_result[0]),
         "attaining_offsets": (min_result[1], max_result[1]),
     }
+    if group_robustness:
+        counts = dict.fromkeys(("always_candidate_more", "always_reference_more",
+                               "always_tied", "candidate_more_or_tied",
+                               "reference_more_or_tied", "both_directions_possible"), 0)
+        for group, initial in group_difference.items():
+            minimum, maximum = _release_count_extrema(initial, group_events[group], lo)
+            low, high = minimum[0], maximum[0]
+            if low > 0:
+                key = "always_candidate_more"
+            elif high < 0:
+                key = "always_reference_more"
+            elif low == high == 0:
+                key = "always_tied"
+            elif low == 0:
+                key = "candidate_more_or_tied"
+            elif high == 0:
+                key = "reference_more_or_tied"
+            else:
+                key = "both_directions_possible"
+            counts[key] += 1
+        report["group_direction_robustness_counts"] = counts
+    return report
 
 
 def release_count_shared_offset_main(argv=None):
@@ -453,6 +490,8 @@ def release_count_shared_offset_main(argv=None):
     parser.add_argument("schedule", type=Path, help="V1 JSON rows: ID, group, reference release, candidate release, forecast cutoff")
     parser.add_argument("roster", type=Path, help="Separate frozen v1 row-to-group association roster JSON")
     parser.add_argument("bounds", type=Path, help="V1 JSON with schema_version, time_unit, offset_bounds [lower, upper]")
+    parser.add_argument("--group-robustness", action="store_true",
+                        help="Also count group-level direction categories without disclosing identifiers")
     args = parser.parse_args(argv)
     try:
         schedule, roster, bounds = (load_document(_read_input(path))
@@ -461,7 +500,10 @@ def release_count_shared_offset_main(argv=None):
                 or type(bounds["schema_version"]) is not int or bounds["schema_version"] != 1
                 or type(schedule) is not dict or _label(bounds["time_unit"]) != schedule.get("time_unit")):
             raise ValueError("Declare ordered bounds in the schedule's time unit")
-        result = compare_release_count_shared_offset(schedule, roster, offset_bounds=bounds["offset_bounds"])
+        result = compare_release_count_shared_offset(
+            schedule, roster, offset_bounds=bounds["offset_bounds"],
+            group_robustness=args.group_robustness,
+        )
         witnesses = result.pop("attaining_offsets")
         report = {
             "schema_id": "mlcalc.shared_release_offset_count_bounds",
