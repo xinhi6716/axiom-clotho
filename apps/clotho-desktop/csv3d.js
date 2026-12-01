@@ -27,7 +27,14 @@ function parse(raw){
   const data=[];
   let row=[], value='', q=false, closed=false;
   function push(){row.push(value.trim());value='';closed=false;}
-  function end(){push();record++;if(row.some(Boolean))data.push({row,record});row=[];if(data.length>maxRows+1)throw Error('最多支援 200,000 筆。請先拆分檔案。');}
+  function end(){
+    // A physical blank line is ignorable; separators or a quoted empty field mark a real record.
+    const explicitEmpty=row.length>0||closed;
+    push();record++;
+    if(explicitEmpty||row.some(Boolean))data.push({row,record});
+    row=[];
+    if(data.length>maxRows+1)throw Error('最多支援 200,000 筆。請先拆分檔案。');
+  }
   for(let i=start;i<s.length;i++){
     const c=s[i];
     if(q){if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{q=false;closed=true;}}else value+=c;continue;}
