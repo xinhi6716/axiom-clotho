@@ -157,3 +157,5 @@ rust/target/release/clotho evaluate \
 原始程式與合成資料產生器採 [MIT](LICENSE)。相依套件保留各自授權。[圖像說明](docs/assets/CLOTHO_EDITORIAL_NOTICES.md)。
 
 **Moirai** 系列 · [Axiom](https://github.com/xinhi6716) · [Chronos](https://github.com/xinhi6716/axiom-chronos) · [Atropos](https://github.com/xinhi6716/axiom-atropos)
+
+**桌面教學演示：** [開啟 RRAM 離線實驗說明](apps/clotho-desktop/README.md)，可匯入 CSV 實際擬合、比較並匯出預測，附四組合成資料。

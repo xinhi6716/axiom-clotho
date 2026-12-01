@@ -1,0 +1,78 @@
+"use strict";
+const $=id=>document.getElementById(id), M=globalThis.ClothoModel;
+const descriptions={
+ "01_rail_active":"範例 1｜觸界後反向，兩個等量脈衝不會抵銷",
+ "02_wide_rail":"範例 2｜真實機制沒有這組邊界，誤差反轉",
+ "03_interior":"範例 3｜小脈衝不觸界，兩模型持平",
+ "04_predict_no_truth":"範例 4｜測試電流留白，只輸出預測"
+};
+let currentText="", currentName="", result=null, request=0;
+function status(s,err=false){$("status").textContent=s;$("status").className="status "+(err?"error":"muted");}
+function format(n){return n===null?"未評分":n===0?"0":Math.abs(n)<.001||Math.abs(n)>=10000?n.toExponential(3):n.toFixed(4);}
+function run(){
+ try{
+  result=M.run(M.parse(currentText));
+  const [b,a]=result.mae, d=a>0?(b/a-1)*100:null;
+  $("metricB").textContent=format(b);$("metricA").textContent=format(a);
+  $("metricD").textContent=b===null?"未評分":d===null?(b===a?"持平":"基準 MAE 為 0"):Math.abs(d)<.05?"持平":(d>0?"+":"−")+Math.abs(d).toFixed(1)+"%";
+  $("metricD").className="metric "+(d<-.05?"good":d>.05?"bad":"");
+  $("device").replaceChildren(...[...result.devices.values()].map(r=>new Option(r.name+"｜配方 "+r.recipe,r.name)));
+  $("coverage").textContent="評分：有真值 "+result.observed+"/"+result.testCount+" 點，涵蓋 "+result.scoredDevices+"/"+result.devices.size+" 條序列、"+result.scoredRecipes+"/"+result.testRecipes+" 個測試配方。MAE 先對序列平均，再對配方等權平均。";
+  $("results").hidden=false;$("rerun").disabled=false;draw();
+  status(currentName+"。完成訓練 "+result.trainCount+" 點、"+result.trainDevices+" 條序列，預測 "+result.testCount+" 點、"+result.devices.size+" 條序列。");
+ }catch(e){result=null;$("results").hidden=true;$("rerun").disabled=true;status(e.message,true);}
+}
+function draw(){
+ if(!result)return;
+ const d=result.devices.get($("device").value);
+ $("pulses").textContent="配方 "+d.recipe+"　脈衝 "+d.p1+"、"+d.p2;
+ let loX=Infinity,hiX=-Infinity,loY=Infinity,hiY=-Infinity;
+ for(const r of d.rows){
+  loX=Math.min(loX,r.v);hiX=Math.max(hiX,r.v);
+  for(const n of [r.current,r.bounded,r.additive])if(n!==null){loY=Math.min(loY,n);hiY=Math.max(hiY,n);}
+ }
+ if(loX===hiX){loX-=.5;hiX+=.5;}
+ const m=loY===hiY?Math.max(1,Math.abs(loY)*.1):(hiY-loY)*.08;
+ loY-=m;hiY+=m;
+ const x=v=>102+(v-loX)/(hiX-loX)*748, y=i=>235-(i-loY)/(hiY-loY)*195;
+ const tick=v=>Number(v.toPrecision(4)).toString();
+ let svg='<g fill="#526359" font-size="13"><text x="102" y="20">電流（依輸入單位）</text><path d="M102 40V235H850" stroke="#6d8275" fill="none"/>';
+ for(let j=0;j<=4;j++){
+  const vx=loX+(hiX-loX)*j/4,vy=loY+(hiY-loY)*j/4;
+  svg+='<line x1="102" x2="850" y1="'+y(vy)+'" y2="'+y(vy)+'" stroke="#dde7df"/><text x="93" y="'+(y(vy)+4)+'" text-anchor="end">'+tick(vy)+'</text><text x="'+x(vx)+'" y="257" text-anchor="middle">'+tick(vx)+'</text>';
+ }
+ svg+='<text x="480" y="280" text-anchor="middle">讀取電壓（V）</text></g>';
+ for(const [key,color,dash] of [["current","#13241d",""],["bounded","#176144",""],["additive","#a04930","8 6"]]){
+  let path="", pen=false, dots="";
+  for(const r of d.rows){
+   if(r[key]===null){pen=false;continue;}
+   const px=x(r.v).toFixed(3),py=y(r[key]).toFixed(3);
+   path+=(pen?"L":"M")+px+" "+py;pen=true;
+   if(d.rows.length<160)dots+='<circle cx="'+px+'" cy="'+py+'" r="2.5" fill="'+color+'"/>';
+  }
+  if(path)svg+='<path d="'+path+'" stroke="'+color+'" stroke-dasharray="'+dash+'" stroke-width="2.5" fill="none"/>'+dots;
+ }
+ $("plot").innerHTML=svg;
+}
+function example(key){
+ request++; $("file").value="";currentText=globalThis.ClothoExamples[key];currentName=descriptions[key];run();
+}
+document.querySelectorAll("[data-example]").forEach(b=>b.addEventListener("click",()=>example(b.dataset.example)));
+$("file").addEventListener("change",async e=>{
+ const file=e.target.files[0];if(!file)return;const serial=++request;
+ $("rerun").disabled=true;$("results").hidden=true;status("正在讀取 "+file.name);
+ try {
+  if(file.size>5_000_000)throw Error("CSV 檔案上限 5 MB");
+  const contents=await file.text();
+  if(serial!==request)return;
+  currentText=contents;currentName=file.name;run();
+ }catch(e){if(serial===request){result=null;status(e.message,true);}}
+});
+$("rerun").addEventListener("click",run);
+$("device").addEventListener("change",draw);
+$("download").addEventListener("click",()=>{
+ if(!result)return;
+ const url=URL.createObjectURL(new Blob(["\uFEFF",M.exportCSV(result)],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");a.href=url;a.download="Clotho_predictions.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+example("01_rail_active");

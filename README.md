@@ -229,3 +229,5 @@ Part of **Moirai** · [Axiom](https://github.com/xinhi6716) · [Chronos](https:/
 - [Optional saved prediction consistency](docs/USAGE_REFERENCE.md#optional-saved-prediction-consistency)
 
 </details>
+
+**Desktop teaching demo:** [Open the offline RRAM demo guide](apps/clotho-desktop/README.md) to fit, compare and export predictions from a CSV. Includes four synthetic datasets.

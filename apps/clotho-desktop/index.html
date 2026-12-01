@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self' file:; style-src 'unsafe-inline'; object-src 'none';connect-src 'none'; base-uri 'none';">
+<title>Axiom Clotho｜RRAM 互動實驗桌面</title>
+<style>
+:root{color-scheme:light;--ink:#12241c;--muted:#4d6056;--bg:#f3f6f1;--line:#d7e0d8;--green:#176144;--rust:#a04930}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI","Microsoft JhengHei",system-ui,sans-serif}main{max-width:1160px;margin:auto;padding:23px 36px}.brand{font-weight:800;font-size:12px;letter-spacing:.19em;color:var(--green)}h1{margin:3px 0 2px;font-size:clamp(27px,4vw,42px);line-height:1.2}h2{font-size:18px;margin:0}p{margin:0}.muted,footer{color:var(--muted)}.r{display:flex;gap:9px 11px;flex-wrap:wrap;align-items:center}.top{justify-content:space-between;gap:8px;margin-bottom:19px}.pill{font-size:12px;border:1px solid #adc8ba;border-radius:18px;padding:3px 10px;white-space:nowrap}.box{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 15px;margin-bottom:12px}.controls{margin:7px 0}.sub{font-size:13px}button,select,.input{font:inherit;color:var(--ink);background:white;border:1px solid #acbcb4;border-radius:6px;padding:5px 9px}button,select,.input{cursor:pointer}button.primary{background:var(--green);border-color:var(--green);color:#fff}button:disabled{opacity:.5;cursor:default}button:focus-visible,select:focus-visible,.input:focus-within{outline:3px solid #eaa542;outline-offset:2px}input[type=file]{width:min(100%,280px);font:inherit;font-size:14px}.status{font-size:14px;min-height:20px}.error,.bad{color:#963722}.good{color:var(--green)}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.metric{font-weight:750;font-size:clamp(15px,3vw,26px);display:block;line-height:1.2;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.leg{font-size:13px;color:var(--muted)}.key{display:inline-block;width:22px;border-top:3px solid #12241c;margin-right:4px;vertical-align:middle}.key.a{border-color:var(--rust);border-top-style:dashed}.key.b{border-color:var(--green)}svg{display:block;width:100%;max-height:300px;margin:auto}footer{font-size:13px}summary{cursor:pointer}.below{justify-content:space-between}.results{margin-top:10px}@media(max-width:620px){main{padding:13px}.box{padding:9px}.cards{gap:5px}}
+</style>
+<body><main>
+<div class="top r"><div><div class="brand">AXIOM CLOTHO</div><h1>同一組脈衝，順序為什麼重要？</h1><p class="muted">用 RRAM 的讀取電壓與脈衝歷程，現場用 CSV 訓練兩種模型，再對留出配方做預測。</p></div><span class="pill">全程離線 · 資料不離開電腦</span></div>
+<section class="box"><h2>1　載入資料並重跑</h2>
+<div class="r controls"><button class="primary" data-example="01_rail_active">① 觸界，有界模型勝</button><button data-example="02_wide_rail">② 邊界設錯，結果反轉</button><button data-example="03_interior">③ 未觸界，兩者持平</button><button data-example="04_predict_no_truth">④ 無真值，只做預測</button></div>
+<div class="r"><label for="file">或匯入自己的 CSV</label><input id="file" type="file" accept=".csv,text/csv"><button id="rerun" disabled>重新訓練與預測</button></div>
+<p class="muted status" id="status" role="status">選擇範例，或匯入一個 CSV。</p></section>
+<section class="results" id="results" hidden>
+<div class="cards">
+<div class="box">有界歷程 MAE<span class="metric" id="metricB"></span></div><div class="box">加總歷程 MAE<span class="metric" id="metricA"></span></div><div class="box">有界模型相對誤差<span class="metric" id="metricD"></span></div>
+</div>
+<div class="box"><div class="below r"><h2>2　看一條留出曲線</h2><label>資料序列 <select id="device"></select></label><button id="download">匯出全部預測 CSV</button></div>
+<div class="r leg"><span><i class="key"></i>CSV 真值（若有）</span><span><i class="key b"></i>有界歷程</span><span><i class="key a"></i>加總歷程</span><span id="pulses"></span></div>
+<svg id="plot" viewBox="0 0 900 292" role="img" aria-label="按 step 順序連線的電壓與電流曲線"></svg>
+<p class="sub muted" id="coverage"></p></div></section>
+<footer><details><summary>匯入格式、演示順序與這個模型做了什麼</summary><p>用 samples 內任一份 UTF-8 CSV 當模板。split 用 train 或 test；同一 recipe 和 device 不能跨切分。current 欄在測試資料可留白；此時仍能預測。有界模型在每次脈衝後把狀態限制在 0–1；加總模型不裁切。兩組只以 train 擬合，同用四變數線性讀取頭、同一批留出資料。曲線依 step 排序連線，電流單位跟輸入一致。</p><p>演示從 ① 開始，點 ② 看同一假設何時會輸，再匯入 samples/04_predict_no_truth.csv 展示沒有答案也能預測。內建案例為合成資料；沒有執行 TabPFN。</p></details></footer>
+</main>
+<script src="model.js" defer></script><script src="examples.js" defer></script><script src="app.js" defer></script>
+</body></html>
