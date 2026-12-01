@@ -1,5 +1,6 @@
 import codecs
 import csv
+import json
 from io import StringIO
 from pathlib import Path
 import subprocess
@@ -107,6 +108,37 @@ class NormalizeEasyExpertTests(unittest.TestCase):
             self.assertFalse(result.exists())
             source.write_text(header + "Data Value,0,0,7\nData Value,1,,\n")
             subprocess.run(converter, check=True, capture_output=True)
+            self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,0,0\n1,1,\n")
+
+    def test_cli_rejects_selected_dimension_underrun_but_preserves_explicit_blanks(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        tail = "Data Name,V,I,Other\nData Unit,V,A,V\nData Value,0,0,1\nData Value,1,,\n"
+        with tempfile.TemporaryDirectory() as temp:
+            source, result = Path(temp) / "source.txt", Path(temp) / "result.csv"
+            reader = [sys.executable, str(tools / "read_easyexpert_tagged.py"),
+                      str(source), "--delimiter", "comma"]
+            convert_cmd = [sys.executable, str(tools / "normalize_easyexpert_iv.py"),
+                           str(source), str(result), "--delimiter", "comma",
+                           "--voltage", "V", "--current", "I"]
+            for dimensions in ("3,3,1", "3,,1", ",3,1"):
+                with self.subTest(dimensions=dimensions):
+                    source.write_text(f"Dimension1,{dimensions}\n" + tail + "\n,,\n")
+                    raw = subprocess.run(reader, check=True, capture_output=True)
+                    self.assertEqual(len(json.loads(raw.stdout)["samples"]), 2)
+                    bad = subprocess.run(convert_cmd, capture_output=True)
+                    self.assertEqual(bad.returncode, 2)
+                    self.assertEqual(bad.stdout, b"")
+                    self.assertIn(b"Dimension1 3", bad.stderr)
+                    self.assertIn(b"only 2 Data Value rows", bad.stderr)
+                    self.assertFalse(result.exists())
+            source.write_text("Dimension1,3,3,1\n" + tail + "Data Value,,,\n")
+            subprocess.run(convert_cmd, check=True, capture_output=True)
+            self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,0,0\n1,1,\n2,,\n")
+            result.unlink()
+            # An unselected channel's larger declaration cannot silently set
+            # the normalized I/V extent or suppress usable selected samples.
+            source.write_text("Dimension1,2,2,3\n" + tail)
+            subprocess.run(convert_cmd, check=True, capture_output=True)
             self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,0,0\n1,1,\n")
 
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):

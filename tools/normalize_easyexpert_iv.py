@@ -32,6 +32,13 @@ def convert(source, output, *, voltage, current, status=None, delimiter=","):
     if voltage_size is not None and current_size is not None and voltage_size != current_size:
         raise ValueError(f"selected voltage/current columns disagree on Dimension1 "
                          f"({voltage_size} vs {current_size})")
+    # Missing fields in an existing row have a known index; missing rows do
+    # not. Do not silently score a shorter roster or manufacture tail slots.
+    parsed = len(report["samples"])
+    for name, size in ((voltage, voltage_size), (current, current_size)):
+        if size is not None and size > parsed:
+            raise ValueError(f"selected channel {name!r} declares Dimension1 {size}, "
+                             f"but the block contains only {parsed} Data Value rows")
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
     for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
                                 (current, current_unit, CURRENT_UNITS)):
