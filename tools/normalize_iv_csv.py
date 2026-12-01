@@ -2,8 +2,11 @@
 """Normalize a named-column I–V CSV for the local Clotho 3D workbench."""
 
 import argparse
+import codecs
+from contextlib import contextmanager
 import csv
 from decimal import Decimal, DecimalException
+import io
 import math
 from pathlib import Path
 import re
@@ -15,6 +18,20 @@ VOLTAGE_UNITS = {"V": 0, "mV": -3, "uV": -6, "µV": -6, "μV": -6}
 CURRENT_UNITS = {"A": 0, "mA": -3, "uA": -6, "µA": -6, "μA": -6, "nA": -9, "pA": -12, "fA": -15}
 DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+@contextmanager
+def open_measurement_text(path):
+    """Use UTF-8 by default; accept UTF-16 only with an explicit BOM."""
+    with path.open("rb") as binary:
+        signature = binary.read(4)
+        binary.seek(0)
+        if signature.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+            raise ValueError("UTF-32 is not supported; export as UTF-8 or BOM-marked UTF-16")
+        encoding = "utf-16" if signature.startswith(
+            (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+        with io.TextIOWrapper(binary, encoding=encoding, newline="") as source:
+            yield source
 
 
 def _in_si(value, power, label):
@@ -78,7 +95,7 @@ def main(argv=None):
     parser.add_argument("--delimiter", choices=DELIMITERS, default="comma")
     args = parser.parse_args(argv)
     try:
-        with args.source.open("r", encoding="utf-8-sig", newline="") as source, \
+        with open_measurement_text(args.source) as source, \
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as spool:
             normalize(source, spool, voltage=args.voltage, current=args.current,
                       voltage_unit=args.voltage_unit, current_unit=args.current_unit,

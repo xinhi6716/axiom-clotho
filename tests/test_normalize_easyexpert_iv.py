@@ -1,3 +1,4 @@
+import codecs
 import csv
 from io import StringIO
 from pathlib import Path
@@ -50,6 +51,33 @@ class NormalizeEasyExpertTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 settings = {"voltage": "Vmeas", "current": "Iread", **kwargs}
                 convert(StringIO(source), StringIO(), **settings)
+
+    def test_cli_normalizers_decode_explicit_utf16_boms_and_reject_bad_encoding(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        for tool, document, unit_flags in (
+            ("normalize_iv_csv.py", 'V\tI\t旗標\n2\t7\t"上\n下"\n',
+             ["--voltage-unit", "V", "--current-unit", "nA"]),
+            ("normalize_easyexpert_iv.py",
+             'Data Name\tV\tI\t旗標\nData Unit\tV\tnA\t\nData Value\t2\t7\t"上\n下"\n', []),
+        ):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as temp:
+                source, result = Path(temp) / "source.txt", Path(temp) / "result.csv"
+                cmd = [sys.executable, str(tools / tool), str(source), str(result),
+                       "--delimiter", "tab", "--voltage", "V", "--current", "I",
+                       "--status", "旗標", *unit_flags]
+                for bom, encoding in ((codecs.BOM_UTF16_LE, "utf-16-le"),
+                                      (codecs.BOM_UTF16_BE, "utf-16-be")):
+                    source.write_bytes(bom + document.encode(encoding))
+                    run = subprocess.run(cmd, capture_output=True)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    with result.open(encoding="utf-8", newline="") as output:
+                        self.assertEqual(list(csv.reader(output))[1], ["0", "2", "7E-9", "上\n下"])
+                    result.unlink()
+                for bad in (codecs.BOM_UTF16_LE + b"x", document.encode("utf-32"),
+                            document.encode("utf-16-be")):
+                    source.write_bytes(bad)
+                    self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+                    self.assertFalse(result.exists())
 
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
         cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"

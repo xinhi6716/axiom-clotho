@@ -8,10 +8,10 @@ import shutil
 import tempfile
 
 if __package__:
-    from .normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize
+    from .normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize, open_measurement_text
     from .read_easyexpert_tagged import read_export
 else:
-    from normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize
+    from normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize, open_measurement_text
     from read_easyexpert_tagged import read_export
 
 DELIMITERS = {"comma": ",", "tab": "\t"}
@@ -50,7 +50,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=","):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("source", type=Path, help="UTF-8 tagged By Row text export")
+    cli.add_argument("source", type=Path, help="UTF-8 or BOM-marked UTF-16 tagged By Row text export")
     cli.add_argument("output", type=Path, help="new CSV; does not overwrite existing files")
     cli.add_argument("--delimiter", choices=DELIMITERS, required=True)
     cli.add_argument("--voltage", required=True, help="exact Data Name for voltage")
@@ -58,7 +58,7 @@ def main(argv=None):
     cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
     args = cli.parse_args(argv)
     try:
-        with args.source.open(encoding="utf-8-sig", newline="") as source, \
+        with open_measurement_text(args.source) as source, \
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter])
