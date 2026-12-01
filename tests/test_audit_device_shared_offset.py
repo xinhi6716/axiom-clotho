@@ -212,3 +212,90 @@ class BoundedResidualCoverage(unittest.TestCase):
             for params in (args[:-2], args[:-1] + ["0"*64]):
                 p = cli(common + params)
                 self.assertEqual((p.returncode, p.stdout), (2, b""))
+
+
+class JointEpochOffsetAudit(unittest.TestCase):
+    @staticmethod
+    def run_audit(rows, domains, radius="0", residual=False, joint=True):
+        from tools.audit_device_shared_offset import audit_epochs
+
+        roster = ("device,slot,prediction\n" + "".join(
+            f"{d},{i},{p}\n" for i, (d, _, p, _) in enumerate(rows))).encode()
+        readings = "device,slot,reading\n" + "".join(
+            f"{d},{i},0\n" for i, (d, _, _, _) in enumerate(rows))
+        epochs = ("device,slot,epoch,offset_lower,offset_upper\n" + "".join(
+            f"{d},{i},{e},{domains[e][0]},{domains[e][1]}\n"
+            for i, (d, e, _, _) in enumerate(rows))).encode()
+        limits = ("device,slot,residual_limit\n" + "".join(
+            f"{d},{i},{h}\n" for i, (d, _, _, h) in enumerate(rows))).encode()
+        return audit_epochs(roster, hashlib.sha256(roster).hexdigest(), io.StringIO(readings),
+                            str(radius), epochs, hashlib.sha256(epochs).hexdigest(), joint_epochs=joint,
+                            residuals_bytes=limits if residual else None,
+                            residuals_digest=hashlib.sha256(limits).hexdigest() if residual else None)
+
+    def test_intact_denominator_and_old_default(self):
+        rows = [("A", "early", -1, 0), ("A", "late", 1, 0),
+                ("B", "early", 1, 0), ("B", "late", -1, 0)]
+        domains = {"early": (-1, 1), "late": (-1, 1)}
+        with self.assertRaisesRegex(ValueError, "spans multiple epochs"):
+            self.run_audit(rows, domains, joint=False)
+        actual = self.run_audit(rows, domains)
+        self.assertEqual(actual["device_count"], 2)
+        self.assertEqual(actual["covered_device_count_bounds"], [0, 1])
+        self.assertEqual(actual["coverage_bounds_exact"], ["0", "1/2"])
+        self.assertEqual(actual["witness_offsets_exact"][1], {"early": "-1", "late": "1"})
+
+    def test_small_grid_with_and_without_residuals(self):
+        from itertools import product
+
+        rng = random.Random(20261203)
+        for _ in range(100):
+            rows = [(d, rng.choice("xy"), rng.randrange(-3, 4), rng.randrange(2))
+                    for d in "ABC" for i in range(2)]
+            domains = {e: (-1, 1) for _, e, _, _ in rows}
+            radius = rng.randrange(3)
+
+            def count(offset, sign):
+                return sum(all(abs(offset[e] - p) <= radius + sign*h
+                               for dev, e, p, h in rows if dev == d) for d in "ABC")
+
+            grid = [dict(zip(domains, v)) for v in product(
+                [Fraction(i, 2) for i in range(-2, 3)], repeat=len(domains))]
+            for residual in (False, True):
+                result = self.run_audit(rows, domains, radius, residual)
+                a, b = (-1, 1) if residual else (0, 0)
+                expected = [min(count(v, a) for v in grid), max(count(v, b) for v in grid)]
+                self.assertEqual(result["covered_device_count_bounds"], expected, rows)
+                witnesses = [{e: Fraction(v) for e, v in d.items()}
+                             for d in result["witness_offsets_exact"]]
+                self.assertEqual([count(witnesses[0], a), count(witnesses[1], b)], expected, rows)
+
+    def test_work_cap_and_component_separation(self):
+        domains = {f"e{i}": (-1, 1) for i in range(12)}
+        # A single nontrivial box links all axes. A naive exhaustive search
+        # would have 5**12 cells even though there is only one device.
+        with self.assertRaisesRegex(ValueError, "exceeds work cap"):
+            self.run_audit([("A", e, 0, 0) for e in domains], domains)
+        result = self.run_audit([(e, e, 0, 0) for e in domains], domains)
+        self.assertEqual(result["covered_device_count_bounds"], [0, 12])
+
+    def test_cli_requires_manifest_and_opt_in(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_device_shared_offset.py"
+        with tempfile.TemporaryDirectory() as folder:
+            roster, readings, epochs = (Path(folder, name) for name in ("p.csv", "r.csv", "e.csv"))
+            roster.write_text("device,slot,prediction\nA,1,-1\nA,2,1\n")
+            readings.write_text("device,slot,reading\nA,1,0\nA,2,0\n")
+            epochs.write_text("device,slot,epoch,offset_lower,offset_upper\nA,1,x,-1,1\nA,2,y,-1,1\n")
+            args = [sys.executable, str(script), str(roster), str(readings),
+                    "--roster-sha256", hashlib.sha256(roster.read_bytes()).hexdigest(), "--radius", "0"]
+            missing = subprocess.run(args+["--offset-low", "-1", "--offset-high", "1",
+                                           "--joint-epochs"], capture_output=True)
+            self.assertEqual(missing.returncode, 2)
+            self.assertIn(b"requires --epochs", missing.stderr)
+            args += ["--epochs", str(epochs), "--epochs-sha256",
+                     hashlib.sha256(epochs.read_bytes()).hexdigest()]
+            default = subprocess.run(args, capture_output=True)
+            self.assertEqual(default.returncode, 2)
+            self.assertIn(b"spans multiple epochs", default.stderr)
+            accepted = subprocess.run(args+["--joint-epochs"], capture_output=True, check=True)
+            self.assertEqual(json.loads(accepted.stdout)["coverage_bounds_exact"], ["0", "1"])

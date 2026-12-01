@@ -78,10 +78,35 @@ each whole device. Minimizing the guaranteed count and maximizing the possible
 count over allowed offsets gives sharp bounds: residual coordinates for
 distinct slots may be chosen separately. The reported witness offsets attain
 the bounds with some permitted choice of residuals, not with every residual.
-Per-epoch mode still requires each device to belong to a single epoch and
+Default per-epoch mode still requires each device to belong to a single epoch and
 assumes a Cartesian product of the epoch offset ranges.
 
 For predictions 0 and 2 (two one-slot devices), readings 0 and 0, offset
 in [0,2], and radius 1, zero residuals yield [1/2,1]. Limits of 0.5 widen
 that to [0,1]: at offset 1, residuals +0.5 and -0.5 miss both bands, while
 two zero residuals hit their closed boundaries.
+
+## Intact devices spanning multiple epochs
+
+Add `--joint-epochs` to the frozen epoch-manifest command to allow a physical
+device to span epochs without splitting its slots or changing the denominator.
+The default still rejects such devices. The same Cartesian feasibility model
+for the closed epoch ranges is required. Shared drift or constraints linking
+epoch offsets are not covered by this option.
+
+Each device covers when its epoch offsets jointly fall into a closed box,
+formed by intersecting that device's slot bands within each epoch. Optional
+bounded residuals produce separate guaranteed and possible boxes; their
+Cartesian feasibility assumptions are unchanged. The audit partitions the
+axes into components coupled by nontrivial box constraints, then evaluates
+every product of closed endpoints and representatives of intervening open
+cells within each component. It returns two complete witness vectors in
+`witness_offsets_exact` and the ranges in `offset_domains_exact`, not
+per-epoch device results. The exact search rejects rather than approximates
+if its work estimate exceeds one million coordinate or interval checks per
+sweep. Large coupled components can exceed that limit even with few devices.
+
+For two devices observed in both epochs, readings zero, radius zero and
+offsets in [-1,1] per epoch, predictions (-1,+1) for one device and (+1,-1)
+for the other give exact coverage [0,1/2]. Each device can be covered alone,
+but the two required offset vectors cannot hold simultaneously.

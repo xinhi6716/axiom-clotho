@@ -7,6 +7,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import io
+from itertools import product
 import json
 from pathlib import Path
 
@@ -19,6 +20,7 @@ else:
 
 
 READINGS = ("device", "slot", "reading")
+JOINT_WORK_CAP = 1_000_000
 
 
 def _roster(roster_bytes, expected_digest):
@@ -70,13 +72,13 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
     low, high = _domain(offset_low, offset_high)
-    groups = dict.fromkeys((device for device, _ in predictions), None)
+    groups = dict.fromkeys(predictions, None)
     limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
     guaranteed, possible = _device_intervals(
         predictions, readings, band_radius, groups, {None: (low, high)}, limits)
     minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high)
     annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
-    devices = len(groups)
+    devices = len({device for device, _ in groups})
     return {
         "schema_version": 1,
         "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
@@ -109,7 +111,7 @@ def _device_intervals(predictions, readings, band_radius, groups, domains, limit
         if key not in pending:
             raise ValueError(f"{line}: reading key not in frozen roster {key!r}")
         center = pending.pop(key) - exact_decimal(raw, line)
-        epoch = groups[key[0]]
+        epoch = groups[key]
         device = key[0]
         limit = limits[key] if limits is not None else 0
         sides = ((guaranteed[epoch], band_radius - limit),)
@@ -164,8 +166,94 @@ def _extrema(intervals, low, high):
     return min_pair, max_pair
 
 
+def _joint_boxes(intervals, domains):
+    boxes = defaultdict(dict)
+    for epoch, by_device in intervals.items():
+        for device, span in by_device.items():
+            boxes[device][epoch] = span
+
+    fixed = 0
+    constrained = []
+    for box in boxes.values():
+        if any(a > b for a, b in box.values()):
+            continue
+        active = {epoch: span for epoch, span in box.items() if span != domains[epoch]}
+        if active:
+            constrained.append(active)
+        else:
+            fixed += 1
+
+    # Components share an axis only when a box actually constrains that axis.
+    # Full/empty constraints cannot couple otherwise disjoint domains.
+    links = defaultdict(list)
+    for i, box in enumerate(constrained):
+        for epoch in box:
+            links[epoch].append(i)
+
+    seen_axes, seen_boxes = set(), set()
+    jobs = []
+    work = 0
+    for epoch in sorted(links):
+        if epoch in seen_axes:
+            continue
+        stack, axes, indices = [epoch], [], []
+        seen_axes.add(epoch)
+        while stack:
+            axis = stack.pop()
+            axes.append(axis)
+            for i in links[axis]:
+                if i in seen_boxes:
+                    continue
+                seen_boxes.add(i)
+                indices.append(i)
+                for linked in constrained[i]:
+                    if linked not in seen_axes:
+                        seen_axes.add(linked)
+                        stack.append(linked)
+
+        axes.sort()
+        knots = {axis: set(domains[axis]) for axis in axes}
+        slot_checks = 0
+        for i in indices:
+            for axis, span in constrained[i].items():
+                knots[axis].update(span)
+                slot_checks += 1
+        # Charge for both creating the coordinate mapping and the worst-case
+        # interval checks. Refuse a product before generating its points.
+        cost = len(axes) + slot_checks
+        for axis in axes:
+            cost *= 2 * len(knots[axis]) - 1
+            if work + cost > JOINT_WORK_CAP:
+                raise ValueError("exact joint epoch enumeration exceeds work cap")
+        work += cost
+        jobs.append((axes, knots, indices))
+
+    minima = dict((epoch, span[0]) for epoch, span in domains.items())
+    maxima = minima.copy()
+    lo = hi = fixed
+    for axes, knots, indices in jobs:
+        reps = []
+        for axis in axes:
+            ticks = sorted(knots[axis])
+            reps.append(sorted(ticks + [(a + b) / 2 for a, b in zip(ticks, ticks[1:])]))
+        minimum, maximum = len(indices) + 1, -1
+        for point in product(*reps):
+            offset = dict(zip(axes, point))
+            count = sum(all(a <= offset[axis] <= b for axis, (a, b) in constrained[i].items())
+                        for i in indices)
+            if count < minimum:
+                minimum = count
+                minima.update(offset)
+            if count > maximum:
+                maximum = count
+                maxima.update(offset)
+        lo += minimum
+        hi += maximum
+    return (lo, minima), (hi, maxima)
+
+
 def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, epochs_digest, *,
-                 residuals_bytes=None, residuals_digest=None):
+                 residuals_bytes=None, residuals_digest=None, joint_epochs=False):
     """Bound coverage under a Cartesian product of closed epoch-offset ranges."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
@@ -173,7 +261,7 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
         raise ValueError("epochs SHA-256 mismatch")
     stream = io.StringIO(epochs_bytes.decode("utf-8-sig"), newline="")
     header = ("device", "slot", "epoch", "offset_lower", "offset_upper")
-    groups, domains = {}, {}
+    groups, domains, devices = {}, {}, {}
     unseen = set(predictions)
     for line, key, (epoch, lo, hi) in keyed_rows(stream, header, "epochs"):
         if key not in unseen:
@@ -183,8 +271,9 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
         domain = _domain(lo, hi)
         if domains.setdefault(epoch, domain) != domain:
             raise ValueError(f"{line}: inconsistent offset range for epoch {epoch!r}")
-        if groups.setdefault(key[0], epoch) != epoch:
+        if devices.setdefault(key[0], epoch) != epoch and not joint_epochs:
             raise ValueError(f"{line}: device {key[0]!r} spans multiple epochs")
+        groups[key] = epoch
         unseen.remove(key)
     if unseen:
         raise ValueError(f"epochs missing {len(unseen)} frozen slots; first: {min(unseen)!r}")
@@ -192,6 +281,26 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
     limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
     guaranteed, possible = _device_intervals(predictions, readings, band_radius, groups, domains, limits)
     annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
+    if joint_epochs:
+        minimum, maximum = _joint_boxes(guaranteed, domains)
+        if possible is not guaranteed:
+            _, maximum = _joint_boxes(possible, domains)
+        return {
+            "schema_version": 1,
+            "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
+            "assumption": "intact_devices_joint_cartesian_epoch_offset_ranges",
+            "roster_sha256": digest,
+            "epochs_sha256": epochs_digest,
+            **annotation,
+            "radius_exact": str(band_radius),
+            "slot_count": len(predictions),
+            "device_count": len(devices),
+            "covered_device_count_bounds": [minimum[0], maximum[0]],
+            "coverage_bounds_exact": [str(Fraction(pair[0], len(devices))) for pair in (minimum, maximum)],
+            "offset_domains_exact": {e: list(map(str, span)) for e, span in domains.items()},
+            "witness_offsets_exact": [{e: str(x) for e, x in pair[1].items()}
+                                      for pair in (minimum, maximum)],
+        }
     totals = [0, 0]
     per_epoch = {}
     for epoch, intervals in guaranteed.items():
@@ -215,9 +324,9 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
         "epochs_sha256": epochs_digest,
         "radius_exact": str(band_radius),
         "slot_count": len(predictions),
-        "device_count": len(groups),
+        "device_count": len(devices),
         "covered_device_count_bounds": totals,
-        "coverage_bounds_exact": [str(Fraction(x, len(groups))) for x in totals],
+        "coverage_bounds_exact": [str(Fraction(x, len(devices))) for x in totals],
         "epochs": per_epoch,
     }
 
@@ -234,7 +343,10 @@ def main(argv=None):
     parser.add_argument("--epochs-sha256")
     parser.add_argument("--residuals", type=Path, help="frozen symmetric slot residual limits CSV")
     parser.add_argument("--residuals-sha256")
+    parser.add_argument("--joint-epochs", action="store_true", help="allow intact devices spanning epochs")
     args = parser.parse_args(argv)
+    if args.joint_epochs and args.epochs is None:
+        parser.error("--joint-epochs requires --epochs")
     if (args.residuals is None) != (args.residuals_sha256 is None):
         parser.error("--residuals and --residuals-sha256 must be provided together")
     if args.epochs is not None:
@@ -253,7 +365,8 @@ def main(argv=None):
                                args.offset_low, args.offset_high, **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
-                                      args.epochs.read_bytes(), args.epochs_sha256, **residuals)
+                                      args.epochs.read_bytes(), args.epochs_sha256,
+                                      joint_epochs=args.joint_epochs, **residuals)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
