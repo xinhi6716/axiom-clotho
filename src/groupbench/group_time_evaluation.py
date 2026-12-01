@@ -7,6 +7,7 @@ causality, feature availability, independence, or execution. See
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass
 import hashlib
 import platform
@@ -505,6 +506,90 @@ def _boundary_digest(phase, frame, target=None):
     return _digest("pipeline-boundary:" + phase, payload)
 
 
+class _PreprocessingBoundary:
+    """Job-local guard for the fixed numeric recipe, not a provenance receipt."""
+
+    def __init__(self, pipeline, fit_digest):
+        self.pipeline = pipeline
+        self.transformer = pipeline.named_steps["preprocess"]
+        self.fit_digest = fit_digest
+        self.fitted = None
+        self.pending = iter(())
+        self.original_fit_transform = self.transformer.fit_transform
+        self.original_transform = self.transformer.transform
+        if hasattr(self.transformer, "transformers_"):
+            _reject("Numeric preprocessing must start unfitted.")
+
+    def _state(self):
+        if self.pipeline.named_steps["preprocess"] is not self.transformer:
+            _reject("Numeric preprocessing instance changed after construction.")
+        numeric = self.transformer.named_transformers_["numeric"]
+        imputer = numeric.named_steps["impute"]
+        scaler = numeric.named_steps["scale"]
+        state = {}
+        for name, value in (("median", imputer.statistics_), ("mean", scaler.mean_),
+                            ("variance", scaler.var_), ("scale", scaler.scale_)):
+            array = np.asarray(value)
+            _finite(array, "fitted numeric preprocessing state")
+            state[name] = (str(array.dtype), tuple(array.shape), array.tobytes(order="C"))
+        return (numeric, imputer, scaler), _digest("numeric-preprocessor-state", state)
+
+    def _check_state(self):
+        if self.fitted is None:
+            _reject("Numeric preprocessing has no guarded fit in this job.")
+        objects, digest = self._state()
+        original_objects, original_digest = self.fitted
+        if digest != original_digest or any(a is not b for a, b in zip(objects, original_objects)):
+            _reject("Fitted numeric preprocessing state changed before transform.")
+
+    def fit_transform(self, X, y=None, **params):
+        if self.fitted is not None or hasattr(self.transformer, "transformers_"):
+            _reject("Numeric preprocessing cannot refit in a fixed evaluation job.")
+        if y is None or _boundary_digest("fit", X, y) != self.fit_digest:
+            _reject("Numeric preprocessing fit view differs from the authorized training view.")
+        result = self.original_fit_transform(X, y, **params)
+        self.fitted = self._state()
+        return result
+
+    @staticmethod
+    def fit(*_args, **_kwargs):
+        _reject("Expected the fixed numeric fit_transform route.")
+
+    def expect(self, *digests):
+        self._check_state()
+        self.pending = iter(digests)
+
+    def transform(self, X, **params):
+        self._check_state()
+        if next(self.pending, None) != _boundary_digest("query", X):
+            _reject("Numeric preprocessing transform view differs from its scheduled view.")
+        result = self.original_transform(X, **params)
+        self._check_state()
+        return result
+
+    def finish(self):
+        self._check_state()
+        if next(self.pending, None) is not None:
+            _reject("A scheduled numeric preprocessing transform did not run.")
+
+    @contextmanager
+    def installed(self):
+        bindings = {"fit": self.fit, "fit_transform": self.fit_transform,
+                    "transform": self.transform}
+        prior = {name: vars(self.transformer)[name] for name in bindings
+                 if name in vars(self.transformer)}
+        try:
+            for name, method in bindings.items():
+                setattr(self.transformer, name, method)
+            yield self
+        finally:
+            for name in bindings:
+                if name in prior:
+                    setattr(self.transformer, name, prior[name])
+                else:
+                    delattr(self.transformer, name)
+
+
 def _learned_state(pipeline, recipe_index, train, test):
     _validate_fitted_numeric_state(pipeline)
     preprocessing = pipeline.named_steps["preprocess"]
@@ -612,7 +697,9 @@ def evaluate_group_forward_baselines(X, y, *, row_groups, plan, feature_allowlis
     Error counts distinguish attempted fits from returned pipeline.fit calls.
     At each dispatch, check typed, ordered values against the detached slice
     before model construction. This detects local argument mutation, not
-    estimator-internal data use or upstream feature provenance.
+    estimator-internal data use or upstream feature provenance. The fixed numeric
+    preprocessor also checks its fit and phase-specific input views and ties
+    its transforms to the same job-local fitted numeric state.
     """
     prepared = _prepare(X, y, row_groups, plan, feature_allowlist, metadata_columns)
     if (type(expected_execution_sha256) is not str
@@ -632,13 +719,20 @@ def evaluate_group_forward_baselines(X, y, *, row_groups, plan, feature_allowlis
                 pipeline = make_pipeline(train, _candidate(job.recipe_index), 0)
                 if _boundary_digest("fit", train, train_target) != fit_digest:
                     _reject("Training view changed before pipeline fit.")
-                attempted += 1
-                pipeline.fit(train, train_target)
-                completed += 1
-                _learned_state(pipeline, job.recipe_index, train, test)
-                if _boundary_digest("query", test) != query_digest:
-                    _reject("Query view changed before pipeline predict.")
-                prediction = np.asarray(pipeline.predict(test))
+                train_transform_digest = _boundary_digest("query", train)
+                boundary = _PreprocessingBoundary(pipeline, fit_digest)
+                with boundary.installed():
+                    attempted += 1
+                    pipeline.fit(train, train_target)
+                    completed += 1
+                    boundary.expect(train_transform_digest, query_digest)
+                    _learned_state(pipeline, job.recipe_index, train, test)
+                    boundary.finish()
+                    if _boundary_digest("query", test) != query_digest:
+                        _reject("Query view changed before pipeline predict.")
+                    boundary.expect(query_digest)
+                    prediction = np.asarray(pipeline.predict(test))
+                    boundary.finish()
                 if prediction.shape != (len(job.test),) or prediction.dtype.kind != "f" or prediction.dtype.itemsize > 8:
                     _reject("Prediction vector must be one-dimensional float64-compatible test-row values.")
                 _finite(prediction, "predictions")

@@ -995,6 +995,77 @@ class ForwardEvaluationIdentityAndFailureTests(TemporalContractTestCase):
         self.assertEqual(caught.exception.attempted_fits, 1)
         self.assertEqual(caught.exception.completed_fits, 1)
 
+    def test_preprocessor_fit_rejects_equal_values_on_unapproved_positions(self):
+        arguments = handwritten_fixture()
+        digest = preview(arguments).bindings["execution_sha256"]
+        original_make = temporal.make_pipeline
+
+        def make(*args, **kwargs):
+            pipeline = original_make(*args, **kwargs)
+
+            def fit(train, target):
+                changed = train.copy()
+                changed.index = pd.Index([90, *train.index[1:]], dtype=train.index.dtype)
+                np.testing.assert_array_equal(changed.to_numpy(), train.to_numpy())
+                # Actual stateful call is now misrouted inside pipeline.fit,
+                # after the existing outer dispatch guard has passed.
+                pipeline.named_steps["preprocess"].fit_transform(changed, target)
+                return pipeline
+
+            pipeline.fit = fit
+            return pipeline
+
+        with patch.object(temporal, "make_pipeline", side_effect=make), \
+                patch.object(ColumnTransformer, "fit_transform", autospec=True) as actual_fit:
+            with self.assertRaises(GroupForwardEvaluationError) as caught:
+                evaluate(arguments, digest)
+            actual_fit.assert_not_called()
+        self.assertEqual((caught.exception.attempted_fits, caught.exception.completed_fits), (1, 0))
+
+    def test_preprocessor_transform_rejects_prefit_replacement_and_finite_tampering(self):
+        for defect, counts in (("prefit", (0, 0)), ("finite-mean", (1, 1)),
+                               ("same-values-new-scaler", (1, 1)), ("wrong-query", (1, 1))):
+            with self.subTest(defect=defect):
+                arguments = handwritten_fixture()
+                digest = preview(arguments).bindings["execution_sha256"]
+                original_make = temporal.make_pipeline
+
+                def make(train, *args, **kwargs):
+                    pipeline = original_make(train, *args, **kwargs)
+                    original_fit = pipeline.fit
+                    preprocessor = pipeline.named_steps["preprocess"]
+                    if defect == "prefit":
+                        preprocessor.fit_transform(train)
+                    elif defect == "wrong-query":
+                        original_predict = pipeline.predict
+
+                        def predict(test):
+                            wrong = test.copy()
+                            wrong.index = pd.Index(
+                                [99, *test.index[1:]], dtype=test.index.dtype)
+                            return original_predict(wrong)
+
+                        pipeline.predict = predict
+                    else:
+                        def fit(X, y):
+                            result = original_fit(X, y)
+                            numeric = preprocessor.named_transformers_["numeric"]
+                            if defect == "finite-mean":
+                                numeric.named_steps["scale"].mean_[0] += 1.
+                            else:
+                                name, scaler = numeric.steps[-1]
+                                numeric.steps[-1] = (name, deepcopy(scaler))
+                            return result
+
+                        pipeline.fit = fit
+                    return pipeline
+
+                with patch.object(temporal, "make_pipeline", side_effect=make):
+                    with self.assertRaises(GroupForwardEvaluationError) as caught:
+                        evaluate(arguments, digest)
+                self.assertEqual((caught.exception.attempted_fits, caught.exception.completed_fits),
+                                 counts)
+
     def test_model_construction_failure_does_not_claim_a_pipeline_fit(self):
         arguments = handwritten_fixture()
         digest = preview(arguments).bindings["execution_sha256"]
