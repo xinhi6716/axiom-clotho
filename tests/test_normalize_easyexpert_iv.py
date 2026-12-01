@@ -1,0 +1,84 @@
+import csv
+from io import StringIO
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.normalize_easyexpert_iv import convert
+
+SOURCE = (
+    'TestParameter,"sweep metadata, not a sample"\n'
+    'Dimension1,5,5,5,5,1\nDimension2,1,1,1,1,1\n'
+    'Data Name,Vcmd,Vmeas,Iread,Flags,Summary\n'
+    'Data Unit,V,mV,µA,,V\n'
+    'Data Value,88,0,-0,,3.0\n'
+    'Data Value,77,500,1.25,"user,raw"\n'
+    'Data Value,66,500,\n'
+    'Data Value,55,-100,-3.5,"quoted ""status"""\n'
+    'Data Value,,,,\n'
+)
+
+
+class NormalizeEasyExpertTests(unittest.TestCase):
+    def test_exact_selected_channels_blanks_order_units_and_status(self):
+        result = StringIO(newline="")
+        self.assertEqual(convert(StringIO(SOURCE), result, voltage="Vmeas",
+                                 current="Iread", status="Flags"), 5)
+        self.assertEqual(list(csv.reader(StringIO(result.getvalue()))), [
+            ["index", "voltage_V", "current_A", "status_raw"],
+            ["0", "0.000", "-0.000000", ""],
+            ["1", "0.500", "0.00000125", "user,raw"],
+            ["2", "0.500", "", ""],
+            ["3", "-0.100", "-0.0000035", 'quoted "status"'],
+            ["4", "", "", ""],
+        ])
+
+    def test_units_and_fields_must_be_explicit_and_dimension_guard_remains(self):
+        for source, kwargs, error in (
+                (SOURCE.replace("Data Unit,V,mV,µA,,V\n", ""), {}, "Data Unit"),
+                (SOURCE.replace("V,mV,µA", "V,mV,V"), {}, "Data Unit.*Iread"),
+                (SOURCE.replace("V,mV,µA", "V,mVolt,µA"), {}, "Data Unit.*Vmeas"),
+                (SOURCE, {"voltage": "voltage"}, "Data Name"),
+                (SOURCE, {"status": "Vmeas"}, "different columns"),
+                (SOURCE, {"status": "not-present"}, "Data Name"),
+                (SOURCE.replace("Dimension2,1,1,1,1,1", "Dimension2,1,2,1,1,1"),
+                 {}, "multidimensional"),
+                (SOURCE + "Data Name,Vmeas,Iread\nData Value,0,0\n", {}, "sub-results"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                settings = {"voltage": "Vmeas", "current": "Iread", **kwargs}
+                convert(StringIO(source), StringIO(), **settings)
+
+    def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
+        cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "tagged.txt"
+            result = Path(temp) / "result.csv"
+            # BOM and tab explicitly mirror an exported text-file configuration.
+            source.write_text("Data Name\tV\tI\nData Unit\tV\tnA\nData Value\t2\t7\n"
+                              "Data Value\t1\tbad-token\n", encoding="utf-8-sig")
+            cmd = [sys.executable, str(cli), str(source), str(result),
+                   "--delimiter", "tab", "--voltage", "V", "--current", "I"]
+            failed = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(failed.returncode, 2)
+            self.assertIn(b"finite decimal number", failed.stderr)
+            self.assertFalse(result.exists())
+            source.write_text(source.read_text(encoding="utf-8-sig").replace("bad-token", ""),
+                              encoding="utf-8-sig")
+            original = source.read_bytes()
+            subprocess.run(cmd, check=True, capture_output=True)
+            self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,2,7E-9\n1,1,\n")
+            self.assertEqual(source.read_bytes(), original)
+            before = result.read_bytes()
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+            self.assertEqual(result.read_bytes(), before)
+            aliased = cmd.copy()
+            aliased[3] = str(source)
+            self.assertEqual(subprocess.run(aliased, capture_output=True).returncode, 2)
+            self.assertEqual(source.read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()

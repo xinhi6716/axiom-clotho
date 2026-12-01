@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Convert explicit I/V columns from one tagged EasyEXPERT By Row text export."""
+
+import argparse
+import csv
+from pathlib import Path
+import shutil
+import tempfile
+
+if __package__:
+    from .normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize
+    from .read_easyexpert_tagged import read_export
+else:
+    from normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize
+    from read_easyexpert_tagged import read_export
+
+DELIMITERS = {"comma": ",", "tab": "\t"}
+
+
+def convert(source, output, *, voltage, current, status=None, delimiter=","):
+    """Convert using the declared units; never infer a channel's physical meaning."""
+    report = read_export(source, delimiter=delimiter)
+    channels = {column["name"]: (i, column["unit"])
+                for i, column in enumerate(report["columns"])}
+    selected = [voltage, current] + ([status] if status is not None else [])
+    if len(set(selected)) != len(selected):
+        raise ValueError("voltage, current and status must select different columns")
+    for name in selected:
+        if name not in channels:
+            raise ValueError(f"Data Name does not contain {name!r}")
+    voltage_unit, current_unit = channels[voltage][1], channels[current][1]
+    for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
+                                (current, current_unit, CURRENT_UNITS)):
+        if unit not in allowed:
+            raise ValueError(f"Data Unit for {name!r} is {unit!r}; expected "
+                             f"one of {', '.join(allowed)}")
+
+    # A CSV adapter feeds the same strict numeric conversion as plain I/V CSV.
+    # Prefix/suffix metadata has already been stripped by the narrow reader.
+    indices = [channels[name][0] for name in selected]
+    with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as table:
+        writer = csv.writer(table)
+        writer.writerow(selected)
+        for sample in report["samples"]:
+            writer.writerow([sample["values"][i] for i in indices])
+        table.seek(0)
+        return normalize(table, output, voltage=voltage, current=current,
+                         voltage_unit=voltage_unit, current_unit=current_unit, status=status)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("source", type=Path, help="UTF-8 tagged By Row text export")
+    cli.add_argument("output", type=Path, help="new CSV; does not overwrite existing files")
+    cli.add_argument("--delimiter", choices=DELIMITERS, required=True)
+    cli.add_argument("--voltage", required=True, help="exact Data Name for voltage")
+    cli.add_argument("--current", required=True, help="exact Data Name for current")
+    cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
+    args = cli.parse_args(argv)
+    try:
+        with args.source.open(encoding="utf-8-sig", newline="") as source, \
+                tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
+            convert(source, result, voltage=args.voltage, current=args.current,
+                    status=args.status, delimiter=DELIMITERS[args.delimiter])
+            result.seek(0)
+            with args.output.open("x", encoding="utf-8", newline="") as output:
+                shutil.copyfileobj(result, output)
+    except (OSError, ValueError, csv.Error) as exc:
+        cli.exit(2, f"error: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

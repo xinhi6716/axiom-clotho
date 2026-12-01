@@ -1,0 +1,28 @@
+# Plot a tagged EasyEXPERT I–V export offline
+
+Start with the single tagged **By Row Text File Export** described in
+[the tagged export guide](EASYEXPERT_TAGGED_EXPORT.md). Enable data names and
+units and select double quotes. Keep your original export unchanged.
+
+```sh
+python tools/normalize_easyexpert_iv.py sweep.txt sweep-plot.csv \
+  --delimiter tab --voltage Vmeas --current Iread --status Quality
+```
+
+Replace the example labels with exact names from the export's `Data Name` row
+and verify the channel setup independently. The converter neither chooses nor
+distinguishes a measured voltage channel from a commanded voltage channel.
+Select comma instead of tab when appropriate. Omit `--status` when no known
+point-status column was exported. Its values are passed through unmodified
+when explicitly selected; absent or blank status does not establish that the
+measurement is valid.
+
+The selected columns must declare supported voltage/current units in the
+`Data Unit` row; blank, unknown and incompatible units fail rather than guessing.
+Output matches the [plain I–V workbench CSV](IV_CSV_WORKBENCH.md), including
+zero-based acquisition `index`, `voltage_V`, `current_A`, and optional
+`status_raw`. It retains original sample order, repeated setpoints, and blank
+selected cells; blanks are never rewritten as zeros. The index enumerates parsed
+`Data Value` rows, not physical source lines or device IDs. Use the tagged
+reader separately to inspect source line positions. Invalid or ambiguous
+tagged exports fail, and existing output files are never overwritten.
