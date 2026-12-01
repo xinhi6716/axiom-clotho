@@ -12,9 +12,11 @@ from pathlib import Path
 
 if __package__:
     from .calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
+    from .epoch_linkage import read_epoch_linkage
     from .paired_planned_mae import classify
 else:
     from calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
+    from epoch_linkage import read_epoch_linkage
     from paired_planned_mae import classify
 
 
@@ -153,7 +155,7 @@ def epoch_domains(raw, expected, planned):
 
 def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=None, margin="0",
           *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None,
-          max_epoch_difference=None):
+          max_epoch_difference=None, links_bytes=None, links_digest=None):
     """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
@@ -164,8 +166,13 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     if tolerance < 0:
         raise ValueError("margin must be nonnegative")
     epochs = epochs_bytes is not None
-    linked = max_epoch_difference is not None
-    if linked:
+    frozen_link = links_bytes is not None
+    if frozen_link != (links_digest is not None):
+        raise ValueError("provide both links manifest and its SHA-256")
+    if frozen_link and (not epochs or max_epoch_difference is not None):
+        raise ValueError("links manifest requires frozen epochs and replaces maximum epoch difference")
+    linked = frozen_link or max_epoch_difference is not None
+    if max_epoch_difference is not None:
         difference = exact_decimal(max_epoch_difference, "maximum epoch difference")
         if not epochs or difference < 0:
             raise ValueError("linked mode requires epoch manifest and nonnegative maximum difference")
@@ -187,6 +194,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
 
     if epochs:
         groups, domains = epoch_domains(epochs_bytes, epochs_digest, pending)
+        if frozen_link:
+            epoch_a, epoch_b, difference = read_epoch_linkage(domains, links_bytes, links_digest)
         if linked and len(domains) != 2:
             raise ValueError("linked mode requires exactly two epochs")
     else:
@@ -263,6 +272,9 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         report["epoch_witness_offsets_exact"] = witnesses
         if linked:
             report["max_epoch_difference_exact"] = str(difference)
+        if frozen_link:
+            report["links_sha256"] = links_digest
+            report["linked_epochs"] = [epoch_a, epoch_b]
     else:
         report["offset_domain_exact"] = list(map(str, domains[None]))
         report["witness_offsets_exact"] = witnesses[None]
@@ -278,7 +290,10 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--epochs", type=Path, help="frozen per-slot calibration epoch assignment")
     parser.add_argument("--epochs-sha256", help="independently recorded epoch manifest digest")
-    parser.add_argument("--max-epoch-difference", help="external hard absolute difference for exactly two epochs")
+    linkage = parser.add_mutually_exclusive_group()
+    linkage.add_argument("--max-epoch-difference", help="external hard absolute difference for exactly two epochs")
+    linkage.add_argument("--links", type=Path, help="hash-pinned hard difference bound for exactly two epochs")
+    parser.add_argument("--links-sha256", help="independently recorded link manifest digest")
     parser.add_argument("--margin", default="0", help="nonnegative strict advantage threshold")
     parser.add_argument("--bounded-residuals", action="store_true",
                         help="require an externally justified residual_bound for every frozen slot")
@@ -290,7 +305,9 @@ def main(argv=None):
                            bounded_residuals=args.bounded_residuals,
                            epochs_bytes=args.epochs.read_bytes() if args.epochs else None,
                            epochs_digest=args.epochs_sha256,
-                           max_epoch_difference=args.max_epoch_difference)
+                           max_epoch_difference=args.max_epoch_difference,
+                           links_bytes=args.links.read_bytes() if args.links else None,
+                           links_digest=args.links_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

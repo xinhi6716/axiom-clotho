@@ -91,3 +91,24 @@ ties pick the lexicographically smallest offset vector in sorted epoch order.
 Marginal-box output remains a conservative unlinked comparison, even if the
 difference constraint contracts the true marginal ranges. Leave this option
 off when the relationship is unknown.
+
+### Freeze the link for reproducible audits
+
+Instead of passing a numeric difference, record the SHA-256 of a separate
+link manifest alongside the roster and epoch manifests. Use the same link
+file in the [whole-device coverage audit](../tools/audit_device_shared_offset.py)
+when both analyses use the same independently justified hard bound. The
+manifest has header `epoch_a,epoch_b,max_difference` and exactly one row,
+naming the two distinct frozen epochs (in either order).
+
+```sh
+python tools/paired_affine_offset_mae.py roster.csv readings.csv \
+  --roster-sha256 YOUR_RECORDED_ROSTER_SHA256 \
+  --epochs epochs.csv --epochs-sha256 YOUR_RECORDED_EPOCH_SHA256 \
+  --links links.csv --links-sha256 YOUR_RECORDED_LINK_SHA256
+```
+
+The report records the link digest and the two epoch names as listed in
+the file. Do not pass `--max-epoch-difference` together with `--links`.
+The digest binds the bytes to the audit; it does not establish that the
+bound is physically justified.
