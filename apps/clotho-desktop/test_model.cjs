@@ -49,6 +49,23 @@ for(const value of ["0","-0","0.00e10","-000.00E-400"]){
 assert.equal(m.parse(replaceTestField(7,"5e-324")).find(row=>row.role==="test").current,Number.MIN_VALUE);
 assert.equal(m.parse(replaceTestField(7,"")).find(row=>row.role==="test").current,null);
 
+// Binary64 equality must not turn a fractional step into an integer, merge
+// distinct process recipes into one scoring group, or hide a device mismatch.
+const editSecondTest=(field,value)=>{
+ const lines=s.split(/\r?\n/), cells=lines[testRowIndex+1].split(",");
+ cells[field]=value;lines[testRowIndex+1]=cells.join(",");return lines.join("\n");
+};
+assert.equal(Number("1.00000000000000001"),1);
+assert.throws(()=>m.parse(editSecondTest(3,"1.00000000000000001")),/第 .*行：step 必須/);
+assert.equal(Number("-4.00000000000000001"),-4);
+assert.throws(()=>m.parse(editSecondTest(1,"-4.00000000000000001")),/不同 recipe.*數值精度/);
+assert.equal(Number("0.78000000000000001"),.78);
+assert.throws(()=>m.parse(editSecondTest(5,"0.78000000000000001")),/同一 device.*脈衝/);
+assert.throws(()=>m.parse(editSecondTest(6,"-0.78000000000000001")),/同一 device.*脈衝/);
+for(const [field,spelling] of [[1,"-04000e-3"],[3,"+000.01000E+2"],[5,"07800e-4"],[6,"-.7800"]]){
+ assert.deepEqual(m.parse(editSecondTest(field,spelling)),known);
+}
+
 // Multiplying only the training voltage by k should divide all held predictions by k.
 // The old QR silently returned about 21% error under this transformation at k=1e-161.
 const scaleTrainingVoltage=k=>s.split(/\r?\n/).map(line=>{

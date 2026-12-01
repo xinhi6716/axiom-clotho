@@ -1,7 +1,16 @@
 "use strict";
 (function (root) {
   const fields = "split,recipe,device,step,voltage,pulse_1,pulse_2,current".split(",");
-  const decimal = /^[+-]?((?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i;
+  const decimal = /^[+-]?((?:\d+(?:\.\d*)?|\.\d+))(?:e([+-]?\d+))?$/i;
+  // Canonical exact decimal for identifiers and metadata checks, not for model arithmetic.
+  function identity(match){
+    const mantissa=match[1], point=mantissa.indexOf(".");
+    const digits=mantissa.replace(".","").replace(/^0+/,"");
+    if(!digits)return {key:"0", power:0};
+    const coefficient=digits.replace(/0+$/,"");
+    const power=Number(match[2]??0)-(point===-1?0:mantissa.length-point-1)+digits.length-coefficient.length;
+    return {key:(match[0][0]==="-"?"-":"")+coefficient+"e"+power, power};
+  }
   function parse(source) {
     if (typeof source !== "string" || source.length > 5_000_000) throw Error("CSV 上限為 5 MB");
     const lines = source.replace(/^\uFEFF/,"").split(/\r\n|\n|\r/);
@@ -14,7 +23,7 @@
       });
     }
     if (split(lines[0],1).join(",") !== fields.join(",")) throw Error("表頭必須是 "+fields.join(","));
-    const out = [], devices = new Map(), roles = new Map();
+    const out = [], devices = new Map(), roles = new Map(), recipeIds = new Map();
     for (let k=1; k<lines.length;k++) {
       if (!lines[k].trim()) continue;
       const n=k+1, c=split(lines[k],n);
@@ -32,13 +41,17 @@
       }
       const recipe=num(recipeText,"recipe",1e9), v=num(vText,"voltage",1e6), p1=num(p1Text,"pulse_1",1e3), p2=num(p2Text,"pulse_2",1e3);
       const step=num(stepText,"step",20000);
-      if(!Number.isInteger(step)||step<0) bad("step 必須是從 0 開始的整數");
+      if(!Number.isInteger(step)||step<0||identity(decimal.exec(stepText)).power<0) bad("step 必須是從 0 開始的整數");
       const current=(role==="test"&&iText==="")?null:num(iText,"current",1e12);
+      const recipeId=identity(decimal.exec(recipeText)).key;
+      const pulse1Id=identity(decimal.exec(p1Text)).key, pulse2Id=identity(decimal.exec(p2Text)).key;
+      if(recipeIds.has(recipe)&&recipeIds.get(recipe)!==recipeId) bad("不同 recipe 超出可區分的數值精度");
+      recipeIds.set(recipe,recipeId);
       if(roles.has(recipe)&&roles.get(recipe)!==role) bad("同一配方不可同時出現在 train 和 test");
       roles.set(recipe,role);
-      if(!devices.has(device)) devices.set(device,{role,recipe,p1,p2,rows:[]});
+      if(!devices.has(device)) devices.set(device,{role,recipe,pulse1Id,pulse2Id,rows:[]});
       const d=devices.get(device);
-      if(d.role!==role||d.recipe!==recipe||d.p1!==p1||d.p2!==p2) bad("同一 device 的切分、配方和脈衝必須一致");
+      if(d.role!==role||d.recipe!==recipe||d.pulse1Id!==pulse1Id||d.pulse2Id!==pulse2Id) bad("同一 device 的切分、配方和脈衝必須一致");
       const r={role,recipe,device,step,v,p1,p2,current};
       d.rows.push(r);out.push(r);
     }
