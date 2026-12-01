@@ -157,3 +157,24 @@ This diagnostic is opt-in, reports aggregates, and leaves capture admission
 unchanged. Predictions are not clipped to accepted codes; a descriptive
 held-address comparison neither estimates physical gain nor validates a
 different chip or acquisition.
+
+### Test offset transfer at the nearest declared elapsed time
+
+Use `--diagnose-adc-elapsed-offset-transfer` on a two-read capture to
+compare three forecasts on the same complete held addresses and lanes:
+the lower median signed ADC-code change from the nearest elapsed-time
+training addresses, the lower median from all other addresses, and
+persistence (zero change). An exact time match takes precedence.
+When two different times are equidistant, pool **every** address at both
+times before taking the median. Decimal time differences are exact;
+neither file order nor numerical address breaks a tie. The held address
+never contributes a change to either fit.
+
+The report separates exact matches, one or two nearest interior times,
+and held elapsed times below or above the training range. Out-of-range
+times still use the nearest training time, not linear extrapolation.
+All three error totals and paired address wins/ties/losses use the same
+scored lanes. A one-address capture has no donor and reports null errors,
+not zero. This diagnostic leaves admission unchanged, does not clip code
+forecasts, and does not verify timestamps, infer a physical timing effect,
+or measure transfer to a different capture or chip.

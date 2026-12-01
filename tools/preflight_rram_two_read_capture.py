@@ -676,6 +676,81 @@ def adc_initial_code_offset(groups, min_fit_addresses):
     }
 
 
+def adc_elapsed_offset_transfer(groups):
+    """Compare lower-median offsets with and without exact elapsed-time matching."""
+    addresses_by_elapsed = Counter(elapsed for elapsed, _ in groups.values())
+    offsets_by_elapsed = defaultdict(Counter)
+    pooled = Counter()
+    for elapsed, pairs in groups.values():
+        for initial, final in pairs.values():
+            offset = final - initial
+            offsets_by_elapsed[elapsed][offset] += 1
+            pooled[offset] += 1
+    times = sorted(addresses_by_elapsed)
+    position = {elapsed: i for i, elapsed in enumerate(times)}
+    exact_times = list(map(Fraction, times))
+    methods = ("nearest_elapsed_offset", "pooled_offset", "persistence")
+    strata = ("exact_time", "interior_nearest", "interior_equidistant",
+              "below_training_time_range", "above_training_time_range")
+    tallies = {name: 0 for name in strata}
+    totals = dict.fromkeys(methods, 0)
+    comparisons = {baseline: dict.fromkeys(("lower_error", "equal_error", "higher_error"), 0)
+                   for baseline in methods[1:]}
+
+    def median(histogram, address_count, excluded=None):
+        rank = (address_count * len(LANES) - 1) // 2
+        for shift in range(-MAX_ADC_EXCURSION, MAX_ADC_EXCURSION + 1):
+            rank -= histogram[shift] - (0 if excluded is None else excluded[shift])
+            if rank < 0:
+                return shift
+        raise AssertionError("elapsed offset donor histogram does not match its roster")
+
+    for elapsed, pairs in groups.values() if len(groups) >= 2 else ():
+        held = Counter(final - initial for initial, final in pairs.values())
+        i = position[elapsed]
+        if addresses_by_elapsed[elapsed] > 1:
+            stratum = "exact_time"
+            nearest = median(offsets_by_elapsed[elapsed], addresses_by_elapsed[elapsed] - 1, held)
+        else:
+            if i == 0:
+                stratum, donors = "below_training_time_range", [times[1]]
+            elif i == len(times) - 1:
+                stratum, donors = "above_training_time_range", [times[i - 1]]
+            else:
+                # Input can carry 30 decimal places, more than the default
+                # Decimal context. Exact differences decide ties.
+                below = exact_times[i] - exact_times[i - 1]
+                above = exact_times[i + 1] - exact_times[i]
+                if below == above:
+                    stratum, donors = "interior_equidistant", times[i - 1:i + 2:2]
+                else:
+                    stratum = "interior_nearest"
+                    donors = [times[i - 1 if below < above else i + 1]]
+            histogram = offsets_by_elapsed[donors[0]]
+            if len(donors) == 2:
+                histogram = histogram + offsets_by_elapsed[donors[1]]
+            nearest = median(histogram, sum(addresses_by_elapsed[t] for t in donors))
+        tallies[stratum] += 1
+        ordinary = median(pooled, len(groups) - 1, held)
+        local = {key: sum(count * abs(shift - guess) for shift, count in held.items())
+                 for key, guess in zip(methods, (nearest, ordinary, 0))}
+        for key, value in local.items():
+            totals[key] += value
+        for base in comparisons:
+            a, b = local[methods[0]], local[base]
+            sign = "lower_error" if a < b else "higher_error" if a > b else "equal_error"
+            comparisons[base][sign] += 1
+    scored = sum(tallies.values())
+    return {
+        "scored_address_groups": scored,
+        "unsupported_address_groups": len(groups) - scored,
+        "scored_native_lane_pairs": scored * len(LANES),
+        "address_groups_by_elapsed_support": tallies,
+        "abs_error_sum_adc_codes": totals if scored else dict.fromkeys(methods),
+        "nearest_elapsed_address_comparisons": comparisons,
+    }
+
+
 def adc_excursion_concentration(groups, limit):
     """Count address-level concentration above a declared per-lane code budget."""
     if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
@@ -958,7 +1033,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           adc_excursion_limit=None, adc_bank_plus_lanes=None, diagnose_gain_signature=False,
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
           adc_bottleneck_limit=None, diagnose_offset_projection=False,
-          adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False, chip_id=None):
+          adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False,
+          diagnose_elapsed_offset_transfer=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -1055,6 +1131,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_gain_deletion"] = adc_gain_deletion(groups)
     if diagnose_centered_gain_transfer:
         report["adc_centered_gain_transfer"] = adc_centered_gain_transfer(groups)
+    if diagnose_elapsed_offset_transfer:
+        report["adc_elapsed_offset_transfer"] = adc_elapsed_offset_transfer(groups)
     return report
 
 
@@ -1108,6 +1186,8 @@ def main():
                         help="bound fixed-bank movement under one coherent lane exchange; requires --adc-bank-plus-lanes")
     parser.add_argument("--diagnose-adc-centered-gain-transfer", action="store_true",
                         help="test gain plus offset versus offset and persistence on held addresses")
+    parser.add_argument("--diagnose-adc-elapsed-offset-transfer", action="store_true",
+                        help="compare nearest elapsed-time, pooled and persistence offsets on held addresses")
     args = parser.parse_args()
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
         parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
@@ -1187,6 +1267,7 @@ def main():
                                     adc_offset_embargo_radius=embargo_radius,
                                     adc_initial_code_min_fit_addresses=initial_code_minimum,
                                     diagnose_centered_gain_transfer=args.diagnose_adc_centered_gain_transfer,
+                                    diagnose_elapsed_offset_transfer=args.diagnose_adc_elapsed_offset_transfer,
                                     chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
