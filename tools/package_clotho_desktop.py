@@ -3,9 +3,11 @@
 
 import argparse
 import io
+import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 import zipfile
 
 APP = Path(__file__).resolve().parents[1] / "apps" / "clotho-desktop"
@@ -77,6 +79,30 @@ def build(expected):
     return result.getvalue()
 
 
+def publish(path, expected):
+    """Validate an on-disk sibling before atomically replacing the destination."""
+    payload = build(expected)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", prefix=f".{path.name}.", suffix=".part",
+            dir=path.parent, delete=False,
+        ) as staged:
+            temporary = Path(staged.name)
+            if path.exists():
+                temporary.chmod(stat.S_IMODE(path.stat().st_mode) & 0o777)
+            staged.write(payload)
+            staged.flush()
+            os.fsync(staged.fileno())
+        # Close the handle before verifying/replacing, especially on Windows.
+        verify(temporary, expected)
+        temporary.replace(path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_ZIP,
@@ -92,7 +118,7 @@ def main():
             path = args.output.resolve()
             if any(path == (APP / name).resolve() for name in FILES):
                 raise ValueError("Output would overwrite a package source")
-            path.write_bytes(build(expected))
+            publish(path, expected)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
         print(f"Clotho desktop ZIP: {exc}", file=sys.stderr)
         return 1

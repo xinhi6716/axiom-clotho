@@ -2,6 +2,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
@@ -13,6 +14,57 @@ class DesktopPackageTests(unittest.TestCase):
         expected = desktop.source_bytes()
         desktop.verify(desktop.DEFAULT_ZIP, expected)
         self.assertEqual(desktop.build(expected), desktop.build(expected))
+
+    def test_publish_replaces_existing_archive_and_drops_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "distribution.zip"
+            target.write_bytes(b"previous bytes")
+            expected = {"demo.txt": b"replacement"}
+            desktop.publish(target, expected)
+            self.assertEqual(target.read_bytes(), desktop.build(expected))
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_publish_retains_good_archive_if_staged_verification_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "distribution.zip"
+            old = {"demo.txt": b"known-good"}
+            target.write_bytes(desktop.build(old))
+            actual_verify = desktop.verify
+
+            def verify_with_corruption(archive, expected):
+                if isinstance(archive, Path):
+                    self.assertEqual(archive.parent, target.parent)
+                    self.assertNotEqual(archive, target)
+                    archive.write_bytes(b"partial staged write")
+                return actual_verify(archive, expected)
+
+            with patch.object(desktop, "verify", side_effect=verify_with_corruption):
+                with self.assertRaises(zipfile.BadZipFile):
+                    desktop.publish(target, {"demo.txt": b"replacement"})
+            actual_verify(target, old)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_publish_retains_good_archive_if_sync_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "distribution.zip"
+            old = {"demo.txt": b"known-good"}
+            target.write_bytes(desktop.build(old))
+            with patch.object(desktop.os, "fsync", side_effect=OSError("sync failed")):
+                with self.assertRaisesRegex(OSError, "sync failed"):
+                    desktop.publish(target, {"demo.txt": b"replacement"})
+            desktop.verify(target, old)
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_publish_retains_good_archive_if_replacement_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "distribution.zip"
+            old = {"demo.txt": b"known-good"}
+            target.write_bytes(desktop.build(old))
+            with patch.object(Path, "replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    desktop.publish(target, {"demo.txt": b"replacement"})
+            desktop.verify(target, old)
+            self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_launcher_normalized_and_unlisted_files_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
