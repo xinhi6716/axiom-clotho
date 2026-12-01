@@ -1,7 +1,8 @@
 # Plot a measured I–V CSV in the Clotho workbench
 
-Export a single trace as a simple UTF-8 CSV with one header row. Keep the
-original file unchanged. If an instrument export contains sections or multiple
+Export a single trace as a simple UTF-8 or BOM-marked UTF-16 CSV with one
+header row. Records containing NUL characters are rejected even in unselected
+columns. Keep the original file unchanged. If an instrument export contains sections or multiple
 traces, isolate the intended table using independently known run boundaries;
 this converter does **not** parse a vendor's raw file format.
 

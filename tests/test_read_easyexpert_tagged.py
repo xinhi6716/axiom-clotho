@@ -1,3 +1,4 @@
+import codecs
 import csv
 from io import StringIO
 import json
@@ -63,6 +64,51 @@ class EasyExpertTaggedTests(unittest.TestCase):
                                   capture_output=True)
             self.assertEqual(proc.returncode, 2)
             self.assertEqual(proc.stdout, b"")
+
+    def test_cli_same_encoding_and_corruption_contract_as_converter(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        good = ('Setup,"機台,甲"\r\nData Name,電壓,I,旗標\r\n'
+                'Data Unit,V,A,\r\nData Value,0,-0,"first\r\nsecond"\r\n')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "synthetic.txt"
+            output = Path(directory) / "normalized.csv"
+            reader = [sys.executable, str(tools / "read_easyexpert_tagged.py"),
+                      str(source), "--delimiter", "comma"]
+            converter = [sys.executable, str(tools / "normalize_easyexpert_iv.py"),
+                         str(source), str(output), "--delimiter", "comma",
+                         "--voltage", "電壓", "--current", "I", "--status", "旗標"]
+            baseline = None
+            for bom, enc in ((b"", "utf-8"), (codecs.BOM_UTF8, "utf-8"),
+                             (codecs.BOM_UTF16_LE, "utf-16-le"),
+                             (codecs.BOM_UTF16_BE, "utf-16-be")):
+                with self.subTest(encoding=enc, bom=bom):
+                    original = bom + good.encode(enc)
+                    source.write_bytes(original)
+                    raw = subprocess.run(reader, capture_output=True, check=True).stdout
+                    if baseline is None:
+                        baseline = raw
+                    self.assertEqual(raw, baseline)
+                    self.assertEqual(json.loads(raw)["samples"], [
+                        {"source_line_end": 5, "values": ["0", "-0", "first\r\nsecond"]}])
+                    subprocess.run(converter, capture_output=True, check=True)
+                    self.assertEqual(output.read_bytes(), b'index,voltage_V,current_A,status_raw\r\n'
+                                                          b'0,0,-0,"first\r\nsecond"\r\n')
+                    self.assertEqual(source.read_bytes(), original)
+                    output.unlink()
+            for corrupt, error in (
+                    (good.replace("機台", "機\0台").encode("utf-8"), b"line 1: NUL"),
+                    (good.replace("second", "sec\0ond").encode("utf-16"), b"line 5: NUL"),
+                    (good.encode("utf-32"), b"UTF-32"),
+                    (good.encode("utf-16-be"), None)):
+                with self.subTest(error=error):
+                    source.write_bytes(corrupt)
+                    for command in (reader, converter):
+                        bad = subprocess.run(command, capture_output=True)
+                        self.assertEqual(bad.returncode, 2)
+                        self.assertEqual(bad.stdout, b"")
+                        if error is not None:
+                            self.assertIn(error, bad.stderr)
+                        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

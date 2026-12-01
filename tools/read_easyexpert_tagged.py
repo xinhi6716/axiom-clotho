@@ -8,6 +8,11 @@ import re
 import sys
 from pathlib import Path
 
+if __package__:
+    from .normalize_iv_csv import measurement_rows, open_measurement_text
+else:
+    from normalize_iv_csv import measurement_rows, open_measurement_text
+
 TAGS = ("Dimension1", "Dimension2", "Data Name", "Data Unit", "Data Value")
 SCHEMA = "clotho/easyexpert-tagged-row/v1"
 
@@ -16,7 +21,7 @@ def read_export(file, delimiter=","):
     """Return exact field strings, physical source lines and optional declared metadata."""
     reader = csv.reader(file, delimiter=delimiter, strict=True)
     metadata, preamble, samples = {}, [], []
-    for row in reader:
+    for row in measurement_rows(reader):
         line = reader.line_num
         if not row or not any(row):
             continue
@@ -81,11 +86,11 @@ def read_export(file, delimiter=","):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("file", type=Path, help="UTF-8 or UTF-8 BOM text export")
+    cli.add_argument("file", type=Path, help="UTF-8 or BOM-marked UTF-16 text export")
     cli.add_argument("--delimiter", choices=["comma", "tab"], required=True)
     args = cli.parse_args(argv)
     try:
-        with args.file.open(encoding="utf-8-sig", newline="") as file:
+        with open_measurement_text(args.file) as file:
             archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

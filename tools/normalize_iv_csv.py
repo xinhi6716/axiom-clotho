@@ -34,6 +34,14 @@ def open_measurement_text(path):
             yield source
 
 
+def measurement_rows(reader):
+    """Reject text corruption before any column projection or metadata parsing."""
+    for row in reader:
+        if any("\0" in cell for cell in row):
+            raise ValueError(f"line {reader.line_num}: NUL character in measurement CSV record")
+        yield row
+
+
 def _in_si(value, power, label):
     raw = value.strip()
     if not raw:
@@ -57,7 +65,8 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     """Preserve source record order, missing values and optional raw status."""
     reader = csv.reader(source, delimiter=delimiter, strict=True)
     writer = csv.writer(output, lineterminator="\r\n")
-    header = next(reader, None)
+    rows = measurement_rows(reader)
+    header = next(rows, None)
     if not header or any(not name.strip() for name in header) or len(set(header)) != len(header):
         raise ValueError("expected a single header with distinct, nonblank column names")
     selected = [voltage, current] + ([status] if status is not None else [])
@@ -69,7 +78,7 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     columns = [header.index(name) for name in selected]
     writer.writerow(["index", "voltage_V", "current_A"] + (["status_raw"] if status is not None else []))
     count = 0
-    for row in reader:
+    for row in rows:
         if not row:  # Blank physical line outside a quoted field is not a CSV record.
             continue
         if len(row) != len(header):

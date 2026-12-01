@@ -74,6 +74,22 @@ class IVNormalization(unittest.TestCase):
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 2)
             self.assertEqual(output.read_bytes(), b"index,voltage_V,current_A\r\n0,3,-4E-9\r\n")
 
+    def test_cli_reports_nul_in_unselected_header_or_late_multiline_record(self):
+        tool = Path(__file__).resolve().parents[1] / "tools/normalize_iv_csv.py"
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "raw.csv", Path(directory) / "plot.csv"
+            command = [sys.executable, str(tool), str(source), str(output),
+                       "--voltage", "Voltage", "--current", "Current",
+                       "--voltage-unit", "V", "--current-unit", "nA"]
+            for bad, line in (("Voltage,Current,Ext\0ra\n3,4,ok\n", 1),
+                              ('Voltage,Current,Extra\n3,4,ok\n5,6,"start\nend\0"\n', 4)):
+                with self.subTest(line=line):
+                    source.write_text(bad, encoding="utf-8")
+                    failure = subprocess.run(command, capture_output=True)
+                    self.assertEqual(failure.returncode, 2)
+                    self.assertIn(f"line {line}: NUL".encode(), failure.stderr)
+                    self.assertFalse(output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,8 +12,10 @@ original export and any separate setup/identification file unchanged.
 python tools/read_easyexpert_tagged.py my-export.txt --delimiter tab > tagged-review.json
 ```
 
-Use comma or tab explicitly and save any necessary encoding conversion as a
-copy (the reader takes UTF-8, with or without BOM). The reader accepts one
+Use comma or tab explicitly. Both the tagged reader and the I–V converter
+accept UTF-8 (with or without BOM) or UTF-16 with a byte-order mark. Records
+containing NUL characters are rejected, including in unused channels and
+setup metadata. The reader accepts one
 linear tagged result, lists declared dimensions and units, and retains source
 line positions, sample order, blank cells, and the exact parsed text. A sparse
 calculated scalar must not remove an otherwise usable sweep row. Populated
