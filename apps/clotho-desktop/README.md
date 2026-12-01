@@ -12,9 +12,15 @@
 
 工作台的 CSV 在瀏覽器本機處理，不上傳、不用登入，也不需要 Python。工作台是資料探索工具，不會替任意 CSV 自動訓練模型。若要示範 Clotho 既有的 RRAM 模型，按工作台裡的 RRAM 連結，或開 `rram.html`。
 
+### 用同一份 CSV 看出資料清理的差異
+
+把 `samples/Clotho_Practice_Synthetic.csv` 拖進工作台，選 X `voltage_V`、Y `anneal_C`、Z `pulse_us`、顏色 `current_uA`。再把同一份檔案上傳到 Colab 的第 ① 格，不用在第 ② 格改欄名。工作台會畫出 718 點，Colab 會畫出 715 點：後者另刪兩筆重複列，並跳過一筆缺少顏色值的資料。點數不同不代表讀檔失敗。
+
+接著可直接下載 [UCI 混凝土抗壓強度 CSV](https://archive.ics.uci.edu/static/public/165/data.csv) 或 [UCI 建築能源效率 CSV](https://archive.ics.uci.edu/static/public/242/data.csv)。這兩份資料上傳到 Colab 後會先畫圖；若要建模，請先定義要預測什麼、哪些觀測必須一起切分。
+
 ## RRAM 模型：三分鐘演示
 
-1. 打開程式預設就是 **① 觸界**。切兩條同配方、不同脈衝順序的序列，解釋「兩個等量反向脈衝，碰到邊界後竟然抵銷不了」。看上方兩種模型的留出 MAE。
+1. 開啟工作台右上角的「模型演示」，進入後預設是 **① 觸界**。切兩條同配方、不同脈衝順序的序列，解釋「兩個等量反向脈衝，碰到邊界後竟然抵銷不了」。看上方兩種模型的留出 MAE。
 2. 切到 **② 邊界設錯**，讓大家看誤差排名反轉；再切 **③ 不觸界**，看兩模型持平。
 3. 現場從 `samples` 開啟 `04_predict_no_truth.csv`。任選一條序列，匯出全部預測；沒有提供測試電流仍會預測，但不會顯示 MAE。也可以修改一個訓練電流後重匯入，觀察預測值改變。
 
@@ -27,7 +33,7 @@
 
 四組皆是合成資料，由倉庫的 [RRAM state-prior stress replay](../../tools/replay_rram_state_prior_stress.py) 的生成規則匯出，不含量測或私人資料。每組 20 條訓練序列、8 條留出測試序列。這是可以重新訓練和做推論的教學用模型，尚未執行 TabPFN 對照，也沒有估計 SET/RESET 或做完整元件物理驗證。
 
-## 自備 CSV
+## RRAM 模型的自備 CSV
 
 UTF-8 逗號分隔，第一行：
 
