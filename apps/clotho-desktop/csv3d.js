@@ -30,16 +30,49 @@ function parse(raw){
   let start=blanks.length, line=1+(blanks.match(/\r\n|[\r\n]/g)||[]).length;
   // Some Excel CSVs start with an unquoted separator directive, not the header.
   const explicit=/^sep=([,\t;])(?:\r\n|[\r\n])/i.exec(s.slice(start));
-  let sep;
-  if(explicit){sep=explicit[1];start+=explicit[0].length;line++;}
-  else {
-    const count={',':0,'\t':0,';':0}; let quote=false;
+  const count={',':0,'\t':0,';':0};
+  if(!explicit){
+    let quote=false;
     for(let i=start;i<s.length;i++){
       const c=s[i];if(c==='"')quote=!quote;
       if(!quote){if(c==='\r'||c==='\n')break;if(c in count)count[c]++;}
     }
-    sep=Object.keys(count).sort((a,b)=>count[b]-count[a])[0];
   }
+  if(explicit){start+=explicit[0].length;line++;}
+  const ranked=Object.keys(count).sort((a,b)=>count[b]-count[a]);
+  let data;
+  try{data=parseRecords(s,start,line,explicit?.[1]??ranked[0]);}
+  catch(primary){
+    if(explicit)throw primary;
+    const alternatives=[];
+    for(const sep of ranked.slice(1)){
+      if(!count[sep])continue; // No header evidence: cannot fall back to one column.
+      try{
+        const candidate=parseRecords(s,start,line,sep);
+        if(candidate.length>=3&&candidate[0].row.length>=2)alternatives.push(candidate);
+      }catch{} // The alternative must also satisfy strict quote and row-width rules.
+    }
+    if(alternatives.length!==1)throw primary;
+    [data]=alternatives;
+  }
+  const names=data.shift().row, used=new Set();
+  for(let i=0;i<names.length;i++){
+    const base=names[i].trim()?names[i]:'未命名欄 '+(i+1); let name=base,n=1;
+    while(used.has(name))name=base+' ('+(++n)+')';
+    names[i]=name;used.add(name);
+  }
+  const columns=names.map((_,i)=>{
+    let count=0,values=0,decimalValues=0,min=Infinity,max=-Infinity;
+    for(const {row} of data){
+      const val=row[i],v=num(val);
+      if(!missing(val)){values++;if(Number.isFinite(v)||decimal.test(val.trim()))decimalValues++;}
+      if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v);}
+    }
+    return{count,values,decimalValues,min,max};
+  });
+  return {names,data,columns};
+}
+function parseRecords(s,start,line,sep){
   const data=[];
   let row=[], value='', q=false, closed=false, firstLine=line;
   function push(){row.push(closed?value:value.trim());value='';closed=false;}
@@ -65,24 +98,10 @@ function parse(raw){
   if(q)throw Error(physicalLines(firstLine,line)+'：有欄位的引號未關閉。請檢查 CSV。');
   if(value||row.length||closed)end();
   if(data.length<2)throw Error('至少需要欄名列和一筆資料。');
-  const names=data.shift().row, used=new Set();
-  for(let i=0;i<names.length;i++){
-    const base=names[i].trim()?names[i]:'未命名欄 '+(i+1); let name=base,n=1;
-    while(used.has(name))name=base+' ('+(++n)+')';
-    names[i]=name;used.add(name);
-  }
-  const bad=data.find(r=>r.row.length!==names.length);
-  if(bad)throw Error(physicalLines(bad.firstLine,bad.lastLine)+' 有 '+bad.row.length+' 欄；欄名列有 '+names.length+' 欄，請檢查分隔符或引號。');
-  const columns=names.map((_,i)=>{
-    let count=0,values=0,decimalValues=0,min=Infinity,max=-Infinity;
-    for(const {row} of data){
-      const val=row[i],v=num(val);
-      if(!missing(val)){values++;if(Number.isFinite(v)||decimal.test(val.trim()))decimalValues++;}
-      if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v);}
-    }
-    return{count,values,decimalValues,min,max};
-  });
-  return {names,data,columns};
+  const width=data[0].row.length;
+  const bad=data.find(r=>r.row.length!==width);
+  if(bad)throw Error(physicalLines(bad.firstLine,bad.lastLine)+' 有 '+bad.row.length+' 欄；欄名列有 '+width+' 欄，請檢查分隔符或引號。');
+  return data;
 }
 function status(s,error=false){$('status').textContent=s;$('status').toggleAttribute('data-error',error);}
 const label=i=>i===rowAxis?'資料列序號':dataset.names[i];

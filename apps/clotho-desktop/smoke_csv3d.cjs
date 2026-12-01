@@ -69,6 +69,27 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('excel.csv',excel)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/excel\.csv.*2 筆.*3 欄/);
   assert.equal(t('chartTitle').textContent,'X, raw × Y, raw × Z, raw');
+  // An unquoted comma is literal data in semicolon/TSV exports. A comma-heavy
+  // header alone must not defeat the consistently rectangular alternative.
+  for(const sep of [';','\t']){
+    const mix=Buffer.from('X, row, raw'+sep+'Y, raw'+sep+'Z, raw\n1'+sep+'2'+sep+'3\n4'+sep+'5'+sep+'6');
+    t('file').onchange({target:{files:[csv('mixed-punctuation.csv',mix)]}});await new Promise(setImmediate);
+    assert.match(txt(t('status')),/mixed-punctuation\.csv.*2 筆.*3 欄/);
+    assert.equal(t('chartTitle').textContent,'X, row, raw × Y, raw × Z, raw');
+  }
+  // A rejected explicit format must not be reinterpreted as another delimiter.
+  const badForced=Buffer.from('sep=,\nX, row, raw;Y, raw;Z, raw\n1;2;3\n4;5;6');
+  t('file').onchange({target:{files:[csv('bad-forced.csv',badForced)]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入.*保留上一份圖/);
+  assert.equal(t('chartTitle').textContent,'X, row, raw × Y, raw × Z, raw');
+  // Both semicolon and tab fit this ambiguous input; require a directive.
+  const ambiguous=Buffer.from('a, raw, more, details;b\tc\n1;2\t3\n4;5\t6');
+  t('file').onchange({target:{files:[csv('ambiguous.csv',ambiguous)]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入.*保留上一份圖/);
+  assert.equal(t('chartTitle').textContent,'X, row, raw × Y, raw × Z, raw');
+  const oneRecord=Buffer.from('X, row, raw;Y, raw;Z, raw\n1;2;3');
+  t('file').onchange({target:{files:[csv('too-little-evidence.csv',oneRecord)]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入.*保留上一份圖/);
   const preamble=Buffer.from(' \t\r\n\r\nx;y;z\n1;2;3\n4;5;6');
   t('file').onchange({target:{files:[csv('preamble.csv',preamble)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/preamble\.csv.*2 筆.*3 欄/);
