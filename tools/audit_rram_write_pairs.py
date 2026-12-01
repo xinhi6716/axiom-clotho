@@ -107,6 +107,60 @@ def same_cell_contrast_depth(entries, chips, contrast, minimum):
     }
 
 
+def same_cell_order_balance(actions, matched_write_index, contrast, minimum):
+    """Count exclusive opposite action orders on distinct planned cells."""
+    a, b = contrast
+    planned_chips = {key[0] for key in actions}
+    episodes = defaultdict(lambda: defaultdict(list))
+    for key, action in actions.items():
+        if action in contrast:
+            episodes[key[:3]][action].append(key)
+
+    cell_orders = defaultdict(set)
+    episode_status = Counter()
+    for episode, by_action in episodes.items():
+        a_keys, b_keys = by_action[a], by_action[b]
+        if len(a_keys) > 1 or len(b_keys) > 1:
+            order = "repeated_planned_action"
+        elif not a_keys or not b_keys:
+            order = "missing_paired_action_in_episode_plan"
+        else:
+            ai = matched_write_index.get(a_keys[0])
+            bi = matched_write_index.get(b_keys[0])
+            if ai is None or bi is None:
+                order = "missing_eligible_plan_match"
+            else:
+                order = "a_before_b" if ai < bi else "b_before_a"
+        episode_status[order] += 1
+        cell_orders[episode[:2]].add(order)
+
+    directions = ("a_before_b", "b_before_a")
+    cell_status = Counter()
+    per_chip = defaultdict(Counter)
+    for (chip, _), orders in cell_orders.items():
+        if set(directions) <= orders:
+            status = "mixed_order"
+        elif orders == {directions[0]}:
+            status = directions[0]
+        elif orders == {directions[1]}:
+            status = directions[1]
+        else:
+            status = "unresolved"
+        cell_status[status] += 1
+        per_chip[chip][status] += 1
+    floors = {direction: min((per_chip[chip][direction] for chip in planned_chips), default=0)
+              for direction in directions}
+    return {
+        "declared_chip_denominator": len(planned_chips),
+        "minimum_exclusive_cells_per_order_per_chip": minimum,
+        "planned_contrast_episodes_by_status": dict(sorted(episode_status.items())),
+        "planned_contrast_cells_by_status": dict(sorted(cell_status.items())),
+        "minimum_exclusive_cells_across_chips_by_order": floors,
+        "every_chip_meets_both_order_minima": bool(planned_chips) and all(
+            depth >= minimum for depth in floors.values()),
+    }
+
+
 def _csv_reader(path):
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("input must be a regular file")
@@ -172,7 +226,8 @@ def _expected_transitions(path, *, bind_actions=False):
 
 def audit(path, *, expected_path=None, expected_actions_path=None,
           diagnose_joint_chip_support=False, minimum_cells_per_chip=None,
-          contrast_path=None, minimum_paired_cells_per_chip=None):
+          contrast_path=None, minimum_paired_cells_per_chip=None,
+          minimum_each_order_per_chip=None):
     """Return redacted counts, rejecting invalid identities and local timelines."""
     if expected_path is not None and expected_actions_path is not None:
         raise ValueError("supply either a transition roster or an action roster, not both")
@@ -187,6 +242,10 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
         if (type(minimum_paired_cells_per_chip) is not int
                 or not 1 <= minimum_paired_cells_per_chip <= MAX_ROWS):
             raise ValueError(f"minimum paired cells per chip must be an integer from 1 to {MAX_ROWS}")
+    if minimum_each_order_per_chip is not None and (
+            type(minimum_each_order_per_chip) is not int
+            or not 1 <= minimum_each_order_per_chip <= MAX_ROWS or contrast_path is None):
+        raise ValueError("order balance requires the frozen contrast and a valid per-order floor")
     contrast = _frozen_contrast(contrast_path) if contrast_path is not None else None
     actions = (_expected_transitions(expected_actions_path, bind_actions=True)
                if expected_actions_path is not None else None)
@@ -239,13 +298,14 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
         if valid:
             v = Decimal(d["voltage_V"])
         protocol = d["protocol"]
-        transitions[key].append((role, v, valid and bool(IDENTIFIER.fullmatch(protocol)), protocol, width))
+        transitions[key].append((role, v, valid and bool(IDENTIFIER.fullmatch(protocol)), protocol, width, idx))
     reasons = Counter()
     eligible = []
     read_coverage, action_coverage = [], []
     expected_read_coverage, expected_action_coverage = [], []
     matched_action_coverage = []
     all_action_cells, expected_action_cells, matched_action_cells = [], [], []
+    matched_write_index = {}
     action_mismatches, action_field_mismatches = 0, Counter()
     for key, events in transitions.items():
         if key in invalid:
@@ -274,6 +334,8 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
                 if actions is not None:
                     planned = actions[key]
                     if action_signature == planned:
+                        if minimum_each_order_per_chip is not None:
+                            matched_write_index[key] = events[1][5]
                         matched_action_coverage.append((action_signature, key[0]))
                         if minimum_cells_per_chip is not None or contrast is not None:
                             matched_action_cells.append((action_signature, key[:2]))
@@ -350,6 +412,10 @@ def audit(path, *, expected_path=None, expected_actions_path=None,
                 matched_action_cells, planned_chips, contrast, minimum_paired_cells_per_chip,
             ),
         }
+    if minimum_each_order_per_chip is not None:
+        report["frozen_same_cell_order_balance"] = same_cell_order_balance(
+            actions, matched_write_index, contrast, minimum_each_order_per_chip,
+        )
     return report
 
 
@@ -381,6 +447,9 @@ def main():
                         help="frozen two-action contrast CSV; requires --expected-actions")
     parser.add_argument("--minimum-paired-cells-per-chip", type=_minimum_arg,
                         help="paired-cell floor for every planned chip (default: 1)")
+    parser.add_argument("--minimum-each-order-per-chip", type=_minimum_arg,
+                        help="require distinct exclusive A→B and B→A cells per chip, "
+                             "using the two contrast rows in CSV order")
     args = parser.parse_args()
     try:
         report = audit(args.csv, expected_path=args.expected_transitions,
@@ -388,7 +457,8 @@ def main():
                        diagnose_joint_chip_support=args.diagnose_joint_chip_support,
                        minimum_cells_per_chip=args.require_action_cells_per_chip,
                        contrast_path=args.require_same_cell_action_contrast,
-                       minimum_paired_cells_per_chip=args.minimum_paired_cells_per_chip)
+                       minimum_paired_cells_per_chip=args.minimum_paired_cells_per_chip,
+                       minimum_each_order_per_chip=args.minimum_each_order_per_chip)
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: input could not be read as UTF-8 CSV\n")
     except ValueError as exc:
@@ -416,6 +486,9 @@ def main():
             return 1
     contrast = report.get("frozen_same_cell_action_contrast")
     if contrast is not None and not contrast["eligible_and_plan_matched"]["every_chip_meets_minimum"]:
+        return 1
+    order = report.get("frozen_same_cell_order_balance")
+    if order is not None and not order["every_chip_meets_both_order_minima"]:
         return 1
     return 0
 

@@ -116,3 +116,25 @@ is one, and the gate returns exit 1 if any frozen chip has fewer qualifying
 cells than the floor. These are label-matched support counts, not verification
 of device provenance, episode reset, order balance, carryover control, pulse
 delivery or a causal effect. The gate does not compare measured conductances.
+
+### Require both orders on distinct declared cells
+
+Add `--minimum-each-order-per-chip N` to a frozen two-action same-cell
+contrast. The two contrast rows define A and B in file order. For each
+planned contrast episode, require exactly one planned transition per
+action and a structurally eligible, exact plan match for both. Compare
+write event indices only inside that same chip/cell/episode. Cross-episode
+indices are not comparable. The report separates incomplete plans,
+repeated actions, and missing eligible matches.
+
+A cell supplies one exclusive order only if every planned contrast
+episode on that cell resolves to that same order. Cells with both
+directions are mixed and cannot supply either floor. Unresolved episodes
+also prevent exclusive classification. Every chip in the full planned
+action roster must supply at least N distinct exclusive cells **in each
+direction**. Thus two actions can pass the ordinary same-cell check
+while failing this stricter check if all cells saw A first.
+
+This optional gate uses declared identities and captured order only. It
+does not establish randomization, physical independence, washout,
+matched delay, absence of carryover, or any causal effect.
