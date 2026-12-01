@@ -81,6 +81,48 @@ class ColabCsvIngressTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 self.parse(encoded, encoding="auto", delimiter=",")
 
+    def test_cleanup_keeps_explicit_device_ids_that_resemble_missing_markers(self):
+        import numpy as np
+
+        # Identical records at different devices must not collapse as duplicates.
+        # A genuinely blank group is excluded, but NA, N/A, NULL, and ? are IDs.
+        identifiers = ["NA", "N/A", "NULL", "?", "001", "1", " "]
+        text = "device_id,voltage_V,anneal_C,pulse_us,recipe,current_uA\n"
+        text += "".join(f"{device},{step},100,5,A,{step + 1}\n"
+                        for device in identifiers for step in range(5))
+        notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+        scope = {"pd": self.pd, "np": np, "raw": self.read(text),
+                 "display": lambda *args: None}
+        exec("".join(notebook["cells"][4]["source"]), scope)
+        split_ids = scope["split_fields"]["device_id"]
+        self.assertEqual(len(split_ids), 35)
+        self.assertEqual(split_ids.dropna().value_counts().to_dict(),
+                         {device: 5 for device in identifiers[:-1]})
+        self.assertEqual(int(split_ids.isna().sum()), 5)
+
+    @unittest.skipUnless(importlib.util.find_spec("sklearn"), "requires scikit-learn")
+    def test_model_never_excludes_a_group_just_because_it_is_named_null(self):
+        import numpy as np
+
+        # The threshold of four groups catches the old behavior even when some
+        # groups have different outcomes and therefore survive deduplication.
+        records = [
+            (device, step, 100, 5, "A", step + group + 1)
+            for group, device in enumerate(("NA", "NULL", "N/A", "?"))
+            for step in range(8)
+        ]
+        text = "device_id,voltage_V,anneal_C,pulse_us,recipe,current_uA\n"
+        text += "".join(",".join(map(str, record)) + "\n" for record in records)
+        notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+        scope = {"pd": self.pd, "np": np, "raw": self.read(text),
+                 "display": lambda *args: None}
+        for index in (4, 8):
+            exec("".join(notebook["cells"][index]["source"]), scope)
+        predictions = scope["predictions"]
+        self.assertEqual(len(predictions), 8)
+        self.assertEqual(predictions["device_id"].nunique(), 1)
+        self.assertIn(predictions["device_id"].iloc[0], {"NA", "NULL", "N/A", "?"})
+
     def test_invalid_quoting_and_empty_upload(self):
         with self.assertRaisesRegex(ValueError, "格式無法解析"):
             self.read('V,I\n1,"2\n')
