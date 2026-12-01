@@ -7,6 +7,8 @@
 
 Clotho 可將支援的 RRAM 或 FET 量測整理為元件特徵，也可直接讀取特徵 CSV。評估時讓相依的元件、晶圓或批次留在同一組；先保存預測，再合入後續觀測值。
 
+**[Windows 離線 CSV 3D 工作台與 Colab 教學](apps/clotho-desktop/README.md)**：拖入 CSV 就能看立體圖；Colab 帶你從清理資料做到第一個機器學習模型。
+
 | 手邊有什麼 | 從這裡開始 |
 | --- | --- |
 | 想先試跑，或已經有特徵表 | [Python 快速開始](#begin) · [分組 CSV 範例](#tabular-start) |

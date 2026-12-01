@@ -1,0 +1,46 @@
+'use strict';
+// Dependency-free behavioral smoke test. Canvas calls are recorded, not rasterized.
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm'), path=require('node:path');
+class Node {
+  constructor(tag='div'){Object.assign(this,{tag,children:[],attrs:{},events:{},textContent:'',value:'',hidden:false,disabled:false,style:{},classList:{add(){},remove(){}},clientWidth:970,clientHeight:490});}
+  replaceChildren(...x){this.children=x;}
+  append(...x){this.children.push(...x);}
+  toggleAttribute(a,on){this.attrs[a]=on;}
+  addEventListener(n,f){this.events[n]=f;}
+  click(){this.onclick?.();}
+  reset(){this.children=[];}
+  contains(){return false;}
+  setPointerCapture(){}
+  getBoundingClientRect(){return {left:0,top:0,width:970,height:490};}
+  toDataURL(){return 'data:image/png;mock';}
+}
+const ids={},actions=[],grad={addColorStop(){}};
+const chart=new Proxy({}, {get(_,name){return name==='createRadialGradient'?()=>grad:(...x)=>actions.push([name,x]);},set(){return true;}});
+const newNode=id=>ids[id]??=(new Node(id));
+newNode('plot').getContext=()=>chart;
+const document={getElementById:newNode, createElement(tag){const n=new Node(tag);if(tag==='a')n.click=()=>actions.push(['download',n.download,n.href]);return n;}, createTextNode(s){return s;}};
+let raf;
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,'csv3d.js'),'utf8'),{document, window:new Node('window'), TextDecoder, Uint8Array, requestAnimationFrame(f){raf=f;return 1;},ResizeObserver:class{constructor(fn){this.fn=fn;}observe(){this.fn();}}});
+const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(actions);}, txt=n=>typeof n==='string'?n:[n.textContent,...n.children.map(txt)].join(' '), csv=(name,buf)=>({name,size:buf.length,arrayBuffer:async()=>buf});
+(async()=>{
+  assert.match(txt(t('legend')),/455 點/);
+  let before=render();assert.match(before,/arc/);assert.match(before,/sensor_x/);
+  t('plot').events.pointerdown({button:0,clientX:20,clientY:20,pointerId:1});
+  t('plot').events.pointermove({clientX:40,clientY:38,pointerId:1});assert.notEqual(render(),before);
+  t('plot').events.pointerup({pointerId:1});
+  t('reset').click();assert.equal(render(),before);
+  t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
+  render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
+  const good=Buffer.from('\uFEFF電壓,深度,電流,代號\r\n1.2,0,1e-8,"甲,含逗號"\r\n2.3,1,NA,"乙""測試"\r\n3.2,2,2e-8,"丙\n測試"\r\n');
+  t('file').onchange({target:{files:[csv('my-data.csv',good)]}});await new Promise(setImmediate);
+  assert.match(txt(t('legend')),/2 點.*略過 1/);
+  assert.match(txt(t('table')),/甲,含逗號/);assert.match(txt(t('table')),/乙"測試/);
+  assert.match(txt(t('chartTitle')),/電壓/);
+  t('file').onchange({target:{files:[csv('bad.csv',Buffer.from('a,b,c\n1,2'))]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/無法匯入/);assert.match(txt(t('chartTitle')),/電壓/);
+  t('drop').events.drop({preventDefault(){},dataTransfer:{files:[csv('semi.csv',Buffer.from('a;b;c\n1;2;3\n4;5;6'))]}});await new Promise(setImmediate);
+  assert.match(txt(t('status')),/semi.csv/);assert.match(txt(t('chartTitle')),/a × b × c/);
+  t('file').onchange({target:{files:[csv('text.csv',Buffer.from('a,b,c\nx,y,z'))]}});await new Promise(setImmediate);
+  assert.match(txt(t('hint')),/沒有可繪圖/);assert.equal(t('download').disabled,true);
+  console.log('PASS: canvas draw calls, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, text-only');
+})().catch(e=>{console.error(e);process.exitCode=1;});

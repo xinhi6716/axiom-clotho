@@ -7,6 +7,8 @@
 
 Use Clotho to turn supported RRAM or FET measurements into device-level features, or start with a feature CSV. Keep related devices, wafers or batches together when evaluating a model. Save predictions before joining later outcomes.
 
+**[Windows offline CSV 3D app and Colab lesson](apps/clotho-desktop/README.md).** Drop in a CSV to plot it locally, or follow a guided first ML experiment in Colab.
+
 | Start with | Use |
 | --- | --- |
 | A first run or a feature table | [Python quick start](#begin) · [Grouped CSV example](#tabular-start) |

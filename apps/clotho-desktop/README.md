@@ -1,12 +1,18 @@
-# Axiom Clotho｜RRAM 互動實驗桌面
+# Axiom Clotho｜CSV 3D 工作台
 
-## 開啟
+**[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**。Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`，或用 Edge / Chrome 開啟同資料夾的 `index.html`。macOS / Linux 也可直接開啟 `index.html`。不要只複製單一 HTML 檔，請保留相鄰檔案。
 
-**[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**，內含四組 CSV 範例。
+三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。
 
-Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`。如果有 Edge，開成獨立視窗；如果不能用啟動器，雙擊同資料夾的 `index.html`。其他系統可用現代瀏覽器開啟 `index.html`。不用裝 Python、不用登入、不用上網。保留相鄰的三個 JS 檔案。
+## 現場演示：先畫圖，再做機器學習
 
-## 學弟妹演示：三分鐘
+1. 開啟內建示範，拖曳旋轉、滾輪縮放。X、Y、Z 是三個位置維度；可用顏色表示第四欄。顏色不是另一條空間軸。
+2. 把自己的 CSV 拖進視窗，選欄位。不需要 Clotho 的 RRAM 表頭。建議以 UTF-8 儲存，第一行使用不同的欄名，並準備至少三欄數值。若要依時間或掃描步驟連線，先依順序排列資料；無順序的樣本請用散點。
+3. [開啟 Colab 教學](https://colab.research.google.com/github/xinhi6716/axiom-clotho/blob/main/apps/clotho-desktop/Clotho_CSV_ML_Colab.ipynb)：從檢查欄位、清理數值、看 3D 圖，到切分資料、訓練模型並和簡單基準比較。也可從倉庫下載 `Clotho_CSV_ML_Colab.ipynb`，在 Colab 用「檔案 → 上傳筆記本」開啟。第一次從內建範例開始；練習時再換成非敏感 CSV。Colab 使用 Google 的雲端執行環境，和離線工作台不同。
+
+工作台的 CSV 在瀏覽器本機處理，不上傳、不用登入，也不需要 Python。工作台是資料探索工具，不會替任意 CSV 自動訓練模型。若要示範 Clotho 既有的 RRAM 模型，按工作台裡的 RRAM 連結，或開 `rram.html`。
+
+## RRAM 模型：三分鐘演示
 
 1. 打開程式預設就是 **① 觸界**。切兩條同配方、不同脈衝順序的序列，解釋「兩個等量反向脈衝，碰到邊界後竟然抵銷不了」。看上方兩種模型的留出 MAE。
 2. 切到 **② 邊界設錯**，讓大家看誤差排名反轉；再切 **③ 不觸界**，看兩模型持平。

@@ -1,0 +1,205 @@
+'use strict';
+(() => {
+const $=id=>document.getElementById(id), canvas=$('plot'), ctx=canvas.getContext('2d'), limit=12000, maxRows=200000, rowAxis=-2;
+const palette=['#7468ff','#39deed','#bff276','#ffd28e'], cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
+const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
+let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
+const num=s=>/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):NaN;
+const missing=s=>!s||/^(?:na|n\/a|null|nan)$/i.test(s);
+const fmt=n=>Number(n.toPrecision(5)).toString();
+const el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
+function parse(raw){
+  const s=raw.replace(/^\uFEFF/,''); if(!s.trim()) throw Error('檔案沒有內容。');
+  const count={',':0,'\t':0,';':0}; let quote=false;
+  for(let i=0;i<s.length;i++){const c=s[i];if(c==='"')quote=!quote;if(!quote){if(c==='\r'||c==='\n'){if(Object.values(count).some(Boolean))break;if(s.slice(0,i).trim())break;}if(c in count)count[c]++;}}
+  const sep=Object.keys(count).sort((a,b)=>count[b]-count[a])[0], data=[];
+  let row=[], value='', q=false, closed=false, record=0;
+  function push(){row.push(value.trim());value='';closed=false;}
+  function end(){push();record++;if(row.some(Boolean))data.push({row,record});row=[];if(data.length>maxRows+1)throw Error('最多支援 200,000 筆。請先拆分檔案。');}
+  for(let i=0;i<s.length;i++){
+    const c=s[i];
+    if(q){if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{q=false;closed=true;}}else value+=c;continue;}
+    if(c===sep){push();continue;}
+    if(c==='\r'||c==='\n'){if(c==='\r'&&s[i+1]==='\n')i++;end();continue;}
+    if(closed){if(c===' ')continue;throw Error('第 '+(record+1)+' 筆：引號關閉後應接分隔符。');}
+    if(c==='"'){if(value.trim())throw Error('第 '+(record+1)+' 筆：欄位引號位置錯誤。');value='';q=true;}else value+=c;
+  }
+  if(q)throw Error('有欄位的引號未關閉。請檢查 CSV。');
+  if(value||row.length||closed)end();
+  if(data.length<2)throw Error('至少需要欄名列和一筆資料。');
+  const names=data.shift().row, used=new Set();
+  for(let i=0;i<names.length;i++){
+    const base=names[i]||'未命名欄 '+(i+1); let name=base,n=1;
+    while(used.has(name))name=base+' ('+(++n)+')';
+    names[i]=name;used.add(name);
+  }
+  const bad=data.find(r=>r.row.length!==names.length);
+  if(bad)throw Error('第 '+bad.record+' 筆有 '+bad.row.length+' 欄；欄名列有 '+names.length+' 欄，請檢查分隔符或引號。');
+  const columns=names.map((_,i)=>{let count=0,values=0,min=Infinity,max=-Infinity;for(const {row} of data){const val=row[i],v=num(val);if(!missing(val))values++;if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v)}}return{count,values,min,max};});
+  return {names,data,columns};
+}
+function status(s,error=false){$('status').textContent=s;$('status').toggleAttribute('data-error',error);}
+const label=i=>i===rowAxis?'資料列序號':dataset.names[i];
+function options(id, choices, start){const x=$(id);x.replaceChildren();for(const [val,name] of choices){const o=el('option',name);o.value=val;x.append(o)}x.value=start;x.disabled=!choices.length;}
+function example(kind){
+  let rows=[];
+  if(kind==='sweep'){
+    rows.push('voltage_v,device_step,current_na,direction,trace');
+    for(let j=0;j<7;j++)for(let i=0;i<=66;i++){const v=(i<=33?i:66-i)/33*2.1-1.05;const g=(1+j*.13)*(i<=33?.9:1.8);rows.push([v.toFixed(4),j+1,(Math.tanh(g*v)*90+v*8).toFixed(3),i<=33?'往程':'返程','元件 '+(j+1)].join(','));}
+  }else{
+    rows.push('sensor_x,sensor_y,signal_z,temperature_c,batch');
+    for(let j=0;j<7;j++)for(let i=0;i<65;i++){const a=i/65*2*Math.PI+j*.1,r=1+j*.48+.14*Math.sin(i*11+j); rows.push([ (r*Math.cos(a)).toFixed(4),(r*Math.sin(a)).toFixed(4),(1.8*Math.sin(a*2.5+j*.45)+j*.58+.12*Math.cos(i*7)).toFixed(4),(24+j*4+3.7*Math.cos(a)).toFixed(2),'批次 '+(j+1)].join(','));}
+  }
+  return rows.join('\n')+'\n';
+}
+function display(s,name,kind,encoding=''){
+  const fresh=parse(s); dataset={...fresh,name};
+  const all=dataset.names.map((n,i)=>[i,n]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
+  const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
+  const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
+  IDs.forEach((id,i)=>{options(id,axis,init[i]);$(id).disabled=!numeric.length;});
+  options('color',[[-1,'單色'],...all],kind==='sweep'?3:numeric.find(([i])=>!init.includes(i))?.[0]??-1);
+  options('group',[[-1,'不分組'],...all],kind==='sweep'?4:-1);
+  $('mode').value=kind==='sweep'?'line':'scatter';
+  const table=$('table'),thead=el('thead',''),tbody=el('tbody',''),tr=el('tr','');
+  const visible=Math.min(20,dataset.names.length);for(const x of dataset.names.slice(0,visible))tr.append(el('th',x));thead.append(tr);
+  for(const {row} of dataset.data.slice(0,6)){const t=el('tr','');for(const x of row.slice(0,visible)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}tbody.append(t);}
+  table.replaceChildren(thead,tbody);$('previewLabel').textContent='前 '+Math.min(dataset.data.length,6)+' 列 × '+visible+' 欄';
+  status(name+' · '+dataset.data.length.toLocaleString('zh-TW')+' 筆 · '+dataset.names.length+' 欄'+(encoding?' · '+encoding:''));
+  reset(false); recalibrate();
+}
+function reset(update=true){yaw=-.59;pitch=.46;zoom=1;if(update)schedule();}
+function colorRamp(t){
+  const vals=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]];
+  const x=Math.max(0,Math.min(1,t))*3,i=Math.min(2,Math.floor(x)),f=x-i;
+  return 'rgb('+vals[i].map((n,j)=>Math.round(n+(vals[i+1][j]-n)*f)).join(' ')+')';
+}
+function interval(lo,hi,v){return lo===hi?.5:Number.isFinite(hi-lo)?(v-lo)/(hi-lo):(v/2-lo/2)/(hi/2-lo/2);}
+function recalibrate(){
+  const ds=dataset, xyz=IDs.map(id=>Number($(id).value)), ci=Number($('color').value), gi=Number($('group').value), line=$('mode').value==='line';
+  $('groupWrap').hidden=$('modeNote').hidden=!line;
+  const hint=$('hint'),legend=$('legend');legend.replaceChildren();$('tip').hidden=true;
+  const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
+  let skipped=0,cont=ci>=0&&ds.columns[ci].count>0&&ds.columns[ci].count===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
+  if(ds.columns.some(c=>c.count)){
+    for(let k=0;k<ds.data.length;k++){
+      const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
+      if(!v.every(Number.isFinite)){skipped++;if(line)breaks.set(g,(breaks.get(g)||0)+1);continue;}
+      for(let i=0;i<3;i++){ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);}
+      const c=ci<0?'':r.row[ci];
+      if(ci>=0&&!missing(c)){if(cont){const f=num(c);colRange[0]=Math.min(colRange[0],f);colRange[1]=Math.max(colRange[1],f);}else if(!seen.has(c)&&seen.size<=cats.length)seen.set(c,seen.size);}
+      raw.push({v,k,c,key:JSON.stringify([g,breaks.get(g)||0])});
+    }
+  }
+  const n=raw.length, stride=Math.max(1,Math.ceil(n/limit)), points=[];
+  const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?colorRamp(interval(...colRange,num(p.c))):cats[seen.get(p.c)]||'#a0acbf';
+  for(let i=0;i<n;i+=stride){const p=raw[i];points.push({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)});}
+  graph={points,ranges,xyz,line,ci,hasPoints:n>0};
+  if(n>0){
+    if(ci>=0){
+      legend.append(el('b',label(ci)));
+      if(cont&&colRange[0]!==Infinity){const sw=el('span','');sw.className='gradient';legend.append(el('span',fmt(colRange[0])),sw,el('span',fmt(colRange[1])));}
+      else if(!cont){let i=0;for(const [k] of seen){if(i>=cats.length){legend.append(el('span','其餘類別：灰色'));break;}const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}}
+      if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
+    }
+    legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+(stride>1?'・等距抽樣（'+n.toLocaleString('zh-TW')+' 筆有效）':'')+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')));
+  }
+  const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
+  hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';
+  hint.hidden=!hint.textContent;$('download').disabled=!n;
+  $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
+  schedule();
+}
+function schedule(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});}
+function render(){
+  const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(window.devicePixelRatio||1,2.5);
+  if(!w||!h)return;
+  const px=Math.round(w*d),py=Math.round(h*d);if(canvas.width!==px||canvas.height!==py){canvas.width=px;canvas.height=py;}
+  ctx.setTransform(px/w,0,0,py/h,0,0);ctx.fillStyle='#0a1321';ctx.fillRect(0,0,w,h);
+  const grd=ctx.createRadialGradient(w*.52,h*.49,0,w*.52,h*.49,Math.max(w,h)*.67);
+  grd.addColorStop(0,'#183248');grd.addColorStop(1,'#09111e');ctx.fillStyle=grd;ctx.fillRect(0,0,w,h);
+  if(!graph?.hasPoints){shown=[];return;}
+  const scale=Math.min(w,h)*.255*zoom,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const proj=([a,b,c])=>{const xr=a*cy-b*sy, depth=a*sy+b*cy, vertical=c*cp-depth*sp, z=depth*cp+c*sp, f=6/(6-z);return {x:w*.50+xr*scale*f,y:h*.53-vertical*scale*f,z,f};};
+  const l=(a,b,c,width=1)=>{ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=width;ctx.strokeStyle=c;ctx.stroke();};
+  for(let i=0;i<=5;i++){
+    const k=-1+i*.4;
+    l(proj([k,-1,-1]),proj([k,1,-1]),'#35506c83');
+    l(proj([-1,k,-1]),proj([1,k,-1]),'#35506c83');
+  }
+  for(let i=0;i<8;i++){
+    const v=[i&1?1:-1,i&2?1:-1,i&4?1:-1];
+    for(let j=0;j<3;j++)if(v[j]<0){const end=v.slice();end[j]=1;l(proj(v),proj(end),'#3b59758a');}
+  }
+  const origin=proj([-1,-1,-1]);
+  for(let i=0;i<3;i++){
+    const pos=[-1,-1,-1];pos[i]=1;const end=proj(pos);
+    l(origin,end,axisColors[i],1.6);
+    for(const t of [0,.5,1]){
+      const spot=pos.slice();spot[i]=2*t-1;const p=proj(spot);
+      ctx.fillStyle=axisColors[i];ctx.beginPath();ctx.arc(p.x,p.y,2.3,0,Math.PI*2);ctx.fill();
+      if(w>450&&(t!==0||i===0)){ctx.font='11px ui-monospace,monospace';ctx.textAlign=i===2?'right':'center';ctx.textBaseline='middle';
+        const [lo,hi]=graph.ranges[i];ctx.fillText(fmt(lo*(1-t)+hi*t),p.x+(i===2?-8:0),p.y+(i===2?0:13));}
+    }
+    ctx.fillStyle=axisColors[i];ctx.font='bold 13px system-ui';ctx.textAlign=i===2?'center':end.x<origin.x?'right':'left';ctx.textBaseline='middle';
+    const axisName=label(graph.xyz[i]);ctx.fillText(axisLabels[i]+' · '+(axisName.length>17?axisName.slice(0,16)+'…':axisName),end.x+(i===2?0:end.x<origin.x?-10:10),end.y+(i===2?-13:-6));
+  }
+  const projected=graph.points.map(p=>({...p,...proj(p.coords)}));
+  if(graph.line){const last=new Map(),segments=[]; for(const p of projected){const a=last.get(p.key);if(a)segments.push({a,b:p,z:(a.z+p.z)/2});last.set(p.key,p);}segments.sort((a,b)=>a.z-b.z);
+    ctx.globalAlpha=.79;for(const {a,b} of segments)l(a,b,b.fill,1.45);ctx.globalAlpha=1;
+  }
+  shown=projected.sort((a,b)=>a.z-b.z);
+  const r=shown.length>4000?1.65:shown.length>900?2.25:graph.line?2.15:3.6;
+  for(const p of shown){
+    ctx.globalAlpha=Math.max(.50,Math.min(.99,.78+p.z*.11));ctx.fillStyle=p.fill;
+    ctx.beginPath();ctx.arc(p.x,p.y,r*p.f,0,Math.PI*2);ctx.fill();
+    if(shown.length<900&&!graph.line){ctx.strokeStyle='#e8fbff36';ctx.lineWidth=.7;ctx.stroke();}
+  }
+  ctx.globalAlpha=1;
+}
+function hover(e){
+  const tip=$('tip');if(!shown.length)return;
+  const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
+  let best=null,dmin=105;for(let i=shown.length-1;i>=0;i--){const p=shown[i],d=(x-p.x)**2+(y-p.y)**2;if(d<dmin){best=p;dmin=d;}}
+  if(!best){tip.hidden=true;return;}
+  const {xyz,ci}=graph,r=dataset.data[best.k];
+  tip.textContent=['資料列 '+(best.k+1),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?best.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(best.c||'缺值')]:[])].join('\n');
+  tip.hidden=false;tip.style.left=Math.max(5,Math.min(x+13,b.width-tip.offsetWidth-5))+'px';tip.style.top=Math.max(5,Math.min(y+13,b.height-tip.offsetHeight-5))+'px';
+}
+function adjust(dx,dy){yaw+=dx;pitch=Math.max(-1.48,Math.min(1.48,pitch+dy));$('tip').hidden=true;schedule();}
+function zoomBy(x){zoom=Math.max(.45,Math.min(3.2,zoom*x));$('tip').hidden=true;schedule();}
+canvas.addEventListener('pointerdown',e=>{if(e.button!==0||drag)return;drag={x:e.clientX,y:e.clientY,id:e.pointerId};canvas.setPointerCapture(e.pointerId);$('tip').hidden=true;});
+canvas.addEventListener('pointermove',e=>{if(!drag){hover(e);return;}if(drag.id!==e.pointerId)return;adjust((e.clientX-drag.x)*.008,(e.clientY-drag.y)*.008);drag.x=e.clientX;drag.y=e.clientY;});
+for(const ev of ['pointerup','lostpointercapture','pointercancel'])canvas.addEventListener(ev,e=>{if(drag?.id===e.pointerId)drag=null;});
+canvas.addEventListener('pointerleave',()=>$('tip').hidden=true);
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoomBy(Math.exp(-Math.max(-80,Math.min(80,e.deltaY))*.003));},{passive:false});
+const keys={ArrowLeft:()=>adjust(-.12,0),ArrowRight:()=>adjust(.12,0),ArrowUp:()=>adjust(0,-.12),ArrowDown:()=>adjust(0,.12),'+':()=>zoomBy(1.15),'=':()=>zoomBy(1.15),'-':()=>zoomBy(1/1.15),'0':()=>reset()};
+canvas.addEventListener('keydown',e=>{if(Object.hasOwn(keys,e.key)){e.preventDefault();keys[e.key]();}});
+new ResizeObserver(schedule).observe(canvas);
+$('reset').onclick=()=>reset();
+$('download').onclick=()=>{
+  render();const a=document.createElement('a');a.href=canvas.toDataURL('image/png');a.download='Clotho_3D.png';a.click();
+};
+for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
+async function read(file){
+  if(!file)return;
+  const id=++request;try{
+    if(file.size>15*1024*1024)throw Error('檔案超過 15 MiB。請拆成較小的 CSV。');
+    status('正在讀取 '+file.name+'…');
+    const bytes=new Uint8Array(await file.arrayBuffer());if(id!==request)return;
+    let s,encoding='UTF-8';
+    try{s=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{try{s=new TextDecoder('big5',{fatal:true}).decode(bytes);encoding='Big5';}catch{throw Error('無法解碼。請在試算表中另存為 UTF-8 CSV。');}}
+    if(s.includes('\u0000'))throw Error('這不是支援的文字 CSV；請另存成 UTF-8 CSV，不要直接匯入 XLSX。');
+    display(s,file.name,(file.name==='3d_sweep_demo.csv'&&s.startsWith('voltage_v,device_step,current_na,direction,trace\n'))?'sweep':null,encoding);
+  }catch(e){if(id===request)status('無法匯入：'+e.message+(graph?.hasPoints?' 下方保留上一份圖。':''),true);}
+}
+$('file').onchange=e=>{read(e.target.files[0]);e.target.value='';};
+const drop=$('drop');
+for(const ev of ['dragover','dragenter'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');});
+drop.addEventListener('dragleave',e=>{if(!drop.contains(e.relatedTarget))drop.classList.remove('over');});
+drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');read(e.dataTransfer.files[0]);});
+window.addEventListener('dragover',e=>{if(Array.from(e.dataTransfer.types).includes('Files'))e.preventDefault();});
+window.addEventListener('drop',e=>e.preventDefault());
+for(const kind of ['rings','sweep'])$(kind).onclick=()=>{++request;display(example(kind),kind==='rings'?'感測器範例（合成）':'掃描曲線範例（合成）',kind);};
+$('rings').click();
+})();
