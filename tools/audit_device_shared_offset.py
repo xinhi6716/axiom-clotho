@@ -7,7 +7,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import io
-from itertools import product
+from itertools import islice, product
 import json
 from pathlib import Path
 
@@ -252,9 +252,92 @@ def _joint_boxes(intervals, domains):
     return (lo, minima), (hi, maxima)
 
 
+def _linked_reference(domains, raw, digest):
+    if not DIGEST.fullmatch(digest) or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("links SHA-256 mismatch")
+    if len(domains) != 2:
+        raise ValueError("linked mode requires exactly two epochs")
+    stream = io.StringIO(raw.decode("utf-8-sig"), newline="")
+    rows = list(islice(keyed_rows(stream, ("epoch_a", "epoch_b", "max_difference"), "links"), 2))
+    if len(rows) != 1 or set(rows[0][1]) != set(domains):
+        raise ValueError("links must contain one row naming the two distinct roster epochs")
+    line, (a, b), (bound,) = rows[0]
+    limit = exact_decimal(bound, line)
+    if limit < 0:
+        raise ValueError("max_difference must be nonnegative")
+    if max(domains[a][0] - domains[b][1], domains[b][0] - domains[a][1]) > limit:
+        raise ValueError("linked epoch support is empty")
+    return a, b, limit
+
+
+def _pick_overlap(a, b):
+    """Choose a rational point of two intervals with uniform endpoint inclusion."""
+    low, high = max(a[0], b[0]), min(a[1], b[1])
+    if low < high:
+        return (low + high) / 2
+    if low == high and all(x < low < y or closed and x <= low <= y
+                           for x, y, closed in (a, b)):
+        return low
+    return None
+
+
+def _linked_witness(a, b, limit):
+    # A closed difference band expands B without closing previously open ends.
+    x = _pick_overlap(a, (b[0] - limit, b[1] + limit, b[2]))
+    if x is None:
+        return None
+    y = _pick_overlap(b, (x - limit, x + limit, True))
+    assert y is not None
+    return x, y
+
+
+def _linked_boxes(intervals, domains, reference):
+    boxes = defaultdict(dict)
+    for axis, by_device in intervals.items():
+        for device, span in by_device.items():
+            boxes[device][axis] = span
+    axes, limit = reference[:2], reference[2]
+    active = [box for box in boxes.values() if all(a <= b for a, b in box.values())]
+    knots = {axis: set(domains[axis]) for axis in axes}
+    for box in active:
+        for axis, span in box.items():
+            knots[axis].update(span)
+    if ((2 * len(knots[axes[0]]) - 1) * (2 * len(knots[axes[1]]) - 1)
+            * (2 + sum(map(len, active))) > JOINT_WORK_CAP):
+        raise ValueError("exact linked epoch enumeration exceeds work cap")
+    cells = []
+    for axis in axes:
+        ticks = sorted(knots[axis])
+        cells.append([(v, v, True) for v in ticks]
+                     + [(a, b, False) for a, b in zip(ticks, ticks[1:])])
+    minimum = maximum = None
+    cartesian = [len(boxes) + 1, -1]
+    for a, b in product(*cells):
+        # Midpoints label cells, but are not necessarily feasible witnesses.
+        offsets = dict(zip(axes, ((a[0] + a[1]) / 2, (b[0] + b[1]) / 2)))
+        count = sum(all(lo <= offsets[axis] <= hi for axis, (lo, hi) in box.items())
+                    for box in active)
+        cartesian[0] = min(cartesian[0], count)
+        cartesian[1] = max(cartesian[1], count)
+        witness = _linked_witness(a, b, limit)
+        if witness is None:
+            continue
+        pair = count, dict(zip(axes, witness))
+        if minimum is None or count < minimum[0]:
+            minimum = pair
+        if maximum is None or count > maximum[0]:
+            maximum = pair
+    assert minimum is not None and maximum is not None
+    return minimum, maximum, cartesian
+
+
 def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, epochs_digest, *,
-                 residuals_bytes=None, residuals_digest=None, joint_epochs=False):
-    """Bound coverage under a Cartesian product of closed epoch-offset ranges."""
+                 residuals_bytes=None, residuals_digest=None, joint_epochs=False, links_bytes=None, links_digest=None):
+    """Bound coverage over closed epoch ranges, optionally with frozen linkage."""
+    if (links_bytes is None) != (links_digest is None):
+        raise ValueError("provide both links and links SHA-256")
+    if links_bytes is not None and not joint_epochs:
+        raise ValueError("linked epochs require joint-epochs mode")
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
     if not DIGEST.fullmatch(epochs_digest) or hashlib.sha256(epochs_bytes).hexdigest() != epochs_digest:
@@ -282,13 +365,31 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
     guaranteed, possible = _device_intervals(predictions, readings, band_radius, groups, domains, limits)
     annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
     if joint_epochs:
-        minimum, maximum = _joint_boxes(guaranteed, domains)
-        if possible is not guaranteed:
-            _, maximum = _joint_boxes(possible, domains)
+        linkage = {}
+        if links_bytes is None:
+            minimum, maximum = _joint_boxes(guaranteed, domains)
+            if possible is not guaranteed:
+                _, maximum = _joint_boxes(possible, domains)
+            assumption = "intact_devices_joint_cartesian_epoch_offset_ranges"
+        else:
+            reference = _linked_reference(domains, links_bytes, links_digest)
+            minimum, maximum, cartesian = _linked_boxes(guaranteed, domains, reference)
+            if possible is not guaranteed:
+                _, maximum, outer = _linked_boxes(possible, domains, reference)
+                cartesian[1] = outer[1]
+            assumption = "intact_devices_two_epochs_with_bounded_offset_difference"
+            linkage = {
+                "links_sha256": links_digest,
+                "linked_epochs": list(reference[:2]),
+                "max_offset_difference_exact": str(reference[2]),
+                "cartesian_coverage_bounds_exact": [
+                    str(Fraction(x, len(devices))) for x in cartesian],
+            }
         return {
             "schema_version": 1,
             "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
-            "assumption": "intact_devices_joint_cartesian_epoch_offset_ranges",
+            "assumption": assumption,
+            **linkage,
             "roster_sha256": digest,
             "epochs_sha256": epochs_digest,
             **annotation,
@@ -344,7 +445,13 @@ def main(argv=None):
     parser.add_argument("--residuals", type=Path, help="frozen symmetric slot residual limits CSV")
     parser.add_argument("--residuals-sha256")
     parser.add_argument("--joint-epochs", action="store_true", help="allow intact devices spanning epochs")
+    parser.add_argument("--links", type=Path, help="frozen maximum difference for exactly two epochs")
+    parser.add_argument("--links-sha256")
     args = parser.parse_args(argv)
+    if (args.links is None) != (args.links_sha256 is None):
+        parser.error("--links and --links-sha256 must be provided together")
+    if args.links is not None and not args.joint_epochs:
+        parser.error("--links requires --joint-epochs")
     if args.joint_epochs and args.epochs is None:
         parser.error("--joint-epochs requires --epochs")
     if (args.residuals is None) != (args.residuals_sha256 is None):
@@ -366,7 +473,9 @@ def main(argv=None):
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
                                       args.epochs.read_bytes(), args.epochs_sha256,
-                                      joint_epochs=args.joint_epochs, **residuals)
+                                      joint_epochs=args.joint_epochs,
+                                      links_bytes=args.links.read_bytes() if args.links else None,
+                                      links_digest=args.links_sha256, **residuals)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

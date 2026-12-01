@@ -110,3 +110,28 @@ For two devices observed in both epochs, readings zero, radius zero and
 offsets in [-1,1] per epoch, predictions (-1,+1) for one device and (+1,-1)
 for the other give exact coverage [0,1/2]. Each device can be covered alone,
 but the two required offset vectors cannot hold simultaneously.
+
+### Two epochs with a documented hard linkage
+
+For exactly two epochs, you can additionally require that their additive
+offsets differ by at most a fixed nonnegative amount. Use
+`--joint-epochs --links links.csv --links-sha256 SHA256` with the normal
+epoch manifest and its digest. Freeze the link independently of the test
+readings. Its CSV has header `epoch_a,epoch_b,max_difference` and a single
+row naming the two different roster epochs (either order). The finite decimal
+bound is in the same units as the offsets. A correlation or uncertainty
+standard deviation is not this sort of deterministic cap. Use a traceable
+reference measurement protocol and consider the Cartesian result when a
+hard cap is not defensible.
+
+Both complete-device coverage extrema respect the joint band
+`|offset_a - offset_b| <= max_difference`; an infeasible joint support is
+an error. The audit keeps each physical device intact, also supports the
+optional symmetric slot residual limits, and reports exact attainable
+offset pairs. It separately returns `cartesian_coverage_bounds_exact`
+from the same domains with the linkage removed. The bounded traversal
+checks every singleton knot or open cell pair and computes a feasible
+rational witness within that pair rather than assuming its midpoint obeys
+the cap. Each sweep fails closed if its work count, cells × (2 + number of
+active box-coordinate checks per cell), exceeds the existing work cap. This mode does
+not model more than two linked epochs or infer the linkage.

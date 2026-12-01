@@ -299,3 +299,83 @@ class JointEpochOffsetAudit(unittest.TestCase):
             self.assertIn(b"spans multiple epochs", default.stderr)
             accepted = subprocess.run(args+["--joint-epochs"], capture_output=True, check=True)
             self.assertEqual(json.loads(accepted.stdout)["coverage_bounds_exact"], ["0", "1"])
+            links = Path(folder, "l.csv")
+            links.write_text("epoch_a,epoch_b,max_difference\nx,y,1\n")
+            linked_args = ["--links", str(links), "--links-sha256",
+                           hashlib.sha256(links.read_bytes()).hexdigest()]
+            refused = subprocess.run(args + linked_args, capture_output=True)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(b"requires --joint-epochs", refused.stderr)
+            linked = subprocess.run(args + ["--joint-epochs"] + linked_args,
+                                    capture_output=True, check=True)
+            self.assertEqual(json.loads(linked.stdout)["coverage_bounds_exact"], ["0", "0"])
+
+
+class LinkedEpochAudit(unittest.TestCase):
+    @staticmethod
+    def run_audit(rows, domains, cap, radius="0", *, raw=None, digest=None, residuals=False):
+        from tools.audit_device_shared_offset import audit_epochs
+        roster = (ROSTER + "".join(f"{d},{i},{p}\n" for i, (d, e, p, h) in enumerate(rows))).encode()
+        epoch = ("device,slot,epoch,offset_lower,offset_upper\n"
+                 + "".join(f"{d},{i},{e},{domains[e][0]},{domains[e][1]}\n"
+                           for i, (d, e, p, h) in enumerate(rows))).encode()
+        y = READINGS + "".join(f"{d},{i},0\n" for i, (d, e, p, h) in enumerate(rows))
+        links = raw if raw is not None else f"epoch_a,epoch_b,max_difference\nx,y,{cap}\n".encode()
+        residual = ("device,slot,residual_limit\n"
+                    + "".join(f"{d},{i},{h}\n" for i, (d, e, p, h) in enumerate(rows))).encode()
+        sha = lambda v: hashlib.sha256(v).hexdigest()
+        return audit_epochs(roster, sha(roster), io.StringIO(y), radius, epoch, sha(epoch),
+                            joint_epochs=True, links_bytes=links, links_digest=digest or sha(links),
+                            residuals_bytes=residual if residuals else None,
+                            residuals_digest=sha(residual) if residuals else None)
+
+    def test_coupled_counterexample_and_bad_inputs(self):
+        domains = {"x": (-1, 1), "y": (-1, 1)}
+        rows = [("a", "x", "-.875", 0), ("b", "y", ".875", 0)]
+        out = self.run_audit(rows, domains, 1, ".125")
+        self.assertEqual(out["coverage_bounds_exact"], ["0", "1/2"])
+        self.assertEqual(out["cartesian_coverage_bounds_exact"], ["0", "1"])
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.run_audit(rows, domains, 1, digest="0" * 64)
+        with self.assertRaisesRegex(ValueError, "exactly two epochs"):
+            self.run_audit(rows[:1], domains, 1)
+        with self.assertRaisesRegex(ValueError, "two distinct"):
+            self.run_audit(rows, domains, 0, raw=b"epoch_a,epoch_b,max_difference\nx,x,1\n")
+        with self.assertRaisesRegex(ValueError, "support is empty"):
+            self.run_audit(rows, {"x": (-1, 0), "y": (1, 2)}, 0)
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            self.run_audit(rows, domains, -1)
+
+    def test_endpoint_and_equality_witnesses(self):
+        from tools.audit_device_shared_offset import _linked_witness
+        self.assertIsNone(_linked_witness((0, 2, False), (4, 6, False), 2))
+        self.assertEqual(_linked_witness((2, 2, True), (4, 4, True), 2), (2, 4))
+        self.assertEqual(_linked_witness((0, 2, False), (1, 1, True), 0), (1, 1))
+
+    def test_against_exact_lattice_and_residual_extrema(self):
+        from itertools import product
+        rng = random.Random(4569)
+        for _ in range(200):
+            rows = [(rng.choice("ABC"), e, rng.randint(-2, 2), rng.randrange(2))
+                    for e in "xy" * rng.randint(1, 3)]
+            radius, cap = rng.randrange(3), rng.randrange(4)
+            domains = {"x": (-2, 2), "y": (-2, 2)}
+            out = self.run_audit(rows, domains, cap, str(radius), residuals=True)
+            grid = [Fraction(i, 4) for i in range(-8, 9)]
+            def count(offsets, sign):
+                return sum(all(abs(offsets[e] - p) <= radius + sign * h
+                               for name, e, p, h in rows if name == d)
+                           for d in {r[0] for r in rows})
+            admissible = [dict(zip("xy", (x, y))) for x, y in product(grid, repeat=2) if abs(x-y) <= cap]
+            expect = [min(count(x, -1) for x in admissible), max(count(x, 1) for x in admissible)]
+            self.assertEqual(out["covered_device_count_bounds"], expect)
+            for sign, value, offsets in zip((-1, 1), expect, out["witness_offsets_exact"]):
+                witness = {e: Fraction(t) for e, t in offsets.items()}
+                self.assertTrue(all(-2 <= value <= 2 for value in witness.values()))
+                self.assertLessEqual(abs(witness["x"] - witness["y"]), cap)
+                self.assertEqual(count(witness, sign), value)
+
+    def test_work_cap_applies_across_link_even_without_spanning_devices(self):
+        rows = [(f"{e}{i}", e, i, 0) for e in "xy" for i in range(60)]
+        with self.assertRaisesRegex(ValueError, "exceeds work cap"):
+            self.run_audit(rows, {"x": (0, 60), "y": (0, 60)}, 0)
