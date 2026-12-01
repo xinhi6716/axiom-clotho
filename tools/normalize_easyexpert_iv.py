@@ -78,9 +78,10 @@ def main(argv=None):
     cli.add_argument("--voltage", required=True, help="exact Data Name for voltage")
     cli.add_argument("--current", required=True, help="exact Data Name for current")
     cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
+    cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
     args = cli.parse_args(argv)
     try:
-        with open_measurement_text(args.source) as source, \
+        with open_measurement_text(args.source, args.source_sha256) as source, \
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter])

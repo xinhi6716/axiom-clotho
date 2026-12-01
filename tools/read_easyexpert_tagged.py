@@ -88,9 +88,10 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("file", type=Path, help="UTF-8 or BOM-marked UTF-16 text export")
     cli.add_argument("--delimiter", choices=["comma", "tab"], required=True)
+    cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
     args = cli.parse_args(argv)
     try:
-        with open_measurement_text(args.file) as file:
+        with open_measurement_text(args.file, args.source_sha256) as file:
             archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

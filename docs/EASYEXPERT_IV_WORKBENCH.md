@@ -37,3 +37,12 @@ selected cells; blanks are never rewritten as zeros. The index enumerates the se
 `Data Value` rows, not physical source lines or device IDs. Use the tagged
 reader separately to inspect source line positions. Invalid or ambiguous
 tagged exports fail, and existing output files are never overwritten.
+
+For source lineage, record the raw acquisition artifact's SHA-256 when it is
+frozen and then pass `--source-sha256 <64 hex digits>` to the tagged auditor or
+either I–V normalizer. This verifies the complete bytes, including BOM, line
+endings, and unused records; even a semantically equivalent re-export may have a
+different hash. Each command parses a private snapshot of the same bytes it
+hashed, not a second read from the source path. A mismatch produces no audit
+JSON or normalized CSV. File identity does not verify instrument provenance,
+acquisition ordering, or how the expected digest was obtained.

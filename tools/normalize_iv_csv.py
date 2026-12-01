@@ -6,6 +6,7 @@ import codecs
 from contextlib import contextmanager
 import csv
 from decimal import Decimal, DecimalException
+import hashlib
 import io
 import math
 from pathlib import Path
@@ -21,17 +22,39 @@ NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 
 
 @contextmanager
-def open_measurement_text(path):
-    """Use UTF-8 by default; accept UTF-16 only with an explicit BOM."""
+def _decode_measurement(binary):
+    signature = binary.read(4)
+    binary.seek(0)
+    if signature.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        raise ValueError("UTF-32 is not supported; export as UTF-8 or BOM-marked UTF-16")
+    encoding = "utf-16" if signature.startswith(
+        (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    with io.TextIOWrapper(binary, encoding=encoding, newline="") as source:
+        yield source
+
+
+@contextmanager
+def open_measurement_text(path, expected_sha256=None):
+    """Decode the input, or only a private snapshot of the exact pinned bytes."""
+    if expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("source SHA-256 must be exactly 64 hexadecimal characters")
     with path.open("rb") as binary:
-        signature = binary.read(4)
-        binary.seek(0)
-        if signature.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-            raise ValueError("UTF-32 is not supported; export as UTF-8 or BOM-marked UTF-16")
-        encoding = "utf-16" if signature.startswith(
-            (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
-        with io.TextIOWrapper(binary, encoding=encoding, newline="") as source:
-            yield source
+        if expected_sha256 is None:
+            with _decode_measurement(binary) as source:
+                yield source
+            return
+        # Hash the bytes that go into the snapshot, then parse the same bytes;
+        # do not seek back into, or reopen, a potentially changed original.
+        with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as snapshot:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: binary.read(64 * 1024), b""):
+                digest.update(chunk)
+                snapshot.write(chunk)
+            if digest.hexdigest() != expected_sha256.lower():
+                raise ValueError("source SHA-256 mismatch; refusing to process different bytes")
+            snapshot.seek(0)
+            with _decode_measurement(snapshot) as source:
+                yield source
 
 
 def measurement_rows(reader):
@@ -102,9 +125,10 @@ def main(argv=None):
     parser.add_argument("--current-unit", required=True, choices=CURRENT_UNITS)
     parser.add_argument("--status", help="exact header for optional verbatim status")
     parser.add_argument("--delimiter", choices=DELIMITERS, default="comma")
+    parser.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
     args = parser.parse_args(argv)
     try:
-        with open_measurement_text(args.source) as source, \
+        with open_measurement_text(args.source, args.source_sha256) as source, \
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as spool:
             normalize(source, spool, voltage=args.voltage, current=args.current,
                       voltage_unit=args.voltage_unit, current_unit=args.current_unit,
