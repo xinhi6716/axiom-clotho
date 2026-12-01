@@ -59,8 +59,17 @@ def open_measurement_text(path, expected_sha256=None):
 
 
 def measurement_rows(reader):
-    """Reject text corruption before any column projection or metadata parsing."""
-    for row in reader:
+    """Reject text corruption before projection, retaining source CSV spans."""
+    while True:
+        first = reader.line_num + 1
+        try:
+            row = next(reader)
+        except StopIteration:
+            return
+        except csv.Error as exc:
+            end = max(first, reader.line_num)
+            where = f"line {first}" if first == end else f"lines {first}-{end}"
+            raise csv.Error(f"{where}: malformed CSV record ({exc})") from None
         if any("\0" in cell for cell in row):
             raise ValueError(f"line {reader.line_num}: NUL character in measurement CSV record")
         yield row

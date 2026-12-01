@@ -37,3 +37,9 @@ original source record ends. This is distinct from the zero-based record
 index, especially when the source contains blank lines or quoted multiline
 fields. Use it to locate the record in the original, preferably with
 `--source-sha256` pinning those original bytes; the line position is not time.
+
+If malformed quoting prevents parsing, the error reports the original
+physical line or span the reader consumed for that record. An unclosed
+quote can consume subsequent lines; inspect the first line of the span
+before assuming those later lines are separate corrupt records. Rejection
+does not create a partial output file.
