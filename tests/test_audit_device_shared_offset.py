@@ -379,3 +379,43 @@ class LinkedEpochAudit(unittest.TestCase):
         rows = [(f"{e}{i}", e, i, 0) for e in "xy" for i in range(60)]
         with self.assertRaisesRegex(ValueError, "exceeds work cap"):
             self.run_audit(rows, {"x": (0, 60), "y": (0, 60)}, 0)
+
+
+class WitnessDeviceAudit(unittest.TestCase):
+    def test_cli_witness_membership_in_all_offset_modes(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_device_shared_offset.py"
+        with tempfile.TemporaryDirectory() as folder:
+            def write(name, body):
+                path = Path(folder, name + ".csv")
+                path.write_text(body, encoding="utf-8")
+                return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+
+            roster, digest = write("roster", ROSTER + "z,1,0\na,1,0\na,2,0\nm,1,3\n")
+            readings, _ = write("readings", READINGS + "z,1,0\na,2,0\nm,1,0\na,1,0\n")
+            rows = "z,1,x,-1,1\na,1,x,-1,1\na,2,{},-1,1\nm,1,y,-1,1\n"
+            epoch_header = "device,slot,epoch,offset_lower,offset_upper\n"
+            sep, sep_sha = write("separate", epoch_header + rows.format("x"))
+            joint, joint_sha = write("joint", epoch_header + rows.format("y"))
+            links, links_sha = write("links", "epoch_a,epoch_b,max_difference\nx,y,0\n")
+            h, h_sha = write("residuals", "device,slot,residual_limit\nz,1,0\na,1,0\na,2,2\nm,1,0\n")
+            base = [sys.executable, str(script), roster, readings, "--roster-sha256",
+                    digest, "--radius", "1", "--residuals", h, "--residuals-sha256", h_sha]
+            single = ["--offset-low", "-1", "--offset-high", "1"]
+            separate = ["--epochs", sep, "--epochs-sha256", sep_sha]
+            intact = ["--epochs", joint, "--epochs-sha256", joint_sha, "--joint-epochs"]
+            linked = intact + ["--links", links, "--links-sha256", links_sha]
+
+            def execute(flags):
+                return json.loads(subprocess.run(base + flags, check=True, capture_output=True).stdout)
+
+            for flags in (single, separate, intact, linked):
+                with self.subTest(flags=flags):
+                    out = execute(flags + ["--witness-devices"])
+                    result = out.get("epochs", {"all": out})
+                    for name, item in result.items():
+                        evidence = item.pop("witness_devices")
+                        expect = ([], []) if name == "y" else (["z"], ["a", "z"])
+                        self.assertEqual(evidence["lower_covered_for_all_allowed_residuals"], expect[0])
+                        self.assertEqual(evidence["upper_covered_for_some_allowed_residuals"], expect[1])
+                        self.assertEqual(item["covered_device_count_bounds"], list(map(len, expect)))
+                    self.assertEqual(out, execute(flags))

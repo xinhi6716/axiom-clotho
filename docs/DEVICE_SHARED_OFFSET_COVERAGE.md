@@ -135,3 +135,14 @@ rational witness within that pair rather than assuming its midpoint obeys
 the cap. Each sweep fails closed if its work count, cells × (2 + number of
 active box-coordinate checks per cell), exceeds the existing work cap. This mode does
 not model more than two linked epochs or infer the linkage.
+
+## Device IDs at the extremizing offsets
+
+Add `--witness-devices` to include the sorted frozen-roster device IDs counted
+at each exact offset witness. For separate epochs the lists appear inside
+each epoch result; joint modes list each intact device at most once, even
+if it has slots in both epochs. With bounded residuals the lower list counts
+devices whose complete coverage is guaranteed at the lower witness, and the
+upper list counts devices whose complete coverage is possible at the upper
+witness. These witness-specific lists do not identify a single device set that
+works at every allowed offset, and are not a separate list of residual values.

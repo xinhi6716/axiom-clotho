@@ -67,7 +67,7 @@ def _residual_limits(predictions, residuals_bytes, residuals_digest):
 
 
 def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high, *,
-          residuals_bytes=None, residuals_digest=None):
+          residuals_bytes=None, residuals_digest=None, witness_devices=False):
     """Return sharp empirical bounds when target = reading + the same offset."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
@@ -79,6 +79,10 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
     minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high)
     annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
     devices = len({device for device, _ in groups})
+    if witness_devices:
+        annotation.update(_witness_devices(
+            guaranteed, possible, (minimum[0], {None: minimum[1]}),
+            (maximum[0], {None: maximum[1]})))
     return {
         "schema_version": 1,
         "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
@@ -125,6 +129,25 @@ def _device_intervals(predictions, readings, band_radius, groups, domains, limit
         raise ValueError(f"readings missing {len(pending)} frozen slots; first: {min(pending)!r}")
 
     return guaranteed, possible
+
+
+def _witness_devices(guaranteed, possible, minimum, maximum):
+    """Replay the exact offset witness over the intact devices' slot intersections."""
+    def devices_at(intervals, witness):
+        count, offsets = witness
+        covered, failed = set(), set()
+        for epoch, by_device in intervals.items():
+            for device, (lower, upper) in by_device.items():
+                (covered if lower <= offsets[epoch] <= upper else failed).add(device)
+        selected = sorted(covered - failed)
+        if len(selected) != count:
+            raise ValueError("coverage witness does not reproduce the reported count")
+        return selected
+
+    return {"witness_devices": {
+        "lower_covered_for_all_allowed_residuals": devices_at(guaranteed, minimum),
+        "upper_covered_for_some_allowed_residuals": devices_at(possible, maximum),
+    }}
 
 
 def _coverage_extrema(guaranteed, possible, low, high):
@@ -332,7 +355,8 @@ def _linked_boxes(intervals, domains, reference):
 
 
 def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, epochs_digest, *,
-                 residuals_bytes=None, residuals_digest=None, joint_epochs=False, links_bytes=None, links_digest=None):
+                 residuals_bytes=None, residuals_digest=None, joint_epochs=False,
+                 links_bytes=None, links_digest=None, witness_devices=False):
     """Bound coverage over closed epoch ranges, optionally with frozen linkage."""
     if (links_bytes is None) != (links_digest is None):
         raise ValueError("provide both links and links SHA-256")
@@ -385,6 +409,8 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
                 "cartesian_coverage_bounds_exact": [
                     str(Fraction(x, len(devices))) for x in cartesian],
             }
+        if witness_devices:
+            annotation.update(_witness_devices(guaranteed, possible, minimum, maximum))
         return {
             "schema_version": 1,
             "target": "empirical_fraction_of_frozen_test_devices_covering_all_planned_slots",
@@ -409,7 +435,11 @@ def audit_epochs(roster_bytes, expected_digest, readings, radius, epochs_bytes, 
         counts = [pair[0] for pair in pairs]
         for index, count in enumerate(counts):
             totals[index] += count
+        evidence = (_witness_devices(
+            {epoch: intervals}, {epoch: possible[epoch]},
+            *[(n, {epoch: offset}) for n, offset in pairs]) if witness_devices else {})
         per_epoch[epoch] = {
+            **evidence,
             "offset_domain_exact": [str(x) for x in domains[epoch]],
             "device_count": len(intervals),
             "covered_device_count_bounds": counts,
@@ -447,6 +477,8 @@ def main(argv=None):
     parser.add_argument("--joint-epochs", action="store_true", help="allow intact devices spanning epochs")
     parser.add_argument("--links", type=Path, help="frozen maximum difference for exactly two epochs")
     parser.add_argument("--links-sha256")
+    parser.add_argument("--witness-devices", action="store_true",
+                        help="include sorted device IDs counted at each reported offset witness")
     args = parser.parse_args(argv)
     if (args.links is None) != (args.links_sha256 is None):
         parser.error("--links and --links-sha256 must be provided together")
@@ -469,13 +501,15 @@ def main(argv=None):
             })
             if args.epochs is None:
                 report = audit(roster, args.roster_sha256, readings, args.radius,
-                               args.offset_low, args.offset_high, **residuals)
+                               args.offset_low, args.offset_high,
+                               witness_devices=args.witness_devices, **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
                                       args.epochs.read_bytes(), args.epochs_sha256,
                                       joint_epochs=args.joint_epochs,
                                       links_bytes=args.links.read_bytes() if args.links else None,
-                                      links_digest=args.links_sha256, **residuals)
+                                      links_digest=args.links_sha256, witness_devices=args.witness_devices,
+                                      **residuals)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
