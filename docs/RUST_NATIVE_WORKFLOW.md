@@ -379,3 +379,22 @@ that no nonzero distance component would round to zero. The ordinary scale
 checks still run; an uncertifiable query keeps the original full scan and
 numeric errors. The shortcut is not approximate nearest-neighbor search,
 changes no model result, and is not used for a strict subset of neighbors.
+
+### Exact per-row absolute-error ordering of saved predictions
+
+```sh
+clotho compare-saved-order --observed observed.json --model model.json \
+  --baseline baseline.json --out NEW.json
+```
+
+Use the same three strictly validated declared series as `compare-saved`, with
+the same optional query-byte binding (required for v2 input). There is no
+`--groups` in this mode. The separate `clotho.declared_absolute_error_order.v1`
+receipt returns only `model_wins`, `ties`, `baseline_wins` over the full equal-row
+denominator and the literal contract/binding status. It never computes RMSE or
+error magnitudes, so it can order finite represented values even when an
+absolute distance would overflow or distinct distances would round to equality.
+Its exact comparisons apply to the parsed binary64 values, not the original
+decimal tokens. It does not show gain magnitude, paired statistical
+significance, independent devices, or provenance. The old command/report and
+scalar report pooling are unchanged.

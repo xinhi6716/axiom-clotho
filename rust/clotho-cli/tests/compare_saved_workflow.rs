@@ -645,3 +645,65 @@ fn saved_report_rounds_subnormal_rmse_on_the_correct_side_of_a_tie() {
     assert_eq!(report["baseline_rmse"].as_f64().unwrap().to_bits(), 0);
     assert!(report["mse_skill"].is_null());
 }
+
+#[test]
+fn absolute_error_order_resolves_rounded_ties_and_unrepresentable_distances() {
+    let w = setup();
+    let mut args = ARGS;
+    args[0] = "compare-saved-order";
+    let top = f64::MAX;
+    for (name, values) in [
+        ("observed.json", serde_json::json!([top, 1.])),
+        ("model.json", serde_json::json!([-top, -2_f64.powi(-54)])),
+        ("baseline.json", serde_json::json!([0., 2.])),
+    ] {
+        w.write(name, &series(values).to_string());
+    }
+    assert!(!w.run(&ARGS).status.success());
+    let output = w.run(&args);
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(w.0.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["schema_version"], "clotho.declared_absolute_error_order.v1");
+    assert_eq!(report["n_rows"], 2);
+    assert_eq!(report["model_wins"], 0);
+    assert_eq!(report["baseline_wins"], 2);
+    assert_eq!(report["ties"], 0);
+    for absent in ["model_rmse", "baseline_rmse", "mse_skill", "row_ids", "values"] {
+        assert!(report.get(absent).is_none());
+    }
+}
+
+#[test]
+fn absolute_error_order_reuses_v2_query_digest_and_rejects_roster_mismatch() {
+    use sha2::{Digest, Sha256};
+    let w = setup();
+    let mut args = ARGS.to_vec();
+    args[0] = "compare-saved-order";
+    let query = "row,x\na,1\nb,2\n";
+    let digest = format!("{:x}", Sha256::digest(query));
+    w.write("query.csv", query);
+    let bound = |values: serde_json::Value| {
+        let mut x = series(values);
+        x["schema_version"] = "clotho.declared_regression_series.v2".into();
+        x["query_sha256"] = digest.clone().into();
+        x
+    };
+    let good = bound(serde_json::json!([1., 2.]));
+    let mut bad = good.clone();
+    bad["row_ids"] = serde_json::json!(["b", "a"]);
+    for f in ["observed.json", "model.json"] {
+        w.write(f, &good.to_string());
+    }
+    w.write("baseline.json", &bad.to_string());
+    assert!(!w.run(&args).status.success());
+    args.extend(["--query", "query.csv"]);
+    assert!(!w.run(&args).status.success());
+    assert!(!w.0.join("report.json").exists());
+    w.write("baseline.json", &good.to_string());
+    let output = w.run(&args);
+    assert!(output.status.success(), "{:?}", output);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(w.0.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["query_sha256"], digest);
+    assert_eq!(report["query_bytes_verified"], true);
+    assert_eq!(report["ties"], 2);
+}

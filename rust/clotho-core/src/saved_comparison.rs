@@ -3,6 +3,7 @@
 //! Labels are caller declarations, not authenticated query bytes or physical
 //! identity. This module does not load models, files, or fit any parameters.
 use crate::evaluation::{paired_mse_skill_from_checked_rmse, paired_validated_rmse, EvaluationError};
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -139,15 +140,7 @@ pub fn compare_saved_regression<'a>(
     model: SavedRegressionSeries<'a>,
     baseline: SavedRegressionSeries<'a>,
 ) -> Result<SavedRegressionComparison<'a>, SavedComparisonError> {
-    validate(observed, None)?;
-    let model_roster_matches = validate(model, Some(observed.row_ids))?;
-    let baseline_roster_matches = validate(baseline, Some(observed.row_ids))?;
-    if observed.contract != model.contract || observed.contract != baseline.contract {
-        return Err(SavedComparisonError::ContractMismatch);
-    }
-    if !model_roster_matches || !baseline_roster_matches {
-        return Err(SavedComparisonError::RowOrderMismatch);
-    }
+    validate_triplet(observed, model, baseline)?;
     let (model_rmse, baseline_rmse) =
         paired_validated_rmse(observed.values, model.values, baseline.values)?;
     let mse_skill = paired_mse_skill_from_checked_rmse(
@@ -160,4 +153,108 @@ pub fn compare_saved_regression<'a>(
         baseline_rmse,
         mse_skill,
     })
+}
+
+fn validate_triplet(
+    observed: SavedRegressionSeries<'_>,
+    model: SavedRegressionSeries<'_>,
+    baseline: SavedRegressionSeries<'_>,
+) -> Result<(), SavedComparisonError> {
+    validate(observed, None)?;
+    let model_roster_matches = validate(model, Some(observed.row_ids))?;
+    let baseline_roster_matches = validate(baseline, Some(observed.row_ids))?;
+    if observed.contract != model.contract || observed.contract != baseline.contract {
+        return Err(SavedComparisonError::ContractMismatch);
+    }
+    if !model_roster_matches || !baseline_roster_matches {
+        return Err(SavedComparisonError::RowOrderMismatch);
+    }
+    Ok(())
+}
+
+/// Per-row exact ordering of absolute errors on the represented binary64
+/// values, independent of aggregate error magnitude or RMSE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedAbsoluteErrorOrder<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    pub model_wins: usize,
+    pub ties: usize,
+    pub baseline_wins: usize,
+}
+
+// Compare the exact sum of two finite inputs with an exactly represented
+// target. For a rounded equality, FastTwoSum recovers the sum's lost bits.
+// Call with a sum that cannot overflow or when an overflow already decides.
+fn compare_sum(a: f64, b: f64, target: f64) -> Ordering {
+    let sum = a + b;
+    let order = sum.partial_cmp(&target).unwrap();
+    if order != Ordering::Equal {
+        return order;
+    }
+    let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    let error = small - (sum - large);
+    error.partial_cmp(&0.0).unwrap()
+}
+
+fn compare_distances(observed: f64, model: f64, baseline: f64) -> Ordering {
+    if model == baseline {
+        return Ordering::Equal;
+    }
+    let model_is_lower = model < baseline;
+    let (lower, upper) = if model_is_lower { (model, baseline) } else { (baseline, model) };
+    // Same side: order the two predictions without subtracting. At either
+    // endpoint the nearer prediction has exactly zero error.
+    let lower_error = if observed <= lower {
+        Ordering::Less
+    } else if observed >= upper {
+        Ordering::Greater
+    } else {
+        // On opposite sides, the lower prediction wins iff
+        // lower + upper (exact) > 2 × observed (exact).
+        let twice = observed * 2.0;
+        if twice.is_finite() {
+            compare_sum(lower, upper, twice).reverse()
+        } else if (lower + upper).is_infinite()
+            && (lower + upper).is_sign_negative() == twice.is_sign_negative()
+        {
+            // An overflowing same-sign sum means both operands are
+            // large enough that halving loses no bits.
+            compare_sum(lower * 0.5, upper * 0.5, observed).reverse()
+        } else if twice.is_sign_positive() {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        }
+    };
+    if model_is_lower { lower_error } else { lower_error.reverse() }
+}
+
+/// Compare every row of the same strict contract and ordered unique roster.
+/// No tolerance, rounding of distances, joins, dropped rows, or RMSE is
+/// needed to decide wins. Equal-row counts are descriptive, not evidence of
+/// independence, effect magnitude, significance, or provenance.
+pub fn compare_saved_absolute_error_order<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+) -> Result<SavedAbsoluteErrorOrder<'a>, SavedComparisonError> {
+    validate_triplet(observed, model, baseline)?;
+    let mut result = SavedAbsoluteErrorOrder {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        model_wins: 0,
+        ties: 0,
+        baseline_wins: 0,
+    };
+    for ((&actual, &prediction), &reference) in
+        observed.values.iter().zip(model.values).zip(baseline.values)
+    {
+        match compare_distances(actual, prediction, reference) {
+            Ordering::Less => result.model_wins += 1,
+            Ordering::Equal => result.ties += 1,
+            Ordering::Greater => result.baseline_wins += 1,
+        }
+    }
+    Ok(result)
 }

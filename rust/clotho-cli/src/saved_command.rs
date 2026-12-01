@@ -2,7 +2,7 @@
 use super::{create_file, read_bounded, required, Result};
 use super::numeric_json::reject_numeric_underflow;
 use clotho_core::saved_comparison::{
-    compare_saved_regression, CohortContract, SavedRegressionSeries,
+    compare_saved_absolute_error_order, compare_saved_regression, CohortContract, SavedRegressionSeries,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -74,12 +74,15 @@ impl SavedSeries {
     }
 }
 
-pub fn run(opts: &HashMap<String, String>) -> Result<()> {
+pub fn run(opts: &HashMap<String, String>, absolute_order_only: bool) -> Result<()> {
     const ALLOWED: [&str; 6] = [
         "--observed", "--model", "--baseline", "--out", "--query", "--groups",
     ];
     if opts.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
         return Err("Unknown option for compare-saved".into());
+    }
+    if absolute_order_only && opts.contains_key("--groups") {
+        return Err("compare-saved-order does not accept --groups".into());
     }
     let output = Path::new(required(opts, "--out")?);
     let observed = SavedSeries::load(required(opts, "--observed")?)?;
@@ -114,28 +117,48 @@ pub fn run(opts: &HashMap<String, String>) -> Result<()> {
     let observed_ids: Vec<_> = observed.row_ids.iter().map(String::as_str).collect();
     let model_ids: Vec<_> = model.row_ids.iter().map(String::as_str).collect();
     let baseline_ids: Vec<_> = baseline.row_ids.iter().map(String::as_str).collect();
-    let result = compare_saved_regression(
-        observed.borrowed(&observed_ids),
-        model.borrowed(&model_ids),
-        baseline.borrowed(&baseline_ids),
-    )?;
-    let mut report = serde_json::json!({
-        "schema_version": "clotho.declared_regression_comparison.v1",
-        "cohort": result.contract.cohort,
-        "target": result.contract.target,
-        "unit": result.contract.unit,
-        "horizon": result.contract.horizon,
-        "n_rows": result.n_rows,
-        "model_rmse": result.model_rmse,
-        "baseline_rmse": result.baseline_rmse,
-        "mse_skill": result.mse_skill,
-        "validation": "matching declared contracts and ordered unique row IDs only",
-        "provenance_verified": false,
-        "query_bytes_verified": false,
-        "fit_performed": false
-    });
+    let observed_series = observed.borrowed(&observed_ids);
+    let model_series = model.borrowed(&model_ids);
+    let baseline_series = baseline.borrowed(&baseline_ids);
+    let (n_rows, mut report) = if absolute_order_only {
+        let result = compare_saved_absolute_error_order(observed_series, model_series, baseline_series)?;
+        (result.n_rows, serde_json::json!({
+            "schema_version": "clotho.declared_absolute_error_order.v1",
+            "cohort": result.contract.cohort,
+            "target": result.contract.target,
+            "unit": result.contract.unit,
+            "horizon": result.contract.horizon,
+            "n_rows": result.n_rows,
+            "model_wins": result.model_wins,
+            "ties": result.ties,
+            "baseline_wins": result.baseline_wins,
+            "validation": "matching declared contracts and ordered unique row IDs only",
+            "provenance_verified": false,
+            "query_bytes_verified": false,
+            "fit_performed": false
+        }))
+    } else {
+        let result = compare_saved_regression(observed_series, model_series, baseline_series)?;
+        (result.n_rows, serde_json::json!({
+            "schema_version": "clotho.declared_regression_comparison.v1",
+            "cohort": result.contract.cohort,
+            "target": result.contract.target,
+            "unit": result.contract.unit,
+            "horizon": result.contract.horizon,
+            "n_rows": result.n_rows,
+            "model_rmse": result.model_rmse,
+            "baseline_rmse": result.baseline_rmse,
+            "mse_skill": result.mse_skill,
+            "validation": "matching declared contracts and ordered unique row IDs only",
+            "provenance_verified": false,
+            "query_bytes_verified": false,
+            "fit_performed": false
+        }))
+    };
     if let Some(digest) = query_digest {
-        report["schema_version"] = "clotho.declared_regression_comparison.v2".into();
+        if !absolute_order_only {
+            report["schema_version"] = "clotho.declared_regression_comparison.v2".into();
+        }
         report["query_sha256"] = digest.into();
         report["query_bytes_verified"] = true.into();
         report["validation"] = concat!(
@@ -159,7 +182,7 @@ pub fn run(opts: &HashMap<String, String>) -> Result<()> {
     create_file(output, &bytes)?;
     println!(
         "Wrote declared comparison for {} rows; no fitting or provenance verification",
-        result.n_rows
+        n_rows
     );
     Ok(())
 }
