@@ -18,3 +18,13 @@ The exact comparison against zero remains available when the value
 rounds to zero or is absent due to overflow. This API is descriptive:
 group labels are caller declarations, not proof of device identity,
 independence or cross-process generalization.
+
+For a margin fixed before scoring, use
+`compare_saved_grouped_mae_median_margin(..., margin)`. It compares the
+median with the finite, nonnegative margin in the target's own unit and
+returns the exact clearance order plus the once-rounded excess. Do not
+compare the printed median against the margin: an exact advantage of
+`1 + 2^-54` rounds to `1`, but still strictly clears a margin of `1`.
+Only `Greater` clears the margin; `Equal` is a tie. This descriptive
+result concerns the median, not the fraction of groups clearing the
+margin or a statistical lower confidence bound.

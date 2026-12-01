@@ -531,6 +531,60 @@ pub fn compare_saved_grouped_mae_median<'a>(
 ) -> Result<SavedGroupedMaeMedian<'a>, SavedGroupMarginError> {
     validate_triplet(observed, model, baseline)?;
     let sums = sum_grouped_mae(observed, model, baseline, group_labels, None)?;
+    let (mae_advantage, direction) = median_grouped_mae(&sums);
+    Ok(SavedGroupedMaeMedian {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        n_groups: sums.len(),
+        mae_advantage,
+        direction,
+    })
+}
+
+/// The exact median within-group paired MAE advantage relative to a fixed margin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedGroupedMaeMedianMargin<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    pub n_groups: usize,
+    pub margin: f64,
+    /// Median advantage minus the margin, rounded once; absent on overflow.
+    pub mae_excess: Option<f64>,
+    /// Exact median advantage versus the margin before rounding.
+    pub clearance: Ordering,
+}
+
+/// Test practical improvement of the typical declared group on a fixed roster.
+///
+/// Subtract the same finite nonnegative margin from each row advantage in the
+/// exact accumulator, so subtracting it commutes with group means and their
+/// median. Only `Greater` strictly clears the margin. This is not a count of
+/// qualifying groups, an inference procedure, or a basis for picking a margin
+/// after looking at held outcomes.
+pub fn compare_saved_grouped_mae_median_margin<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+    group_labels: &[&'a str],
+    margin: f64,
+) -> Result<SavedGroupedMaeMedianMargin<'a>, SavedGroupMarginError> {
+    validate_triplet(observed, model, baseline)?;
+    if !margin.is_finite() || margin < 0.0 {
+        return Err(SavedGroupMarginError::InvalidMargin);
+    }
+    let sums = sum_grouped_mae(observed, model, baseline, group_labels, Some(margin))?;
+    let (mae_excess, clearance) = median_grouped_mae(&sums);
+    Ok(SavedGroupedMaeMedianMargin {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        n_groups: sums.len(),
+        margin: if margin == 0.0 { 0.0 } else { margin },
+        mae_excess,
+        clearance,
+    })
+}
+
+fn median_grouped_mae(sums: &[GroupMaeSum<'_>]) -> (Option<f64>, Ordering) {
     let n_groups = sums.len();
     let mut indexes: Vec<_> = (0..n_groups).collect();
     let compare = |&a: &usize, &b: &usize| {
@@ -539,7 +593,7 @@ pub fn compare_saved_grouped_mae_median<'a>(
     let (left, upper, _) = indexes.select_nth_unstable_by(n_groups / 2, compare);
     let upper = *upper;
     let (_, upper_rows, upper_sum) = &sums[upper];
-    let (mae_advantage, direction) = if n_groups % 2 == 0 {
+    if n_groups % 2 == 0 {
         let lower = *left.iter().max_by(|a, b| compare(a, b)).expect("even nonempty group count");
         let (_, lower_rows, lower_sum) = &sums[lower];
         lower_sum.midpoint_mean(*lower_rows, upper_sum, *upper_rows)
@@ -548,12 +602,5 @@ pub fn compare_saved_grouped_mae_median<'a>(
             upper_sum.clone().mean(*upper_rows).map(|(value, _)| value),
             upper_sum.direction(),
         )
-    };
-    Ok(SavedGroupedMaeMedian {
-        contract: observed.contract,
-        n_rows: observed.values.len(),
-        n_groups,
-        mae_advantage,
-        direction,
-    })
+    }
 }
