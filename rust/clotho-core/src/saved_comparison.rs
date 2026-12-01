@@ -4,7 +4,7 @@
 //! identity. This module does not load models, files, or fit any parameters.
 use crate::evaluation::{paired_mse_skill_from_checked_rmse, paired_validated_rmse, EvaluationError};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub const MAX_SAVED_ROWS: usize = 20_000;
@@ -296,4 +296,124 @@ pub fn compare_saved_mae_advantage<'a>(
     let n_rows = observed.values.len();
     let (mae_advantage, direction) = sum.mean(n_rows).ok_or(EvaluationError::NumericOverflow)?;
     Ok(SavedMaeAdvantage { contract: observed.contract, n_rows, mae_advantage, direction })
+}
+
+
+/// Input errors for grouped practical-margin clearance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SavedGroupMarginError {
+    Comparison(SavedComparisonError),
+    GroupCountMismatch,
+    InvalidGroupLabel,
+    InvalidMargin,
+}
+
+impl fmt::Display for SavedGroupMarginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Comparison(error) => error.fmt(f),
+            Self::GroupCountMismatch => f.write_str("One group label is required per saved row."),
+            Self::InvalidGroupLabel => f.write_str(
+                "Group labels must be bounded, nonblank text without control characters.",
+            ),
+            Self::InvalidMargin => f.write_str("The MAE advantage margin must be finite and nonnegative."),
+        }
+    }
+}
+impl std::error::Error for SavedGroupMarginError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Comparison(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+impl From<SavedComparisonError> for SavedGroupMarginError {
+    fn from(error: SavedComparisonError) -> Self {
+        Self::Comparison(error)
+    }
+}
+
+/// Descriptive clearance decision for one caller-declared literal group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedGroupMaeMargin<'a> {
+    pub group: &'a str,
+    pub n_rows: usize,
+    /// Group mean baseline absolute error minus model absolute error,
+    /// compared exactly with the supplied margin before any rounding.
+    pub clearance: Ordering,
+}
+
+/// Count group clearances, with one vote per distinct declared label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedGroupedMaeMargin<'a> {
+    pub contract: CohortContract<'a>,
+    pub n_rows: usize,
+    pub margin: f64,
+    pub above_margin: usize,
+    pub equal_margin: usize,
+    pub below_margin: usize,
+    /// Groups appear in the order of their first row in the frozen roster.
+    pub groups: Vec<SavedGroupMaeMargin<'a>>,
+}
+
+/// Test strict clearance of an absolute MAE advantage margin per declared group.
+///
+/// Rows are equal-weight within each group. Only `Greater` clears the margin;
+/// ties and losses remain in the original group denominator. No fitting,
+/// row joins, post-hoc threshold selection, comparisons of rounded means,
+/// or evidence of physical identity, independence or significance.
+pub fn compare_saved_grouped_mae_margin<'a>(
+    observed: SavedRegressionSeries<'a>,
+    model: SavedRegressionSeries<'a>,
+    baseline: SavedRegressionSeries<'a>,
+    group_labels: &[&'a str],
+    margin: f64,
+) -> Result<SavedGroupedMaeMargin<'a>, SavedGroupMarginError> {
+    use crate::saved_mae_lattice::PairedAbsoluteErrorSum;
+    validate_triplet(observed, model, baseline)?;
+    if !margin.is_finite() || margin < 0.0 {
+        return Err(SavedGroupMarginError::InvalidMargin);
+    }
+    if group_labels.len() != observed.values.len() {
+        return Err(SavedGroupMarginError::GroupCountMismatch);
+    }
+    let mut indexes = HashMap::<&str, usize>::new();
+    let mut sums: Vec<(&str, usize, PairedAbsoluteErrorSum)> = Vec::new();
+    for (i, &label) in group_labels.iter().enumerate() {
+        let index = if let Some(&index) = indexes.get(label) {
+            index
+        } else {
+            if !valid_text(label) {
+                return Err(SavedGroupMarginError::InvalidGroupLabel);
+            }
+            let index = sums.len();
+            indexes.insert(label, index);
+            sums.push((label, 0, PairedAbsoluteErrorSum::default()));
+            index
+        };
+        let (_, count, sum) = &mut sums[index];
+        *count += 1;
+        sum.add(observed.values[i], model.values[i], baseline.values[i]);
+        sum.subtract_margin(margin);
+    }
+    let mut result = SavedGroupedMaeMargin {
+        contract: observed.contract,
+        n_rows: observed.values.len(),
+        margin: if margin == 0.0 { 0.0 } else { margin },
+        above_margin: 0,
+        equal_margin: 0,
+        below_margin: 0,
+        groups: Vec::with_capacity(sums.len()),
+    };
+    for (group, n_rows, sum) in sums {
+        let clearance = sum.direction();
+        match clearance {
+            Ordering::Greater => result.above_margin += 1,
+            Ordering::Equal => result.equal_margin += 1,
+            Ordering::Less => result.below_margin += 1,
+        }
+        result.groups.push(SavedGroupMaeMargin { group, n_rows, clearance });
+    }
+    Ok(result)
 }

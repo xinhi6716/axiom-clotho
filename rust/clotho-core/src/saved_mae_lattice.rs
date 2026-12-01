@@ -2,8 +2,8 @@
 
 use std::cmp::Ordering;
 
-// At most four finite terms per row, and the saved contract bounds rows by
-// 20,000. Each term occupies at most 2,098 bits in units of 2^-1074;
+// At most five finite terms per row (including an optional margin), and
+// the saved contract bounds rows by 20,000. Each term occupies at most 2,098 bits in units of 2^-1074;
 // 34 limbs leave enough room for even the sum of all same-sign terms.
 const WORDS: usize = 34;
 type Magnitude = [u64; WORDS];
@@ -55,8 +55,17 @@ impl PairedAbsoluteErrorSum {
         }
     }
 
+    /// Compare the already accumulated signed terms without rounding.
+    pub(crate) fn direction(&self) -> Ordering {
+        self.positive.0.iter().rev().cmp(self.negative.0.iter().rev())
+    }
+
+    pub(crate) fn subtract_margin(&mut self, margin: f64) {
+        self.term(margin, false);
+    }
+
     pub(crate) fn mean(self, rows: usize) -> Option<(f64, Ordering)> {
-        let direction = self.positive.0.iter().rev().cmp(self.negative.0.iter().rev());
+        let direction = self.direction();
         let (mut larger, smaller) = match direction {
             Ordering::Equal => return Some((0.0, direction)),
             Ordering::Greater => (self.positive.0, self.negative.0),
