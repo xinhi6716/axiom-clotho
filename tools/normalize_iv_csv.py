@@ -85,7 +85,7 @@ def _in_si(value, power, label):
 
 
 def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
-              status=None, delimiter=","):
+              status=None, delimiter=",", include_source_line_end=False, source_line_ends=None):
     """Preserve source record order, missing values and optional raw status."""
     reader = csv.reader(source, delimiter=delimiter, strict=True)
     writer = csv.writer(output, lineterminator="\r\n")
@@ -100,7 +100,11 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
         if name not in header:
             raise ValueError(f"selected column not found: {name!r}")
     columns = [header.index(name) for name in selected]
-    writer.writerow(["index", "voltage_V", "current_A"] + (["status_raw"] if status is not None else []))
+    extra_fields = ["status_raw"] if status is not None else []
+    if include_source_line_end:
+        extra_fields.append("source_line_end")
+    writer.writerow(["index", "voltage_V", "current_A", *extra_fields])
+    source_positions = iter(source_line_ends) if source_line_ends is not None else None
     count = 0
     for row in rows:
         if not row:  # Blank physical line outside a quoted field is not a CSV record.
@@ -109,8 +113,18 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
             raise ValueError(f"line {reader.line_num}: expected {len(header)} fields, got {len(row)}")
         v = _in_si(row[columns[0]], VOLTAGE_UNITS[voltage_unit], f"line {reader.line_num}, {voltage}")
         i = _in_si(row[columns[1]], CURRENT_UNITS[current_unit], f"line {reader.line_num}, {current}")
-        writer.writerow([count, v, i] + ([row[columns[2]]] if status is not None else []))
+        result = [count, v, i]
+        if status is not None:
+            result.append(row[columns[2]])
+        if include_source_line_end:
+            position = reader.line_num if source_positions is None else next(source_positions, None)
+            if position is None:
+                raise ValueError("source line mapping is shorter than measurement records")
+            result.append(position)
+        writer.writerow(result)
         count += 1
+    if include_source_line_end and source_positions is not None and next(source_positions, None) is not None:
+        raise ValueError("source line mapping is longer than measurement records")
     if not count:
         raise ValueError("no measurement records found")
     return count
@@ -148,6 +162,8 @@ def main(argv=None):
     parser.add_argument("--current-unit", required=True, choices=CURRENT_UNITS)
     parser.add_argument("--status", help="exact header for optional verbatim status")
     parser.add_argument("--delimiter", choices=DELIMITERS, default="comma")
+    parser.add_argument("--source-line-end", action="store_true",
+                        help="append the original one-based physical ending line of each record")
     parser.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
     args = parser.parse_args(argv)
     try:
@@ -155,7 +171,8 @@ def main(argv=None):
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as spool:
             normalize(source, spool, voltage=args.voltage, current=args.current,
                       voltage_unit=args.voltage_unit, current_unit=args.current_unit,
-                      status=args.status, delimiter=DELIMITERS[args.delimiter])
+                      status=args.status, delimiter=DELIMITERS[args.delimiter],
+                      include_source_line_end=args.source_line_end)
             publish_measurement_csv(spool, args.output)
     except (ValueError, OSError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")

@@ -31,3 +31,9 @@ or interpreting which readings are usable; use the instrument-specific
 documentation and acquisition logs to determine that. This output is for
 plotting, not an automatically labeled training set or evidence of a completed
 sweep, a device identity, or a calibration epoch.
+
+Add `--source-line-end` to append the one-based physical line where each
+original source record ends. This is distinct from the zero-based record
+index, especially when the source contains blank lines or quoted multiline
+fields. Use it to locate the record in the original, preferably with
+`--source-sha256` pinning those original bytes; the line position is not time.

@@ -48,3 +48,10 @@ different hash. Each command parses a private snapshot of the same bytes it
 hashed, not a second read from the source path. A mismatch produces no audit
 JSON or normalized CSV. File identity does not verify instrument provenance,
 acquisition ordering, or how the expected digest was obtained.
+
+Add `--source-line-end` to append the one-based physical ending line of
+each selected `Data Value` record in the original tagged file. Preambles,
+blank lines, and quoted multiline fields affect this location; the
+zero-based measurement index is unchanged. Auxiliary-only trailing rows
+remain outside the selected trace. Combine this option with
+`--source-sha256` to pin the exact source bytes you use to look up a record.
