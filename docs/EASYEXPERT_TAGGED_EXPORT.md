@@ -16,7 +16,9 @@ Use comma or tab explicitly and save any necessary encoding conversion as a
 copy (the reader takes UTF-8, with or without BOM). The reader accepts one
 linear tagged result, lists declared dimensions and units, and retains source
 line positions, sample order, blank cells, and the exact parsed text. A sparse
-calculated scalar must not remove an otherwise usable sweep row. Blank units
+calculated scalar must not remove an otherwise usable sweep row. Populated
+cells beyond a column’s declared Dimension1 are rejected; blank padding,
+missing points, and undeclared sizes are still permitted. Blank units
 are unknown. Multiple result blocks, unlabeled/By Column data and declared
 multidimensional sweeps are rejected. This intentionally does not infer file
 format from the extension, choose the measured vs commanded channel, decode

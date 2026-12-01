@@ -79,6 +79,36 @@ class NormalizeEasyExpertTests(unittest.TestCase):
                     self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
                     self.assertFalse(result.exists())
 
+    def test_cli_rejects_overrun_and_explicitly_mismatched_iv_shapes(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        header = "Dimension1,2,2,1\nDimension2,1,1,1\nData Name,V,I,Scalar\nData Unit,V,A,V\n"
+        with tempfile.TemporaryDirectory() as temp:
+            source, result = Path(temp) / "source.txt", Path(temp) / "result.csv"
+            parser = [sys.executable, str(tools / "read_easyexpert_tagged.py"),
+                      str(source), "--delimiter", "comma"]
+            converter = [sys.executable, str(tools / "normalize_easyexpert_iv.py"),
+                         str(source), str(result), "--delimiter", "comma",
+                         "--voltage", "V", "--current", "I"]
+            source.write_text(header + "Data Value,0,0,7\nData Value,1,,8\n")
+            for command in (parser, converter):
+                with self.subTest(command=command[1]):
+                    bad = subprocess.run(command, capture_output=True)
+                    self.assertEqual(bad.returncode, 2)
+                    self.assertEqual(bad.stdout, b"")
+                    self.assertIn(b"line 6", bad.stderr)
+                    self.assertIn(b"Dimension1", bad.stderr)
+                    self.assertIn(b"Scalar", bad.stderr)
+                    self.assertFalse(result.exists())
+            source.write_text(header.replace("2,2,1", "2,1,1") +
+                              "Data Value,0,0,7\nData Value,1,,\n")
+            bad = subprocess.run(converter, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(b"Dimension1", bad.stderr)
+            self.assertFalse(result.exists())
+            source.write_text(header + "Data Value,0,0,7\nData Value,1,,\n")
+            subprocess.run(converter, check=True, capture_output=True)
+            self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,0,0\n1,1,\n")
+
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
         cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"
         with tempfile.TemporaryDirectory() as temp:

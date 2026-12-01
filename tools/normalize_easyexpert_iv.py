@@ -20,7 +20,7 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 def convert(source, output, *, voltage, current, status=None, delimiter=","):
     """Convert using the declared units; never infer a channel's physical meaning."""
     report = read_export(source, delimiter=delimiter)
-    channels = {column["name"]: (i, column["unit"])
+    channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
     selected = [voltage, current] + ([status] if status is not None else [])
     if len(set(selected)) != len(selected):
@@ -28,6 +28,10 @@ def convert(source, output, *, voltage, current, status=None, delimiter=","):
     for name in selected:
         if name not in channels:
             raise ValueError(f"Data Name does not contain {name!r}")
+    voltage_size, current_size = channels[voltage][2], channels[current][2]
+    if voltage_size is not None and current_size is not None and voltage_size != current_size:
+        raise ValueError(f"selected voltage/current columns disagree on Dimension1 "
+                         f"({voltage_size} vs {current_size})")
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
     for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
                                 (current, current_unit, CURRENT_UNITS)):

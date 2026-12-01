@@ -19,7 +19,9 @@ measurement is valid.
 
 The selected columns must declare supported voltage/current units in the
 `Data Unit` row; blank, unknown and incompatible units fail rather than guessing.
-Output matches the [plain I–V workbench CSV](IV_CSV_WORKBENCH.md), including
+If both selected columns declare Dimension1, the two sizes must match; a
+scalar cannot be paired automatically with a longer sweep. Missing sizes are
+not inferred. Output matches the [plain I–V workbench CSV](IV_CSV_WORKBENCH.md), including
 zero-based acquisition `index`, `voltage_V`, `current_A`, and optional
 `status_raw`. It retains original sample order, repeated setpoints, and blank
 selected cells; blanks are never rewritten as zeros. The index enumerates parsed

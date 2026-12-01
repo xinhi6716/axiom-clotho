@@ -63,6 +63,13 @@ def read_export(file, delimiter=","):
     if any(x is not None and x != 1 for x in dims2):
         raise ValueError("multidimensional blocks are not supported; do not guess sweep alignment")
     dims1 = dimensions("Dimension1")
+    # By Row indexes each parameter's data vector by row. Padding is blank;
+    # a populated value beyond the declared vector has no valid position.
+    for ordinal, sample in enumerate(samples, 1):
+        for name, size, value in zip(names, dims1, sample["values"]):
+            if size is not None and ordinal > size and value.strip():
+                raise ValueError(f"line {sample['source_line_end']}: {name!r} has a value at "
+                                 f"row {ordinal} beyond declared Dimension1 {size}")
     return {
         "schema": SCHEMA,
         "columns": [dict(name=n, unit=u, dimension1=d, dimension2=e)
