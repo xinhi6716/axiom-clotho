@@ -751,6 +751,76 @@ def adc_elapsed_offset_transfer(groups):
     }
 
 
+def adc_elapsed_window_offset(groups, radius, minimum):
+    """Require a useful declared elapsed-time comparison before scoring."""
+    radius_exact = Fraction(radius)
+    ordered = sorted((Fraction(elapsed), address,
+                      Counter(end - start for start, end in pairs.values()))
+                     for address, (elapsed, pairs) in groups.items())
+    pooled = Counter()
+    for _, _, counts in ordered:
+        pooled.update(counts)
+    window = Counter()
+    bounds = range(-MAX_ADC_EXCURSION, MAX_ADC_EXCURSION + 1)
+    methods = ("elapsed_window_offset", "pooled_offset", "persistence")
+    comparisons = {name: dict.fromkeys(("lower_error", "equal_error", "higher_error"), 0)
+                   for name in methods[1:]}
+    statuses = dict.fromkeys(("scored", "insufficient_inside", "no_outside"), 0)
+    donor_counts = Counter()
+    totals = dict.fromkeys(methods, 0)
+
+    def median(histogram, count, held):
+        rank = (count * len(LANES) - 1) // 2
+        for shift in bounds:
+            rank -= histogram[shift] - held[shift]
+            if rank < 0:
+                return shift
+        raise AssertionError("elapsed window offset histogram does not match its roster")
+
+    lo = hi = 0
+    n = len(ordered)
+    for elapsed, _, held in ordered:
+        # Both closed window endpoints travel monotonically with elapsed.
+        while hi < n and ordered[hi][0] <= elapsed + radius_exact:
+            window.update(ordered[hi][2])
+            hi += 1
+        while ordered[lo][0] < elapsed - radius_exact:
+            window.subtract(ordered[lo][2])
+            lo += 1
+        inside = hi - lo - 1
+        outside = n - 1 - inside
+        donor_counts[inside, outside] += 1
+        if inside < minimum:
+            statuses["insufficient_inside"] += 1
+            continue
+        if not outside:
+            statuses["no_outside"] += 1
+            continue
+        statuses["scored"] += 1
+        predictions = median(window, inside, held), median(pooled, n - 1, held), 0
+        losses = {name: sum(count * abs(shift - prediction) for shift, count in held.items())
+                  for name, prediction in zip(methods, predictions)}
+        for name, loss in losses.items():
+            totals[name] += loss
+        for baseline, buckets in comparisons.items():
+            diff = losses[methods[0]] - losses[baseline]
+            buckets["lower_error" if diff < 0 else "higher_error" if diff > 0 else "equal_error"] += 1
+    return {
+        "radius_seconds": format(radius, "f"),
+        "minimum_inside_donor_addresses": minimum,
+        "minimum_outside_donor_addresses": 1,
+        "address_groups_by_window_status": statuses,
+        "address_groups_by_inside_outside_donor_counts": [
+            {"inside": inside, "outside": outside, "address_groups": count}
+            for (inside, outside), count in sorted(donor_counts.items())],
+        "scored_native_lane_pairs": statuses["scored"] * len(LANES),
+        "unsupported_native_lane_pairs": (n - statuses["scored"]) * len(LANES),
+        "same_supported_lane_abs_error_sum_adc_codes":
+            totals if statuses["scored"] else dict.fromkeys(methods),
+        "elapsed_window_address_comparisons": comparisons,
+    }
+
+
 def adc_excursion_concentration(groups, limit):
     """Count address-level concentration above a declared per-lane code budget."""
     if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
@@ -1034,7 +1104,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           diagnose_gain_deletion=False, diagnose_bank_swap=False, diagnose_threshold_flow=False,
           adc_bottleneck_limit=None, diagnose_offset_projection=False,
           adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False,
-          diagnose_elapsed_offset_transfer=False, chip_id=None):
+          diagnose_elapsed_offset_transfer=False, adc_elapsed_window=None, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -1133,6 +1203,8 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_centered_gain_transfer"] = adc_centered_gain_transfer(groups)
     if diagnose_elapsed_offset_transfer:
         report["adc_elapsed_offset_transfer"] = adc_elapsed_offset_transfer(groups)
+    if adc_elapsed_window is not None:
+        report["adc_elapsed_window_offset"] = adc_elapsed_window_offset(groups, *adc_elapsed_window)
     return report
 
 
@@ -1188,6 +1260,10 @@ def main():
                         help="test gain plus offset versus offset and persistence on held addresses")
     parser.add_argument("--diagnose-adc-elapsed-offset-transfer", action="store_true",
                         help="compare nearest elapsed-time, pooled and persistence offsets on held addresses")
+    parser.add_argument("--adc-elapsed-window-offset", nargs=2,
+                        metavar=("RADIUS_SECONDS", "MIN_ADDRESSES"),
+                        help="compare window-local and pooled offsets only where the held address "
+                             "has enough donors in the fixed closed elapsed-time window and at least one outside")
     args = parser.parse_args()
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
         parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
@@ -1203,6 +1279,14 @@ def main():
         if not INTEGER.fullmatch(token) or int(token) == 0:
             parser.error("minimum initial-code fit addresses must be positive")
         initial_code_minimum = int(token)
+    elapsed_window = None
+    if args.adc_elapsed_window_offset is not None:
+        radius, minimum = args.adc_elapsed_window_offset
+        if not DECIMAL.fullmatch(radius):
+            parser.error("ADC elapsed window radius must be an unsigned decimal in seconds")
+        if not INTEGER.fullmatch(minimum) or int(minimum) < 1:
+            parser.error("ADC elapsed window requires a positive minimum inside donor count")
+        elapsed_window = Decimal(radius), int(minimum)
     plus = None
     if args.adc_bank_plus_lanes is not None:
         tokens = args.adc_bank_plus_lanes.split(",")
@@ -1268,7 +1352,7 @@ def main():
                                     adc_initial_code_min_fit_addresses=initial_code_minimum,
                                     diagnose_centered_gain_transfer=args.diagnose_adc_centered_gain_transfer,
                                     diagnose_elapsed_offset_transfer=args.diagnose_adc_elapsed_offset_transfer,
-                                    chip_id=chip_id)})
+                                    adc_elapsed_window=elapsed_window, chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:

@@ -178,3 +178,23 @@ scored lanes. A one-address capture has no donor and reports null errors,
 not zero. This diagnostic leaves admission unchanged, does not clip code
 forecasts, and does not verify timestamps, infer a physical timing effect,
 or measure transfer to a different capture or chip.
+
+### Require a predeclared elapsed window with distinct donor support
+
+Use `--adc-elapsed-window-offset RADIUS_SECONDS MIN_ADDRESSES` to compare
+an elapsed-local offset forecast with pooled offset and persistence on the
+same full set of lanes at each supported held address. Choose the radius
+and inside-address minimum before inspecting code changes. Every unique
+other address within the **closed** elapsed-time window contributes all its
+lanes to the local lower median; the pooled lower median uses every other
+address. Radius zero requires exact elapsed-time agreement. Window boundaries
+use exact decimal differences rather than rounded elapsed-time subtraction.
+
+An address is scored only if its inside donor count reaches the declared floor
+and at least one other address falls outside the window. Otherwise the report
+still counts the address and every lane, distinguishing an insufficient
+inside roster from an otherwise adequate window that includes every donor.
+If both conditions fail, insufficient inside support takes precedence.
+The outside condition only ensures the donor sets differ, not that their
+medians or errors differ. No matched-time fallback, clipping, capture
+admission change, or prediction of physical timing effects is implied.
