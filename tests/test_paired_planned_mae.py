@@ -88,3 +88,20 @@ class PairedPlannedMaeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
             self.assertIn(b"SHA-256 mismatch", result.stderr)
+
+
+class DeviceBoundsTest(unittest.TestCase):
+    def test_retains_opposing_devices_and_undefined_aggregate(self):
+        roster = (b"device,slot,prediction_a,prediction_b\n"
+                  b"01,1,0,2\n01,2,0,4\n1,1,3,0\n")
+        digest = hashlib.sha256(roster).hexdigest()
+        report = analyze(roster, digest, io.StringIO(
+            "device,slot,status,value,lower,upper\n"
+            "01,1,observed,0,,\n01,2,missing,,,\n1,1,observed,0,,\n"))
+        self.assertEqual(report["device_bounds_exact"], {"01": ["-3", "1"], "1": ["3", "3"]})
+        self.assertEqual(report["bounds_exact"], ["0", "2"])
+        partial = analyze(roster, digest, io.StringIO(
+            "device,slot,status,value,lower,upper\n"
+            "01,1,observed,0,,\n01,2,undefined,,,\n1,1,observed,0,,\n"))
+        self.assertEqual(partial["device_bounds_exact"], {"01": None, "1": ["3", "3"]})
+        self.assertIsNone(partial["bounds_exact"])

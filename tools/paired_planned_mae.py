@@ -91,15 +91,21 @@ def analyze(roster_bytes, expected_hash, truth, margin="0"):
     counts = Counter()
     lower, upper = Fraction(0), Fraction(0)
     devices = {}
+    device_bounds = {}
     for device, entries in by_device.items():
         local = Counter(state for state, _ in entries)
         devices[device] = {"planned": len(entries), **{s: local[s] for s in STATES}}
         counts.update(local)
-        weight = Fraction(1, len(by_device) * len(entries))
-        for _, pair in entries:
-            if pair is not None:
-                lower += weight * pair[0]
-                upper += weight * pair[1]
+        if local["undefined"]:
+            device_bounds[device] = None
+            continue
+        # Keep each device's original planned denominator. The aggregate is
+        # undefined if any device is undefined, but other diagnostics remain valid.
+        local_lower = sum((pair[0] for _, pair in entries), Fraction(0)) / len(entries)
+        local_upper = sum((pair[1] for _, pair in entries), Fraction(0)) / len(entries)
+        device_bounds[device] = [str(local_lower), str(local_upper)]
+        lower += local_lower / len(by_device)
+        upper += local_upper / len(by_device)
     if counts["undefined"]:
         interval, decision = None, "ESTIMAND_UNDEFINED"
     else:
@@ -118,6 +124,7 @@ def analyze(roster_bytes, expected_hash, truth, margin="0"):
         "planned_slots": len(roster),
         "coverage": {s: counts[s] for s in STATES},
         "device_coverage": devices,
+        "device_bounds_exact": device_bounds,
         "bounds_exact": interval,
         "decision": decision,
     }

@@ -58,3 +58,9 @@ Cross-slot restrictions may tighten the bounds, but the tool neither
 assumes nor verifies such restrictions. It does not fit any model or
 validate the physical interpretation of an outcome, archive measurements,
 or establish performance on a different device population.
+
+For diagnostics, `device_bounds_exact` reports the two exact bounds for each
+individual device, with that device’s original planned slot denominator. A
+device with an undefined target gets `null`; other device summaries are still
+reported, but the overall planned-roster contrast stays undefined. These
+diagnostics let you locate where a narrow pooled result hides opposing devices.
