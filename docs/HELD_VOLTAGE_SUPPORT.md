@@ -47,3 +47,27 @@ valid but incomplete aggregate, and exit 2 means an invalid manifest.
 This is a metadata-based audit, not evidence for the correctness of the
 declared identity, slot, measurement units, independence, brackets,
 measurement physics, or predictive usefulness.
+
+## Check that alternate-slot donors exist (v2)
+
+Set `"schema_version": 2` and add a predeclared positive integer
+`"minimum_alternate_devices"` to the same manifest. On each jointly
+supported position, an alternate donor is an **other physical device**
+with at least one covering bracket from a nonmatching slot. If that
+device has multiple nonmatching slots, count it once. It can also count
+in the matched arm if it has a covering bracket there. Pooled count
+minus matched count is therefore not the alternate count. This check
+does not change either arm's support rules or introduce extrapolation.
+
+The v2 receipt retains all v1 counts and classifies every query into
+`alternate_support`: `meets_floor`, `zero`, `below_floor` (positive but
+insufficient), or `not_paired` (includes missing voltage). The separate
+`informative_support_by_device` reports whether full, partial, or no
+planned queries on each held device satisfy both floors. Exit 0 now
+requires every query to satisfy both floors; exit 1 is a valid but
+incomplete receipt, and exit 2 still means malformed. The v1 command and
+receipt are unchanged. If no alternate donor exists, pooled and matched
+bracket-based predictions using the same within-slot rule and equal
+device weights cannot discriminate the addition of alternate slots there.
+Positive alternate support only makes a contrast possible; it does not
+establish different predictions, a benefit, or a physical slot effect.

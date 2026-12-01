@@ -21,15 +21,20 @@ def brute(doc):
     floor = doc["minimum_other_devices"]
     points = Counter()
     eligible = {}
+    alternate = Counter()
+    informative = {}
     for query in doc["held"]:
         summary = eligible.setdefault(query["device"], [])
+        info = informative.setdefault(query["device"], [])
         for raw in query["voltages"]:
             if raw is None:
                 points["missing_voltage"] += 1
                 summary.append(False)
+                info.append(False)
+                alternate["not_paired"] += 1
                 continue
             v = Fraction(raw)
-            a, b = set(), set()
+            a, b, c = set(), set(), set()
             for row in doc["training"]:
                 if row["device"] == query["device"]:
                     continue
@@ -37,13 +42,26 @@ def brute(doc):
                     a.add(row["device"])
                     if row["slot"] == query["slot"]:
                         b.add(row["device"])
+                    else:
+                        c.add(row["device"])
             category = "both_supported" if len(b) >= floor else (
                 "pooled_only_supported" if len(a) >= floor else "neither_supported")
             points[category] += 1
             summary.append(len(b) >= floor)
+            if doc["schema_version"] == 2:
+                hit = len(b) >= floor and len(c) >= doc["minimum_alternate_devices"]
+                info.append(hit)
+                if not summary[-1]:
+                    alternate["not_paired"] += 1
+                else:
+                    alternate["meets_floor" if hit else "below_floor" if c else "zero"] += 1
     groups = Counter("full" if all(flags) else "partial" if any(flags) else "none"
                      for flags in eligible.values())
-    return (points, groups)
+    if doc["schema_version"] == 2:
+        coverage = Counter("full" if all(flags) else "partial" if any(flags) else "none"
+                           for flags in informative.values())
+        return points, groups, alternate, coverage
+    return points, groups
 
 
 def witness():
@@ -93,6 +111,14 @@ class VoltageSupportTests(unittest.TestCase):
             self.assertEqual(Counter(result["paired_support_by_device"]), g)
             self.assertEqual(result["held_points"], sum(p.values()))
             self.assertEqual(result["held_devices"], sum(g.values()))
+            d.update(schema_version=2, minimum_alternate_devices=rng.randrange(1, 6))
+            result = MODULE.audit(d)
+            p, g, alt, info = brute(d)
+            self.assertEqual(Counter(result["point_support"]), p)
+            self.assertEqual(Counter(result["paired_support_by_device"]), g)
+            self.assertEqual(Counter(result["alternate_support"]), alt)
+            self.assertEqual(Counter(result["informative_support_by_device"]), info)
+            self.assertEqual(result["held_points"], sum(alt.values()))
 
     def test_deduplicate_and_preserve_decimal_boundaries(self):
         doc = witness()
@@ -105,6 +131,46 @@ class VoltageSupportTests(unittest.TestCase):
         self.assertEqual(MODULE.audit(doc)["point_support"]["both_supported"], 1)
         doc["training"] = doc["training"][:2]
         self.assertEqual(MODULE.audit(doc)["point_support"]["neither_supported"], 2)
+
+    def test_v2_alternate_requires_distinct_others_not_pooled_minus_matched(self):
+        doc = witness()
+        doc.update(schema_version=2, minimum_alternate_devices=2)
+        doc["training"] += [
+            {"device": "device-a", "slot": "third", "intervals": [["1", "1"]]},
+            {"device": "device-c", "slot": "third", "intervals": [["1", "1"]]},
+            {"device": "held-out", "slot": "third", "intervals": [["0", "3"]]},
+        ]
+        doc["held"] = [{
+            "device": "held-out", "slot": "early",
+            "voltages": ["1", "1", "0.5", "1.000000000000000000000001", None],
+        }]
+        result = MODULE.audit(doc)
+        self.assertEqual(result["alternate_support"],
+                         {"meets_floor": 2, "zero": 0, "below_floor": 0, "not_paired": 3})
+        self.assertEqual(result["informative_support_by_device"], {"full": 0, "partial": 1, "none": 0})
+        doc["training"] = [row for row in doc["training"] if row["device"] != "device-c"]
+        self.assertEqual(MODULE.audit(doc)["alternate_support"]["below_floor"], 2)
+        doc["training"] = [row for row in doc["training"] if row["slot"] == "early"]
+        self.assertEqual(MODULE.audit(doc)["alternate_support"]["zero"], 2)
+
+    def test_v2_cli_requires_alternate_support_and_canonical_positive_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            name = Path(tmp) / "manifest.json"
+            cmd = [sys.executable, "-I", str(SCRIPT), str(name)]
+            doc = witness()
+            doc["held"] = [{"device": "held", "slot": "early", "voltages": ["1"]}]
+            doc.update(schema_version=2)
+            for floor, code in [(False, 2), ("2", 2), (0, 2), (100001, 2), (3, 1), (2, 0)]:
+                doc["minimum_alternate_devices"] = floor
+                name.write_text(json.dumps(doc), encoding="utf-8")
+                result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code < 2:
+                    out = json.loads(result.stdout)
+                    self.assertEqual(out["held_points"], 1)
+                    self.assertEqual(out["point_support"]["both_supported"], 1)
+                    self.assertEqual(out["alternate_support"]["meets_floor"], int(code == 0))
+                    self.assertNotIn("device-a", result.stdout + result.stderr)
 
     def test_cli_partial_full_and_malformed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,11 +50,59 @@ def supported(edges, v):
     return bisect_right(lows, v) - bisect_left(highs, v)
 
 
+def alternate_counts(slot_intervals, queries):
+    # A device with >=2 active slots is an alternate donor for any slot.
+    # With exactly one active slot it serves all but that slot. Each
+    # merged device/slot interval is active at most once at a query.
+    starts = sorted((lo, device, slot) for (device, slot), intervals
+                    in slot_intervals.items() for lo, _ in intervals)
+    ends = sorted((hi, device, slot) for (device, slot), intervals
+                  in slot_intervals.items() for _, hi in intervals)
+    active = {}
+    sole = Counter()
+    first_start = first_end = 0
+
+    def change(device, slot, delta):
+        slots = active.setdefault(device, Counter())
+        if len(slots) == 1:
+            sole[next(iter(slots))] -= 1
+        slots[slot] += delta
+        if slots[slot] == 0:
+            del slots[slot]
+        if len(slots) == 1:
+            sole[next(iter(slots))] += 1
+        elif not slots:
+            del active[device]
+
+    result = {}
+    for v, device, slot in sorted(queries):
+        while first_start < len(starts) and starts[first_start][0] <= v:
+            _, donor, donor_slot = starts[first_start]
+            change(donor, donor_slot, 1)
+            first_start += 1
+        while first_end < len(ends) and ends[first_end][0] < v:
+            _, donor, donor_slot = ends[first_end]
+            change(donor, donor_slot, -1)
+            first_end += 1
+        own = active.get(device, ())
+        result[v, device, slot] = len(active) - sole[slot] - (
+            len(own) > int(slot in own))
+    return result
+
+
 def audit(doc):
     keys = {"schema_version", "voltage_unit", "minimum_other_devices", "training", "held"}
-    if (type(doc) is not dict or set(doc) != keys or type(doc["schema_version"]) is not int
-            or doc["schema_version"] != 1 or doc["voltage_unit"] != "V"):
-        raise ValueError("expected v1 manifest with literal voltage unit V")
+    if type(doc) is not dict or type(doc.get("schema_version")) is not int:
+        raise ValueError("expected a versioned manifest")
+    version = doc["schema_version"]
+    if version == 2:
+        keys.add("minimum_alternate_devices")
+    if version not in (1, 2) or set(doc) != keys or doc["voltage_unit"] != "V":
+        raise ValueError("expected v1 or v2 manifest with literal voltage unit V")
+    alternate_floor = doc.get("minimum_alternate_devices")
+    if version == 2 and (type(alternate_floor) is not int
+                         or not 1 <= alternate_floor <= MAX_ROWS):
+        raise ValueError("invalid minimum number of alternate training devices")
     floor = doc["minimum_other_devices"]
     if type(floor) is not int or not 1 <= floor <= MAX_ROWS:
         raise ValueError("invalid minimum number of other training devices")
@@ -67,6 +115,7 @@ def audit(doc):
     by_device = defaultdict(list)
     by_slot = defaultdict(list)
     self_slot = {}
+    slot_intervals = {}
     intervals_count = 0
     for row in training:
         if type(row) is not dict or set(row) != {"device", "slot", "intervals"}:
@@ -87,6 +136,8 @@ def audit(doc):
             intervals.append((lo, hi))
         united = merge(intervals)
         self_slot[key] = index(united)
+        if version == 2:
+            slot_intervals[key] = united
         by_slot[key[1]].extend(united)
         by_device[key[0]].extend(united)
 
@@ -100,6 +151,7 @@ def audit(doc):
     per_device = defaultdict(lambda: [0, 0])
     held_keys = set()
     all_queries = 0
+    paired_queries = Counter()
     for row in held:
         if type(row) is not dict or set(row) != {"device", "slot", "voltages"}:
             raise ValueError("invalid held declaration")
@@ -122,21 +174,49 @@ def audit(doc):
             if s >= floor:
                 pairs["both_supported"] += 1
                 per_device[device][1] += 1
+                if version == 2:
+                    paired_queries[v, device, slot] += 1
             elif p >= floor:
                 pairs["pooled_only_supported"] += 1
             else:
                 pairs["neither_supported"] += 1
-    groups = Counter("none" if done == 0 else "full" if done == total else "partial"
-                     for total, done in per_device.values())
-    return {
-        "schema_version": 1,
+    groups = completion(per_device.values())
+    receipt = {
+        "schema_version": version,
         "minimum_other_devices": floor,
         "held_points": all_queries,
         "held_devices": len(per_device),
         "point_support": {key: pairs[key] for key in ("both_supported", "pooled_only_supported",
                                                     "neither_supported", "missing_voltage")},
-        "paired_support_by_device": {key: groups[key] for key in ("full", "partial", "none")},
+        "paired_support_by_device": groups,
     }
+    if version == 2:
+        bins = Counter()
+        informative = Counter()
+        for key, count in alternate_counts(slot_intervals, paired_queries).items():
+            if count >= alternate_floor:
+                bins["meets_floor"] += paired_queries[key]
+                informative[key[1]] += paired_queries[key]
+            else:
+                bins["zero" if count == 0 else "below_floor"] += paired_queries[key]
+        receipt.update(
+            minimum_alternate_devices=alternate_floor,
+            alternate_support={
+                "meets_floor": bins["meets_floor"],
+                "zero": bins["zero"],
+                "below_floor": bins["below_floor"],
+                "not_paired": all_queries - pairs["both_supported"],
+            },
+            informative_support_by_device=completion(
+                (total, informative[device]) for device, (total, _) in per_device.items()),
+        )
+    return receipt
+
+
+def completion(groups):
+    counts = Counter("none" if done == 0 else "full" if done == total else "partial"
+                     for total, done in groups)
+    return {key: counts[key] for key in ("full", "partial", "none")}
 
 
 def unique_keys(items):
@@ -150,7 +230,7 @@ def unique_keys(items):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", help="frozen outcome-free v1 JSON manifest")
+    parser.add_argument("manifest", help="frozen outcome-free v1 or v2 JSON manifest")
     args = parser.parse_args()
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -164,7 +244,9 @@ def main():
     except (OSError, ValueError, RecursionError):
         parser.exit(2, "error: invalid voltage support manifest\n")
     print(json.dumps(receipt, sort_keys=True))
-    return 0 if receipt["point_support"]["both_supported"] == receipt["held_points"] else 1
+    complete = (receipt["alternate_support"]["meets_floor"] if receipt["schema_version"] == 2
+                else receipt["point_support"]["both_supported"])
+    return 0 if complete == receipt["held_points"] else 1
 
 
 if __name__ == "__main__":
