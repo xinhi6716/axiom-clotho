@@ -141,6 +141,36 @@ class NormalizeEasyExpertTests(unittest.TestCase):
             subprocess.run(convert_cmd, check=True, capture_output=True)
             self.assertEqual(result.read_text(), "index,voltage_V,current_A\n0,0,0\n1,1,\n")
 
+    def test_cli_excludes_auxiliary_only_rows_and_rejects_unknown_iv_extent(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        tail = ("Data Name,V,I,Flags\nData Unit,V,A,\n"
+                "Data Value,0,0,start\nData Value,,,inside\n"
+                "Data Value,,,auxiliary-only\n")
+        with tempfile.TemporaryDirectory() as temp:
+            source, result = Path(temp) / "source.txt", Path(temp) / "result.csv"
+            read = [sys.executable, str(tools / "read_easyexpert_tagged.py"),
+                    str(source), "--delimiter", "comma"]
+            cmd = [sys.executable, str(tools / "normalize_easyexpert_iv.py"),
+                   str(source), str(result), "--delimiter", "comma",
+                   "--voltage", "V", "--current", "I", "--status", "Flags"]
+            source.write_text("Dimension1,2,2,3\n" + tail)
+            raw = json.loads(subprocess.run(read, check=True, capture_output=True).stdout)
+            self.assertEqual([x["values"][2] for x in raw["samples"]],
+                             ["start", "inside", "auxiliary-only"])
+            subprocess.run(cmd, check=True, capture_output=True)
+            self.assertEqual(result.read_text(), "index,voltage_V,current_A,status_raw\n"
+                             "0,0,0,start\n1,,,inside\n")
+            result.unlink()
+            for dimensions, payload in (("2,,3", tail),
+                                        (",2,3", tail.replace("Value,,,auxiliary",
+                                                               "Value,2,,auxiliary"))):
+                with self.subTest(dimensions=dimensions):
+                    source.write_text(f"Dimension1,{dimensions}\n" + payload)
+                    run = subprocess.run(cmd, capture_output=True)
+                    self.assertEqual(run.returncode, 2)
+                    self.assertIn(b"ambiguous I/V extent", run.stderr)
+                    self.assertFalse(result.exists())
+
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
         cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"
         with tempfile.TemporaryDirectory() as temp:

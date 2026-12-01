@@ -25,10 +25,15 @@ Dimension1 of either selected I/V channel also cannot exceed the number of
 actual `Data Value` rows. A record can contain a blank selected field, but
 absent records fail rather than silently shorten the sweep or create
 synthetic tail rows. The raw tagged reader can still inspect the available
-records. Missing sizes are not inferred. Output matches the [plain I–V workbench CSV](IV_CSV_WORKBENCH.md), including
+records. If both selected sizes are equal and shorter than the block, only
+those selected rows are emitted; trailing auxiliary-only records remain in
+the raw audit. If exactly one selected size is unknown and the block has rows
+beyond the declared size, conversion rejects the ambiguous extent rather
+than trimming a potentially longer selected channel or adding phantom points.
+Missing sizes are not inferred. Output matches the [plain I–V workbench CSV](IV_CSV_WORKBENCH.md), including
 zero-based acquisition `index`, `voltage_V`, `current_A`, and optional
 `status_raw`. It retains original sample order, repeated setpoints, and blank
-selected cells; blanks are never rewritten as zeros. The index enumerates parsed
+selected cells; blanks are never rewritten as zeros. The index enumerates the selected
 `Data Value` rows, not physical source lines or device IDs. Use the tagged
 reader separately to inspect source line positions. Invalid or ambiguous
 tagged exports fail, and existing output files are never overwritten.

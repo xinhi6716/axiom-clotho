@@ -39,6 +39,15 @@ def convert(source, output, *, voltage, current, status=None, delimiter=","):
         if size is not None and size > parsed:
             raise ValueError(f"selected channel {name!r} declares Dimension1 {size}, "
                              f"but the block contains only {parsed} Data Value rows")
+    if (voltage_size is None) != (current_size is None):
+        declared = voltage_size if voltage_size is not None else current_size
+        if declared < parsed:
+            raise ValueError(f"ambiguous I/V extent: one selected channel declares Dimension1 "
+                             f"{declared}, but the other is undeclared and the block contains "
+                             f"{parsed} Data Value rows")
+    # A longer auxiliary vector can keep the tagged block going beyond both
+    # selected vectors. Preserve interior blank records, not auxiliary tail rows.
+    selected_count = voltage_size if voltage_size is not None else parsed
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
     for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
                                 (current, current_unit, CURRENT_UNITS)):
@@ -52,7 +61,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=","):
     with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as table:
         writer = csv.writer(table)
         writer.writerow(selected)
-        for sample in report["samples"]:
+        for ordinal, sample in enumerate(report["samples"]):
+            if ordinal == selected_count:
+                break
             writer.writerow([sample["values"][i] for i in indices])
         table.seek(0)
         return normalize(table, output, voltage=voltage, current=current,
