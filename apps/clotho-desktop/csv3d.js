@@ -103,6 +103,44 @@ function colorRamp(t){
   return 'rgb('+vals[i].map((n,j)=>Math.round(n+(vals[i+1][j]-n)*f)).join(' ')+')';
 }
 function interval(lo,hi,v){return lo===hi?.5:Number.isFinite(hi-lo)?(v-lo)/(hi-lo):(v/2-lo/2)/(hi/2-lo/2);}
+function sampleLines(raw){
+  const byKey=new Map();
+  for(const p of raw){
+    if(!byKey.has(p.key))byKey.set(p.key,[]);
+    byKey.get(p.key).push(p);
+  }
+  const segments=[...byKey.values()], endpointCount=s=>Math.min(2,s.length);
+  const minimum=segments.reduce((n,s)=>n+endpointCount(s),0);
+  // Keep both ends of each represented segment. If they cannot all fit,
+  // spread the represented segments across the file and disclose omissions.
+  let selected=segments,cost=minimum;
+  if(minimum>limit){
+    const n=Math.floor(limit/2), pick=new Set(
+      Array.from({length:n},(_,i)=>segments[Math.floor(i*(segments.length-1)/(n-1))])
+    );
+    let left=limit-[...pick].reduce((n,s)=>n+endpointCount(s),0);
+    for(const s of segments){
+      if(!left)break;
+      const need=endpointCount(s);
+      if(!pick.has(s)&&need<=left){pick.add(s);left-=need;}
+    }
+    selected=segments.filter(s=>pick.has(s));cost=limit-left;
+  }
+  const extra=limit-cost, capacity=selected.reduce((n,s)=>n+s.length-endpointCount(s),0);
+  const sample=[];
+  let seen=0,allocated=0;
+  for(const s of selected){
+    const ends=endpointCount(s);
+    seen+=s.length-ends;
+    const next=capacity?Math.floor(Math.min(extra,capacity)*seen/capacity):0;
+    const count=ends+next-allocated;allocated=next;
+    if(count===1)sample.push(s[0]);
+    else for(let i=0;i<count;i++)sample.push(s[Math.floor(i*(s.length-1)/(count-1))]);
+  }
+  // Rendering connects a segment in its original acquisition order.
+  sample.sort((a,b)=>a.k-b.k);
+  return {sample,shown:selected.length,total:segments.length};
+}
 function recalibrate(){
   const ds=dataset, xyz=IDs.map(id=>Number($(id).value)), ci=Number($('color').value), gi=Number($('group').value), line=$('mode').value==='line';
   $('groupWrap').hidden=$('modeNote').hidden=!line;
@@ -119,9 +157,11 @@ function recalibrate(){
       raw.push({v,k,c,key:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
-  const n=raw.length, stride=Math.max(1,Math.ceil(n/limit)), points=[];
+  const n=raw.length, stride=Math.max(1,Math.ceil(n/limit));
+  const sampled=line&&n>limit?sampleLines(raw):null;
   const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?colorRamp(interval(...colRange,num(p.c))):cats[seen.get(p.c)]||'#a0acbf';
-  for(let i=0;i<n;i+=stride){const p=raw[i];points.push({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)});}
+  const displayPoints=sampled?sampled.sample:stride>1?raw.filter((_,i)=>i%stride===0):raw;
+  const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
   graph={points,ranges,xyz,line,ci,hasPoints:n>0};
   if(n>0){
     if(ci>=0){
@@ -130,7 +170,9 @@ function recalibrate(){
       else if(!cont){let i=0;for(const [k] of seen){if(i>=cats.length){legend.append(el('span','其餘類別：灰色'));break;}const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}}
       if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
     }
-    legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+(stride>1?'・等距抽樣（'+n.toLocaleString('zh-TW')+' 筆有效）':'')+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')));
+    const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
+      stride>1?'・等距抽樣（'+n.toLocaleString('zh-TW')+' 筆有效）':'';
+    legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')));
   }
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
   hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';

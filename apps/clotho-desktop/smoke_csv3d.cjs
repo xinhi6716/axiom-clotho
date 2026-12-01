@@ -74,6 +74,22 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('file').onchange({target:{files:[csv('bad-gap.csv',badGap)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/第 3 筆有 2 欄/);
   assert.match(txt(t('legend')),/4 點.*略過 2/);
+  // Whole-file stride 2 used to pick only A and erase the entire interleaved B trace.
+  const interleaved=Buffer.from('x,y,z,device\n'+Array.from({length:12001},(_,i)=>
+    [i,i%2,i*2,i%2?'B':'A'].join(',')).join('\n'));
+  t('file').onchange({target:{files:[csv('interleaved.csv',interleaved)]}});await new Promise(setImmediate);
+  t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
+  assert.match(txt(t('legend')),/12,000 點.*分段抽樣.*2\/2 段.*12,001 筆有效/);
+  const strokes=JSON.parse(render()).filter(([name])=>name==='lineTo').length;
+  assert.equal(strokes,gridLines+11998,'sampled data must retain two separately connected traces');
+  // With more segments than two endpoints each can fit, retain whole segments
+  // and tell the reader precisely how many remain visible.
+  const denseSegments=Buffer.from('x,y,z,device\n'+Array.from({length:12002},(_,i)=>
+    [i,i%2,i*2,'D'+Math.floor(i/2)].join(',')).join('\n'));
+  t('file').onchange({target:{files:[csv('dense-groups.csv',denseSegments)]}});await new Promise(setImmediate);
+  t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
+  assert.match(txt(t('legend')),/12,000 點.*6,000\/6,001 段.*12,002 筆有效/);
+  assert.equal(lineToCount(),gridLines+6000,'none of the sampled two-point traces may be reduced to a single point');
   t('file').onchange({target:{files:[csv('text.csv',Buffer.from('a,b,c\nx,y,z'))]}});await new Promise(setImmediate);
   assert.match(txt(t('hint')),/沒有可繪圖/);assert.equal(t('download').disabled,true);
   console.log('PASS: canvas draw calls, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
