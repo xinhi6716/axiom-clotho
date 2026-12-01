@@ -16,33 +16,43 @@ else:
 
 
 HEADER = ["reference", "offset_lower", "offset_upper"]
+GROUPED_HEADER = ["reference", "failure_unit", "offset_lower", "offset_upper"]
 
 
-def frozen_references(raw, expected_sha256):
-    """Return exact certificate intervals from hash-pinned source bytes."""
+def _frozen_rows(raw, expected_sha256, *, grouped):
     if not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256):
         raise ValueError("expected lowercase 64-digit references SHA-256")
     if hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("references SHA-256 mismatch")
     reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    if next(reader, None) != HEADER:
-        raise ValueError("references: expected header " + ",".join(HEADER))
+    header = GROUPED_HEADER if grouped else HEADER
+    if next(reader, None) != header:
+        raise ValueError("references: expected header " + ",".join(header))
     seen, refs = set(), []
     for row in reader:
         label = f"references line {reader.line_num}"
-        if len(row) != len(HEADER):
+        if len(row) != len(header):
             raise ValueError(f"{label}: wrong number of fields")
-        key, lo, hi = row
+        key = row[0]
+        unit = row[1] if grouped else key
+        lo, hi = row[-2:]
         if not IDENTITY.fullmatch(key) or key in seen:
             raise ValueError(f"{label}: invalid or duplicate reference ID")
+        if grouped and not IDENTITY.fullmatch(unit):
+            raise ValueError(f"{label}: invalid failure unit ID")
         a, b = exact_decimal(lo, label), exact_decimal(hi, label)
         if a > b:
             raise ValueError(f"{label}: offset lower exceeds upper")
         seen.add(key)
-        refs.append((a, b))
+        refs.append((unit, a, b))
     if not refs:
         raise ValueError("references must contain at least one certificate")
     return tuple(refs)
+
+
+def frozen_references(raw, expected_sha256):
+    """Return exact certificate intervals from hash-pinned legacy source bytes."""
+    return tuple((lo, hi) for _, lo, hi in _frozen_rows(raw, expected_sha256, grouped=False))
 
 
 def reference_support(domain, refs, max_invalid):
@@ -83,21 +93,41 @@ def reference_support(domain, refs, max_invalid):
     return tuple(out)
 
 
-def audit(raw, expected_sha256, offset_low, offset_high, max_invalid):
-    refs = frozen_references(raw, expected_sha256)
+def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False):
+    rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
-    support = reference_support(domain, refs, max_invalid)
+    if domain[0] > domain[1]:
+        raise ValueError("offset lower exceeds upper")
+    if grouped:
+        units = {}
+        for unit, lo, hi in rows:
+            previous = units.get(unit)
+            units[unit] = (max(lo, previous[0]), min(hi, previous[1])) if previous else (lo, hi)
+        if type(max_invalid) is not int or not 0 <= max_invalid <= len(units):
+            raise ValueError("max_invalid must be an integer between zero and the failure unit count")
+        consistent = tuple((lo, hi) for lo, hi in units.values() if lo <= hi)
+        inconsistent_count = len(units) - len(consistent)
+        support = (reference_support(domain, consistent, max_invalid - inconsistent_count)
+                   if max_invalid >= inconsistent_count else ())
+        counting = {
+            "fault_count_unit": "failure_unit",
+            "failure_unit_count": len(units),
+            "internally_inconsistent_failure_unit_count": inconsistent_count,
+            "required_failure_unit_count": len(units) - max_invalid,
+        }
+    else:
+        support = reference_support(domain, tuple((lo, hi) for _, lo, hi in rows), max_invalid)
+        counting = {"required_reference_count": len(rows) - max_invalid}
     return {
         "schema_version": 1,
         "status": "FEASIBLE" if support else "EMPTY_REFERENCE_SUPPORT",
         "references_sha256": expected_sha256,
-        "reference_count": len(refs),
+        "reference_count": len(rows),
         "max_invalid": max_invalid,
-        "required_reference_count": len(refs) - max_invalid,
+        **counting,
         "hard_offset_domain_exact": list(map(str, domain)),
         "offset_support_exact": [list(map(str, piece)) for piece in support],
     }
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -106,10 +136,12 @@ def main(argv=None):
     parser.add_argument("--offset-low", required=True)
     parser.add_argument("--offset-high", required=True)
     parser.add_argument("--max-invalid", required=True, type=int)
+    parser.add_argument("--grouped-fault-units", action="store_true",
+                        help="count frozen failure units, each valid only if all its certificates agree")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
-                       args.offset_low, args.offset_high, args.max_invalid)
+                       args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
