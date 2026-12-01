@@ -11,16 +11,17 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .calibrate_device_max import DIGEST, exact_decimal, keyed_rows
+    from .calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from .paired_planned_mae import classify
 else:
-    from calibrate_device_max import DIGEST, exact_decimal, keyed_rows
+    from calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from paired_planned_mae import classify
 
 
 ROSTER = ("device", "slot", "prediction_a", "prediction_b", "offset_loading")
 READINGS = ("device", "slot", "reading")
 BOUNDED_ROSTER = (*ROSTER, "residual_bound")
+EPOCHS = ("device", "slot", "epoch", "offset_lower", "offset_upper")
 
 
 class OffsetSweep:
@@ -57,19 +58,48 @@ class OffsetSweep:
         return minimum, maximum
 
 
-def audit(roster_bytes, expected_hash, readings, offset_low, offset_high, margin="0",
-          *, bounded_residuals=False):
-    """Exact A-minus-B equal-device MAE range and marginal box comparison."""
+def epoch_domains(raw, expected, planned):
+    if not DIGEST.fullmatch(expected):
+        raise ValueError("expected lowercase 64-digit epoch SHA-256")
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("epoch SHA-256 mismatch")
+    groups, domains = {}, {}
+    stream = io.StringIO(raw.decode("utf-8-sig"), newline="")
+    for line, key, (epoch, lower, upper) in keyed_rows(stream, EPOCHS, "epochs"):
+        if key not in planned:
+            raise ValueError(f"{line}: epoch key not in frozen roster {key!r}")
+        if not IDENTITY.fullmatch(epoch):
+            raise ValueError(f"{line}: invalid epoch identifier")
+        lo, hi = exact_decimal(lower, line), exact_decimal(upper, line)
+        if lo > hi:
+            raise ValueError(f"{line}: epoch offset lower exceeds upper")
+        if domains.setdefault(epoch, (lo, hi)) != (lo, hi):
+            raise ValueError(f"{line}: conflicting offset domain within one epoch")
+        groups[key] = epoch
+    if groups.keys() != planned.keys():
+        raise ValueError(f"epoch manifest missing slot {min(planned.keys() - groups.keys())!r}")
+    return groups, domains
+
+
+def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=None, margin="0",
+          *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None):
+    """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
     digest = hashlib.sha256(roster_bytes).hexdigest()
     if digest != expected_hash:
         raise ValueError("roster SHA-256 mismatch")
-    lo = exact_decimal(offset_low, "offset lower")
-    hi = exact_decimal(offset_high, "offset upper")
     tolerance = exact_decimal(margin, "margin")
-    if lo > hi or tolerance < 0:
-        raise ValueError("require ordered offsets and nonnegative margin")
+    if tolerance < 0:
+        raise ValueError("margin must be nonnegative")
+    epochs = epochs_bytes is not None
+    if epochs != (epochs_digest is not None):
+        raise ValueError("provide both epoch manifest and its SHA-256")
+    if epochs:
+        if offset_low is not None or offset_high is not None:
+            raise ValueError("global offsets and epoch manifest are mutually exclusive")
+    elif offset_low is None or offset_high is None:
+        raise ValueError("provide both global offset endpoints or a frozen epoch manifest")
 
     raw = io.StringIO(roster_bytes.decode("utf-8-sig"), newline="")
     pending = {key: tuple(exact_decimal(value, line) for value in cells)
@@ -79,8 +109,17 @@ def audit(roster_bytes, expected_hash, readings, offset_low, offset_high, margin
     slots = len(pending)
     devices = Counter(device for device, _ in pending)
 
-    lower_sweep = OffsetSweep(lo, hi)
-    upper_sweep = OffsetSweep(lo, hi) if bounded_residuals else lower_sweep
+    if epochs:
+        groups, domains = epoch_domains(epochs_bytes, epochs_digest, pending)
+    else:
+        lo = exact_decimal(offset_low, "offset lower")
+        hi = exact_decimal(offset_high, "offset upper")
+        if lo > hi:
+            raise ValueError("offset lower exceeds upper")
+        groups, domains = dict.fromkeys(pending), {None: (lo, hi)}
+    lower_sweeps = {key: OffsetSweep(*limits) for key, limits in domains.items()}
+    upper_sweeps = ({key: OffsetSweep(*limits) for key, limits in domains.items()}
+                    if bounded_residuals else lower_sweeps)
     box_lo = box_hi = Fraction(0)
     for line, key, (reading,) in keyed_rows(readings, READINGS, "readings"):
         if key not in pending:
@@ -91,6 +130,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low, offset_high, margin
             raise ValueError(f"{line}: residual bound must be nonnegative")
         z = exact_decimal(reading, line)
         weight = Fraction(1, len(devices) * devices[key[0]])
+        epoch = groups[key]
+        lo, hi = domains[epoch]
         y_lo, y_hi = sorted((z + s * lo, z + s * hi))
         y_lo -= h
         y_hi += h
@@ -101,33 +142,47 @@ def audit(roster_bytes, expected_hash, readings, offset_low, offset_high, margin
         # Given an offset, independently choose the endpoint that helps each
         # side of the fixed-roster bound; no probabilistic model is assumed.
         toward_min = -h if a <= b else h
-        lower_sweep.add(a, b, s, z + toward_min, weight)
+        lower_sweeps[epoch].add(a, b, s, z + toward_min, weight)
         if bounded_residuals:
-            upper_sweep.add(a, b, s, z - toward_min, weight)
+            upper_sweeps[epoch].add(a, b, s, z - toward_min, weight)
     if pending:
         raise ValueError(f"readings missing {len(pending)} frozen slots; first: {min(pending)!r}")
 
-    minimum, maximum = lower_sweep.extrema()
-    if bounded_residuals:
-        _, maximum = upper_sweep.extrema()
-
-    return {
+    low_total = high_total = Fraction(0)
+    witnesses = {}
+    for epoch in sorted(domains):
+        minimum, maximum = lower_sweeps[epoch].extrema()
+        if bounded_residuals:
+            _, maximum = upper_sweeps[epoch].extrema()
+        low_total += minimum[0]
+        high_total += maximum[0]
+        witnesses[epoch] = [str(minimum[1]), str(maximum[1])]
+    chosen = "epoch_offset" if epochs else "common_offset"
+    assumptions = ("frozen_signed_loading_times_partitioned_epoch_offsets"
+                   if epochs else "frozen_loading_times_one_common_offset")
+    report = {
         "schema_version": 1,
         "contrast": "MAE_A_minus_MAE_B",
         "weighting": "equal_device_then_equal_planned_slot",
-        "assumption": ("target_equals_reading_plus_frozen_loading_times_one_common_offset"
+        "assumption": ("target_equals_reading_plus_" + assumptions
                        + ("_plus_slotwise_bounded_residual" if bounded_residuals else "")),
         "roster_sha256": digest,
         "margin": str(tolerance),
-        "offset_domain_exact": [str(lo), str(hi)],
         "slot_count": slots,
         "device_count": len(devices),
-        "common_offset_bounds_exact": [str(minimum[0]), str(maximum[0])],
-        "witness_offsets_exact": [str(minimum[1]), str(maximum[1])],
+        f"{chosen}_bounds_exact": [str(low_total), str(high_total)],
         "marginal_box_bounds_exact": [str(box_lo), str(box_hi)],
-        "common_offset_decision": classify(minimum[0], maximum[0], tolerance),
+        f"{chosen}_decision": classify(low_total, high_total, tolerance),
         "marginal_box_decision": classify(box_lo, box_hi, tolerance),
     }
+    if epochs:
+        report["epoch_sha256"] = epochs_digest
+        report["offset_domains_exact"] = {key: list(map(str, val)) for key, val in domains.items()}
+        report["epoch_witness_offsets_exact"] = witnesses
+    else:
+        report["offset_domain_exact"] = list(map(str, domains[None]))
+        report["witness_offsets_exact"] = witnesses[None]
+    return report
 
 
 def main(argv=None):
@@ -135,8 +190,10 @@ def main(argv=None):
     parser.add_argument("roster", type=Path, help="frozen model predictions and signed loading per slot")
     parser.add_argument("readings", type=Path, help="one finite instrument reading per planned key")
     parser.add_argument("--roster-sha256", required=True)
-    parser.add_argument("--offset-low", required=True)
-    parser.add_argument("--offset-high", required=True)
+    parser.add_argument("--offset-low")
+    parser.add_argument("--offset-high")
+    parser.add_argument("--epochs", type=Path, help="frozen per-slot calibration epoch assignment")
+    parser.add_argument("--epochs-sha256", help="independently recorded epoch manifest digest")
     parser.add_argument("--margin", default="0", help="nonnegative strict advantage threshold")
     parser.add_argument("--bounded-residuals", action="store_true",
                         help="require an externally justified residual_bound for every frozen slot")
@@ -145,7 +202,9 @@ def main(argv=None):
         with args.readings.open(encoding="utf-8-sig", newline="") as stream:
             report = audit(args.roster.read_bytes(), args.roster_sha256, stream,
                            args.offset_low, args.offset_high, args.margin,
-                           bounded_residuals=args.bounded_residuals)
+                           bounded_residuals=args.bounded_residuals,
+                           epochs_bytes=args.epochs.read_bytes() if args.epochs else None,
+                           epochs_digest=args.epochs_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

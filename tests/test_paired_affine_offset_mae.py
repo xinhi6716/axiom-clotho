@@ -142,3 +142,80 @@ class BoundedResidualTests(unittest.TestCase):
             bad = subprocess.run(args + ["--bounded-residuals"], capture_output=True)
             self.assertEqual(bad.returncode, 2)
             self.assertIn(b"SHA-256 mismatch", bad.stderr)
+
+
+def run_epochs(rows, assignments, bounds, *, residuals=False):
+    from tools.paired_affine_offset_mae import EPOCHS
+    header = HEADER.rstrip() + (",residual_bound" if residuals else "") + "\n"
+    r = (header + "".join(f"{d},{i},{a},{b},{s}" + (f",{h}" if residuals else "") + "\n"
+                          for d, i, a, b, s, _, h in rows)).encode()
+    y = READINGS + "".join(f"{d},{i},{z}\n" for d, i, _, _, _, z, _ in rows)
+    manifest = (",".join(EPOCHS) + "\n" + "".join(f"{d},{i},{e},{bounds[e][0]},{bounds[e][1]}\n"
+                 for (d, i, *_), e in zip(rows, assignments))).encode()
+    return audit(r, hashlib.sha256(r).hexdigest(), io.StringIO(y), bounded_residuals=residuals,
+                 epochs_bytes=manifest, epochs_digest=hashlib.sha256(manifest).hexdigest())
+
+
+class EpochOffsetMaeTests(unittest.TestCase):
+    def test_spanning_device_keeps_fixed_weight_and_can_reverse_decision(self):
+        rows = [("A", 0, 0, 8, 1, 4, 0), ("A", 1, 8, 0, 1, 4, 0), ("B", 0, 0, 1, 0, 0, 0)]
+        common = run([row[:-1] for row in rows])
+        self.assertEqual(common["common_offset_bounds_exact"], ["-1/2", "-1/2"])
+        recent = run_epochs(rows, ["x", "y", "x"], {"x": (-1, 1), "y": (-1, 1)})
+        self.assertEqual(recent["epoch_offset_bounds_exact"], ["-3/2", "1/2"])
+        self.assertEqual(recent["epoch_offset_decision"], "NO_CERTIFIED_ADVANTAGE")
+        self.assertEqual(recent["epoch_witness_offsets_exact"], {"x": ["-1", "1"], "y": ["1", "-1"]})
+
+    def test_cartesian_exact_profile_with_per_slot_residuals(self):
+        from itertools import product
+        rng = random.Random(2026120203)
+        for _ in range(130):
+            rows = [(rng.choice("ABC"), i, rng.randrange(-3, 4), rng.randrange(-3, 4),
+                     rng.choice([-2, -1, 0, 1, 2]), rng.randrange(-3, 4), rng.randrange(2))
+                    for i in range(rng.randrange(1, 6))]
+            selected = [rng.choice("xy") for _ in rows]
+            groups = sorted(set(selected))
+            bounds = {"x": (-1, 1), "y": (0, 1)}
+            sizes = Counter(d for d, *_ in rows)
+            def loss(offsets, residuals):
+                score = Q(0)
+                for (d, _, a, b, s, z, _), e, h in zip(rows, selected, residuals):
+                    y = z + s*offsets[e] + h
+                    score += Q(abs(y-a)-abs(y-b), len(sizes)*sizes[d])
+                return score
+            def scores(offsets):
+                return [loss(offsets, u) for u in product(*[(-r[-1], r[-1]) for r in rows])]
+            grids = [[Q(k, 2) for k in range(2*bounds[e][0], 2*bounds[e][1]+1)] for e in groups]
+            all_scores = [s for p in product(*grids) for s in scores(dict(zip(groups, p)))]
+            report = run_epochs(rows, selected, bounds, residuals=True)
+            self.assertEqual(list(map(Q, report["epoch_offset_bounds_exact"])), [min(all_scores), max(all_scores)])
+            witness = report["epoch_witness_offsets_exact"]
+            self.assertEqual(min(scores({e: Q(witness[e][0]) for e in groups})), min(all_scores))
+            self.assertEqual(max(scores({e: Q(witness[e][1]) for e in groups})), max(all_scores))
+
+    def test_cli_rejects_incomplete_or_mutated_manifest_and_mixed_offset_modes(self):
+        script = Path(__file__).resolve().parents[1] / "tools/paired_affine_offset_mae.py"
+        r, digest, y = data([("A", 0, 0, 2, 1, 1), ("A", 1, 2, 0, 1, 1)])
+        with tempfile.TemporaryDirectory() as loc:
+            plan, readings, manifest = [Path(loc, name) for name in ("plan", "readings", "epochs")]
+            plan.write_bytes(r)
+            readings.write_text(y)
+            prefix = b"device,slot,epoch,offset_lower,offset_upper\nA,0,early,-1,1\n"
+            normal = prefix + b"A,1,late,-1,1\n"
+            command = [sys.executable, str(script), str(plan), str(readings), "--roster-sha256", digest,
+                       "--epochs", str(manifest)]
+            manifest.write_bytes(normal)
+            cmd = command + ["--epochs-sha256", hashlib.sha256(normal).hexdigest()]
+            result = subprocess.run(cmd, check=True, capture_output=True)
+            self.assertEqual(json.loads(result.stdout)["epoch_offset_bounds_exact"], ["-2", "2"])
+            for payload, opt, error in (
+                (normal, cmd+["--offset-low", "0"], b"mutually exclusive"),
+                (normal, command, b"provide both"),
+                (prefix, cmd, b"SHA-256 mismatch"),
+                (prefix, command + ["--epochs-sha256", hashlib.sha256(prefix).hexdigest()], b"missing slot"),
+            ):
+                manifest.write_bytes(payload)
+                result = subprocess.run(opt, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+                self.assertIn(error, result.stderr)

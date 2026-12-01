@@ -31,7 +31,7 @@ Changing only the second loading to -1 leaves every marginal interval
 unchanged but also makes the shared-offset decision ambiguous. A narrower
 result is trustworthy only when external evidence supports the signed
 loadings, the common measurement linkage, and its offset range. Missing
-readings or independently drifting epochs require another analysis.
+readings require a different tool; for independent epochs see below.
 
 ## Optional independently bounded residuals
 
@@ -55,3 +55,22 @@ slots (0 on the third) changes the shared interval from `[-1,-1]` to
 All-zero residual bounds recover the original calculation. Do not enable
 this option without externally justified bounds; common residual factors
 or missing readouts require other models.
+
+## Optional independent offset domains by calibration epoch
+
+Replace both global offset arguments with `--epochs epochs.csv` and
+`--epochs-sha256 YOUR_RECORDED_EPOCH_SHA256`. The manifest must have the
+header `device,slot,epoch,offset_lower,offset_upper`, exactly one row for
+every planned key, and one consistent closed range per epoch. Freeze the
+manifest separately from the prediction roster; neither may be selected in
+response to held readings.
+
+An offset is shared within each epoch; different epoch offsets can take
+any combination in their declared ranges. The contrast is additive across
+slots at fixed weights, so its extrema are sums of the epoch contributions'
+extrema. Devices may appear in multiple epochs and retain one overall
+device weight across all slots. The two reported witness columns give
+feasible *vectors* of epoch offsets (all lower or all upper witnesses
+together), optionally with allowed per-slot residuals. This additivity
+does not apply to whole-device coverage counts when a device spans epochs,
+nor when epoch offsets have joint constraints.
