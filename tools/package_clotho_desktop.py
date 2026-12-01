@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Build or check the offline Clotho desktop download, using only the stdlib."""
+
+import argparse
+import io
+from pathlib import Path
+import stat
+import sys
+import zipfile
+
+APP = Path(__file__).resolve().parents[1] / "apps" / "clotho-desktop"
+DEFAULT_ZIP = APP / "downloads" / "Clotho_Interactive_Windows.zip"
+PREFIX = "Clotho_Interactive/"
+STAMP = (2026, 12, 1, 0, 0, 0)  # Fixed ZIP metadata, not build time.
+# Explicit allowlist: never accidentally bundle a user's CSV or a test artifact.
+FILES = (
+    "START_Clotho.cmd",
+    "index.html",
+    "csv3d.js",
+    "csv3d.css",
+    "rram.html",
+    "app.js",
+    "model.js",
+    "examples.js",
+    "README.md",
+    "Clotho_CSV_ML_Colab.ipynb",
+    "samples/01_rail_active.csv",
+    "samples/02_wide_rail.csv",
+    "samples/03_interior.csv",
+    "samples/04_predict_no_truth.csv",
+    "samples/3d_sensor_demo.csv",
+    "samples/3d_sweep_demo.csv",
+    "samples/Clotho_Practice_Synthetic.csv",
+)
+
+
+def source_bytes(app=APP):
+    output = {}
+    for name in FILES:
+        path = app / name
+        if path.is_symlink() or path.resolve() != app.resolve() / name:
+            raise ValueError(f"Package source may not be a symlink: {name}")
+        contents = path.read_bytes()
+        if name.endswith(".cmd"):
+            # Git normally checks this out as CRLF; also support an LF source export.
+            contents = contents.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        output[PREFIX + name] = contents
+    return output
+
+
+def verify(archive, expected):
+    with zipfile.ZipFile(archive) as zipped:
+        entries = zipped.infolist()
+        actual = [entry.filename for entry in entries]
+        if len(actual) != len(set(actual)):
+            raise ValueError("Archive contains duplicate paths")
+        missing = sorted(set(expected) - set(actual))
+        extra = sorted(set(actual) - set(expected))
+        if missing or extra:
+            raise ValueError(f"Archive file list differs: missing={missing}; extra={extra}")
+        for entry in entries:
+            if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG):
+                raise ValueError(f"Archive entry is not a regular file: {entry.filename}")
+            data = expected[entry.filename]
+            if entry.file_size != len(data) or zipped.read(entry) != data:
+                raise ValueError(f"Archive payload differs: {entry.filename}")
+
+
+def build(expected):
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as zipped:
+        for name, contents in expected.items():
+            info = zipfile.ZipInfo(name, date_time=STAMP)
+            info.create_system = 3  # Platform-independent metadata.
+            zipped.writestr(info, contents, compress_type=zipfile.ZIP_DEFLATED)
+    verify(result, expected)
+    return result.getvalue()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=DEFAULT_ZIP,
+                        help="ZIP to write or verify (default: desktop download)")
+    parser.add_argument("--check", action="store_true",
+                        help="verify the archive file list and exact uncompressed bytes without writing")
+    args = parser.parse_args()
+    try:
+        expected = source_bytes()
+        if args.check:
+            verify(args.output, expected)
+        else:
+            path = args.output.resolve()
+            if any(path == (APP / name).resolve() for name in FILES):
+                raise ValueError("Output would overwrite a package source")
+            path.write_bytes(build(expected))
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        print(f"Clotho desktop ZIP: {exc}", file=sys.stderr)
+        return 1
+    print(f"{'Verified' if args.check else 'Built and verified'} {len(expected)} files: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
