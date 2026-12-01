@@ -42,17 +42,22 @@ function draw(){
   svg+='<line x1="102" x2="850" y1="'+y(vy)+'" y2="'+y(vy)+'" stroke="#dde7df"/><text x="93" y="'+(y(vy)+4)+'" text-anchor="end">'+tick(vy)+'</text><text x="'+x(vx)+'" y="257" text-anchor="middle">'+tick(vx)+'</text>';
  }
  svg+='<text x="480" y="280" text-anchor="middle">讀取電壓（V）</text></g>';
+ let isolatedTruth="";
  for(const [key,color,dash] of [["current","#13241d",""],["bounded","#176144",""],["additive","#a04930","8 6"]]){
   let path="", pen=false, dots="";
-  for(const r of d.rows){
+  for(const [i,r] of d.rows.entries()){
    if(r[key]===null){pen=false;continue;}
    const px=x(r.v).toFixed(3),py=y(r[key]).toFixed(3);
    path+=(pen?"L":"M")+px+" "+py;pen=true;
    if(d.rows.length<160)dots+='<circle cx="'+px+'" cy="'+py+'" r="2.5" fill="'+color+'"/>';
+   else if(key==="current" && d.rows[i-1]?.current==null && d.rows[i+1]?.current==null){
+    // A move-only SVG path never renders; draw lone measurements above both model curves.
+    isolatedTruth+='<circle cx="'+px+'" cy="'+py+'" r="3.25" stroke="white" stroke-width="1" fill="'+color+'"/>';
+   }
   }
   if(path)svg+='<path d="'+path+'" stroke="'+color+'" stroke-dasharray="'+dash+'" stroke-width="2.5" fill="none"/>'+dots;
  }
- $("plot").innerHTML=svg;
+ $("plot").innerHTML=svg+isolatedTruth;
 }
 function example(key){
  request++; $("file").value="";currentText=globalThis.ClothoExamples[key];currentName=descriptions[key];run();

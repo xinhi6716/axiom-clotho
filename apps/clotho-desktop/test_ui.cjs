@@ -23,6 +23,16 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  assert.match(el.status.textContent,/my-own-file.csv/);
  el.device.value=[...m.run(m.parse(csv)).devices.keys()][1];el.device.f.change();
  el.download.f.click();assert.equal(filename,"Clotho_predictions.csv");assert.equal((await exported.text()).trim().split(/\r?\n/).length,33);
+ // Long output can suppress regular point markers, but isolated known truth
+ // has no adjacent line segment and must remain visible. Zero is known truth.
+ const trainOnly=csv.trimEnd().split(/\r?\n/).filter((row,i)=>i===0 || row.startsWith("train,"));
+ const sparse=Array.from({length:160},(_,step)=>[ "test", "9", "long", step, step/100, 0, 0,
+  ({0:0,34:0.8,35:0.9,159:-1})[step]??"" ].join(","));
+ await el.file.f.change(e("long-sparse.csv",[...trainOnly,...sparse].join("\n")));
+ assert.match(el.coverage.textContent,/4\/160/);
+ const lone=el.plot.innerHTML.match(/<circle[^>]*fill="#13241d"\/>/g)??[];
+ assert.equal(lone.length,2);
+ assert.ok(el.plot.innerHTML.lastIndexOf(lone[1])>el.plot.innerHTML.lastIndexOf('stroke="#a04930"'));
  await el.file.f.change(e("broken.csv","wrong header"));assert.ok(el.results.hidden);assert.match(el.status.textContent,/表頭/);
  examples[0].f.click();assert.equal(el.metricD.textContent,"−89.9%");
  console.log("PASS: UI bootstrap, three controls, imported file, device chart, export, error/recovery (DOM test harness).");
