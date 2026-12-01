@@ -144,7 +144,7 @@ class BoundedResidualTests(unittest.TestCase):
             self.assertIn(b"SHA-256 mismatch", bad.stderr)
 
 
-def run_epochs(rows, assignments, bounds, *, residuals=False):
+def run_epochs(rows, assignments, bounds, *, residuals=False, difference=None):
     from tools.paired_affine_offset_mae import EPOCHS
     header = HEADER.rstrip() + (",residual_bound" if residuals else "") + "\n"
     r = (header + "".join(f"{d},{i},{a},{b},{s}" + (f",{h}" if residuals else "") + "\n"
@@ -153,7 +153,8 @@ def run_epochs(rows, assignments, bounds, *, residuals=False):
     manifest = (",".join(EPOCHS) + "\n" + "".join(f"{d},{i},{e},{bounds[e][0]},{bounds[e][1]}\n"
                  for (d, i, *_), e in zip(rows, assignments))).encode()
     return audit(r, hashlib.sha256(r).hexdigest(), io.StringIO(y), bounded_residuals=residuals,
-                 epochs_bytes=manifest, epochs_digest=hashlib.sha256(manifest).hexdigest())
+                 epochs_bytes=manifest, epochs_digest=hashlib.sha256(manifest).hexdigest(),
+                 max_epoch_difference=difference)
 
 
 class EpochOffsetMaeTests(unittest.TestCase):
@@ -219,3 +220,75 @@ class EpochOffsetMaeTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertFalse(result.stdout)
                 self.assertIn(error, result.stderr)
+
+
+class LinkedEpochMaeTests(unittest.TestCase):
+    def test_diagonal_edge_changes_strict_decision_and_corner_only_is_wrong(self):
+        rows = [("A", 0, 1, -1, 1, 0, 0), ("B", 0, -1, 1, 1, 0, 0),
+                ("C", 0, 0, 3, 0, 0, 0)]
+        bounds = {"x": (-1, 1), "y": (-1, 1)}
+        parts = ["x", "y", "x"]
+        box = run_epochs(rows, parts, bounds)
+        self.assertEqual(box["epoch_offset_bounds_exact"], ["-7/3", "1/3"])
+        linked = run_epochs(rows, parts, bounds, difference="1")
+        self.assertEqual(linked["epoch_offset_bounds_exact"], ["-5/3", "-1/3"])
+        self.assertEqual(linked["epoch_offset_decision"], "A_BETTER")
+        self.assertEqual(linked["epoch_witness_offsets_exact"], {"x": ["0", "-1"], "y": ["-1", "0"]})
+        same = run_epochs(rows, parts, bounds, difference="0")
+        self.assertEqual(same["epoch_offset_bounds_exact"], ["-1", "-1"])
+        with self.assertRaisesRegex(ValueError, "no feasible"):
+            run_epochs(rows, parts, {"x": (1, 1), "y": (-1, -1)}, difference="1")
+
+    def test_small_exact_grid_and_residual_corners(self):
+        from itertools import product
+        rng = random.Random(2026120204)
+        for _ in range(125):
+            rows = [(rng.choice("ABC"), i, rng.randint(-3, 3), rng.randint(-3, 3),
+                     rng.randint(-2, 2), rng.randint(-3, 3), rng.randint(0, 1))
+                    for i in range(rng.randint(2, 6))]
+            parts = ["x", "y"] + [rng.choice("xy") for _ in rows[2:]]
+            bounds = {"x": (-1, 1), "y": (0, 1)}
+            diff = rng.randint(0, 4) / 2
+            n = Counter(d for d, *_ in rows)
+            def values(x, y):
+                for es in product(*[(-h, h) for *_, h in rows]):
+                    val = Q(0)
+                    for ((d, _, a, b, s, z, _), e, h) in zip(rows, parts, es):
+                        t = z + s * (x if e == "x" else y) + h
+                        val += Q(abs(t-a)-abs(t-b), len(n)*n[d])
+                    yield val
+            scores = [v for x in range(-2, 3) for y in range(0, 3) if abs(x-y) <= 2*diff
+                      for v in values(Q(x, 2), Q(y, 2))]
+            got = run_epochs(rows, parts, bounds, residuals=True, difference=str(diff))
+            self.assertEqual(list(map(Q, got["epoch_offset_bounds_exact"])), [min(scores), max(scores)])
+            w = got["epoch_witness_offsets_exact"]
+            a, b = ((Q(w["x"][i]), Q(w["y"][i])) for i in (0, 1))
+            self.assertLessEqual(abs(a[0]-a[1]), diff)
+            self.assertLessEqual(abs(b[0]-b[1]), diff)
+            self.assertEqual([min(values(*a)), max(values(*b))], [min(scores), max(scores)])
+
+    def test_hard_cap_fails_closed_before_cell_expansion(self):
+        from unittest.mock import patch
+        rows = [("A", 0, 1, 0, 1, 0, 0), ("A", 1, -1, 0, 1, 0, 0)]
+        with patch("tools.paired_affine_offset_mae.MAX_LINKED_CANDIDATES", 1):
+            with self.assertRaisesRegex(ValueError, "work cap exceeded"):
+                run_epochs(rows, ["x", "y"], {"x": (-2, 2), "y": (-2, 2)}, difference="1")
+
+    def test_cli_accepts_only_a_feasible_linked_pair(self):
+        script = Path(__file__).resolve().parents[1] / "tools/paired_affine_offset_mae.py"
+        r, digest, y = data([("A", 0, 1, -1, 1, 0), ("B", 0, -1, 1, 1, 0)])
+        epochs = (b"device,slot,epoch,offset_lower,offset_upper\n"
+                  b"A,0,x,-1,1\nB,0,y,-1,1\n")
+        with tempfile.TemporaryDirectory() as folder:
+            roster, readings, manifest = [Path(folder, name) for name in ("r", "y", "e")]
+            roster.write_bytes(r)
+            readings.write_text(y, encoding="utf-8")
+            manifest.write_bytes(epochs)
+            call = [sys.executable, str(script), str(roster), str(readings), "--roster-sha256", digest,
+                    "--epochs", str(manifest), "--epochs-sha256", hashlib.sha256(epochs).hexdigest(),
+                    "--max-epoch-difference"]
+            valid = subprocess.run(call+["1"], capture_output=True, check=True)
+            self.assertEqual(json.loads(valid.stdout)["epoch_offset_bounds_exact"], ["-1", "1"])
+            invalid = subprocess.run(call+["-1"], capture_output=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse(invalid.stdout)

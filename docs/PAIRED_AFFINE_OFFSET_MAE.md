@@ -74,3 +74,18 @@ feasible *vectors* of epoch offsets (all lower or all upper witnesses
 together), optionally with allowed per-slot residuals. This additivity
 does not apply to whole-device coverage counts when a device spans epochs,
 nor when epoch offsets have joint constraints.
+
+### Two linked epoch offsets
+
+With exactly two epochs, `--max-epoch-difference D` additionally constrains
+`|offset_epoch_1 - offset_epoch_2| <= D`. This hard bound must come from
+independent reference evidence, not a fitted correlation or held outcomes.
+The audit evaluates every feasible vertex of the profile's knot rectangles
+clipped to the difference band, including vertices **on the diagonal band
+edges** between knots. It rejects an empty domain or a conservative
+candidate count above 250,000; it does not approximate or silently revert to
+the unconstrained domain. Epoch witness vectors are joint and attainable;
+ties pick the lexicographically smallest offset vector in sorted epoch order.
+Marginal-box output remains a conservative unlinked comparison, even if the
+difference constraint contracts the true marginal ranges. Leave this option
+off when the relationship is unknown.

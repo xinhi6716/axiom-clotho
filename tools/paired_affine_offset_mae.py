@@ -22,6 +22,7 @@ ROSTER = ("device", "slot", "prediction_a", "prediction_b", "offset_loading")
 READINGS = ("device", "slot", "reading")
 BOUNDED_ROSTER = (*ROSTER, "residual_bound")
 EPOCHS = ("device", "slot", "epoch", "offset_lower", "offset_upper")
+MAX_LINKED_CANDIDATES = 250_000
 
 
 class OffsetSweep:
@@ -58,6 +59,48 @@ class OffsetSweep:
         return minimum, maximum
 
 
+    def at_points(self, points):
+        """Evaluate sorted queries and slope changes in one forward pass."""
+        result = {}
+        prior, value, slope = self.low, self.at_low, self.slope
+        change = iter(sorted(self.jumps.items()))
+        event = next(change, None)
+        for point in sorted(points):
+            while event is not None and event[0] <= point:
+                knot, jump = event
+                value += slope * (knot - prior)
+                prior = knot
+                slope += jump
+                event = next(change, None)
+            result[point] = value + slope * (point - prior)
+        return result
+
+
+def linked_extrema(lower, upper, difference):
+    """Extrema at feasible vertices of the clipped two-axis knot rectangles."""
+    x_name, y_name = sorted(lower)
+    a, b = lower[x_name], lower[y_name]
+    x = sorted({a.low, a.high, *a.jumps, *upper[x_name].jumps})
+    y = sorted({b.low, b.high, *b.jumps, *upper[y_name].jumps})
+    if a.low > b.high + difference or b.low > a.high + difference:
+        raise ValueError("linked epoch domains have no feasible offset pair")
+    if len(x) * len(y) + 2 * (len(x) + len(y)) > MAX_LINKED_CANDIDATES:
+        raise ValueError("linked epoch candidate work cap exceeded")
+    points = {(u, v) for u in x for v in y if abs(u - v) <= difference}
+    for side in {-difference, difference}:
+        points.update((u, u + side) for u in x if b.low <= u + side <= b.high)
+        points.update((v - side, v) for v in y if a.low <= v - side <= a.high)
+    x_values, y_values = {u for u, _ in points}, {v for _, v in points}
+    lx, ly = a.at_points(x_values), b.at_points(y_values)
+    ux, uy = upper[x_name].at_points(x_values), upper[y_name].at_points(y_values)
+    minimum = min((lx[u] + ly[v], u, v) for u, v in points)
+    maximum = min((-ux[u] - uy[v], u, v) for u, v in points)
+    return minimum[0], -maximum[0], {
+        x_name: [str(minimum[1]), str(maximum[1])],
+        y_name: [str(minimum[2]), str(maximum[2])],
+    }
+
+
 def epoch_domains(raw, expected, planned):
     if not DIGEST.fullmatch(expected):
         raise ValueError("expected lowercase 64-digit epoch SHA-256")
@@ -82,7 +125,8 @@ def epoch_domains(raw, expected, planned):
 
 
 def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=None, margin="0",
-          *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None):
+          *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None,
+          max_epoch_difference=None):
     """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
@@ -93,6 +137,11 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     if tolerance < 0:
         raise ValueError("margin must be nonnegative")
     epochs = epochs_bytes is not None
+    linked = max_epoch_difference is not None
+    if linked:
+        difference = exact_decimal(max_epoch_difference, "maximum epoch difference")
+        if not epochs or difference < 0:
+            raise ValueError("linked mode requires epoch manifest and nonnegative maximum difference")
     if epochs != (epochs_digest is not None):
         raise ValueError("provide both epoch manifest and its SHA-256")
     if epochs:
@@ -111,6 +160,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
 
     if epochs:
         groups, domains = epoch_domains(epochs_bytes, epochs_digest, pending)
+        if linked and len(domains) != 2:
+            raise ValueError("linked mode requires exactly two epochs")
     else:
         lo = exact_decimal(offset_low, "offset lower")
         hi = exact_decimal(offset_high, "offset upper")
@@ -148,17 +199,21 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
     if pending:
         raise ValueError(f"readings missing {len(pending)} frozen slots; first: {min(pending)!r}")
 
-    low_total = high_total = Fraction(0)
-    witnesses = {}
-    for epoch in sorted(domains):
-        minimum, maximum = lower_sweeps[epoch].extrema()
-        if bounded_residuals:
-            _, maximum = upper_sweeps[epoch].extrema()
-        low_total += minimum[0]
-        high_total += maximum[0]
-        witnesses[epoch] = [str(minimum[1]), str(maximum[1])]
+    if linked:
+        low_total, high_total, witnesses = linked_extrema(lower_sweeps, upper_sweeps, difference)
+    else:
+        low_total = high_total = Fraction(0)
+        witnesses = {}
+        for epoch in sorted(domains):
+            minimum, maximum = lower_sweeps[epoch].extrema()
+            if bounded_residuals:
+                _, maximum = upper_sweeps[epoch].extrema()
+            low_total += minimum[0]
+            high_total += maximum[0]
+            witnesses[epoch] = [str(minimum[1]), str(maximum[1])]
     chosen = "epoch_offset" if epochs else "common_offset"
-    assumptions = ("frozen_signed_loading_times_partitioned_epoch_offsets"
+    assumptions = ("frozen_signed_loading_times_linked_epoch_offsets" if linked else
+                   "frozen_signed_loading_times_partitioned_epoch_offsets"
                    if epochs else "frozen_loading_times_one_common_offset")
     report = {
         "schema_version": 1,
@@ -179,6 +234,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         report["epoch_sha256"] = epochs_digest
         report["offset_domains_exact"] = {key: list(map(str, val)) for key, val in domains.items()}
         report["epoch_witness_offsets_exact"] = witnesses
+        if linked:
+            report["max_epoch_difference_exact"] = str(difference)
     else:
         report["offset_domain_exact"] = list(map(str, domains[None]))
         report["witness_offsets_exact"] = witnesses[None]
@@ -194,6 +251,7 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--epochs", type=Path, help="frozen per-slot calibration epoch assignment")
     parser.add_argument("--epochs-sha256", help="independently recorded epoch manifest digest")
+    parser.add_argument("--max-epoch-difference", help="external hard absolute difference for exactly two epochs")
     parser.add_argument("--margin", default="0", help="nonnegative strict advantage threshold")
     parser.add_argument("--bounded-residuals", action="store_true",
                         help="require an externally justified residual_bound for every frozen slot")
@@ -204,7 +262,8 @@ def main(argv=None):
                            args.offset_low, args.offset_high, args.margin,
                            bounded_residuals=args.bounded_residuals,
                            epochs_bytes=args.epochs.read_bytes() if args.epochs else None,
-                           epochs_digest=args.epochs_sha256)
+                           epochs_digest=args.epochs_sha256,
+                           max_epoch_difference=args.max_epoch_difference)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
