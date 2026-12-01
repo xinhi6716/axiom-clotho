@@ -41,16 +41,29 @@ FILES = (
 
 
 def source_bytes(app=APP):
-    output = {}
-    for name in FILES:
-        path = app / name
-        if path.is_symlink() or path.resolve() != app.resolve() / name:
+    root = app.resolve()
+
+    def fingerprint(path, name):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or path.resolve() != root / name:
             raise ValueError(f"Package source may not be a symlink: {name}")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Package source is not a regular file: {name}")
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    # Capture all source fingerprints before the first read. An edit to an
+    # already-read or not-yet-read source could otherwise mix two versions.
+    sources = [(root / name, name, fingerprint(root / name, name)) for name in FILES]
+    output = {}
+    for path, name, _ in sources:
         contents = path.read_bytes()
         if name.endswith(".cmd"):
             # Git normally checks this out as CRLF; also support an LF source export.
             contents = contents.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         output[PREFIX + name] = contents
+    for path, name, before in sources:
+        if fingerprint(path, name) != before:
+            raise ValueError(f"Package source changed while packaging: {name}")
     return output
 
 

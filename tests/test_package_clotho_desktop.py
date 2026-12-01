@@ -118,6 +118,37 @@ class DesktopPackageTests(unittest.TestCase):
             self.assertEqual(source[desktop.PREFIX + "START_Clotho.cmd"], b"one\r\ntwo\r\n")
             self.assertNotIn(desktop.PREFIX + "samples/not-for-publication.csv", source)
 
+    def test_sources_changed_during_read_are_not_published_as_mixed_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(desktop, "FILES", ("page.html", "ui.js")):
+            root = Path(tmp)
+            first = root / "page.html"
+            second = root / "ui.js"
+            first.write_bytes(b"version 1")
+            second.write_bytes(b"version 1")
+            read_bytes = Path.read_bytes
+
+            def read_with_concurrent_edit(path):
+                if path == second:
+                    first.write_bytes(b"revised HTML")
+                    second.write_bytes(b"revised script")
+                return read_bytes(path)
+
+            self.assertEqual(desktop.source_bytes(root), {
+                desktop.PREFIX + "page.html": b"version 1",
+                desktop.PREFIX + "ui.js": b"version 1",
+            })
+            with patch.object(Path, "read_bytes", read_with_concurrent_edit):
+                with self.assertRaisesRegex(ValueError, "changed while packaging: page.html"):
+                    desktop.source_bytes(root)
+
+    def test_nonregular_source_rejected_before_attempting_read(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(desktop, "FILES", ("index.html",)):
+            root = Path(tmp)
+            (root / "index.html").mkdir()
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("must not open a nonregular path")):
+                with self.assertRaisesRegex(ValueError, "not a regular file: index.html"):
+                    desktop.source_bytes(root)
+
     def test_nonportable_compression_rejected_even_with_exact_payload(self):
         expected = {"demo.txt": b"same"}
         for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
