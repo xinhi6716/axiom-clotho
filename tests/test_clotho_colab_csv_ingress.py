@@ -1,6 +1,7 @@
 """Verify the notebook upload boundary without requiring a hosted Colab session."""
 
 import ast
+import codecs
 import csv
 import importlib.util
 import io
@@ -23,7 +24,7 @@ class ColabCsvIngressTests(unittest.TestCase):
         tree = ast.parse("".join(notebook["cells"][2]["source"]))
         function = next(node for node in tree.body
                         if isinstance(node, ast.FunctionDef) and node.name == "read_uploaded_csv")
-        scope = {"csv": csv, "io": io, "pd": pd}
+        scope = {"codecs": codecs, "csv": csv, "io": io, "pd": pd}
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(NOTEBOOK), "exec"), scope)
         cls.parse = staticmethod(scope["read_uploaded_csv"])
 
@@ -56,6 +57,29 @@ class ColabCsvIngressTests(unittest.TestCase):
         baseline = self.pd.read_csv(io.BytesIO(data), encoding="utf-8-sig",
                                    dtype="string", keep_default_na=False)
         self.pd.testing.assert_frame_equal(actual, baseline)
+
+    def test_bom_marked_utf16_both_endiannesses_preserve_text_and_validate_rows(self):
+        tsv = '組別\t說明\t值\r\n001\t"第一\r\n行"\t2\r\n1\t單列\t\r\n'
+        for bom, encoding in ((codecs.BOM_UTF16_LE, "utf-16-le"),
+                              (codecs.BOM_UTF16_BE, "utf-16-be")):
+            with self.subTest(encoding=encoding):
+                frame = self.parse(bom + tsv.encode(encoding), encoding="auto", delimiter="\t")
+                expected = [["001", "第一\r\n行", "2"], ["1", "單列", ""]]
+                self.assertEqual(frame.columns.tolist(), ["組別", "說明", "值"])
+                self.assertEqual(frame.values.tolist(), expected)
+                malformed = (tsv + "2\t缺整格\r\n").encode(encoding)
+                with self.assertRaisesRegex(ValueError, "欄數不符"):
+                    self.parse(bom + malformed, encoding="auto", delimiter="\t")
+
+    def test_auto_keeps_utf8_and_rejects_ambiguous_or_corrupt_payloads(self):
+        for encoded in (b"device,value\n001,1\n", codecs.BOM_UTF8 + b"device,value\n001,1\n"):
+            frame = self.parse(encoded, encoding="auto", delimiter=",")
+            self.assertEqual(frame.iloc[0].tolist(), ["001", "1"])
+        for encoded, error in ((codecs.BOM_UTF16_BE + b"a", "FILE_ENCODING"),
+                               ("a,b\n1,2".encode("utf-16-le"), "NUL"),
+                               ("a,b\n1,2".encode("utf-32"), "UTF-32")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.parse(encoded, encoding="auto", delimiter=",")
 
     def test_invalid_quoting_and_empty_upload(self):
         with self.assertRaisesRegex(ValueError, "格式無法解析"):
