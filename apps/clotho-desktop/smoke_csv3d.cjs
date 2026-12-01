@@ -77,6 +77,13 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.doesNotMatch(txt(t('legend')),/Infinity/);
   const ticks=JSON.parse(render()).filter(([name])=>name==='fillText').map(([,args])=>args[0]);
   for(const tick of ['1000000','1000000.5','1000001'])assert.ok(ticks.includes(tick),'missing X tick '+tick);
+  // A real decimal outside binary64 must not become a measured zero or alter color semantics.
+  const small=Buffer.from('x,y,z,c\n1,0,0,0\n-1e-999,1,1,2\n+0.000e-999,2,2,1e-999\n5e-324,3,3,5e-324');
+  t('file').onchange({target:{files:[csv('out-of-range.csv',small)]}});await new Promise(setImmediate);
+  assert.match(txt(t('legend')),/3 點.*略過 1/);
+  assert.match(txt(t('legend')),/顏色數值超出範圍：灰藍/);
+  assert.ok(t('legend').children.some(c=>c.className==='gradient'),'invalid decimal must not force categorical color');
+  assert.equal(t('table').children[1].children[1].children[0].textContent,'-1e-999','keep original value in preview');
   const gaps=Buffer.from('x,y,z,note\r\n1,2,3,"two\nlines"\r\n,,,\r\n\r\n3,4,5,b\r\n"","","",""\r\n5,6,7,c\r\n6,7,8,d');
   t('file').onchange({target:{files:[csv('gaps.csv',gaps)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/gaps\.csv.*6 筆.*4 欄/);

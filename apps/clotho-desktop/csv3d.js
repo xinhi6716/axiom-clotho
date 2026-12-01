@@ -4,7 +4,13 @@ const $=id=>document.getElementById(id), canvas=$('plot'), ctx=canvas.getContext
 const palette=['#7468ff','#39deed','#bff276','#ffd28e'], cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
-const num=s=>/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)&&Number.isFinite(Number(s))?Number(s):NaN;
+const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE][+-]?\d+)?$/;
+function num(s){
+  const m=decimal.exec(s);if(!m)return NaN;
+  const n=Number(s);
+  // Preserve a genuine zero, but do not plot a nonzero decimal rounded to zero.
+  return Number.isFinite(n)&&(n!==0||!/[1-9]/.test(m[1]))?n:NaN;
+}
 const missing=s=>!s||/^(?:na|n\/a|null|nan)$/i.test(s);
 function labels(values){
   const distinct=new Set(values).size;
@@ -63,7 +69,15 @@ function parse(raw){
   }
   const bad=data.find(r=>r.row.length!==names.length);
   if(bad)throw Error('第 '+bad.record+' 筆有 '+bad.row.length+' 欄；欄名列有 '+names.length+' 欄，請檢查分隔符或引號。');
-  const columns=names.map((_,i)=>{let count=0,values=0,min=Infinity,max=-Infinity;for(const {row} of data){const val=row[i],v=num(val);if(!missing(val))values++;if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v)}}return{count,values,min,max};});
+  const columns=names.map((_,i)=>{
+    let count=0,values=0,decimalValues=0,min=Infinity,max=-Infinity;
+    for(const {row} of data){
+      const val=row[i],v=num(val);
+      if(!missing(val)){values++;if(Number.isFinite(v)||decimal.test(val))decimalValues++;}
+      if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v);}
+    }
+    return{count,values,decimalValues,min,max};
+  });
   return {names,data,columns};
 }
 function status(s,error=false){$('status').textContent=s;$('status').toggleAttribute('data-error',error);}
@@ -146,20 +160,26 @@ function recalibrate(){
   $('groupWrap').hidden=$('modeNote').hidden=!line;
   const hint=$('hint'),legend=$('legend');legend.replaceChildren();$('tip').hidden=true;
   const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
-  let skipped=0,cont=ci>=0&&ds.columns[ci].count>0&&ds.columns[ci].count===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
+  let skipped=0,cont=ci>=0&&ds.columns[ci].values>0&&ds.columns[ci].decimalValues===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
+  let invalidColor=0;
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
       if(!v.every(Number.isFinite)){skipped++;if(line)breaks.set(g,(breaks.get(g)||0)+1);continue;}
       for(let i=0;i<3;i++){ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);}
-      const c=ci<0?'':r.row[ci];
-      if(ci>=0&&!missing(c)){if(cont){const f=num(c);colRange[0]=Math.min(colRange[0],f);colRange[1]=Math.max(colRange[1],f);}else if(!seen.has(c)&&seen.size<=cats.length)seen.set(c,seen.size);}
-      raw.push({v,k,c,key:JSON.stringify([g,breaks.get(g)||0])});
+      const c=ci<0?'':r.row[ci], f=cont?num(c):NaN;
+      if(ci>=0&&!missing(c)){
+        if(cont){
+          if(Number.isFinite(f)){colRange[0]=Math.min(colRange[0],f);colRange[1]=Math.max(colRange[1],f);}
+          else invalidColor++;
+        }else if(!seen.has(c)&&seen.size<=cats.length)seen.set(c,seen.size);
+      }
+      raw.push({v,k,c,f,key:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
   const n=raw.length, stride=Math.max(1,Math.ceil(n/limit));
   const sampled=line&&n>limit?sampleLines(raw):null;
-  const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?colorRamp(interval(...colRange,num(p.c))):cats[seen.get(p.c)]||'#a0acbf';
+  const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?(Number.isFinite(p.f)?colorRamp(interval(...colRange,p.f)):'#8694aa'):cats[seen.get(p.c)]||'#a0acbf';
   const displayPoints=sampled?sampled.sample:stride>1?raw.filter((_,i)=>i%stride===0):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
   graph={points,ranges,xyz,line,ci,hasPoints:n>0};
@@ -169,6 +189,7 @@ function recalibrate(){
       if(cont&&colRange[0]!==Infinity){const sw=el('span','');sw.className='gradient';const [lo,hi]=labels(colRange);legend.append(el('span',lo),sw,el('span',hi));}
       else if(!cont){let i=0;for(const [k] of seen){if(i>=cats.length){legend.append(el('span','其餘類別：灰色'));break;}const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}}
       if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
+      if(invalidColor)legend.append(el('span','顏色數值超出範圍：灰藍'));
     }
     const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+sampled.shown.toLocaleString('zh-TW')+'/'+sampled.total.toLocaleString('zh-TW')+' 段，'+n.toLocaleString('zh-TW')+' 筆有效）':
       stride>1?'・等距抽樣（'+n.toLocaleString('zh-TW')+' 筆有效）':'';
