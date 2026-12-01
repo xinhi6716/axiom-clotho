@@ -36,3 +36,25 @@ devices cover. These are identification bounds on a fixed roster, not a
 confidence interval, future-device coverage guarantee, or evidence of actual
 common drift. Separate gains, device-specific offsets, and additional noise
 require a different model, not a narrower offset interval.
+
+## Separate acquisition epochs
+
+When distinct calibration references support separate offsets, replace both
+`--offset-low` and `--offset-high` with
+`--epochs epochs.csv --epochs-sha256 FROZEN_EPOCH_MANIFEST_SHA256`. The manifest
+header is `device,slot,epoch,offset_lower,offset_upper`. It must enumerate every
+frozen roster key once, repeat the same exact numeric bounds for all slots of
+an epoch, and place every slot of a device in one epoch. A device that spans
+epochs is rejected; treating its parts as separate devices would change the
+estimand. Freeze the manifest and its hash before examining outcomes.
+
+The feasible offsets must form a Cartesian product of the declared closed
+ranges: there is no equality, common systematic term, or other constraint
+tying them together. This is a statement about possible offsets, not about
+statistical independence. The audit sums the minimum and maximum covered
+device counts across disjoint epoch rosters, then divides by the original
+total number of devices. The two ordered witnesses per epoch attain the
+overall minimum and maximum, respectively, when combined into offset vectors.
+With radius 0.5 and the two devices in the example above, the upper bound
+changes from 1/2 to 1 only if each device belongs to a different epoch and the
+separate offsets truly can vary across their full ranges.

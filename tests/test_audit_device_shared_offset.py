@@ -77,3 +77,64 @@ class SharedOffsetAudit(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(result.stdout)
             self.assertIn(b"readings missing", result.stderr)
+
+
+class EpochOffsetAudit(unittest.TestCase):
+    def setUp(self):
+        from tools.audit_device_shared_offset import audit_epochs
+
+        self.audit = audit_epochs
+        self.roster = b"device,slot,prediction\nA,0,0\nA,1,0\nB,0,2\n"
+        self.readings = "device,slot,reading\nA,0,0\nB,0,0\nA,1,0\n"
+        self.header = b"device,slot,epoch,offset_lower,offset_upper\n"
+        self.assignments = b"A,0,E1,0,2\nA,1,E1,0,2\nB,0,E2,0,2\n"
+
+    def run_case(self, assignments=None, digest=None):
+        epochs = self.header + (self.assignments if assignments is None else assignments)
+        return self.audit(self.roster, hashlib.sha256(self.roster).hexdigest(),
+                          io.StringIO(self.readings), ".5", epochs,
+                          hashlib.sha256(epochs).hexdigest() if digest is None else digest)
+
+    def test_distinct_epochs_recover_simultaneous_coverage(self):
+        single = self.run_case(self.assignments.replace(b"E2", b"E1"))
+        separated = self.run_case()
+        self.assertEqual(single["coverage_bounds_exact"], ["0", "1/2"])
+        self.assertEqual(separated["coverage_bounds_exact"], ["0", "1"])
+        self.assertEqual(separated["device_count"], 2)
+        self.assertEqual(separated["slot_count"], 3)
+        self.assertEqual(separated["epochs"]["E1"]["witness_offsets_exact"], ["5/4", "0"])
+        self.assertEqual(separated["epochs"]["E2"]["witness_offsets_exact"], ["0", "3/2"])
+        self.assertEqual(separated, self.run_case(b"".join(reversed(self.assignments.splitlines(True))))
+                         | {"epochs_sha256": separated["epochs_sha256"]})
+
+    def test_rejects_cross_epoch_devices_and_manifest_inconsistencies(self):
+        for rows, error in (
+            (self.assignments.replace(b"A,1,E1", b"A,1,E2"), "spans multiple epochs"),
+            (self.assignments.replace(b"A,1,E1,0,2", b"A,1,E1,1,2"), "inconsistent offset range"),
+            (self.assignments.replace(b"A,1", b"Q,1"), "not in frozen roster"),
+            (self.assignments.replace(b"A,1", b"A,0"), "duplicate"),
+            (self.assignments.splitlines(keepends=True)[0], "epochs missing 2 frozen slots"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.run_case(rows)
+        with self.assertRaisesRegex(ValueError, "epochs SHA-256 mismatch"):
+            self.run_case(digest="0" * 64)
+
+    def test_epoch_cli_and_mode_selection(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_device_shared_offset.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            roster, readings, epochs = [path / (name + ".csv")
+                                        for name in ("roster", "readings", "epochs")]
+            roster.write_bytes(self.roster)
+            readings.write_text(self.readings)
+            manifest = self.header + self.assignments
+            epochs.write_bytes(manifest)
+            cmd = [sys.executable, str(script), str(roster), str(readings),
+                   "--roster-sha256", hashlib.sha256(self.roster).hexdigest(),
+                   "--radius", ".5", "--epochs", str(epochs)]
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+            cmd += ["--epochs-sha256", hashlib.sha256(manifest).hexdigest()]
+            result = subprocess.run(cmd, capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), self.run_case())
+            self.assertEqual(subprocess.run(cmd + ["--offset-low", "0"], capture_output=True).returncode, 2)
