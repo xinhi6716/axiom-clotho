@@ -36,7 +36,9 @@ zero-based acquisition `index`, `voltage_V`, `current_A`, and optional
 selected cells; blanks are never rewritten as zeros. The index enumerates the selected
 `Data Value` rows, not physical source lines or device IDs. Use the tagged
 reader separately to inspect source line positions. Invalid or ambiguous
-tagged exports fail, and existing output files are never overwritten.
+tagged exports fail, and existing output files are never overwritten. The final
+name is published only after a complete write, on a filesystem supporting hard
+links.
 
 For source lineage, record the raw acquisition artifact's SHA-256 when it is
 frozen and then pass `--source-sha256 <64 hex digits>` to the tagged auditor or

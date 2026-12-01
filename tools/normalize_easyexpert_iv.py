@@ -4,14 +4,15 @@
 import argparse
 import csv
 from pathlib import Path
-import shutil
 import tempfile
 
 if __package__:
-    from .normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize, open_measurement_text
+    from .normalize_iv_csv import (CURRENT_UNITS, VOLTAGE_UNITS, normalize,
+                                   open_measurement_text, publish_measurement_csv)
     from .read_easyexpert_tagged import read_export
 else:
-    from normalize_iv_csv import CURRENT_UNITS, VOLTAGE_UNITS, normalize, open_measurement_text
+    from normalize_iv_csv import (CURRENT_UNITS, VOLTAGE_UNITS, normalize,
+                                  open_measurement_text, publish_measurement_csv)
     from read_easyexpert_tagged import read_export
 
 DELIMITERS = {"comma": ",", "tab": "\t"}
@@ -85,9 +86,7 @@ def main(argv=None):
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter])
-            result.seek(0)
-            with args.output.open("x", encoding="utf-8", newline="") as output:
-                shutil.copyfileobj(result, output)
+            publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
     return 0

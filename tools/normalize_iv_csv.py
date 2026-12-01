@@ -9,6 +9,7 @@ from decimal import Decimal, DecimalException
 import hashlib
 import io
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -115,6 +116,28 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     return count
 
 
+def publish_measurement_csv(spool, path):
+    """Publish the full spool as a new file without exposing an incomplete CSV."""
+    spool.seek(0)
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", dir=path.parent,
+                prefix=".clotho-measurement-", suffix=".tmp", delete=False) as output:
+            staged = Path(output.name)
+            shutil.copyfileobj(spool, output)
+            output.flush()
+            os.fsync(output.fileno())
+        # The closed sibling and destination are on the same filesystem.
+        # A competing destination, including a dangling symlink, must win.
+        # os.replace would clobber it; opening the destination would expose
+        # partially copied bytes. Fail closed if hard links are unsupported.
+        os.link(staged, path)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -133,9 +156,7 @@ def main(argv=None):
             normalize(source, spool, voltage=args.voltage, current=args.current,
                       voltage_unit=args.voltage_unit, current_unit=args.current_unit,
                       status=args.status, delimiter=DELIMITERS[args.delimiter])
-            spool.seek(0)
-            with args.output.open("x", encoding="utf-8", newline="") as output:
-                shutil.copyfileobj(spool, output)
+            publish_measurement_csv(spool, args.output)
     except (ValueError, OSError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     return 0

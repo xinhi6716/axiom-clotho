@@ -15,7 +15,10 @@ python tools/normalize_iv_csv.py measured.csv plot.csv --voltage "V read" --volt
 
 Omit `--status` if the source did not export flags. For tab- or
 semicolon-delimited input, add `--delimiter tab` or `--delimiter semicolon`.
-The output path must be new. Open the local [CSV workbench](../apps/clotho-desktop/index.html),
+The output path must be new. The converter writes a complete sibling temporary
+file before atomically publishing the final name without overwriting a competing
+file. The destination filesystem must support hard links; otherwise choose a
+local supported directory. Open the local [CSV workbench](../apps/clotho-desktop/index.html),
 then drag in `plot.csv` and choose `voltage_V`, `current_A`, and `index` as
 the axes. The zero-based `index` is file-record order, not elapsed time,
 pulse count, or device identity. The converter never sorts by voltage, so
