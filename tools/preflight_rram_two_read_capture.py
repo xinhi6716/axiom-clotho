@@ -896,6 +896,88 @@ def adc_elapsed_bracket_offset(groups, max_side_gap):
     }
 
 
+def adc_elapsed_bracket_deletion(groups, max_side_gap):
+    """Stress strict elapsed brackets by deleting one other whole address."""
+    gap = Fraction(max_side_gap)
+    if gap <= 0:
+        raise ValueError("ADC elapsed bracket gap must be positive")
+    by_time = defaultdict(list)
+    for elapsed, pairs in groups.values():
+        by_time[Fraction(elapsed)].append(Counter(end - start for start, end in pairs.values()))
+    times = sorted(by_time)
+
+    def lower_median(ordered_histogram, count, omitted=None):
+        rank = (count - 1) // 2
+        for offset, n in ordered_histogram:
+            rank -= n - (omitted[offset] if omitted is not None else 0)
+            if rank < 0:
+                return offset
+        raise AssertionError("ADC elapsed bracket deletion roster mismatch")
+
+    centers, after_delete = {}, {}
+    for time, roster in by_time.items():
+        histogram = Counter()
+        for shifts in roster:
+            histogram.update(shifts)
+        count = sum(histogram.values())
+        ordered = sorted(histogram.items())
+        centers[time] = lower_median(ordered, count)
+        if len(roster) > 1:
+            medians = [lower_median(ordered, count - sum(shifts.values()), shifts)
+                       for shifts in roster]
+            after_delete[time] = min(medians), max(medians)
+
+    statuses = dict.fromkeys(("no_full_bracket", "fragile_to_single_deletion",
+                              "robust_invariant_prediction", "robust_variable_prediction"), 0)
+    widest = None
+    for i, t in enumerate(times):
+        n_here = len(by_time[t])
+        if i == 0 or i == len(times) - 1:
+            statuses["no_full_bracket"] += n_here
+            continue
+        l, r = times[i - 1], times[i + 1]
+        dl, dr = t - l, r - t
+        if max(dl, dr) > gap:
+            statuses["no_full_bracket"] += n_here
+            continue
+        if ((l not in after_delete and (i < 2 or t - times[i - 2] > gap)) or
+                (r not in after_delete and (i + 2 >= len(times) or times[i + 2] - t > gap))):
+            statuses["fragile_to_single_deletion"] += n_here
+            continue
+
+        def predict(left, right, lv, rv):
+            return ((right - t) * lv + (t - left) * rv) / (right - left)
+
+        predictions = []
+        if l in after_delete:
+            predictions.extend(predict(l, r, lv, centers[r]) for lv in after_delete[l])
+        else:
+            backup = times[i - 2]
+            predictions.append(predict(backup, r, centers[backup], centers[r]))
+        if r in after_delete:
+            predictions.extend(predict(l, r, centers[l], rv) for rv in after_delete[r])
+        else:
+            backup = times[i + 2]
+            predictions.append(predict(l, backup, centers[l], centers[backup]))
+        # Deleting a different address (including a separate equal-time row)
+        # leaves these two chosen donor times and all their offsets intact.
+        if len(groups) - 1 > len(by_time[l]) + len(by_time[r]):
+            predictions.append(predict(l, r, centers[l], centers[r]))
+        width = max(predictions) - min(predictions)
+        statuses["robust_variable_prediction" if width else "robust_invariant_prediction"] += n_here
+        widest = width if widest is None else max(widest, width)
+
+    robust = statuses["robust_invariant_prediction"] + statuses["robust_variable_prediction"]
+    return {
+        "maximum_side_gap_seconds": format(max_side_gap, "f"),
+        "address_groups_by_single_deletion_status": statuses,
+        "robust_native_lane_pairs": robust * len(LANES),
+        "not_robust_native_lane_pairs": (len(groups) - robust) * len(LANES),
+        "largest_single_deletion_prediction_range_adc_codes_exact":
+            None if widest is None else str(widest),
+    }
+
+
 def adc_excursion_concentration(groups, limit):
     """Count address-level concentration above a declared per-lane code budget."""
     if type(limit) is not int or not 0 <= limit <= MAX_ADC_EXCURSION:
@@ -1180,7 +1262,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           adc_bottleneck_limit=None, diagnose_offset_projection=False,
           adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False,
           diagnose_elapsed_offset_transfer=False, adc_elapsed_window=None,
-          adc_elapsed_bracket_gap=None, chip_id=None):
+          adc_elapsed_bracket_gap=None, adc_elapsed_bracket_deletion_check=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -1283,6 +1365,11 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_elapsed_window_offset"] = adc_elapsed_window_offset(groups, *adc_elapsed_window)
     if adc_elapsed_bracket_gap is not None:
         report["adc_elapsed_bracket_offset"] = adc_elapsed_bracket_offset(groups, adc_elapsed_bracket_gap)
+    if adc_elapsed_bracket_deletion_check:
+        if adc_elapsed_bracket_gap is None:
+            raise ValueError("ADC elapsed bracket deletion requires a maximum side gap")
+        report["adc_elapsed_bracket_deletion"] = adc_elapsed_bracket_deletion(
+            groups, adc_elapsed_bracket_gap)
     return report
 
 
@@ -1345,7 +1432,11 @@ def main():
     parser.add_argument("--adc-elapsed-bracket-offset", metavar="MAX_SIDE_GAP_SECONDS",
                         help="score interpolation only with strictly earlier and later donor times "
                              "inside an exact, closed maximum gap on both sides")
+    parser.add_argument("--diagnose-adc-elapsed-bracket-deletion", action="store_true",
+                        help="stress strict bracket support and predictions under one whole donor deletion")
     args = parser.parse_args()
+    if args.diagnose_adc_elapsed_bracket_deletion and args.adc_elapsed_bracket_offset is None:
+        parser.error("--diagnose-adc-elapsed-bracket-deletion requires --adc-elapsed-bracket-offset")
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
         parser.error("--diagnose-adc-bank-swap requires --adc-bank-plus-lanes")
     embargo_radius = None
@@ -1440,7 +1531,9 @@ def main():
                                     diagnose_centered_gain_transfer=args.diagnose_adc_centered_gain_transfer,
                                     diagnose_elapsed_offset_transfer=args.diagnose_adc_elapsed_offset_transfer,
                                     adc_elapsed_window=elapsed_window,
-                                    adc_elapsed_bracket_gap=bracket_gap, chip_id=chip_id)})
+                                    adc_elapsed_bracket_gap=bracket_gap,
+                                    adc_elapsed_bracket_deletion_check=args.diagnose_adc_elapsed_bracket_deletion,
+                                    chip_id=chip_id)})
     except (OSError, UnicodeError, csv.Error):
         parser.exit(2, "error: capture could not be read as UTF-8 CSV\n")
     except ValueError as exc:

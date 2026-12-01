@@ -219,3 +219,22 @@ address comparisons use exact rational absolute loss; aggregate loss sums are
 floating-point approximations of the same absolute losses. The diagnostic uses
 ADC codes, does not clip forecasts, and is not proof of a timing mechanism or
 transfer to another capture.
+
+### Stress elapsed bracket support under deletion of one donor address
+
+Add `--diagnose-adc-elapsed-bracket-deletion` to the bracket command to
+simulate omitting any single other whole donor address, without deleting or
+altering input rows. Recompute the lower median of each affected time bucket;
+if a singleton side disappears, use the next closest bucket on the same strict
+side only when it is within the original closed maximum gap. The held address
+is never included. A different address at the same time cannot supply a strict
+side, but its deletion is included among the possible unchanged predictions.
+
+The new receipt preserves the full denominator. It separates addresses without
+an original bracket, those that lose support in at least one deletion, and
+those with support under every deletion (with or without a change across the
+resulting predictions). For robust addresses, it reports the largest exact
+range of forecast offsets across their deletion scenarios as an integer or a
+rational string, or null when there are no robust addresses. This is a finite roster
+sensitivity diagnostic, not a confidence interval, independent validation, or
+a claim about future time gaps. The original bracket report is unchanged.
