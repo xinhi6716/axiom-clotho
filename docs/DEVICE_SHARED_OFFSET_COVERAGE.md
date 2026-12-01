@@ -1,0 +1,38 @@
+# Whole-device coverage with a shared calibration offset
+
+Use this sensitivity audit when all exact instrument readings share **one**
+unknown additive correction `delta` in a closed interval established
+independently of the tested outcomes. The true target is `reading + delta`.
+All readings, predictions, the common offset range, and the fixed prediction
+radius must use the same units. The tool neither estimates the offset nor
+establishes that the instrument obeys this model.
+
+The frozen roster CSV has `device,slot,prediction`; save its SHA-256 before
+inspecting readings. The readings CSV must contain `device,slot,reading`, with
+one finite reading for every planned key and no extra or duplicated keys.
+Missing or censored readings are not modeled by this command; do not replace
+them with zero or remove the affected device.
+
+```sh
+python tools/audit_device_shared_offset.py roster.csv readings.csv \
+  --roster-sha256 YOUR_RECORDED_SHA256 --radius 1 \
+  --offset-low 0 --offset-high 2
+```
+
+An individual slot is covered when the offset belongs to
+`[prediction - reading - radius, prediction - reading + radius]`.
+Intersect these closed intervals and the declared offset range for each device.
+The command sweeps every boundary and every intervening open cell, reporting
+the exact minimum and maximum fraction of **whole devices** covered, plus a
+feasible witness offset for each. The witnesses can differ. A shared endpoint
+counts for both devices; a device with an empty intersection never covers.
+
+For invented devices with predictions 0 and 2, readings 0 and 0, radius 1, and
+offsets from 0 through 2, individual independent ranges would yield [0,1].
+The common-offset audit gives [1/2,1]. Neither device is covered at every
+offset, but at least one is covered across the entire domain. With radius 0.5,
+the shared-offset range is [0,1/2], while separate readings could make both
+devices cover. These are identification bounds on a fixed roster, not a
+confidence interval, future-device coverage guarantee, or evidence of actual
+common drift. Separate gains, device-specific offsets, and additional noise
+require a different model, not a narrower offset interval.
