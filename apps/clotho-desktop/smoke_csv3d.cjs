@@ -94,8 +94,25 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.equal(t('chartTitle').textContent,'sep=; × Y × Z');
   const badExcel=Buffer.from('sep=;\r\nX;Y;Z\r\n1;2\r\n');
   t('file').onchange({target:{files:[csv('bad-excel.csv',badExcel)]}});await new Promise(setImmediate);
-  assert.match(txt(t('status')),/第 3 筆有 2 欄/);
+  assert.match(txt(t('status')),/來源第 3 行 有 2 欄/);
   assert.equal(t('chartTitle').textContent,'sep=; × Y × Z');
+  // Physical source lines are not chart ordinals. This covers a blank preamble,
+  // the delimiter directive, CRLF, bare CR, LF, and an embedded quoted newline.
+  const physical=Buffer.from('\r\nsep=;\r\nx;y;z;note\r\n1;2;3;"alpha\r\nbeta\rgamma\ndelta"');
+  t('file').onchange({target:{files:[csv('physical.csv',physical)]}});await new Promise(setImmediate);
+  render();moveTo(lastPoint());
+  assert.match(t('tip').textContent,/資料列 1\n來源第 4–7 行\n/);
+  assert.equal(t('table').children[1].children[0].children[3].textContent,'alpha\r\nbeta\rgamma\ndelta');
+  for(const [suffix,diagnostic] of [
+    ['\r\n\r\n4;5',/來源第 9 行 有 2 欄/],
+    ['\r\n4;"bad\r\nwidth"',/來源第 8–9 行 有 2 欄/],
+    ['\r\n4;5;6;"bad\r\nquote"x',/來源第 9 行：引號關閉後/],
+    ['\r\n4;5;6;"unclosed\nline',/來源第 8–9 行：有欄位的引號未關閉/],
+  ]){
+    t('file').onchange({target:{files:[csv('bad-physical.csv',Buffer.concat([physical,Buffer.from(suffix)]))]}});await new Promise(setImmediate);
+    assert.match(txt(t('status')),diagnostic);
+    assert.match(txt(t('status')),/下方保留上一份圖/);
+  }
   const precision=Buffer.from('x,y,z,c\n1000000,0,0,1.7976931348623157e308\n1000001,1,1,1.7976931348623155e308');
   t('file').onchange({target:{files:[csv('precision.csv',precision)]}});await new Promise(setImmediate);
   assert.match(txt(t('legend')),/1\.7976931348623155e\+308.*1\.7976931348623157e\+308/);
@@ -127,7 +144,7 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.equal(lineToCount(),gridLines+1,'only the final adjacent pair may be joined');
   const badGap=Buffer.from('a,b,c\n1,2,3\n,\n4,5,6');
   t('file').onchange({target:{files:[csv('bad-gap.csv',badGap)]}});await new Promise(setImmediate);
-  assert.match(txt(t('status')),/第 3 筆有 2 欄/);
+  assert.match(txt(t('status')),/來源第 3 行 有 2 欄/);
   assert.match(txt(t('legend')),/4 點.*略過 2/);
   // An empty selected grouping value is unknown, not a shared trajectory ID.
   // Literal strings that resemble missing-value markers remain real IDs.

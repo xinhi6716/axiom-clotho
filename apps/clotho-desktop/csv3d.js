@@ -23,14 +23,15 @@ function labels(values){
 }
 const ticks=(lo,hi)=>labels([lo,lo===hi?lo:Number.isFinite(hi-lo)?lo+(hi-lo)/2:lo/2+hi/2,hi]);
 const el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
+const physicalLines=(start,end=start)=>start===end?'來源第 '+start+' 行':'來源第 '+start+'–'+end+' 行';
 function parse(raw){
   const s=raw.replace(/^\uFEFF/,''); if(!s.trim()) throw Error('檔案沒有內容。');
   const blanks=s.match(/^(?:[ \t]*(?:\r\n|[\r\n]))*/)[0];
-  let start=blanks.length, record=(blanks.match(/\r\n|[\r\n]/g)||[]).length;
+  let start=blanks.length, line=1+(blanks.match(/\r\n|[\r\n]/g)||[]).length;
   // Some Excel CSVs start with an unquoted separator directive, not the header.
   const explicit=/^sep=([,\t;])(?:\r\n|[\r\n])/i.exec(s.slice(start));
   let sep;
-  if(explicit){sep=explicit[1];start+=explicit[0].length;record++;}
+  if(explicit){sep=explicit[1];start+=explicit[0].length;line++;}
   else {
     const count={',':0,'\t':0,';':0}; let quote=false;
     for(let i=start;i<s.length;i++){
@@ -40,25 +41,28 @@ function parse(raw){
     sep=Object.keys(count).sort((a,b)=>count[b]-count[a])[0];
   }
   const data=[];
-  let row=[], value='', q=false, closed=false;
+  let row=[], value='', q=false, closed=false, firstLine=line;
   function push(){row.push(closed?value:value.trim());value='';closed=false;}
   function end(){
     // A physical blank line is ignorable; separators or a quoted empty field mark a real record.
     const explicitEmpty=row.length>0||closed;
-    push();record++;
-    if(explicitEmpty||row.some(Boolean))data.push({row,record});
-    row=[];
+    push();
+    if(explicitEmpty||row.some(Boolean))data.push({row,firstLine,lastLine:line});
+    row=[];firstLine=++line;
     if(data.length>maxRows+1)throw Error('最多支援 200,000 筆。請先拆分檔案。');
   }
   for(let i=start;i<s.length;i++){
     const c=s[i];
-    if(q){if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{q=false;closed=true;}}else value+=c;continue;}
+    if(q){if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{q=false;closed=true;}}else {
+      value+=c;
+      if(c==='\r'||(c==='\n'&&s[i-1]!=='\r'))line++;
+    }continue;}
     if(c===sep){push();continue;}
     if(c==='\r'||c==='\n'){if(c==='\r'&&s[i+1]==='\n')i++;end();continue;}
-    if(closed){if(c===' ')continue;throw Error('第 '+(record+1)+' 筆：引號關閉後應接分隔符。');}
-    if(c==='"'){if(value.trim())throw Error('第 '+(record+1)+' 筆：欄位引號位置錯誤。');value='';q=true;}else value+=c;
+    if(closed){if(c===' ')continue;throw Error(physicalLines(line)+'：引號關閉後應接分隔符。');}
+    if(c==='"'){if(value.trim())throw Error(physicalLines(line)+'：欄位引號位置錯誤。');value='';q=true;}else value+=c;
   }
-  if(q)throw Error('有欄位的引號未關閉。請檢查 CSV。');
+  if(q)throw Error(physicalLines(firstLine,line)+'：有欄位的引號未關閉。請檢查 CSV。');
   if(value||row.length||closed)end();
   if(data.length<2)throw Error('至少需要欄名列和一筆資料。');
   const names=data.shift().row, used=new Set();
@@ -68,7 +72,7 @@ function parse(raw){
     names[i]=name;used.add(name);
   }
   const bad=data.find(r=>r.row.length!==names.length);
-  if(bad)throw Error('第 '+bad.record+' 筆有 '+bad.row.length+' 欄；欄名列有 '+names.length+' 欄，請檢查分隔符或引號。');
+  if(bad)throw Error(physicalLines(bad.firstLine,bad.lastLine)+' 有 '+bad.row.length+' 欄；欄名列有 '+names.length+' 欄，請檢查分隔符或引號。');
   const columns=names.map((_,i)=>{
     let count=0,values=0,decimalValues=0,min=Infinity,max=-Infinity;
     for(const {row} of data){
@@ -295,7 +299,7 @@ function hover(e){
   let best=null,dmin=105;for(let i=shown.length-1;i>=0;i--){const p=shown[i],d=(x-p.x)**2+(y-p.y)**2;if(d<dmin){best=p;dmin=d;}}
   if(!best){tip.hidden=true;return;}
   const {xyz,ci}=graph,r=dataset.data[best.k];
-  tip.textContent=['資料列 '+(best.k+1),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?best.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(best.c||'缺值')]:[])].join('\n');
+  tip.textContent=['資料列 '+(best.k+1),physicalLines(r.firstLine,r.lastLine),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?best.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(best.c||'缺值')]:[])].join('\n');
   tip.hidden=false;tip.style.left=Math.max(5,Math.min(x+13,b.width-tip.offsetWidth-5))+'px';tip.style.top=Math.max(5,Math.min(y+13,b.height-tip.offsetHeight-5))+'px';
 }
 function adjust(dx,dy){yaw+=dx;pitch=Math.max(-1.48,Math.min(1.48,pitch+dy));$('tip').hidden=true;schedule();}
