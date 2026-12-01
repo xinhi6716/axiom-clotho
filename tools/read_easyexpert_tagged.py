@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Read one explicitly tagged, By Row EasyEXPERT text export without inferring units."""
+
+import argparse
+import csv
+import json
+import re
+import sys
+from pathlib import Path
+
+TAGS = ("Dimension1", "Dimension2", "Data Name", "Data Unit", "Data Value")
+SCHEMA = "clotho/easyexpert-tagged-row/v1"
+
+
+def read_export(file, delimiter=","):
+    """Return exact field strings, physical source lines and optional declared metadata."""
+    reader = csv.reader(file, delimiter=delimiter, strict=True)
+    metadata, preamble, samples = {}, [], []
+    for row in reader:
+        line = reader.line_num
+        if not row or not any(row):
+            continue
+        tag, *cells = row
+        if tag not in TAGS:
+            if metadata or samples or any(cell in TAGS for cell in cells):
+                raise ValueError(f"line {line}: not a single tagged By Row block")
+            preamble.append({"source_line_end": line, "fields": row})
+            continue
+        if tag == "Data Value":
+            if "Data Name" not in metadata:
+                raise ValueError(f"line {line}: Data Value requires Data Name first")
+            width = len(metadata["Data Name"])
+            if len(cells) > width and any(cells[width:]):
+                raise ValueError(f"line {line}: data extends past Data Name columns")
+            samples.append({"source_line_end": line,
+                            "values": cells[:width] + [""] * max(0, width - len(cells))})
+            continue
+        if samples or tag in metadata:
+            raise ValueError(f"line {line}: repeated/late {tag}; sub-results must remain separate")
+        metadata[tag] = cells
+
+    if not samples:
+        raise ValueError("no Data Value rows found; enable By Row and Tag information")
+    names = metadata["Data Name"]
+    if not names or any(not name.strip() or name != name.strip() for name in names):
+        raise ValueError("Data Name must contain nonempty labels without outer whitespace")
+    if len(set(names)) != len(names):
+        raise ValueError("Data Name contains duplicate labels")
+
+    def aligned(tag):
+        values = metadata.get(tag, [])
+        if len(values) > len(names) and any(values[len(names):]):
+            raise ValueError(f"{tag}: too many values")
+        return [x or None for x in values[:len(names)]] + [None] * max(0, len(names) - len(values))
+
+    def dimensions(tag):
+        values = aligned(tag)
+        if any(x is not None and not re.fullmatch(r"[1-9][0-9]{0,8}", x) for x in values):
+            raise ValueError(f"{tag}: expected positive decimal dimension or blank")
+        return [int(x) if x is not None else None for x in values]
+
+    dims2 = dimensions("Dimension2")
+    if any(x is not None and x != 1 for x in dims2):
+        raise ValueError("multidimensional blocks are not supported; do not guess sweep alignment")
+    dims1 = dimensions("Dimension1")
+    return {
+        "schema": SCHEMA,
+        "columns": [dict(name=n, unit=u, dimension1=d, dimension2=e)
+                    for n, u, d, e in zip(names, aligned("Data Unit"), dims1, dims2)],
+        "preamble": preamble,
+        "samples": samples,
+    }
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("file", type=Path, help="UTF-8 or UTF-8 BOM text export")
+    cli.add_argument("--delimiter", choices=["comma", "tab"], required=True)
+    args = cli.parse_args(argv)
+    try:
+        with args.file.open(encoding="utf-8-sig", newline="") as file:
+            archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
+    except (OSError, ValueError, csv.Error) as exc:
+        cli.exit(2, f"error: {exc}\n")
+    json.dump(archive, sys.stdout, ensure_ascii=True)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
