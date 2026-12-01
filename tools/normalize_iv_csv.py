@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Normalize a named-column I–V CSV for the local Clotho 3D workbench."""
+
+import argparse
+import csv
+from decimal import Decimal, DecimalException
+import math
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+VOLTAGE_UNITS = {"V": 0, "mV": -3, "uV": -6, "µV": -6, "μV": -6}
+CURRENT_UNITS = {"A": 0, "mA": -3, "uA": -6, "µA": -6, "μA": -6, "nA": -9, "pA": -12, "fA": -15}
+DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t"}
+NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def _in_si(value, power, label):
+    raw = value.strip()
+    if not raw:
+        return ""
+    if len(raw) > 256 or not NUMBER.fullmatch(raw):
+        raise ValueError(f"{label}: expected a finite decimal number or a blank")
+    try:
+        sign, digits, exponent = Decimal(raw).as_tuple()
+        # Shifting the exponent is exact and does not round to the Decimal context.
+        scaled = Decimal((sign, digits, exponent + power))
+        plotted = float(scaled)
+    except (DecimalException, OverflowError, ValueError):
+        raise ValueError(f"{label}: unsupported numeric range") from None
+    if not math.isfinite(plotted) or (not scaled.is_zero() and plotted == 0):
+        raise ValueError(f"{label}: outside the workbench numeric range")
+    return str(scaled)
+
+
+def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
+              status=None, delimiter=","):
+    """Preserve source record order, missing values and optional raw status."""
+    reader = csv.reader(source, delimiter=delimiter, strict=True)
+    writer = csv.writer(output, lineterminator="\r\n")
+    header = next(reader, None)
+    if not header or any(not name.strip() for name in header) or len(set(header)) != len(header):
+        raise ValueError("expected a single header with distinct, nonblank column names")
+    selected = [voltage, current] + ([status] if status is not None else [])
+    if len(set(selected)) != len(selected):
+        raise ValueError("voltage, current and status must refer to different columns")
+    for name in selected:
+        if name not in header:
+            raise ValueError(f"selected column not found: {name!r}")
+    columns = [header.index(name) for name in selected]
+    writer.writerow(["index", "voltage_V", "current_A"] + (["status_raw"] if status is not None else []))
+    count = 0
+    for row in reader:
+        if not row:  # Blank physical line outside a quoted field is not a CSV record.
+            continue
+        if len(row) != len(header):
+            raise ValueError(f"line {reader.line_num}: expected {len(header)} fields, got {len(row)}")
+        v = _in_si(row[columns[0]], VOLTAGE_UNITS[voltage_unit], f"line {reader.line_num}, {voltage}")
+        i = _in_si(row[columns[1]], CURRENT_UNITS[current_unit], f"line {reader.line_num}, {current}")
+        writer.writerow([count, v, i] + ([row[columns[2]]] if status is not None else []))
+        count += 1
+    if not count:
+        raise ValueError("no measurement records found")
+    return count
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("output", type=Path, help="new file; existing files are never overwritten")
+    parser.add_argument("--voltage", required=True, help="exact header for voltage")
+    parser.add_argument("--current", required=True, help="exact header for current")
+    parser.add_argument("--voltage-unit", required=True, choices=VOLTAGE_UNITS)
+    parser.add_argument("--current-unit", required=True, choices=CURRENT_UNITS)
+    parser.add_argument("--status", help="exact header for optional verbatim status")
+    parser.add_argument("--delimiter", choices=DELIMITERS, default="comma")
+    args = parser.parse_args(argv)
+    try:
+        with args.source.open("r", encoding="utf-8-sig", newline="") as source, \
+                tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as spool:
+            normalize(source, spool, voltage=args.voltage, current=args.current,
+                      voltage_unit=args.voltage_unit, current_unit=args.current_unit,
+                      status=args.status, delimiter=DELIMITERS[args.delimiter])
+            spool.seek(0)
+            with args.output.open("x", encoding="utf-8", newline="") as output:
+                shutil.copyfileobj(spool, output)
+    except (ValueError, OSError, csv.Error) as exc:
+        parser.exit(2, f"error: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
