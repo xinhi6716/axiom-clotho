@@ -64,3 +64,13 @@ individual device, with that device’s original planned slot denominator. A
 device with an undefined target gets `null`; other device summaries are still
 reported, but the overall planned-roster contrast stays undefined. These
 diagnostics let you locate where a narrow pooled result hides opposing devices.
+
+Use `--leave-one-device-out` to see whether the decision depends on a single
+device. The primary result and its denominator do not change. Each entry in
+`leave_one_device_out` answers a different question on a subroster, keeping
+all planned slots for every remaining device, the same strict margin, and
+equal weight per remaining device. A reported winner only after dropping
+a device does not certify a winner on the original roster. In particular,
+dropping the only undefined device can make its subroster computable without
+making the primary result computable. A single-device roster returns
+`EMPTY_SUBROSTER` with no bounds for that omission.

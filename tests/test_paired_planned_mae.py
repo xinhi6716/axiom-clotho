@@ -105,3 +105,52 @@ class DeviceBoundsTest(unittest.TestCase):
             "01,1,observed,0,,\n01,2,undefined,,,\n1,1,observed,0,,\n"))
         self.assertEqual(partial["device_bounds_exact"], {"01": None, "1": ["3", "3"]})
         self.assertIsNone(partial["bounds_exact"])
+
+
+class LeaveOneDeviceOutTests(unittest.TestCase):
+    def test_each_omission_agrees_with_freshly_built_subroster(self):
+        import random
+        rng = random.Random(2300)
+        header = b"device,slot,prediction_a,prediction_b\n"
+        for n in range(1, 7):
+            for _ in range(20):
+                blocks = {}
+                for device in range(n):
+                    r = t = ""
+                    for slot in range(rng.randrange(1, 6)):
+                        r += f"{device},{slot},{rng.randrange(-4,5)},{rng.randrange(-4,5)}\n"
+                        cells = rng.choice(["observed,0,,", "interval,,-2,1", "missing,,,",
+                                            "observed,3,,", "undefined,,,"])
+                        t += f"{device},{slot},{cells}\n"
+                    blocks[str(device)] = r, t
+                def run(skip=None, sensitivity=False):
+                    r, t = zip(*(pair for dev, pair in blocks.items() if dev != skip))
+                    roster = header + "".join(r).encode()
+                    return analyze(roster, hashlib.sha256(roster).hexdigest(),
+                                   io.StringIO(HEADER + "".join(t)), ".25",
+                                   leave_one_device_out=sensitivity)
+                full = run(sensitivity=True)
+                diagnostic = full.pop("leave_one_device_out")
+                self.assertEqual(full, run())
+                for device, entry in diagnostic.items():
+                    self.assertEqual(entry["remaining_devices"], n - 1)
+                    if n == 1:
+                        self.assertEqual(entry["decision"], "EMPTY_SUBROSTER")
+                        self.assertIsNone(entry["bounds_exact"])
+                    else:
+                        expected = run(skip=device)
+                        self.assertEqual(entry["decision"], expected["decision"])
+                        self.assertEqual(entry["bounds_exact"], expected["bounds_exact"])
+
+    def test_cli_keeps_undefined_primary_but_diagnoses_other_device(self):
+        script = Path(__file__).resolve().parents[1] / "tools/paired_planned_mae.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            roster, truth = Path(tmp) / "roster.csv", Path(tmp) / "truth.csv"
+            roster.write_bytes(ROSTER)
+            truth.write_text(HEADER + TRUTH.replace("missing,,,", "undefined,,,"), encoding="utf-8")
+            cmd = [sys.executable, str(script), str(roster), str(truth), "--roster-sha256", DIGEST,
+                   "--leave-one-device-out"]
+            report = json.loads(subprocess.run(cmd, capture_output=True, check=True).stdout)
+            self.assertEqual(report["decision"], "ESTIMAND_UNDEFINED")
+            self.assertEqual(report["leave_one_device_out"]["01"]["bounds_exact"], ["0", "0"])
+            self.assertEqual(report["leave_one_device_out"]["1"]["decision"], "ESTIMAND_UNDEFINED")

@@ -57,7 +57,15 @@ def outcome(a, b, cells, context):
     raise ValueError(f"{context}: status and numeric fields do not agree")
 
 
-def analyze(roster_bytes, expected_hash, truth, margin="0"):
+def classify(lower, upper, tolerance):
+    return (
+        "A_BETTER" if upper < -tolerance else
+        "B_BETTER" if lower > tolerance else
+        "NO_CERTIFIED_ADVANTAGE"
+    )
+
+
+def analyze(roster_bytes, expected_hash, truth, margin="0", *, leave_one_device_out=False):
     if not re.fullmatch(r"[a-f0-9]{64}", expected_hash):
         raise ValueError("expected lowercase 64-digit SHA-256")
     digest = hashlib.sha256(roster_bytes).hexdigest()
@@ -92,6 +100,7 @@ def analyze(roster_bytes, expected_hash, truth, margin="0"):
     lower, upper = Fraction(0), Fraction(0)
     devices = {}
     device_bounds = {}
+    device_pairs = {}
     for device, entries in by_device.items():
         local = Counter(state for state, _ in entries)
         devices[device] = {"planned": len(entries), **{s: local[s] for s in STATES}}
@@ -103,19 +112,17 @@ def analyze(roster_bytes, expected_hash, truth, margin="0"):
         # undefined if any device is undefined, but other diagnostics remain valid.
         local_lower = sum((pair[0] for _, pair in entries), Fraction(0)) / len(entries)
         local_upper = sum((pair[1] for _, pair in entries), Fraction(0)) / len(entries)
+        device_pairs[device] = (local_lower, local_upper)
         device_bounds[device] = [str(local_lower), str(local_upper)]
-        lower += local_lower / len(by_device)
-        upper += local_upper / len(by_device)
+        lower += local_lower
+        upper += local_upper
     if counts["undefined"]:
         interval, decision = None, "ESTIMAND_UNDEFINED"
     else:
-        interval = [str(lower), str(upper)]
-        decision = (
-            "A_BETTER" if upper < -tolerance else
-            "B_BETTER" if lower > tolerance else
-            "NO_CERTIFIED_ADVANTAGE"
-        )
-    return {
+        n = len(by_device)
+        interval = [str(lower / n), str(upper / n)]
+        decision = classify(lower / n, upper / n, tolerance)
+    report = {
         "schema_version": 1,
         "contrast": "MAE_A_minus_MAE_B",
         "weighting": "equal_device_then_equal_planned_slot",
@@ -128,6 +135,23 @@ def analyze(roster_bytes, expected_hash, truth, margin="0"):
         "bounds_exact": interval,
         "decision": decision,
     }
+    if leave_one_device_out:
+        sensitivity = {}
+        remaining = len(by_device) - 1
+        undefined_devices = len(by_device) - len(device_pairs)
+        for device in by_device:
+            excluded = device_pairs.get(device)
+            if not remaining:
+                entry = {"bounds_exact": None, "decision": "EMPTY_SUBROSTER"}
+            elif undefined_devices - (excluded is None):
+                entry = {"bounds_exact": None, "decision": "ESTIMAND_UNDEFINED"}
+            else:
+                a, b = excluded or (0, 0)
+                lo, hi = (lower - a) / remaining, (upper - b) / remaining
+                entry = {"bounds_exact": [str(lo), str(hi)], "decision": classify(lo, hi, tolerance)}
+            sensitivity[device] = {"remaining_devices": remaining, **entry}
+        report["leave_one_device_out"] = sensitivity
+    return report
 
 
 def main(argv=None):
@@ -136,10 +160,13 @@ def main(argv=None):
     parser.add_argument("truth", type=Path, help="one explicit outcome status per roster key")
     parser.add_argument("--roster-sha256", required=True, help="digest recorded when freezing roster")
     parser.add_argument("--margin", default="0", help="nonnegative strict advantage threshold")
+    parser.add_argument("--leave-one-device-out", action="store_true",
+                        help="report sensitivity on distinct subrosters, not the primary estimand")
     args = parser.parse_args(argv)
     try:
         with args.truth.open(encoding="utf-8-sig", newline="") as truth:
-            report = analyze(args.roster.read_bytes(), args.roster_sha256, truth, args.margin)
+            report = analyze(args.roster.read_bytes(), args.roster_sha256, truth, args.margin,
+                             leave_one_device_out=args.leave_one_device_out)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
