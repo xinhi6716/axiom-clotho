@@ -10,13 +10,25 @@ const fmt=n=>Number(n.toPrecision(5)).toString();
 const el=(tag,s)=>{const x=document.createElement(tag);x.textContent=s;return x};
 function parse(raw){
   const s=raw.replace(/^\uFEFF/,''); if(!s.trim()) throw Error('檔案沒有內容。');
-  const count={',':0,'\t':0,';':0}; let quote=false;
-  for(let i=0;i<s.length;i++){const c=s[i];if(c==='"')quote=!quote;if(!quote){if(c==='\r'||c==='\n'){if(Object.values(count).some(Boolean))break;if(s.slice(0,i).trim())break;}if(c in count)count[c]++;}}
-  const sep=Object.keys(count).sort((a,b)=>count[b]-count[a])[0], data=[];
-  let row=[], value='', q=false, closed=false, record=0;
+  const blanks=s.match(/^(?:[ \t]*(?:\r\n|[\r\n]))*/)[0];
+  let start=blanks.length, record=(blanks.match(/\r\n|[\r\n]/g)||[]).length;
+  // Some Excel CSVs start with an unquoted separator directive, not the header.
+  const explicit=/^sep=([,\t;])(?:\r\n|[\r\n])/i.exec(s.slice(start));
+  let sep;
+  if(explicit){sep=explicit[1];start+=explicit[0].length;record++;}
+  else {
+    const count={',':0,'\t':0,';':0}; let quote=false;
+    for(let i=start;i<s.length;i++){
+      const c=s[i];if(c==='"')quote=!quote;
+      if(!quote){if(c==='\r'||c==='\n')break;if(c in count)count[c]++;}
+    }
+    sep=Object.keys(count).sort((a,b)=>count[b]-count[a])[0];
+  }
+  const data=[];
+  let row=[], value='', q=false, closed=false;
   function push(){row.push(value.trim());value='';closed=false;}
   function end(){push();record++;if(row.some(Boolean))data.push({row,record});row=[];if(data.length>maxRows+1)throw Error('最多支援 200,000 筆。請先拆分檔案。');}
-  for(let i=0;i<s.length;i++){
+  for(let i=start;i<s.length;i++){
     const c=s[i];
     if(q){if(c==='"'){if(s[i+1]==='"'){value+='"';i++;}else{q=false;closed=true;}}else value+=c;continue;}
     if(c===sep){push();continue;}
