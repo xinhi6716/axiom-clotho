@@ -171,6 +171,30 @@ class NormalizeEasyExpertTests(unittest.TestCase):
                     self.assertIn(b"ambiguous I/V extent", run.stderr)
                     self.assertFalse(result.exists())
 
+    def test_invalid_selected_values_report_original_physical_line_without_csv_opt_in(self):
+        tool = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"
+        header = ('Setup,"bench\r\nnotes"\r\nDimension1,2,2,3\r\n'
+                  "Data Name,V,I,Flags\r\nData Unit,V,nA,\r\n")
+        first = 'Data Value,0,1,"one\r\ntwo"\r\n\r\n'
+        second = 'Data Value,1,bad,"three\r\nfour"\r\n'
+        with tempfile.TemporaryDirectory() as temp:
+            source, result = Path(temp) / "source.txt", Path(temp) / "result.csv"
+            cmd = [sys.executable, str(tool), str(source), str(result),
+                   "--delimiter", "comma", "--voltage", "V", "--current", "I",
+                   "--status", "Flags"]
+            for record, channel, error in (
+                    (second, b"I", b"finite decimal"),
+                    (second.replace("1,bad", "1e1000,1"), b"V", b"numeric range")):
+                for options in ([], ["--source-line-end"]):
+                    with self.subTest(record=record, options=options):
+                        source.write_bytes((header + first + record).encode("utf-16"))
+                        failed = subprocess.run(cmd + options, capture_output=True)
+                        self.assertEqual(failed.returncode, 2)
+                        self.assertEqual(failed.stdout, b"")
+                        self.assertIn(b"line 10, " + channel + b":", failed.stderr)
+                        self.assertIn(error, failed.stderr)
+                        self.assertFalse(result.exists())
+
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
         cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"
         with tempfile.TemporaryDirectory() as temp:

@@ -73,8 +73,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         return normalize(table, output, voltage=voltage, current=current,
                          voltage_unit=voltage_unit, current_unit=current_unit, status=status,
                          include_source_line_end=include_source_line_end,
-                         source_line_ends=(sample["source_line_end"] for sample in selected_samples())
-                         if include_source_line_end else None)
+                         source_line_ends=(sample["source_line_end"] for sample in selected_samples()))
 
 
 def main(argv=None):

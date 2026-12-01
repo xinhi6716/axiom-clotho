@@ -109,21 +109,21 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     for row in rows:
         if not row:  # Blank physical line outside a quoted field is not a CSV record.
             continue
+        position = reader.line_num if source_positions is None else next(source_positions, None)
+        if position is None:
+            raise ValueError("source line mapping is shorter than measurement records")
         if len(row) != len(header):
-            raise ValueError(f"line {reader.line_num}: expected {len(header)} fields, got {len(row)}")
-        v = _in_si(row[columns[0]], VOLTAGE_UNITS[voltage_unit], f"line {reader.line_num}, {voltage}")
-        i = _in_si(row[columns[1]], CURRENT_UNITS[current_unit], f"line {reader.line_num}, {current}")
+            raise ValueError(f"line {position}: expected {len(header)} fields, got {len(row)}")
+        v = _in_si(row[columns[0]], VOLTAGE_UNITS[voltage_unit], f"line {position}, {voltage}")
+        i = _in_si(row[columns[1]], CURRENT_UNITS[current_unit], f"line {position}, {current}")
         result = [count, v, i]
         if status is not None:
             result.append(row[columns[2]])
         if include_source_line_end:
-            position = reader.line_num if source_positions is None else next(source_positions, None)
-            if position is None:
-                raise ValueError("source line mapping is shorter than measurement records")
             result.append(position)
         writer.writerow(result)
         count += 1
-    if include_source_line_end and source_positions is not None and next(source_positions, None) is not None:
+    if source_positions is not None and next(source_positions, None) is not None:
         raise ValueError("source line mapping is longer than measurement records")
     if not count:
         raise ValueError("no measurement records found")
