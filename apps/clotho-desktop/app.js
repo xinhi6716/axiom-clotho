@@ -62,22 +62,24 @@ function draw(){
   svg+='<text x="'+x(value)+'" y="257" text-anchor="middle"'+fit+'>'+label+'</text>';
  }
  svg+='<text x="480" y="280" text-anchor="middle">讀取電壓（V）</text></g>';
- let isolatedTruth="";
+ let measuredMarkers="";
  for(const [key,color,dash] of [["current","#13241d",""],["bounded","#176144",""],["additive","#a04930","8 6"]]){
   let path="", pen=false, dots="";
   for(const [i,r] of d.rows.entries()){
    if(r[key]===null){pen=false;continue;}
    const px=x(r.v).toFixed(3),py=y(r[key]).toFixed(3);
    path+=(pen?"L":"M")+px+" "+py;pen=true;
-   if(d.rows.length<160)dots+='<circle cx="'+px+'" cy="'+py+'" r="2.5" fill="'+color+'"/>';
-   else if(key==="current" && d.rows[i-1]?.current==null && d.rows[i+1]?.current==null){
-    // A move-only SVG path never renders; draw lone measurements above both model curves.
-    isolatedTruth+='<circle cx="'+px+'" cy="'+py+'" r="3.25" stroke="white" stroke-width="1" fill="'+color+'"/>';
-   }
+   if(key==="current"){
+    // Coincident prediction marks can completely hide measured points.
+    // Keep measured markers on top; on long runs keep only the lone ones,
+    // whose move-only path cannot render a visible segment.
+    if(d.rows.length<160||(d.rows[i-1]?.current==null&&d.rows[i+1]?.current==null))
+     measuredMarkers+='<circle cx="'+px+'" cy="'+py+'" r="3.25" stroke="white" stroke-width="1" fill="'+color+'"/>';
+   }else if(d.rows.length<160)dots+='<circle cx="'+px+'" cy="'+py+'" r="2.5" fill="'+color+'"/>';
   }
   if(path)svg+='<path d="'+path+'" stroke="'+color+'" stroke-dasharray="'+dash+'" stroke-width="2.5" fill="none"/>'+dots;
  }
- $("plot").innerHTML=svg+isolatedTruth;
+ $("plot").innerHTML=svg+measuredMarkers;
 }
 function measurementText(buffer){
  const b=new Uint8Array(buffer);

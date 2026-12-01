@@ -45,6 +45,19 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  // Upload through the real entry point: nearby binary64 voltages should not
  // share a printed label, or invent extra grid lines between adjacent floats.
  const zeroTrain=trainOnly.map((row,i)=>i?row.replace(/,[^,]*$/,",0"):row);
+ // Coincident model predictions must not overpaint measured markers even
+ // on short curves. A blank target must not create a marker or join runs.
+ const overlap=[0,0,"",0].map((current,step)=>
+  ["test",9,"overlap",step,step,0,0,current].join(","));
+ await el.file.f.change(e("coincident.csv",[...zeroTrain,...overlap].join("\n")));
+ assert.match(el.curveCoverage.textContent,/有真值 3\/4/);
+ const layered=el.plot.innerHTML;
+ const measured=[...layered.matchAll(/<circle[^>]*fill="#13241d"\/>/g)];
+ assert.equal(measured.length,3);
+ assert.ok(measured.every(mark=>mark.index>layered.lastIndexOf('fill="#a04930"')),
+  "measured markers must paint after both overlapping fitted series");
+ const observedPath=layered.match(/<path d="([^"]+)" stroke="#13241d"/)[1];
+ assert.deepEqual(observedPath.match(/[ML]/g),["M","L","M"],"missing truth must break the measured path");
  const axisCases=[
   {name:"adjacent", volts:[1,1+Number.EPSILON], currents:[0,0],
    x:[1,1+Number.EPSILON], y:[0]},
