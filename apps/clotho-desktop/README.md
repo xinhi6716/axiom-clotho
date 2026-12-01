@@ -2,6 +2,8 @@
 
 ## 開啟
 
+**[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**，內含四組 CSV 範例。
+
 Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`。如果有 Edge，開成獨立視窗；如果不能用啟動器，雙擊同資料夾的 `index.html`。其他系統可用現代瀏覽器開啟 `index.html`。不用裝 Python、不用登入、不用上網。保留相鄰的三個 JS 檔案。
 
 ## 學弟妹演示：三分鐘
