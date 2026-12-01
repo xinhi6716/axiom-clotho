@@ -258,3 +258,20 @@ and no projection. Eligibility is entirely duration- and roster-based.
 Elapsed duration is not an acquisition timestamp: this assesses duration
 ordering only, not whether shorter-duration measurements were chronologically
 available, a causal effect, calibration, or cross-capture transfer.
+
+### Match the local and outside shorter-duration fit sizes
+
+Add `--diagnose-adc-elapsed-past-matched` to the past-window command to
+separate duration locality from donor-count changes. The new control uses
+the nearest older addresses strictly outside the declared window, with
+exactly one outside address for each local donor. Both fits use all 16
+native lanes per address and the same lower-median estimator. If there
+are too few older outside addresses, or the matching cutoff would split
+an equal-duration bucket, the address is unsupported; neither address ID
+nor lane outcomes are used to choose between tied donors.
+
+The separate `adc_elapsed_past_matched` receipt retains all held addresses
+as scored or unsupported. It reports errors against persistence and all
+shorter donors again on exactly the matched subset, so denominators are
+comparable. A difference on that subset is a locality diagnostic, not a
+causal effect or evidence of chronological or cross-capture transfer.

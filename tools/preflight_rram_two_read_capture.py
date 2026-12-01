@@ -822,15 +822,24 @@ def adc_elapsed_window_offset(groups, radius, minimum):
     }
 
 
-def adc_elapsed_past_window(groups, radius, minimum):
-    """Compare elapsed-local with pooled offsets using strictly shorter durations."""
+def adc_elapsed_past_window(groups, radius, minimum, *, matched=False):
+    """Compare elapsed-local offsets with strictly shorter-duration controls.
+
+    When matched, use the nearest outside-window addresses at identical
+    donor count and refuse to split an equal-duration bucket at the cutoff.
+    """
     radius_exact = Fraction(radius)
     ordered = sorted((Fraction(elapsed), address,
                       Counter(end - start for start, end in pairs.values()))
                      for address, (elapsed, pairs) in groups.items())
-    pooled, window = Counter(), Counter()
+    pooled, window, outside_window = Counter(), Counter(), Counter()
     methods = ("past_window_offset", "pooled_shorter_offset", "persistence")
-    statuses = dict.fromkeys(("scored", "insufficient_local", "no_older_outside"), 0)
+    if matched:
+        methods = (methods[0], "count_matched_older_offset", *methods[1:])
+        statuses = dict.fromkeys(("scored", "insufficient_local", "insufficient_older_outside",
+                                  "tied_outside_cutoff"), 0)
+    else:
+        statuses = dict.fromkeys(("scored", "insufficient_local", "no_older_outside"), 0)
     comparisons = {name: dict.fromkeys(("lower_error", "equal_error", "higher_error"), 0)
                    for name in methods[1:]}
     totals = dict.fromkeys(methods, 0)
@@ -843,7 +852,7 @@ def adc_elapsed_past_window(groups, radius, minimum):
                 return shift
         raise AssertionError("shorter elapsed offset histogram does not match its roster")
 
-    lo = first = 0
+    lo = first = matched_start = 0
     donor_counts = Counter()
     n = len(ordered)
     while first < n:
@@ -855,16 +864,35 @@ def adc_elapsed_past_window(groups, radius, minimum):
         # block stays out of both fit histograms until after it is scored.
         while lo < first and ordered[lo][0] < elapsed - radius_exact:
             window.subtract(ordered[lo][2])
+            if matched:
+                outside_window.update(ordered[lo][2])
             lo += 1
         local = first - lo
         donor_counts[local, lo] += end - first
+        if matched:
+            # Maintain histograms for both [lo, first) and [start, lo).
+            # start = max(0, 2*lo-first) can move in either direction, but
+            # its total motion is bounded by both monotone endpoints.
+            start = max(0, lo - local)
+            while matched_start < start:
+                outside_window.subtract(ordered[matched_start][2])
+                matched_start += 1
+            while matched_start > start:
+                matched_start -= 1
+                outside_window.update(ordered[matched_start][2])
         if local < minimum:
             statuses["insufficient_local"] += end - first
-        elif lo == 0:
+        elif matched and lo < local:
+            statuses["insufficient_older_outside"] += end - first
+        elif matched and start and ordered[start - 1][0] == ordered[start][0]:
+            statuses["tied_outside_cutoff"] += end - first
+        elif not matched and lo == 0:
             statuses["no_older_outside"] += end - first
         else:
             statuses["scored"] += end - first
             predictions = median(window, local), median(pooled, first), 0
+            if matched:
+                predictions = (predictions[0], median(outside_window, local), *predictions[1:])
             for _, _, observed in ordered[first:end]:
                 losses = {name: sum(count * abs(shift - prediction)
                                     for shift, count in observed.items())
@@ -880,10 +908,13 @@ def adc_elapsed_past_window(groups, radius, minimum):
             window.update(shifts)
         first = end
     scored = statuses["scored"]
+    outside_requirement = ({"older_outside_donor_count": "equal_to_local",
+                            "older_outside_tie_at_cutoff": "unsupported"} if matched else
+                           {"minimum_older_outside_donor_addresses": 1})
     return {
         "radius_seconds": format(radius, "f"),
         "minimum_local_donor_addresses": minimum,
-        "minimum_older_outside_donor_addresses": 1,
+        **outside_requirement,
         "address_groups_by_past_window_status": statuses,
         "address_groups_by_local_outside_donor_counts": [
             {"local": local, "older_outside": outside, "address_groups": count}
@@ -1336,7 +1367,7 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
           adc_offset_embargo_radius=None, adc_initial_code_min_fit_addresses=None, diagnose_centered_gain_transfer=False,
           diagnose_elapsed_offset_transfer=False, adc_elapsed_window=None,
           adc_elapsed_bracket_gap=None, adc_elapsed_bracket_deletion_check=False,
-          adc_past_window=None, chip_id=None):
+          adc_past_window=None, adc_past_matched_check=False, chip_id=None):
     with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                            | getattr(os, "O_BINARY", 0)), "rb") as file:
         info = os.fstat(file.fileno())
@@ -1439,6 +1470,10 @@ def audit(path, seen_files, seen_payloads, seen_observables, expected_address_ra
         report["adc_elapsed_window_offset"] = adc_elapsed_window_offset(groups, *adc_elapsed_window)
     if adc_past_window is not None:
         report["adc_elapsed_past_window"] = adc_elapsed_past_window(groups, *adc_past_window)
+    if adc_past_matched_check:
+        if adc_past_window is None:
+            raise ValueError("matched ADC past window requires a radius and minimum local count")
+        report["adc_elapsed_past_matched"] = adc_elapsed_past_window(groups, *adc_past_window, matched=True)
     if adc_elapsed_bracket_gap is not None:
         report["adc_elapsed_bracket_offset"] = adc_elapsed_bracket_offset(groups, adc_elapsed_bracket_gap)
     if adc_elapsed_bracket_deletion_check:
@@ -1509,12 +1544,17 @@ def main():
                         metavar=("RADIUS_SECONDS", "MIN_ADDRESSES"),
                         help="require strictly shorter elapsed-time donors for both fits; "
                              "compare a closed lower window with all shorter durations")
+    parser.add_argument("--diagnose-adc-elapsed-past-matched", action="store_true",
+                        help="compare with the same number of nearest older outside donors; "
+                             "requires --adc-elapsed-past-window")
     parser.add_argument("--adc-elapsed-bracket-offset", metavar="MAX_SIDE_GAP_SECONDS",
                         help="score interpolation only with strictly earlier and later donor times "
                              "inside an exact, closed maximum gap on both sides")
     parser.add_argument("--diagnose-adc-elapsed-bracket-deletion", action="store_true",
                         help="stress strict bracket support and predictions under one whole donor deletion")
     args = parser.parse_args()
+    if args.diagnose_adc_elapsed_past_matched and args.adc_elapsed_past_window is None:
+        parser.error("--diagnose-adc-elapsed-past-matched requires --adc-elapsed-past-window")
     if args.diagnose_adc_elapsed_bracket_deletion and args.adc_elapsed_bracket_offset is None:
         parser.error("--diagnose-adc-elapsed-bracket-deletion requires --adc-elapsed-bracket-offset")
     if args.diagnose_adc_bank_swap and args.adc_bank_plus_lanes is None:
@@ -1620,6 +1660,7 @@ def main():
                                     diagnose_elapsed_offset_transfer=args.diagnose_adc_elapsed_offset_transfer,
                                     adc_elapsed_window=elapsed_window,
                                     adc_past_window=past_window,
+                                    adc_past_matched_check=args.diagnose_adc_elapsed_past_matched,
                                     adc_elapsed_bracket_gap=bracket_gap,
                                     adc_elapsed_bracket_deletion_check=args.diagnose_adc_elapsed_bracket_deletion,
                                     chip_id=chip_id)})
