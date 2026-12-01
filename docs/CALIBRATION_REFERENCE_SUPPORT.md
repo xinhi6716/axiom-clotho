@@ -1,0 +1,39 @@
+# Bounded-fault scalar reference support
+
+Run the independent audit before interpreting model assessment on a common
+scalar calibration correction. Save the expected hash, physical offset range,
+and maximum invalid certificate count before examining held outcomes.
+
+```bash
+python tools/audit_calibration_reference_support.py \
+    --references references.csv --references-sha256 "$FROZEN_SHA256" \
+    --offset-low -2 --offset-high 2 --max-invalid 1
+```
+
+The reference CSV must contain unique nonblank IDs and closed finite bounds:
+
+```csv
+reference,offset_lower,offset_upper
+left,-2,-1
+wide,-2,2
+right,1,2
+```
+
+For R certificates the support retains offsets inside the hard offset range
+and satisfying at least R−k certificates. It is the exact union of all
+R−k certificate intersections clipped to the declared range; a sorted
+endpoint sweep computes it in O(R log R) time and O(R) memory. The output
+preserves singletons and disjoint pieces instead of filling gaps. In the
+example it gives `[["-2", "-1"], ["1", "2"]]`, not `[["-2", "2"]]`.
+A successful report with status `EMPTY_REFERENCE_SUPPORT` means the reference
+evidence, declared range, and fault budget are mutually inconsistent.
+Malformed inputs or a hash mismatch exit 2 with no result.
+
+This is a deterministic assumption about fault domains, not a statistical
+confidence level. Different IDs alone do not make the bounds independent:
+several measurements on the same apparatus may share a failure mode. Use
+traceable, separately justified certificates and an externally defensible
+fault budget; do not tune the budget from held-out losses. A probabilistic
+uncertainty interval cannot be substituted for a hard bound without changing
+the guarantee. The tool does not establish reference correctness, infer
+unseen-device coverage, or inspect any model outcomes.

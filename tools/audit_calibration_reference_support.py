@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Audit exact scalar calibration support under a frozen reference fault budget."""
+
+import argparse
+from collections import Counter
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+
+if __package__:
+    from .calibrate_device_max import DIGEST, IDENTITY, exact_decimal
+else:
+    from calibrate_device_max import DIGEST, IDENTITY, exact_decimal
+
+
+HEADER = ["reference", "offset_lower", "offset_upper"]
+
+
+def frozen_references(raw, expected_sha256):
+    """Return exact certificate intervals from hash-pinned source bytes."""
+    if not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256):
+        raise ValueError("expected lowercase 64-digit references SHA-256")
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("references SHA-256 mismatch")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != HEADER:
+        raise ValueError("references: expected header " + ",".join(HEADER))
+    seen, refs = set(), []
+    for row in reader:
+        label = f"references line {reader.line_num}"
+        if len(row) != len(HEADER):
+            raise ValueError(f"{label}: wrong number of fields")
+        key, lo, hi = row
+        if not IDENTITY.fullmatch(key) or key in seen:
+            raise ValueError(f"{label}: invalid or duplicate reference ID")
+        a, b = exact_decimal(lo, label), exact_decimal(hi, label)
+        if a > b:
+            raise ValueError(f"{label}: offset lower exceeds upper")
+        seen.add(key)
+        refs.append((a, b))
+    if not refs:
+        raise ValueError("references must contain at least one certificate")
+    return tuple(refs)
+
+
+def reference_support(domain, refs, max_invalid):
+    """Return canonical closed support, or an empty tuple for conflicting evidence."""
+    lo, hi = domain
+    if lo > hi:
+        raise ValueError("offset lower exceeds upper")
+    if type(max_invalid) is not int or not 0 <= max_invalid <= len(refs):
+        raise ValueError("max_invalid must be an integer between zero and the reference count")
+    if any(a > b for a, b in refs):
+        raise ValueError("reference offset lower exceeds upper")
+    required = len(refs) - max_invalid
+    if required == 0:
+        return ((lo, hi),)
+    starts, ends = Counter(), Counter()
+    for a, b in refs:
+        a, b = max(a, lo), min(b, hi)
+        if a <= b:
+            starts[a] += 1
+            ends[b] += 1
+    marks = sorted(starts.keys() | ends.keys())
+    out = []
+
+    def append(a, b):
+        if out and out[-1][1] == a:
+            out[-1] = out[-1][0], b
+        else:
+            out.append((a, b))
+
+    depth = 0
+    for i, x in enumerate(marks):
+        depth += starts[x]  # Closed point includes all intervals touching it.
+        if depth >= required:
+            append(x, x)
+        depth -= ends[x]
+        if depth >= required and i + 1 < len(marks):
+            append(x, marks[i + 1])  # Both endpoints satisfy the same threshold.
+    return tuple(out)
+
+
+def audit(raw, expected_sha256, offset_low, offset_high, max_invalid):
+    refs = frozen_references(raw, expected_sha256)
+    domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
+    support = reference_support(domain, refs, max_invalid)
+    return {
+        "schema_version": 1,
+        "status": "FEASIBLE" if support else "EMPTY_REFERENCE_SUPPORT",
+        "references_sha256": expected_sha256,
+        "reference_count": len(refs),
+        "max_invalid": max_invalid,
+        "required_reference_count": len(refs) - max_invalid,
+        "hard_offset_domain_exact": list(map(str, domain)),
+        "offset_support_exact": [list(map(str, piece)) for piece in support],
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--references", required=True, type=Path)
+    parser.add_argument("--references-sha256", required=True)
+    parser.add_argument("--offset-low", required=True)
+    parser.add_argument("--offset-high", required=True)
+    parser.add_argument("--max-invalid", required=True, type=int)
+    args = parser.parse_args(argv)
+    try:
+        report = audit(args.references.read_bytes(), args.references_sha256,
+                       args.offset_low, args.offset_high, args.max_invalid)
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.exit(2, f"error: {exc}\n")
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
