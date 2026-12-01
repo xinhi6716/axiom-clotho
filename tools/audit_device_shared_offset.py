@@ -12,10 +12,12 @@ import json
 from pathlib import Path
 
 if __package__:
+    from .audit_calibration_reference_support import frozen_references, reference_support
     from .audit_device_coverage_bounds import _radius
     from .calibrate_device_max import DIGEST, IDENTITY, ROSTER, exact_decimal, keyed_rows
     from .epoch_linkage import read_epoch_linkage
 else:
+    from audit_calibration_reference_support import frozen_references, reference_support
     from audit_device_coverage_bounds import _radius
     from calibrate_device_max import DIGEST, IDENTITY, ROSTER, exact_decimal, keyed_rows
 
@@ -70,17 +72,34 @@ def _residual_limits(predictions, residuals_bytes, residuals_digest):
 
 
 def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high, *,
-          residuals_bytes=None, residuals_digest=None, witness_devices=False):
+          residuals_bytes=None, residuals_digest=None, witness_devices=False,
+          references_bytes=None, references_digest=None, max_invalid=None):
     """Return sharp empirical bounds when target = reading + the same offset."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
     low, high = _domain(offset_low, offset_high)
+    support = None
+    annotation = {}
+    supplied = (references_bytes is not None, references_digest is not None, max_invalid is not None)
+    if any(supplied):
+        if not all(supplied):
+            raise ValueError("references, SHA-256 and max-invalid must be provided together")
+        refs = frozen_references(references_bytes, references_digest)
+        support = reference_support((low, high), refs, max_invalid)
+        if not support:
+            raise ValueError("reference certificates give empty offset support")
+        annotation = {
+            "references_sha256": references_digest,
+            "max_invalid_references": max_invalid,
+            "offset_support_exact": [[str(a), str(b)] for a, b in support],
+        }
     groups = dict.fromkeys(predictions, None)
     limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
     guaranteed, possible = _device_intervals(
         predictions, readings, band_radius, groups, {None: (low, high)}, limits)
-    minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high)
-    annotation = (_residual_annotation(residuals_digest) if limits is not None else {})
+    minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high, support)
+    if limits is not None:
+        annotation.update(_residual_annotation(residuals_digest))
     devices = len({device for device, _ in groups})
     if witness_devices:
         annotation.update(_witness_devices(
@@ -153,26 +172,28 @@ def _witness_devices(guaranteed, possible, minimum, maximum):
     }}
 
 
-def _coverage_extrema(guaranteed, possible, low, high):
-    minimum, maximum = _extrema(guaranteed, low, high)
+def _coverage_extrema(guaranteed, possible, low, high, support=None):
+    minimum, maximum = _extrema(guaranteed, low, high, support)
     if guaranteed is not possible:
-        _, maximum = _extrema(possible, low, high)
+        _, maximum = _extrema(possible, low, high, support)
     return minimum, maximum
 
 
-def _extrema(intervals, low, high):
+def _extrema(intervals, low, high, support=None):
     # On a knot, both starting and ending closed intervals count. The count is
     # constant between two distinct knots, where a rational midpoint witnesses it.
-    events = defaultdict(lambda: [0, 0])
-    events[low]
-    events[high]
+    events = defaultdict(lambda: [0, 0, 0, 0])
+    domains = ((low, high),) if support is None else support
+    for a, b in domains:
+        events[a][2] += 1
+        events[b][3] += 1
     for a, b in intervals.values():
         if a <= b:
             events[a][0] += 1
             events[b][1] += 1
     knots = sorted(events)
     min_pair, max_pair = None, None
-    count = 0
+    count = inside = 0
 
     def consider(n, offset):
         nonlocal min_pair, max_pair
@@ -182,11 +203,14 @@ def _extrema(intervals, low, high):
             max_pair = n, offset
 
     for i, offset in enumerate(knots):
-        starts, ends = events[offset]
+        starts, ends, support_starts, support_ends = events[offset]
         count += starts
-        consider(count, offset)
+        inside += support_starts
+        if inside:
+            consider(count, offset)
         count -= ends
-        if i + 1 < len(knots):
+        inside -= support_ends
+        if inside and i + 1 < len(knots):
             consider(count, (offset + knots[i + 1]) / 2)
 
     return min_pair, max_pair
@@ -455,6 +479,9 @@ def main(argv=None):
     parser.add_argument("--radius", required=True)
     parser.add_argument("--offset-low")
     parser.add_argument("--offset-high")
+    parser.add_argument("--references", type=Path, help="frozen scalar reference certificates")
+    parser.add_argument("--references-sha256")
+    parser.add_argument("--max-invalid", type=int, help="externally justified invalid certificate allowance")
     parser.add_argument("--epochs", type=Path, help="frozen epoch assignment and offset range CSV")
     parser.add_argument("--epochs-sha256")
     parser.add_argument("--residuals", type=Path, help="frozen symmetric slot residual limits CSV")
@@ -473,6 +500,10 @@ def main(argv=None):
         parser.error("--joint-epochs requires --epochs")
     if (args.residuals is None) != (args.residuals_sha256 is None):
         parser.error("--residuals and --residuals-sha256 must be provided together")
+    references_requested = (args.references is not None, args.references_sha256 is not None,
+                            args.max_invalid is not None)
+    if any(references_requested) and (not all(references_requested) or args.epochs is not None):
+        parser.error("--references, --references-sha256 and --max-invalid require scalar offsets and each other")
     if args.epochs is not None:
         if args.epochs_sha256 is None or args.offset_low is not None or args.offset_high is not None:
             parser.error("--epochs requires --epochs-sha256 and replaces --offset-low/--offset-high")
@@ -487,7 +518,10 @@ def main(argv=None):
             if args.epochs is None:
                 report = audit(roster, args.roster_sha256, readings, args.radius,
                                args.offset_low, args.offset_high,
-                               witness_devices=args.witness_devices, **residuals)
+                               witness_devices=args.witness_devices,
+                               references_bytes=args.references.read_bytes() if args.references else None,
+                               references_digest=args.references_sha256, max_invalid=args.max_invalid,
+                               **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
                                       args.epochs.read_bytes(), args.epochs_sha256,

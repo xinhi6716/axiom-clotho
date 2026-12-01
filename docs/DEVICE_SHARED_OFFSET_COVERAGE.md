@@ -146,3 +146,24 @@ devices whose complete coverage is guaranteed at the lower witness, and the
 upper list counts devices whose complete coverage is possible at the upper
 witness. These witness-specific lists do not identify a single device set that
 works at every allowed offset, and are not a separate list of residual values.
+
+### Scalar offsets from reference certificates
+
+With the existing scalar `--offset-low` and `--offset-high` outer bounds, add
+`--references certificates.csv --references-sha256 SHA256 --max-invalid K`.
+Each independently identified certificate is a closed interval for the shared
+additive offset in the same units. The certificate file header is
+`reference,offset_lower,offset_upper`. The physical assumption is that at
+most `K` certificates can be invalid; this is not a binomial model and the
+tool does not infer the allowance from the test outcomes. Record the file
+digest and allowance externally before observing outcomes. Duplicated row
+identities are not allowed; distinct names alone do not establish independent
+physical failure modes.
+
+The report keeps `offset_domain_exact` as the supplied outer interval and
+adds `offset_support_exact` for all feasible components, including isolated
+points. Both endpoints and intervening open cells *within* the support are
+checked. A convex hull can admit offsets no valid certificate assignment
+allows; checking only endpoints can miss a lower count between two knots.
+An empty support is an error, not a zero-coverage result. This option is
+scalar only, and composes with the existing frozen per-slot residual limits.
