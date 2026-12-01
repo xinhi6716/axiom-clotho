@@ -63,7 +63,7 @@ def missing_ranges(ordinals, expected):
     return gaps
 
 
-def audit(plan_stream, sample_stream):
+def audit(plan_stream, sample_stream, *, acquisition_order=False):
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -73,6 +73,7 @@ def audit(plan_stream, sample_stream):
         plan[key] = (positive_int(count, context, "expected_points"), termination, {})
     if not plan:
         raise ValueError("plan requires at least one sub-sweep")
+    previous_by_sweep = {}
     for context, (key, step, status, current) in rows(sample_stream, SAMPLE_COLUMNS, "samples"):
         if key not in plan:
             raise ValueError(f"{context}: unplanned sub_sweep_id {key!r}")
@@ -80,6 +81,14 @@ def audit(plan_stream, sample_stream):
         ordinal = positive_int(step, context, "ordinal")
         if ordinal > expected or ordinal in points:
             raise ValueError(f"{context}: out-of-plan or duplicate ordinal {ordinal} for {key!r}")
+        if acquisition_order:
+            previous = previous_by_sweep.get(key, 0)
+            if ordinal <= previous:
+                raise ValueError(
+                    f"{context}: acquisition order for {key!r} regresses "
+                    f"from ordinal {previous} to {ordinal}"
+                )
+            previous_by_sweep[key] = ordinal
         validate_current(status, current, context)
         points[ordinal] = status
     blocks = []
@@ -99,6 +108,7 @@ def audit(plan_stream, sample_stream):
             "eligible_for_complete_sweep_scoring": termination == "completed" and observed == expected,
         })
     return {
+        "acquisition_order_checked": acquisition_order,
         "sub_sweep_count": len(blocks),
         "expected_points": sum(row["expected_points"] for row in blocks),
         "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
@@ -113,11 +123,13 @@ def main(argv=None):
     parser.add_argument("samples", help="explicit ordinal and current status CSV")
     parser.add_argument("--require-complete", action="store_true",
                         help="return 1 if any planned sub-sweep is not eligible; still write report")
+    parser.add_argument("--acquisition-order", action="store_true",
+                        help="validate per-sweep ordinal order when file order is acquisition order")
     args = parser.parse_args(argv)
     try:
         with open(args.plan, newline="", encoding="utf-8-sig") as plan:
             with open(args.samples, newline="", encoding="utf-8-sig") as samples:
-                result = audit(plan, samples)
+                result = audit(plan, samples, acquisition_order=args.acquisition_order)
     except (OSError, ValueError, csv.Error) as exc:
         print(f"sweep coverage: {exc}", file=sys.stderr)
         return 2

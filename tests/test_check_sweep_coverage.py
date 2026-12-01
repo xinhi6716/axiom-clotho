@@ -15,8 +15,8 @@ S = "sub_sweep_id,ordinal,current_status,current_A\n"
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "check_sweep_coverage.py"
 
 
-def run_audit(plan, samples):
-    return audit(StringIO(P + plan), StringIO(S + samples))
+def run_audit(plan, samples, **kwargs):
+    return audit(StringIO(P + plan), StringIO(S + samples), **kwargs)
 
 
 class SweepCoverageTests(unittest.TestCase):
@@ -51,6 +51,37 @@ class SweepCoverageTests(unittest.TestCase):
         self.assertFalse(c["eligible_for_complete_sweep_scoring"])
         self.assertEqual(d["absent_ordinal_ranges"], [[1, 1]])
         self.assertFalse(d["rows_complete"])
+
+    def test_declared_acquisition_order_rejects_per_sweep_reversal(self):
+        plan = "A,2,completed\nB,2,completed\n"
+        reversed_a = "A,2,observed,0\nB,1,observed,0\nA,1,observed,0\nB,2,observed,0\n"
+        undeclared = run_audit(plan, reversed_a)
+        self.assertFalse(undeclared["acquisition_order_checked"])
+        self.assertTrue(undeclared["all_sub_sweeps_eligible"])
+        with self.assertRaisesRegex(ValueError, "samples: line 4: acquisition order.*A.*2 to 1"):
+            run_audit(plan, reversed_a, acquisition_order=True)
+        ordered = "A,1,observed,0\nB,1,observed,0\nA,2,observed,0\nB,2,observed,0\n"
+        result = run_audit(plan, ordered, acquisition_order=True)
+        self.assertTrue(result["acquisition_order_checked"])
+        self.assertTrue(result["all_sub_sweeps_eligible"])
+        # Increasing but gapped ordinals are not evidence of completeness.
+        result = run_audit("A,3,truncated\n", "A,1,observed,0\nA,3,unknown,\n",
+                           acquisition_order=True)
+        self.assertFalse(result["all_sub_sweeps_eligible"])
+        self.assertEqual(result["sub_sweeps"][0]["absent_ordinal_ranges"], [[2, 2]])
+
+    def test_cli_declared_order_fails_closed_on_out_of_order_rows(self):
+        with tempfile.TemporaryDirectory() as path:
+            p, s = Path(path) / "plan.csv", Path(path) / "samples.csv"
+            p.write_text(P + "A,2,completed\n", encoding="utf-8")
+            s.write_text(S + "A,2,observed,0\nA,1,observed,0\n", encoding="utf-8")
+            args = [sys.executable, str(SCRIPT), str(p), str(s), "--require-complete"]
+            old_result = subprocess.run(args, capture_output=True, text=True, check=True)
+            self.assertTrue(json.loads(old_result.stdout)["all_sub_sweeps_eligible"])
+            failed = subprocess.run(args + ["--acquisition-order"], capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 2)
+            self.assertEqual(failed.stdout, "")
+            self.assertIn("acquisition order", failed.stderr)
 
     def test_large_sparse_plan_reports_compact_ranges(self):
         block, = run_audit("X,999999999,completed\n",

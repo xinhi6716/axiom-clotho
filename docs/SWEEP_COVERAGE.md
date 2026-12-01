@@ -19,7 +19,15 @@ presence of the last ordinal nor the count of exported rows proves completion.
 
 The sample CSV header is `sub_sweep_id,ordinal,current_status,current_A`.
 Point ordinals may appear in any file order but must be unique within the named
-sub-sweep and lie within its plan. Status is explicitly supplied:
+sub-sweep and lie within its plan. If independent acquisition metadata establishes
+that CSV row order is the original acquisition order, add `--acquisition-order`.
+This checks for strictly increasing ordinals within each sub-sweep, including
+interleaved sub-sweeps, without sorting away a reversal. Skipped ordinals still
+appear in the coverage report. The JSON field `acquisition_order_checked` is
+true only when requested; a reversal then returns 2 without a report. Do not
+use this check on re-sorted exports, or treat passing it as proof of provenance.
+
+Current status is explicitly supplied:
 
 - `observed`: qualified finite decimal current in A, including measured zero.
 - `missing`: no current was supplied; the current field must be blank.
