@@ -2,7 +2,7 @@
 """Compare paired MAE under one bounded offset with frozen signed slot loadings."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 import csv
 from fractions import Fraction
 import hashlib
@@ -84,17 +84,44 @@ def linked_extrema(lower, upper, difference):
     y = sorted({b.low, b.high, *b.jumps, *upper[y_name].jumps})
     if a.low > b.high + difference or b.low > a.high + difference:
         raise ValueError("linked epoch domains have no feasible offset pair")
-    if len(x) * len(y) + 2 * (len(x) + len(y)) > MAX_LINKED_CANDIDATES:
+    # At most two diagonal edges plus two deque candidates per x knot.
+    # Bound linear work, not the size of a Cartesian grid never materialized.
+    if 4 * len(x) + 2 * len(y) > MAX_LINKED_CANDIDATES:
         raise ValueError("linked epoch candidate work cap exceeded")
-    points = {(u, v) for u in x for v in y if abs(u - v) <= difference}
+    edges = set()
     for side in {-difference, difference}:
-        points.update((u, u + side) for u in x if b.low <= u + side <= b.high)
-        points.update((v - side, v) for v in y if a.low <= v - side <= a.high)
-    x_values, y_values = {u for u, _ in points}, {v for _, v in points}
+        edges.update((u, u + side) for u in x if b.low <= u + side <= b.high)
+        edges.update((v - side, v) for v in y if a.low <= v - side <= a.high)
+    x_values = set(x) | {u for u, _ in edges}
+    y_values = set(y) | {v for _, v in edges}
     lx, ly = a.at_points(x_values), b.at_points(y_values)
     ux, uy = upper[x_name].at_points(x_values), upper[y_name].at_points(y_values)
-    minimum = min((lx[u] + ly[v], u, v) for u, v in points)
-    maximum = min((-ux[u] - uy[v], u, v) for u, v in points)
+    minimum = min(((lx[u] + ly[v], u, v) for u, v in edges), default=None)
+    maximum = min(((-ux[u] - uy[v], u, v) for u, v in edges), default=None)
+    low_queue, high_queue = deque(), deque()
+    next_y = 0
+    for u in x:
+        while next_y < len(y) and y[next_y] <= u + difference:
+            v = y[next_y]
+            next_y += 1
+            # Retain earlier equal values for the lexicographic witness.
+            while low_queue and ly[low_queue[-1]] > ly[v]:
+                low_queue.pop()
+            while high_queue and uy[high_queue[-1]] < uy[v]:
+                high_queue.pop()
+            low_queue.append(v)
+            high_queue.append(v)
+        while low_queue and low_queue[0] < u - difference:
+            low_queue.popleft()
+        while high_queue and high_queue[0] < u - difference:
+            high_queue.popleft()
+        if low_queue:
+            v, w = low_queue[0], high_queue[0]
+            low, high = (lx[u] + ly[v], u, v), (-ux[u] - uy[w], u, w)
+            if minimum is None or low < minimum:
+                minimum = low
+            if maximum is None or high < maximum:
+                maximum = high
     return minimum[0], -maximum[0], {
         x_name: [str(minimum[1]), str(maximum[1])],
         y_name: [str(minimum[2]), str(maximum[2])],
