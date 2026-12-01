@@ -6,12 +6,12 @@ const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE][+-]?\d+)?$/;
 function num(s){
-  const m=decimal.exec(s);if(!m)return NaN;
+  s=s.trim();const m=decimal.exec(s);if(!m)return NaN;
   const n=Number(s);
   // Preserve a genuine zero, but do not plot a nonzero decimal rounded to zero.
   return Number.isFinite(n)&&(n!==0||!/[1-9]/.test(m[1]))?n:NaN;
 }
-const missing=s=>!s||/^(?:na|n\/a|null|nan)$/i.test(s);
+const missing=s=>/^(?:|na|n\/a|null|nan)$/i.test(s.trim());
 function labels(values){
   const distinct=new Set(values).size;
   // Round the displayed labels only when finite, distinct values remain distinguishable.
@@ -41,7 +41,7 @@ function parse(raw){
   }
   const data=[];
   let row=[], value='', q=false, closed=false;
-  function push(){row.push(value.trim());value='';closed=false;}
+  function push(){row.push(closed?value:value.trim());value='';closed=false;}
   function end(){
     // A physical blank line is ignorable; separators or a quoted empty field mark a real record.
     const explicitEmpty=row.length>0||closed;
@@ -63,7 +63,7 @@ function parse(raw){
   if(data.length<2)throw Error('至少需要欄名列和一筆資料。');
   const names=data.shift().row, used=new Set();
   for(let i=0;i<names.length;i++){
-    const base=names[i]||'未命名欄 '+(i+1); let name=base,n=1;
+    const base=names[i].trim()?names[i]:'未命名欄 '+(i+1); let name=base,n=1;
     while(used.has(name))name=base+' ('+(++n)+')';
     names[i]=name;used.add(name);
   }
@@ -73,7 +73,7 @@ function parse(raw){
     let count=0,values=0,decimalValues=0,min=Infinity,max=-Infinity;
     for(const {row} of data){
       const val=row[i],v=num(val);
-      if(!missing(val)){values++;if(Number.isFinite(v)||decimal.test(val))decimalValues++;}
+      if(!missing(val)){values++;if(Number.isFinite(v)||decimal.test(val.trim()))decimalValues++;}
       if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v);}
     }
     return{count,values,decimalValues,min,max};
@@ -165,7 +165,7 @@ function recalibrate(){
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
-      const unassigned=line&&gi>=0&&g==='';
+      const unassigned=line&&gi>=0&&g.trim()==='';
       if(!v.every(Number.isFinite)){skipped++;if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);continue;}
       if(unassigned)anonymousGroups++;
       for(let i=0;i<3;i++){ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);}

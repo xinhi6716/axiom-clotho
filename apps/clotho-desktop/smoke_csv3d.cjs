@@ -131,6 +131,16 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.equal(ungroupedLines-lineToCount(),4,'only the two known device pairs may be joined');
   assert.match(txt(t('legend')),/7 點.*3 筆有效資料缺少分組值/);
   assert.deepEqual(markerCalls(),ungroupedMarkers,'grouping must keep all seven rows visible');
+  // Quoted spaces are part of a textual key, but not of numeric interpretation.
+  const quotedKeys=Buffer.from('x,y,z,device\n" 1 ",0,0,A\n2,1,1,"A "\n3,2,2,A\n4,3,3,"A "\n5,4,4,"  "');
+  t('file').onchange({target:{files:[csv('quoted-keys.csv',quotedKeys)]}});await new Promise(setImmediate);
+  assert.equal(t('table').children[1].children[1].children[3].title,'A ','quoted group ID is textual data, not surrounding syntax');
+  assert.match(txt(t('legend')),/5 點/);
+  const quotedGrid=lineToCount();
+  t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
+  assert.equal(lineToCount(),quotedGrid+2,'two distinct quoted device IDs each have their own trajectory');
+  assert.match(txt(t('legend')),/1 筆有效資料缺少分組值，不連線/);
+
   // Scatter decimation should use its full point budget and retain both end
   // rows; old stride 2 skipped the last row and spent only half the budget.
   const endpoints='x,y,z\n0,0,0\n12001,12001,12001';
