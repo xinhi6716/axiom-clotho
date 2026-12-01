@@ -65,7 +65,43 @@ def classify(lower, upper, tolerance):
     )
 
 
-def analyze(roster_bytes, expected_hash, truth, margin="0", *, leave_one_device_out=False):
+def recovery_plan(outcomes, by_device, lower, upper, tolerance):
+    # For each chosen slot the best achievable tightening of either one-sided
+    # bound is its entire weighted loss width. Equal costs make the descending
+    # prefix optimal at each budget, with deterministic tie-breaking by key.
+    widths = []
+    for key, (status, pair) in outcomes.items():
+        if status in {"interval", "missing"} and pair[0] < pair[1]:
+            width = (pair[1] - pair[0]) / (len(by_device) * len(by_device[key[0]]))
+            widths.append((width, key))
+    widths.sort(key=lambda item: (-item[0], item[1]))
+    minimum = {"A": None, "B": None}
+    tightened = Fraction(0)
+    for k in range(len(widths) + 1):
+        if k:
+            tightened += widths[k - 1][0]
+        if minimum["A"] is None and upper - tightened < -tolerance:
+            minimum["A"] = k
+        if minimum["B"] is None and lower + tightened > tolerance:
+            minimum["B"] = k
+        if None not in minimum.values():
+            break
+    prefix_size = max((k for k in minimum.values() if k is not None), default=0)
+    return {
+        "informative_slots": len(widths),
+        "minimum_favorable_reveals": minimum,
+        "favorable_prefix": [
+            {"device": key[0], "slot": key[1], "weighted_loss_width_exact": str(width)}
+            for width, key in widths[:prefix_size]
+        ],
+        # A continuous paired loss maps each allowed outcome set onto its
+        # entire contrast interval. Independent choices attain their sum.
+        "neutral_completion_possible": lower <= tolerance and upper >= -tolerance,
+    }
+
+
+def analyze(roster_bytes, expected_hash, truth, margin="0", *,
+            leave_one_device_out=False, exact_recovery_plan=False):
     if not re.fullmatch(r"[a-f0-9]{64}", expected_hash):
         raise ValueError("expected lowercase 64-digit SHA-256")
     digest = hashlib.sha256(roster_bytes).hexdigest()
@@ -151,6 +187,10 @@ def analyze(roster_bytes, expected_hash, truth, margin="0", *, leave_one_device_
                 entry = {"bounds_exact": [str(lo), str(hi)], "decision": classify(lo, hi, tolerance)}
             sensitivity[device] = {"remaining_devices": remaining, **entry}
         report["leave_one_device_out"] = sensitivity
+    if exact_recovery_plan:
+        report["exact_recovery_plan"] = None if counts["undefined"] else recovery_plan(
+            outcomes, by_device, lower / len(by_device), upper / len(by_device), tolerance
+        )
     return report
 
 
@@ -162,11 +202,14 @@ def main(argv=None):
     parser.add_argument("--margin", default="0", help="nonnegative strict advantage threshold")
     parser.add_argument("--leave-one-device-out", action="store_true",
                         help="report sensitivity on distinct subrosters, not the primary estimand")
+    parser.add_argument("--exact-recovery-plan", action="store_true",
+                        help="analyze favorable exact same-slot recovery under equal costs")
     args = parser.parse_args(argv)
     try:
         with args.truth.open(encoding="utf-8-sig", newline="") as truth:
             report = analyze(args.roster.read_bytes(), args.roster_sha256, truth, args.margin,
-                             leave_one_device_out=args.leave_one_device_out)
+                             leave_one_device_out=args.leave_one_device_out,
+                             exact_recovery_plan=args.exact_recovery_plan)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

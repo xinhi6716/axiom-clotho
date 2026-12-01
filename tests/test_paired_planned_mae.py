@@ -154,3 +154,104 @@ class LeaveOneDeviceOutTests(unittest.TestCase):
             self.assertEqual(report["decision"], "ESTIMAND_UNDEFINED")
             self.assertEqual(report["leave_one_device_out"]["01"]["bounds_exact"], ["0", "0"])
             self.assertEqual(report["leave_one_device_out"]["1"]["decision"], "ESTIMAND_UNDEFINED")
+
+
+class ExactRecoveryPlanTest(unittest.TestCase):
+    def run_fixture(self, rows, margin=".25"):
+        """Rows contain device, A, B, and outcome support (None for unrestricted)."""
+        roster = b"device,slot,prediction_a,prediction_b\n"
+        truth = HEADER
+        for i, (device, a, b, support) in enumerate(rows):
+            roster += f"{device},{i},{a},{b}\n".encode()
+            if support is None:
+                truth += f"{device},{i},missing,,,\n"
+            elif len(support) == 1:
+                truth += f"{device},{i},observed,{support[0]},,\n"
+            else:
+                truth += f"{device},{i},interval,,{support[0]},{support[1]}\n"
+        digest = hashlib.sha256(roster).hexdigest()
+        report = analyze(roster, digest, io.StringIO(truth), margin, exact_recovery_plan=True)
+        plan = report.pop("exact_recovery_plan")
+        self.assertEqual(report, analyze(roster, digest, io.StringIO(truth), margin))
+        return report, plan
+
+    def test_favorable_is_not_guaranteed_and_strict_margin(self):
+        rows = [("d", 0, 2, None), ("d", 0, 1, None)]
+        report, plan = self.run_fixture(rows)
+        self.assertEqual(report["bounds_exact"], ["-3/2", "3/2"])
+        self.assertTrue(plan["neutral_completion_possible"])
+        self.assertEqual(plan["minimum_favorable_reveals"], {"A": 1, "B": 1})
+        self.assertEqual(plan["favorable_prefix"],
+                         [{"device": "d", "slot": "0", "weighted_loss_width_exact": "2"}])
+        _, boundary = self.run_fixture(rows, ".5")
+        self.assertEqual(boundary["minimum_favorable_reveals"], {"A": 2, "B": 2})
+        _, impossible = self.run_fixture(rows, "1.5")
+        self.assertEqual(impossible["minimum_favorable_reveals"], {"A": None, "B": None})
+        neutral, _ = self.run_fixture([("d", 0, 2, (1,)), ("d", 0, 1, (".5",))])
+        self.assertEqual(neutral["bounds_exact"], ["0", "0"])
+        self.assertEqual(neutral["decision"], "NO_CERTIFIED_ADVANTAGE")
+
+    def test_device_weight_and_tie_order(self):
+        _, plan = self.run_fixture([("z", 0, 3, None), ("z", 0, 0, None),
+                                    ("a", 0, 2, None), ("b", 2, 0, None)])
+        self.assertEqual(plan["minimum_favorable_reveals"], {"A": 2, "B": 2})
+        self.assertEqual([(x["device"], x["weighted_loss_width_exact"]) for x in plan["favorable_prefix"]],
+                         [("a", "4/3"), ("b", "4/3")])
+        self.assertEqual(plan["informative_slots"], 3)
+
+    def test_enumerate_endpoint_reveals_and_compatible_completions(self):
+        from fractions import Fraction
+        import random
+        rng = random.Random(118)
+        margin = Fraction(1, 4)
+        for _ in range(60):
+            rows = [(rng.choice("abc"), rng.randrange(-3, 4), rng.randrange(-3, 4),
+                     rng.choice([None, (-2, 1), (0, 3), (2,), (-3,)]))
+                    for _ in range(rng.randrange(1, 7))]
+            _, plan = self.run_fixture(rows)
+            devices = [device for device, *_ in rows]
+            domains = [support if support is not None else (min(a, b), max(a, b))
+                       for _, a, b, support in rows]
+            complete = {}
+            for ys in itertools.product(*domains):
+                complete[ys] = sum(
+                    Fraction(abs(a - y) - abs(b - y), devices.count(device) * len(set(devices)))
+                    for (device, a, b, _), y in zip(rows, ys)
+                )
+            minimum = {"A": None, "B": None}
+            for k in range(len(rows) + 1):
+                for subset in itertools.combinations(range(len(rows)), k):
+                    groups = {}
+                    for ys, loss in complete.items():
+                        groups.setdefault(tuple(ys[i] for i in subset), []).append(loss)
+                    if minimum["A"] is None and any(max(g) < -margin for g in groups.values()):
+                        minimum["A"] = k
+                    if minimum["B"] is None and any(min(g) > margin for g in groups.values()):
+                        minimum["B"] = k
+            self.assertEqual(plan["minimum_favorable_reveals"], minimum)
+            self.assertEqual(plan["neutral_completion_possible"],
+                             min(complete.values()) <= margin and max(complete.values()) >= -margin)
+            for side, k in minimum.items():
+                if k is None:
+                    continue
+                prefix = tuple(int(x["slot"]) for x in plan["favorable_prefix"][:k])
+                groups = {}
+                for ys, loss in complete.items():
+                    groups.setdefault(tuple(ys[i] for i in prefix), []).append(loss)
+                self.assertTrue(any(max(g) < -margin if side == "A" else min(g) > margin
+                                    for g in groups.values()))
+
+    def test_cli_opt_in_and_respects_undefined(self):
+        script = Path(__file__).resolve().parents[1] / "tools/paired_planned_mae.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            roster, truth = Path(tmp) / "roster.csv", Path(tmp) / "truth.csv"
+            roster.write_bytes(ROSTER)
+            cmd = [sys.executable, str(script), str(roster), str(truth),
+                   "--roster-sha256", DIGEST, "--exact-recovery-plan"]
+            truth.write_text(HEADER + TRUTH, encoding="utf-8")
+            report = json.loads(subprocess.run(cmd, capture_output=True, check=True).stdout)
+            self.assertEqual(report["exact_recovery_plan"]["minimum_favorable_reveals"], {"A": 1, "B": 1})
+            truth.write_text(HEADER + TRUTH.replace("missing,,,", "undefined,,,"), encoding="utf-8")
+            report = json.loads(subprocess.run(cmd, capture_output=True, check=True).stdout)
+            self.assertIsNone(report["exact_recovery_plan"])
+            self.assertEqual(report["decision"], "ESTIMAND_UNDEFINED")
