@@ -6,7 +6,7 @@ const names=["status","metricB","metricA","metricD","device","coverage","results
 const elements=Object.fromEntries(names.map(n=>[n,make()]));
 const examples=Object.keys(global.ClothoExamples).map(k=>make({dataset:{example:k}}));
 let exported,filename;
-const e=(name,txt)=>({target:{files:[{size:Buffer.byteLength(txt),name,text:async()=>txt}]}});
+const e=(name,txt)=>({target:{value:name,files:[{size:Buffer.byteLength(txt),name,text:async()=>txt}]}});
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  ClothoModel:m,ClothoExamples:global.ClothoExamples,
  document:{getElementById:q=>elements[q],querySelectorAll:()=>examples,createElement:()=>({click(){filename=this.download;}})},
@@ -19,7 +19,10 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname,"app.js"),"utf8"),{
  examples[1].f.click();assert.match(el.metricD.textContent,/^\+/);
  examples[2].f.click();assert.equal(el.metricD.textContent,"持平");
  const csv=fs.readFileSync(path.join(__dirname,"samples/04_predict_no_truth.csv"),"utf8");
- await el.file.f.change(e("my-own-file.csv",csv));assert.equal(el.metricB.textContent,"未評分");assert.match(el.coverage.textContent,/0\/32/);
+ const selected=e("my-own-file.csv",csv);
+ const read=el.file.f.change(selected);
+ assert.equal(selected.target.value,""); // same filename must be selectable again before await
+ await read;assert.equal(el.metricB.textContent,"未評分");assert.match(el.coverage.textContent,/0\/32/);
  assert.match(el.status.textContent,/my-own-file.csv/);
  el.device.value=[...m.run(m.parse(csv)).devices.keys()][1];el.device.f.change();
  el.download.f.click();assert.equal(filename,"Clotho_predictions.csv");assert.equal((await exported.text()).trim().split(/\r?\n/).length,33);

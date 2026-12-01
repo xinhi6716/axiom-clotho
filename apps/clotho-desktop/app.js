@@ -64,7 +64,9 @@ function example(key){
 }
 document.querySelectorAll("[data-example]").forEach(b=>b.addEventListener("click",()=>example(b.dataset.example)));
 $("file").addEventListener("change",async e=>{
- const file=e.target.files[0];if(!file)return;const serial=++request;
+ const file=e.target.files[0];if(!file)return;
+ e.target.value=""; // allow importing the same file after editing its contents
+ const serial=++request;
  $("rerun").disabled=true;$("results").hidden=true;status("正在讀取 "+file.name);
  try {
   if(file.size>5_000_000)throw Error("CSV 檔案上限 5 MB");
