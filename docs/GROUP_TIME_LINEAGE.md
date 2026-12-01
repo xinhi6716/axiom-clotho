@@ -41,6 +41,18 @@ planner, evaluator, prediction or saved-result schema or default.
   was valid when it ran. Cross-group aggregates, explicit staleness policies,
   multiple clocks and post-span origins are not supported.
 
+- Optional `expected_revision_timing` binds every revision reference to its
+  declared measurement and availability clocks. To also detect changes in
+  status or parent membership, pass an independently frozen complete
+  `expected_revision_evidence` catalog of `EventRevision` records. This covers
+  unused as well as used revisions, ignoring catalog and parent ordering.
+  For example, replacing the parent of a derived feature with another
+  same-clock observation can pass a timing-only check but fails the full
+  evidence check. If supplied together, both checks must pass. The audit
+  reports `frozen_revision_evidence_matched` when the full catalog matches;
+  this also establishes `frozen_timing_roster_matched`. Never reconstruct
+  the expected catalog from the evidence being evaluated.
+
 There are bounds of 20,000 rows, 64 windows, 64 features, 100,000 revisions
 and 200,000 supplied parent links. Planner reconstruction, feature cells
 and the ancestry walk also have work limits. Failure raises a
@@ -83,8 +95,9 @@ though both versions have measured tick 7. The result records counts of
 declared rows, feature names, revisions, and used distinct revisions per row
 (including ancestors). It does not replay features or authenticate source
 completeness, values, independently observed clocks, physical identity, or
-lineage truth. The availability check cannot detect a missing revision absent
-from the declaration or omitted ancestry that was never declared. Labels,
+lineage truth. Without an independently frozen reference, the availability check cannot
+detect omitted revisions or substituted ancestry consistent with the
+remaining declarations. Labels,
 training behavior, and broader leakage are not audited.
 
 ## Separate pre-run and post-process inputs

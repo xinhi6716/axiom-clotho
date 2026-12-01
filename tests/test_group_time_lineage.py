@@ -235,6 +235,47 @@ class GroupTimeLineageTests(TestCase):
                 self.audit(expected_revision_timing=bad)
 
 
+    def test_frozen_evidence_rejects_status_downgrade_and_same_clock_parent_substitution(self):
+        spare = self.event("1", "alternate", 0, 4, 5)
+        expected = (*self.revisions, spare)
+        timing = tuple((x.ref, x.measured_at, x.available_at) for x in expected)
+        for mutation, category in (
+            (replace(self.derived, status="observed", parents=()), "status"),
+            (replace(self.derived, parents=(spare.ref,)), "parents"),
+        ):
+            actual = (self.raw_train, self.raw_test, mutation, spare)
+            with self.subTest(category=category):
+                clock_only = self.audit(revisions=actual, expected_revision_timing=timing)
+                self.assertTrue(clock_only.frozen_timing_roster_matched)
+                with self.assertRaisesRegex(GroupTimeLineageError, category + " differ"):
+                    self.audit(revisions=actual, expected_revision_timing=timing,
+                               expected_revision_evidence=expected)
+
+    def test_frozen_evidence_binds_unused_revisions_and_accepts_parent_permutation(self):
+        spare = self.event("1", "alternate", 0, 4, 5)
+        unused = self.event("1", "unused", 0, 4, 5)
+        published = replace(self.derived, parents=(self.raw_test.ref, spare.ref))
+        expected = (published, unused, spare, self.raw_test, self.raw_train)
+        actual = (*expected[1:], replace(published, parents=published.parents[::-1]))
+        got = self.audit(revisions=actual, expected_revision_evidence=expected)
+        self.assertTrue(got.frozen_revision_evidence_matched)
+        self.assertTrue(got.frozen_timing_roster_matched)
+        self.assertFalse(self.audit().frozen_revision_evidence_matched)
+        with self.assertRaisesRegex(GroupTimeLineageError, "exactly match"):
+            self.audit(revisions=actual[1:], expected_revision_evidence=expected)
+        with self.assertRaisesRegex(GroupTimeLineageError, "clocks differ"):
+            self.audit(revisions=actual,
+                       expected_revision_evidence=(expected[0], replace(unused, available_at=6), *expected[2:]))
+
+    def test_joint_audit_passes_through_frozen_revision_evidence(self):
+        labels = [ForecastLabelTiming(0, 1, 3, 4, 5),
+                  ForecastLabelTiming(1, "1", 10, 11, 15)]
+        self.assertTrue(self.joint(labels, expected_revision_evidence=self.revisions)
+                        .feature_lineage.frozen_revision_evidence_matched)
+        changed = (*self.revisions[:2], replace(self.derived, status="observed", parents=()))
+        with self.assertRaisesRegex(GroupTimeLineageError, "status differs"):
+            self.joint(labels, revisions=changed, expected_revision_evidence=self.revisions)
+
     def joint(self, labels, **overrides):
         kwargs = dict(clock_id="acquisition", time_unit="step", horizon=1,
                       features=("x",), rows=self.rows, lineage=self.roots,

@@ -77,6 +77,7 @@ class GroupTimeLineageAudit:
     n_revisions_declared: int
     n_row_revisions_checked: int
     frozen_timing_roster_matched: bool = False
+    frozen_revision_evidence_matched: bool = False
 
 
 def _fail(message):
@@ -233,11 +234,27 @@ def _check_frozen_revision_timing(roster, by_ref):
             _fail("Revision clocks differ from the frozen timing roster.")
 
 
+def _check_frozen_revision_evidence(expected, actual, scopes):
+    expected = _items(expected, name="Frozen revision evidence", maximum=_MAX_REVISIONS)
+    frozen, _ = _catalog(expected, scopes)
+    if frozen.keys() != actual.keys():
+        _fail("Declared revisions must exactly match the frozen revision evidence.")
+    for ref, (revision, parents) in actual.items():
+        prior, prior_parents = frozen[ref]
+        if (revision.measured_at, revision.available_at) != (prior.measured_at, prior.available_at):
+            _fail("Revision clocks differ from the frozen revision evidence.")
+        if revision.status != prior.status:
+            _fail("Revision status differs from the frozen revision evidence.")
+        if set(parents) != set(prior_parents):
+            _fail("Revision parents differ from the frozen revision evidence.")
+
+
 def audit_group_time_lineage(
     plan: GroupForwardWindowPlan, *, clock_id: str, time_unit: str,
     features: tuple[str, ...], rows: tuple[ForecastRow, ...],
     lineage: tuple[RowLineage, ...], revisions: tuple[EventRevision, ...],
     expected_revision_timing: tuple[tuple[RevisionRef, int, int], ...] | None = None,
+    expected_revision_evidence: tuple[EventRevision, ...] | None = None,
 ) -> GroupTimeLineageAudit:
     """Check declared selected revisions against their row's historical snapshot.
 
@@ -248,10 +265,13 @@ def audit_group_time_lineage(
     precede its child's availability and share source, group, and episode.
     Optionally bind the entire catalog to an independently frozen sequence
     of (ref, measured_at, available_at) tuples. This detects omissions and
-    clock changes against that declaration, not independent clock provenance,
-    status or ancestry authenticity. Without this input, an omitted correction
-    is not detectable. No sync between independent clocks, labels, values,
-    fit or I/O.
+    clock changes against that declaration. To also bind status and exact
+    parent membership (order is immaterial), supply a separate independently
+    frozen full catalog of EventRevision records as expected_revision_evidence.
+    If both contracts are supplied, both must match. Neither verifies source
+    authenticity: the external catalog must have been frozen independently.
+    Without either roster, an omitted correction is not detectable. No sync
+    between independent clocks, labels, values, fit or I/O.
     """
     plan = _checked_plan(plan)
     _name(clock_id, "Clock ID")
@@ -294,9 +314,12 @@ def audit_group_time_lineage(
             _ref(root.root)
         roots_by_row.append(tuple(root.root for root in roots))
 
-    by_ref, timelines = _catalog(revisions, {_scope(key) for key in keys})
+    scopes = {_scope(key) for key in keys}
+    by_ref, timelines = _catalog(revisions, scopes)
     if expected_revision_timing is not None:
         _check_frozen_revision_timing(expected_revision_timing, by_ref)
+    if expected_revision_evidence is not None:
+        _check_frozen_revision_evidence(expected_revision_evidence, by_ref, scopes)
     checks = visited_count = 0
     for row, roots in zip(rows, roots_by_row):
         pending = list(roots)
@@ -331,7 +354,8 @@ def audit_group_time_lineage(
 
     return GroupTimeLineageAudit(
         "group-forward-as-of-lineage-v1", size, len(features), len(revisions), visited_count,
-        frozen_timing_roster_matched=expected_revision_timing is not None,
+        frozen_timing_roster_matched=expected_revision_timing is not None or expected_revision_evidence is not None,
+        frozen_revision_evidence_matched=expected_revision_evidence is not None,
     )
 
 
@@ -350,6 +374,7 @@ def audit_joint_forecast_timing(
     lineage: tuple[RowLineage, ...], revisions: tuple[EventRevision, ...],
     horizon: int, labels: list[ForecastLabelTiming] | tuple[ForecastLabelTiming, ...],
     expected_revision_timing: tuple[tuple[RevisionRef, int, int], ...] | None = None,
+    expected_revision_evidence: tuple[EventRevision, ...] | None = None,
 ) -> JointForecastTimingAudit:
     """Check that the feature cutoff and label horizon use the same origin.
 
@@ -362,6 +387,7 @@ def audit_joint_forecast_timing(
     feature_report = audit_group_time_lineage(
         plan, clock_id=clock_id, time_unit=time_unit, features=features, rows=rows,
         lineage=lineage, revisions=revisions, expected_revision_timing=expected_revision_timing,
+        expected_revision_evidence=expected_revision_evidence,
     )
     label_report = audit_group_forward_label_timing(
         plan, clock_id=clock_id, time_unit=time_unit, horizon=horizon, labels=labels,
