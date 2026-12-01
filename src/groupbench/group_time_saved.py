@@ -578,30 +578,37 @@ def _metric_equal(saved, expected, *, field=None):
         _equal(saved, expected, "Saved metric identities, counts, order or nulls are inconsistent.")
 
 
-def _check_reconstructible_two_target_means(folds, records, dummy_by_window):
+def _check_reconstructible_target_means(folds, records, dummy_by_window):
     # Training rosters are forward and only expand. A one-row fit has
     # revealed that row's target numerically, even if the warm-up row is
-    # absent from the held prediction roster. The only lost bit that can
-    # matter is the sign of zero, so compare the replay numerically.
+    # absent from the held prediction roster. Compare means numerically
+    # because the sign of zero can be lost by the original reduction.
     if len(folds[0].train.rows) != 1:
         return
     warmup = folds[0].train.rows[0]
     warmup_target = struct.unpack("<d", dummy_by_window[folds[0].index])[0]
     observed = {row["row_position"]: row["observed"] for row in records}
+    observed[warmup] = warmup_target
     for fold in folds[1:]:
         training = fold.train.rows
-        if len(training) > 2:
-            break  # A longer reduction can depend on the numerical backend.
-        if len(training) != 2:
-            continue
-        first, second = training
-        added = second if first == warmup else first
-        if added not in observed:
+        if len(training) < 2 or any(index not in observed for index in training):
             continue  # An untested historical outcome remains unknown.
-        expected = (warmup_target + observed[added]) / 2.0
+        targets = [observed[index] for index in training]
+        if len(targets) == 2:
+            expected = (targets[0] + targets[1]) / 2.0
+        else:
+            if not all(value.is_integer() for value in targets):
+                continue
+            integers = [int(value) for value in targets]
+            # Every intermediate sum, in any order, is an exactly
+            # representable binary64 integer if this bound holds. The
+            # only rounding left is the final division by the row count.
+            if sum(map(abs, integers)) > 2**53:
+                continue
+            expected = sum(integers) / len(targets)
         actual = struct.unpack("<d", dummy_by_window[fold.index])[0]
         if not math.isfinite(expected) or actual != expected:
-            _reject("Saved two-target Dummy mean disagrees with reconstructible training targets.")
+            _reject("Saved Dummy mean disagrees with reconstructible training targets.")
 
 
 def _check_document(document):
@@ -676,7 +683,7 @@ def _check_document(document):
     except (ValueError, TypeError, OverflowError, FloatingPointError):
         _reject("Saved metric arithmetic is unsupported or nonfinite; rescale numeric units.")
     _metric_equal(document["metrics"], expected)
-    _check_reconstructible_two_target_means(plan.folds, records, dummy_by_window)
+    _check_reconstructible_target_means(plan.folds, records, dummy_by_window)
     return plan
 
 

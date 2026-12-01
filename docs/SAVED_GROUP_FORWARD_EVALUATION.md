@@ -137,7 +137,15 @@ exact retained bytes, not a reserialization.
    tested row, with its exact typed group and unique rebuilt window index. Check
    finite observed/predicted binary64 values and bitwise-constant Dummy
    predictions within each window and across windows sharing the exact ordered
-   training rows. Untested predictions are prohibited.
+   training rows. If the first training roster is a singleton, its Dummy mean
+   declares the warm-up target. A later training roster with all other targets
+   retained in the bundle is replayed when it has two targets, or when all
+   targets are integers and their exact sum of absolute magnitudes is at most
+   2⁵³. The latter bound makes every intermediate binary64 sum exact regardless
+   of reduction order; only the final division can round. Other longer
+   reductions and missing targets are not reconstructed. This checks internal
+   consistency, not the authenticity of the retained targets or an actual fit.
+   Untested predictions are prohibited.
 5. **Metrics from retained values.** Recompute pooled metrics directly across
    tested rows, per-window scores in window order, and per-group scores in first
    tested-row encounter order, preserving typed IDs. Group RMSE is the arithmetic
