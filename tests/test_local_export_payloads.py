@@ -37,7 +37,7 @@ class PayloadTests(unittest.TestCase):
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
     def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None,
-                 manifest_hash=None):
+                 manifest_hash=None, max_hash_bytes=None):
         if isinstance(raw, bytes):
             self.manifest.write_bytes(raw)
         else:
@@ -51,6 +51,8 @@ class PayloadTests(unittest.TestCase):
             cmd.extend(("--expected-result-plan-sha256", plan_hash))
         if manifest_hash is not None:
             cmd.extend(("--expected-manifest-sha256", manifest_hash))
+        if max_hash_bytes is not None:
+            cmd.extend(("--max-hash-bytes", str(max_hash_bytes)))
         process = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=4,
@@ -129,6 +131,54 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(self.run_tool(0, plan_hash=plan)["verified_payloads"], 2)
         self.assertIn("receipt manifest byte SHA-256 does not match",
                       self.run_tool(2, plan_hash=plan, manifest_hash=pinned))
+
+    def test_hash_byte_budget_cli_includes_exact_boundary_and_partial_report(self):
+        native = 1600002
+        csv_size = (self.payload / "record.csv").stat().st_size
+        for cap, code, reserved, expected in [
+            (native + csv_size, 0, native + csv_size, ["verified", "verified"]),
+            (native + csv_size - 1, 1, native, ["verified", "not_hashed_byte_budget"]),
+            (csv_size, 1, csv_size, ["not_hashed_byte_budget", "verified"]),
+            (0, 1, 0, ["not_hashed_byte_budget", "not_hashed_byte_budget"]),
+        ]:
+            out = self.run_tool(code, max_hash_bytes=cap, strict=True)
+            self.assertEqual([item["status"] for item in out["payloads"]], expected)
+            self.assertEqual(out["hash_byte_budget"], dict(limit_bytes=cap, reserved_bytes=reserved,
+                             skipped_payloads=expected.count("not_hashed_byte_budget")))
+            for item in out["payloads"]:
+                if item["status"] == "not_hashed_byte_budget":
+                    self.assertIsNone(item["actual_sha256"])
+        self.assertNotIn("hash_byte_budget", self.run_tool(0))
+        self.assertIn("nonnegative integer", self.run_tool(2, max_hash_bytes=-1))
+
+    def test_hash_byte_budget_charges_invalid_digest_and_skips_byte_reads(self):
+        native = self.payload / "record.bin"
+        native.write_bytes(b"x" * native.stat().st_size)
+        checked = self.run_tool(1, max_hash_bytes=native.stat().st_size)
+        self.assertEqual([x["status"] for x in checked["payloads"]],
+                         ["sha256_mismatch", "not_hashed_byte_budget"])
+        real_fdopen = module.os.fdopen
+
+        class StatOnly:
+            def __init__(self, *args, **kwargs):
+                self.stream = real_fdopen(*args, **kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *details):
+                self.stream.close()
+
+            def fileno(self):
+                return self.stream.fileno()
+
+            def read(self, *args):
+                raise AssertionError("read an oversized file")
+
+        with patch.object(module.os, "fdopen", side_effect=StatOnly):
+            out = module.verify(self.data, self.payload, max_hash_bytes=0)
+        self.assertEqual(out["hash_byte_budget"]["reserved_bytes"], 0)
+        self.assertFalse(out["complete"])
 
     def test_same_length_change_and_missing_payload(self):
         (self.payload / "record.csv").write_bytes(b"V,I\r\n0,2\r\n")

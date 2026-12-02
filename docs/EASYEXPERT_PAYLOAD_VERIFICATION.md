@@ -90,3 +90,15 @@ Use a quiescent staging directory and compare against a trusted receipt manifest
 recorded at export. Matching bytes do not authenticate the receipt, establish
 that a native/CSV pair came from the same physical run, or validate timestamps,
 measurements, or either file format. No instrument connection is used.
+
+For an operator-imposed cap on verification of a large or sparse stage, add
+`--max-hash-bytes N`. The checker reserves each regular file's observed
+descriptor size against the shared budget before hashing, in manifest order.
+A nonfitting file is marked `not_hashed_byte_budget` without an actual digest;
+verification continues with later files that fit. A reservation is not refunded
+after a mismatch or read interruption, and a skip makes verification incomplete
+(exit 1). For example, for export sizes 70 and 40 bytes and cap 100, only the
+first is hashed; for cap 40, only the second is hashed. The report lists the
+cap, reserved bytes, and skip count. This bounds payload bytes admitted to
+SHA-256, not metadata I/O, filesystem read-ahead, the end-of-file probe, or the
+standalone manifest read. Without the option there is no new payload-size cap.

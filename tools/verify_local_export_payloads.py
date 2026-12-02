@@ -20,8 +20,23 @@ def signature(status: os.stat_result) -> tuple[int, ...]:
             status.st_mtime_ns, status.st_ctime_ns)
 
 
+class HashBudget:
+    """Conservative reservation against files actually opened for hashing."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.reserved = 0
+
+    def reserve(self, size: int) -> bool:
+        if size > self.limit - self.reserved:
+            return False
+        self.reserved += size
+        return True
+
+
 def verify_file(folder_fd: int, receipt: dict, *,
-                fingerprints: dict[str, tuple[int, ...]] | None = None) -> dict:
+                fingerprints: dict[str, tuple[int, ...]] | None = None,
+                hash_budget: HashBudget | None = None) -> dict:
     name = receipt["file_name"]
     row = {**receipt, "actual_sha256": None, "size_bytes": None}
     try:
@@ -38,6 +53,8 @@ def verify_file(folder_fd: int, receipt: dict, *,
             if signature(named) != signature(before):
                 return {**row, "status": "changed_during_read"}
             remaining = before.st_size
+            if hash_budget is not None and not hash_budget.reserve(remaining):
+                return {**row, "size_bytes": remaining, "status": "not_hashed_byte_budget"}
             digest = hashlib.sha256()
             while remaining:
                 block = stream.read(min(remaining, 1024 * 1024))
@@ -118,7 +135,11 @@ def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]
 
 
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
-           distinct_files: bool = False, expected_plan_sha256: str | None = None) -> dict:
+           distinct_files: bool = False, expected_plan_sha256: str | None = None,
+           max_hash_bytes: int | None = None) -> dict:
+    if max_hash_bytes is not None and (type(max_hash_bytes) is not int or max_hash_bytes < 0):
+        raise ValueError("maximum hashed byte budget must be a nonnegative integer")
+    budget = HashBudget(max_hash_bytes) if max_hash_bytes is not None else None
     ledger = reconcile(manifest, expected_plan_sha256=expected_plan_sha256)
     # Dirfd-relative opens prevent a later replacement of the selected directory
     # pathname from directing checks to unrelated bytes. No insecure fallback.
@@ -136,10 +157,12 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
             before = signature(os.fstat(fd))
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
+        options = {}
         if strict_inventory or distinct_files:
-            rows = [verify_file(fd, item, fingerprints=fingerprints) for item in manifest["exports"]]
-        else:
-            rows = [verify_file(fd, item) for item in manifest["exports"]]
+            options["fingerprints"] = fingerprints
+        if budget is not None:
+            options["hash_budget"] = budget
+        rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
         if inventory is not None:
             inventory.update(recheck_fingerprints(fd, fingerprints))
             inventory["changed_during_verification"] = before != signature(os.fstat(fd))
@@ -157,6 +180,12 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         "complete": ledger["complete"] and all_verified,
         "payloads": rows,
     }
+    if budget is not None:
+        report["hash_byte_budget"] = {
+            "limit_bytes": budget.limit,
+            "reserved_bytes": budget.reserved,
+            "skipped_payloads": sum(row["status"] == "not_hashed_byte_budget" for row in rows),
+        }
     for field in ("result_plan_sha256", "result_plan_hash_compared"):
         if field in ledger:
             report[field] = ledger[field]
@@ -214,6 +243,8 @@ def main() -> int:
                         help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     parser.add_argument("--expected-manifest-sha256",
                         help="independently stored SHA-256 of the exact final receipt manifest bytes")
+    parser.add_argument("--max-hash-bytes", type=int,
+                        help="limit cumulative declared payload bytes admitted for hashing")
     args = parser.parse_args()
     try:
         with args.manifest.open("rb") as stream:
@@ -221,7 +252,8 @@ def main() -> int:
         report = verify_manifest_bytes(
             raw, args.payload_dir, strict_inventory=args.strict_inventory,
             distinct_files=args.distinct_files, expected_plan_sha256=args.expected_result_plan_sha256,
-            expected_manifest_sha256=args.expected_manifest_sha256)
+            expected_manifest_sha256=args.expected_manifest_sha256,
+            max_hash_bytes=args.max_hash_bytes)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")
