@@ -186,3 +186,28 @@ surviving cohort covering the entire window; the cohort may differ across
 quarantine scenarios. Pointwise robustness also allows rotation within a
 window. Neither diagnostic changes the actual acceptance gate or establishes
 a physical model of which units will fail.
+
+### Declared common-cause quarantine scenarios
+
+Add `--quarantine-scenarios PATH --quarantine-scenarios-sha256 HEX` to evaluate
+specific simultaneous failures, such as losing all certificates that depend
+on a single connector. The frozen CSV header is `scenario,failure_id`.
+Repeat the scenario ID for each affected unit. In grouped mode the member ID
+is the failure-unit ID; otherwise it is the reference ID. Overlap between
+scenarios is allowed, but duplicate scenario/member pairs and unknown members
+are rejected. Pin the file before inspecting results.
+
+For instance, the rows `left,A`, `left,B`, and `right,C` describe two
+separate possibilities: loss of A and B together, or loss of C. This does
+not presume all A/B/C can fail together, or that arbitrarily selected pairs
+can fail. The reported support is the intersection of the exact support
+sets under the declared alternatives; each forced failure still spends the
+original allowance. For a perturbation radius, pointwise support can rotate
+the surviving cohort with the offset; fixed-cohort support requires a single
+surviving cohort over the entire window **within each scenario** (it may differ
+between scenarios). Include an explicit combined scenario if simultaneous
+losses of multiple blocks are plausible. A mandatory unit in any declared
+block makes the diagnostic infeasible.
+
+This is a deterministic diagnostic, not a fault probability. It leaves the
+original feasibility report and `--require-admissible` exit condition unchanged.

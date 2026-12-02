@@ -347,12 +347,93 @@ def robust_quarantine_counterfactual(domain, units, max_invalid, required_units,
     return report
 
 
+def frozen_quarantine_scenarios(raw, expected_sha256, units):
+    """Parse declared correlated alternatives, without treating them as independent."""
+    if not isinstance(expected_sha256, str) or not DIGEST.fullmatch(expected_sha256):
+        raise ValueError("expected lowercase 64-digit quarantine scenarios SHA-256")
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("quarantine scenarios SHA-256 mismatch")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != ["scenario", "failure_id"]:
+        raise ValueError("quarantine scenarios: expected header scenario,failure_id")
+    scenarios = {}
+    for row in reader:
+        label = f"quarantine scenarios line {reader.line_num}"
+        if len(row) != 2 or not IDENTITY.fullmatch(row[0]) or row[1] not in units:
+            raise ValueError(f"{label}: invalid scenario or unknown frozen failure ID")
+        key, member = row
+        members = scenarios.setdefault(key, set())
+        if member in members:
+            raise ValueError(f"{label}: duplicate scenario and failure ID pair")
+        members.add(member)
+    if not scenarios:
+        raise ValueError("quarantine scenarios must name at least one scenario")
+    return scenarios
+
+
+def intersect_support(left, right):
+    """Intersect two sorted, disjoint unions of closed exact intervals."""
+    i = j = 0
+    result = []
+    while i < len(left) and j < len(right):
+        a, b = left[i]
+        c, d = right[j]
+        if max(a, c) <= min(b, d):
+            result.append((max(a, c), min(b, d)))
+        i += b <= d
+        j += d <= b
+    return tuple(result)
+
+
+def scenario_quarantine_counterfactual(domain, units, max_invalid, required_units, scenarios,
+                                       digest, *, radius=None, probe=None):
+    """Find common support when each pinned block is considered one alternative."""
+    scalar = (domain,)
+    fixed = (domain,)
+    rejected = []
+    for name, members in sorted(scenarios.items()):
+        altered = dict(units)
+        for member in members:
+            # A forced failure still spends the original allowance.
+            altered[member] = (domain[1], domain[0] - 1)
+        one = fixed_cohort_centers(domain, altered, max_invalid, 0, required_units)
+        scalar = intersect_support(scalar, one)
+        if probe is not None and not any(a <= probe <= b for a, b in one):
+            rejected.append(name)
+        if radius is not None:
+            one_fixed = fixed_cohort_centers(domain, altered, max_invalid, radius, required_units)
+            fixed = intersect_support(fixed, one_fixed)
+
+    def serial(pieces):
+        return [list(map(str, pair)) for pair in pieces]
+
+    result = {
+        "scenarios_sha256": digest,
+        "scenarios": {name: sorted(members) for name, members in sorted(scenarios.items())},
+        "offset_support_exact": serial(scalar),
+    }
+    if probe is not None:
+        result["probe_admissible"] = not rejected
+        result["probe_rejected_scenarios"] = rejected
+    if radius is not None:
+        pointwise = _neighborhood_centers(scalar, radius)
+        result.update({"pointwise_center_support_exact": serial(pointwise),
+                       "fixed_cohort_center_support_exact": serial(fixed)})
+        if probe is not None:
+            result.update({"probe_pointwise_admissible": any(a <= probe <= b for a, b in pointwise),
+                           "probe_fixed_cohort_admissible": any(a <= probe <= b for a, b in fixed)})
+    return result
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
           minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False,
           explain_probe_neighborhood=False, quarantine_id=None,
-          quarantine_set_ids=(), quarantine_set_count=None):
+          quarantine_set_ids=(), quarantine_set_count=None,
+          quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None):
+    if (quarantine_scenarios_raw is None) != (quarantine_scenarios_sha256 is None):
+        raise ValueError("quarantine scenarios diagnostic requires a file and its SHA-256")
     if bool(quarantine_set_ids) != (quarantine_set_count is not None):
         raise ValueError("quarantine set diagnostic requires candidate IDs and a count")
     if explain_probe_neighborhood and (probe_offset is None or perturbation_radius is None):
@@ -509,6 +590,12 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             domain, units, max_invalid, required_units, quarantine_set_ids, quarantine_set_count,
             radius=None if perturbation_radius is None else radius,
             probe=None if probe_offset is None else x)
+    if quarantine_scenarios_raw is not None:
+        scenarios = frozen_quarantine_scenarios(quarantine_scenarios_raw, quarantine_scenarios_sha256, units)
+        report["scenario_quarantine_counterfactual"] = scenario_quarantine_counterfactual(
+            domain, units, max_invalid, required_units, scenarios, quarantine_scenarios_sha256,
+            radius=None if perturbation_radius is None else radius,
+            probe=None if probe_offset is None else x)
     return report
 
 
@@ -557,6 +644,10 @@ def main(argv=None):
                         help="name a candidate frozen unit for the robust diagnostic; repeatable")
     parser.add_argument("--quarantine-set-count", metavar="K", type=int,
                         help="diagnose support surviving every quarantine of up to K candidates")
+    parser.add_argument("--quarantine-scenarios", type=Path, metavar="CSV",
+                        help="diagnose support surviving each separately declared simultaneous fault block")
+    parser.add_argument("--quarantine-scenarios-sha256", metavar="SHA256",
+                        help="pin the exact scenario file before running the diagnostic")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -569,7 +660,10 @@ def main(argv=None):
                        minimum_pointwise_fault_budget=args.minimum_pointwise_fault_budget,
                        explain_probe_neighborhood=args.explain_probe_neighborhood,
                        quarantine_id=args.quarantine_id,
-                       quarantine_set_ids=tuple(args.quarantine_set_id), quarantine_set_count=args.quarantine_set_count)
+                       quarantine_set_ids=tuple(args.quarantine_set_id), quarantine_set_count=args.quarantine_set_count,
+                       quarantine_scenarios_raw=(args.quarantine_scenarios.read_bytes()
+                                                 if args.quarantine_scenarios else None),
+                       quarantine_scenarios_sha256=args.quarantine_scenarios_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
