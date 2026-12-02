@@ -72,3 +72,11 @@ use temporary disk space. Neither digest proves the instrument generated
 the file, that the export order is acquisition order, or that normalization
 retained every raw field. Retain an independent acquisition log and the
 associated raw-file pin if either claim is relevant.
+
+Use `--sequential-plan-order` only when the original plan rows establish a
+non-interleaved sequence. This option rejects samples returning to an earlier
+plan row or reversing ordinals within a sub-sweep. Missing rows or entire
+sub-sweeps remain explicit coverage gaps rather than shifting later rows.
+Ordinary `--acquisition-order` still allows interleaved streams and checks
+only each sub-sweep's ordinals. The stricter structural check neither proves
+timestamps nor recovers the actual acquisition order of reordered exports.

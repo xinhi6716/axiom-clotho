@@ -67,7 +67,7 @@ def missing_ranges(ordinals, expected):
     return gaps
 
 
-def audit(plan_stream, sample_stream, *, acquisition_order=False):
+def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False):
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -78,6 +78,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False):
     if not plan:
         raise ValueError("plan requires at least one sub-sweep")
     previous_by_sweep = {}
+    sweep_order = {key: pos for pos, key in enumerate(plan)} if plan_order else {}
+    previous_sweep = -1
     for context, (key, step, status, current) in rows(sample_stream, SAMPLE_COLUMNS, "samples"):
         if key not in plan:
             raise ValueError(f"{context}: unplanned sub_sweep_id {key!r}")
@@ -85,7 +87,11 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False):
         ordinal = positive_int(step, context, "ordinal")
         if ordinal > expected or ordinal in points:
             raise ValueError(f"{context}: out-of-plan or duplicate ordinal {ordinal} for {key!r}")
-        if acquisition_order:
+        if plan_order:
+            if sweep_order[key] < previous_sweep:
+                raise ValueError(f"{context}: sub-sweep {key!r} returns to an earlier position in the frozen plan")
+            previous_sweep = sweep_order[key]
+        if acquisition_order or plan_order:
             previous = previous_by_sweep.get(key, 0)
             if ordinal <= previous:
                 raise ValueError(
@@ -112,7 +118,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False):
             "eligible_for_complete_sweep_scoring": termination == "completed" and observed == expected,
         })
     return {
-        "acquisition_order_checked": acquisition_order,
+        "acquisition_order_checked": acquisition_order or plan_order,
+        **({"sequential_plan_order_checked": True} if plan_order else {}),
         "sub_sweep_count": len(blocks),
         "expected_points": sum(row["expected_points"] for row in blocks),
         "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
@@ -155,11 +162,14 @@ def main(argv=None):
                         help="return 1 if any planned sub-sweep is not eligible; still write report")
     parser.add_argument("--acquisition-order", action="store_true",
                         help="validate per-sweep ordinal order when file order is acquisition order")
+    parser.add_argument("--sequential-plan-order", action="store_true",
+                        help="reject interleaving or reversals when plan rows define sequential acquisition")
     args = parser.parse_args(argv)
     try:
         with (audit_input(args.plan, args.plan_sha256, "plan") as plan,
               audit_input(args.samples, args.samples_sha256, "samples") as samples):
-            result = audit(plan, samples, acquisition_order=args.acquisition_order)
+            result = audit(plan, samples, acquisition_order=args.acquisition_order,
+                           plan_order=args.sequential_plan_order)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
