@@ -27,7 +27,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             require_complete_increasing_time=False, max_pointwise_gap_s=None,
             max_terminal_deviation_v=None, min_pointwise_span_s=None,
             max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None,
-            allowed_status_tokens=None, require_complete_iv=False):
+            allowed_status_tokens=None, require_complete_iv=False,
+            terminal_voltage_center_v=None, terminal_voltage_tolerance_v=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -73,6 +74,18 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError("--max-terminal-deviation-v must be nonnegative")
         exact_bound = Decimal(deviation_bound)
         deviation_limit = Fraction(exact_bound) if exact_bound else Fraction(0)
+    fixed_voltage_window = None
+    if terminal_voltage_center_v is not None or terminal_voltage_tolerance_v is not None:
+        if not require_declared_extent or None in (terminal_voltage_center_v, terminal_voltage_tolerance_v):
+            raise ValueError("--terminal-voltage-center-v and --terminal-voltage-tolerance-v "
+                             "must be used together with --require-declared-extent")
+        center = _in_si(terminal_voltage_center_v, 0, "--terminal-voltage-center-v")
+        tolerance = _in_si(terminal_voltage_tolerance_v, 0, "--terminal-voltage-tolerance-v")
+        if not center or not tolerance or Decimal(tolerance) < 0:
+            raise ValueError("terminal voltage center must be present and tolerance must be nonnegative")
+        nominal, radius = (Fraction(value) if value else Fraction(0)
+                           for value in (Decimal(center), Decimal(tolerance)))
+        fixed_voltage_window = nominal - radius, nominal + radius
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
@@ -229,6 +242,17 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 if abs(left - right) > deviation_limit:
                     raise ValueError(f"line {line}: absolute terminal/command difference "
                                      f"exceeds --max-terminal-deviation-v {deviation_bound}")
+            if fixed_voltage_window is not None:
+                label = f"line {sample['source_line_end']}, {voltage}"
+                value = _in_si(sample["values"][channels[voltage][0]],
+                               VOLTAGE_UNITS[voltage_unit], label)
+                if not value:
+                    raise ValueError(f"{label}: missing measured voltage for fixed terminal-voltage window")
+                lo, hi = fixed_voltage_window
+                number = Decimal(value)
+                exact = Fraction(number) if number else Fraction(0)
+                if not lo <= exact <= hi:
+                    raise ValueError(f"{label}: measured voltage falls outside the fixed terminal-voltage window")
             if endpoint_limits is not None and ordinal in (0, selected_count - 1):
                 endpoint = []
                 for name, power in ((voltage, VOLTAGE_UNITS[voltage_unit]),
@@ -294,6 +318,10 @@ def main(argv=None):
                      help="maximum absolute difference of first/last signed measured current in amps")
     cli.add_argument("--require-complete-iv", action="store_true",
                      help="require observations in both measured I/V columns at each selected point")
+    cli.add_argument("--terminal-voltage-center-v",
+                     help="signed nominal measured terminal voltage for a fixed-bias read, in volts")
+    cli.add_argument("--terminal-voltage-tolerance-v",
+                     help="nonnegative symmetric tolerance in volts for every selected measured voltage")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -316,7 +344,9 @@ def main(argv=None):
                     max_endpoint_voltage_difference_v=args.max_endpoint_voltage_difference_v,
                     max_endpoint_current_difference_a=args.max_endpoint_current_difference_a,
                     allowed_status_tokens=args.allow_status_token,
-                    require_complete_iv=args.require_complete_iv)
+                    require_complete_iv=args.require_complete_iv,
+                    terminal_voltage_center_v=args.terminal_voltage_center_v,
+                    terminal_voltage_tolerance_v=args.terminal_voltage_tolerance_v)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
