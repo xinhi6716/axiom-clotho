@@ -81,3 +81,13 @@ repeated readings and resets stay in source order. Missing time is not
 inferred from filenames, preamble dates, row numbers or voltage steps.
 The projection does not certify the clock origin or continuity. Without
 the option the existing output columns are unchanged.
+
+For analyses that require measured I/V at every planned point, use
+`--require-complete-iv` with `--require-declared-extent` on the tagged
+normalizer. This checks both selected measured channels in every selected
+record. A valid status token does not stand in for an absent value, while
+a numeric zero counts as observed. Unrelated channel tails stay excluded.
+Missing values prevent CSV publication rather than being interpolated or
+dropped. This does not establish read timing, accuracy or absence of
+compliance; the default path still preserves missing values for audits
+that require their original masks.

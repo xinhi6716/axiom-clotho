@@ -27,7 +27,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             require_complete_increasing_time=False, max_pointwise_gap_s=None,
             max_terminal_deviation_v=None, min_pointwise_span_s=None,
             max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None,
-            allowed_status_tokens=None):
+            allowed_status_tokens=None, require_complete_iv=False):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -73,6 +73,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError("--max-terminal-deviation-v must be nonnegative")
         exact_bound = Decimal(deviation_bound)
         deviation_limit = Fraction(exact_bound) if exact_bound else Fraction(0)
+    if require_complete_iv and not require_declared_extent:
+        raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
     if allowed_status_tokens is not None:
         if status is None or not require_declared_extent:
@@ -181,6 +183,11 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         previous_line = None
         first_endpoint = None
         for ordinal, sample in enumerate(selected_samples()):
+            if require_complete_iv:
+                for name, role in ((voltage, "voltage"), (current, "current")):
+                    if not sample["values"][channels[name][0]].strip():
+                        line = sample["source_line_end"]
+                        raise ValueError(f"line {line}: missing measured {role} under --require-complete-iv")
             if allowed_status is not None:
                 token = sample["values"][channels[status][0]]
                 if token not in allowed_status:
@@ -285,6 +292,8 @@ def main(argv=None):
                      help="maximum absolute difference of first/last signed measured voltage in volts")
     cli.add_argument("--max-endpoint-current-difference-a",
                      help="maximum absolute difference of first/last signed measured current in amps")
+    cli.add_argument("--require-complete-iv", action="store_true",
+                     help="require observations in both measured I/V columns at each selected point")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -306,7 +315,8 @@ def main(argv=None):
                     min_pointwise_span_s=args.min_pointwise_span_s,
                     max_endpoint_voltage_difference_v=args.max_endpoint_voltage_difference_v,
                     max_endpoint_current_difference_a=args.max_endpoint_current_difference_a,
-                    allowed_status_tokens=args.allow_status_token)
+                    allowed_status_tokens=args.allow_status_token,
+                    require_complete_iv=args.require_complete_iv)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
