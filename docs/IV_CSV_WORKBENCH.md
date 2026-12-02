@@ -43,3 +43,8 @@ physical line or span the reader consumed for that record. An unclosed
 quote can consume subsequent lines; inspect the first line of the span
 before assuming those later lines are separate corrupt records. Rejection
 does not create a partial output file.
+
+Select a regular input file (a symlink to a regular file is allowed).
+Named pipes, directories and device nodes are not supported: the converter
+needs stable, seekable input for encoding detection and optional raw-byte
+verification. Save streaming instrument output to a file first.

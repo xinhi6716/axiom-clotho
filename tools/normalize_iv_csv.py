@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -39,7 +40,18 @@ def open_measurement_text(path, expected_sha256=None):
     """Decode the input, or only a private snapshot of the exact pinned bytes."""
     if expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", expected_sha256):
         raise ValueError("source SHA-256 must be exactly 64 hexadecimal characters")
-    with path.open("rb") as binary:
+    # Check the opened object, not a pathname that may change before open.
+    # NONBLOCK keeps a POSIX FIFO with no writer from blocking before fstat.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("measurement input must be a regular file")
+        binary = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with binary:
         if expected_sha256 is None:
             with _decode_measurement(binary) as source:
                 yield source
@@ -163,7 +175,7 @@ def publish_measurement_csv(spool, path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
+    parser.add_argument("source", type=Path, help="regular UTF-8 or BOM-marked UTF-16 input file")
     parser.add_argument("output", type=Path, help="new file; existing files are never overwritten")
     parser.add_argument("--voltage", required=True, help="exact header for voltage")
     parser.add_argument("--current", required=True, help="exact header for current")

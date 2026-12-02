@@ -64,3 +64,8 @@ I/V row, or wholly blank trailing records with no auxiliary-only tail, still
 retain their original index. Export both selected dimensions to distinguish
 an actual trailing I/V blank from auxiliary padding; the archive reader
 remains available for the unprojected records.
+
+Select a regular input file (a symlink to a regular file is allowed).
+Named pipes, directories and device nodes are not supported: the converter
+needs stable, seekable input for encoding detection and optional raw-byte
+verification. Save streaming instrument output to a file first.
