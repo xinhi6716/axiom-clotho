@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_calibration_reference_support import minimum_probe_cover
+from tools.audit_calibration_reference_support import minimum_probe_cover, residual_probe_support
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
 
@@ -41,6 +41,41 @@ class ProbeGridTests(unittest.TestCase):
                     for bits in subset:
                         result |= bits
                     self.assertNotEqual(result,full)
+
+    def test_exhaustive_reserved_grid_coverage(self):
+        domain = range(-2, 3)
+        supports = [((a, b),) for a in domain for b in domain if a <= b]
+        supports += [((a, b), (c, d)) for a, b, c, d in product(domain, repeat=4)
+                     if a <= b < c <= d]
+        for pieces, dist in product(supports, (F(0), F(1, 2), F(1), F(3, 2))):
+            grid = [x for x in domain if any(a <= x <= b for a,b in pieces)]
+            points = [F(k,4) for a,b in pieces for k in range(4*a,4*b+1)]
+            full = (1 << len(points)) - 1
+            covers = {x: sum(1 << i for i,p in enumerate(points) if abs(p-x) <= dist)
+                      for x in grid}
+            for mask in product((0, 1, 2), repeat=len(grid)):
+                must = [x for x, tag in zip(grid,mask) if tag == 1]
+                opts = [x for x, tag in zip(grid,mask) if tag == 2]
+                active, selected, witness = minimum_probe_cover(
+                    residual_probe_support(pieces, must, dist), opts, dist,
+                    admissible_support=pieces)
+                self.assertEqual(active, opts)
+                baseline = 0
+                for x in must:
+                    baseline |= covers[x]
+                best = next((n for n in range(len(opts)+1)
+                             if any(self.cover_bits(baseline, subset, covers) == full
+                                    for subset in combinations(opts,n))), None)
+                self.assertEqual(None if selected is None else len(selected), best)
+                self.assertEqual(witness is None, best is not None)
+                if selected is not None:
+                    self.assertEqual(self.cover_bits(baseline, selected, covers), full)
+
+    @staticmethod
+    def cover_bits(baseline, subset, covers):
+        for x in subset:
+            baseline |= covers[x]
+        return baseline
 
     def test_cli_disconnected_and_hash_frozen(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -79,3 +114,19 @@ class ProbeGridTests(unittest.TestCase):
             self.assertEqual(run(offsets, digest="0"*64).returncode, 2)
             self.assertEqual(run(b"offset\n-3\n-3.00\n").returncode, 2)
             self.assertEqual(run(offsets, radius="-1").returncode, 2)
+
+            reserved = b"offset,reservation\n-4,mandatory\n-3,optional\n3,mandatory\n"
+            result = output(run(reserved))
+            self.assertEqual(result["mandatory_offsets_exact"], ["-4","3"])
+            self.assertEqual(result["additional_offsets_exact"], ["-3"])
+            self.assertEqual(result["minimum_probe_count"], 3)
+            self.assertEqual(result["minimum_additional_probe_count"], 1)
+            self.assertEqual(result["selected_offsets_exact"], ["-4","-3","3"])
+            covered = output(run(b"offset,reservation\n-3,mandatory\n3,mandatory\n"))
+            self.assertEqual(covered["minimum_additional_probe_count"], 0)
+            invalid = output(run(b"offset,reservation\n-3,optional\n0,mandatory\n3,optional\n"))
+            self.assertEqual(invalid["status"], "INADMISSIBLE_MANDATORY_PROBE")
+            self.assertEqual(invalid["inadmissible_mandatory_offsets_exact"], ["0"])
+            self.assertIsNone(invalid["selected_offsets_exact"])
+            self.assertEqual(run(reserved.replace(b"mandatory",b"maybe")).returncode, 2)
+            self.assertEqual(run(reserved+b"-4.0,optional\n").returncode, 2)

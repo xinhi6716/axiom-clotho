@@ -276,3 +276,19 @@ model, prove discrimination between hypotheses, or change the original
 `--require-admissible` gate. The physical reach and executable values must
 be established before running the planner; the file hash establishes byte
 identity, not that provenance.
+
+When a hardware slot has already been reserved, use a pinned two-column grid
+instead: `offset,reservation`, with each row marked `mandatory` or `optional`.
+All mandatory offsets must lie inside the same admissible target. An out-of-
+support mandatory offset returns `INADMISSIBLE_MANDATORY_PROBE`; it is never
+silently discarded. An empty target still has status `EMPTY_TARGET_SUPPORT`.
+The planner keeps every reservation, then minimizes only the additional
+probes. For `[-4,-2] ∪ [2,4]` and distance 1, reserving −4 and 3 still needs
+the optional probe −3, even though −3 is at the edge of the already-covered
+portion. The output gives mandatory offsets, rejected reservations, additional
+offsets and both total and additional counts. These fields are present only
+for the two-column format. A finite union of closed optional windows covers
+the remaining target exactly when it covers its closure, so the existing
+interval greedy step still minimizes additions after reserved coverage is
+subtracted. The pinned file binds the assignments, not a hardware booking;
+the planner still does not control equipment or modify eligibility gates.

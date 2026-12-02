@@ -498,24 +498,31 @@ def frozen_probe_grid(raw, digest):
             or hashlib.sha256(raw).hexdigest() != digest):
         raise ValueError("probe grid SHA-256 invalid or mismatched")
     reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    if next(reader, None) != ["offset"]:
-        raise ValueError("probe grid: expected header offset")
+    header = next(reader, None)
+    if header not in (["offset"], ["offset", "reservation"]):
+        raise ValueError("probe grid: expected header offset or offset,reservation")
+    mandatory = set()
     values = set()
     for row in reader:
-        if len(row) != 1:
-            raise ValueError(f"probe grid line {reader.line_num}: expected one offset")
+        if len(row) != len(header):
+            raise ValueError(f"probe grid line {reader.line_num}: wrong column count")
+        if len(header) == 2 and row[1] not in ("mandatory", "optional"):
+            raise ValueError(f"probe grid line {reader.line_num}: invalid reservation")
         value = exact_decimal(row[0], "probe grid offset")
         if value in values:
             raise ValueError("duplicate exact probe grid offset")
         values.add(value)
+        if len(header) == 2 and row[1] == "mandatory":
+            mandatory.add(value)
     if not values:
         raise ValueError("probe grid is empty")
-    return sorted(values)
+    return sorted(values), sorted(mandatory), len(header) == 2
 
 
-def minimum_probe_cover(support, grid, distance):
+def minimum_probe_cover(support, grid, distance, *, admissible_support=None):
     """Minimum closed equal-radius cover, choosing only admissible probe centers."""
-    active = [x for x in sorted(grid) if any(lo <= x <= hi for lo, hi in support)]
+    admitted = support if admissible_support is None else admissible_support
+    active = [x for x in sorted(grid) if any(lo <= x <= hi for lo, hi in admitted)]
     selected = []
     reach = None
     for lo, hi in support:
@@ -537,6 +544,36 @@ def minimum_probe_cover(support, grid, distance):
                 break
             frontier = reach
     return active, selected, None
+
+
+def residual_probe_support(support, mandatory, distance):
+    """Closure of target minus reserved coverage; interval windows are closed."""
+    windows = []
+    for x in sorted(mandatory):
+        lo, hi = x - distance, x + distance
+        if windows and windows[-1][1] >= lo:
+            windows[-1] = (windows[-1][0], hi)
+        else:
+            windows.append((lo, hi))
+    residual = []
+    for lo, hi in support:
+        frontier = lo
+        for a, b in windows:
+            if b < frontier:
+                continue
+            if a > hi:
+                break
+            if a > frontier:
+                residual.append((frontier, a))
+            if b >= hi:
+                frontier = None
+                break
+            frontier = b
+        if frontier is not None:
+            residual.append((frontier, hi))
+    # A reserved point at radius zero splits a nondegenerate component, but
+    # its closure is still the original component. Greedy allows adjacent pieces.
+    return residual
 
 
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
@@ -724,7 +761,7 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             report["scenario_quarantine_counterfactual"]["minimum_shared_center_fault_budget"] = (
                 minimum_scenario_fault_budget(domain, units, required_units, scenarios, radius, max_invalid))
     if grid_requested:
-        grid = frozen_probe_grid(probe_grid_raw, probe_grid_sha256)
+        grid, mandatory, reservations = frozen_probe_grid(probe_grid_raw, probe_grid_sha256)
         distance = exact_decimal(probe_grid_max_distance, "probe grid maximum distance")
         if distance < 0:
             raise ValueError("probe grid maximum distance must be nonnegative")
@@ -751,7 +788,20 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             else:
                 mode = "pointwise"
                 target = _neighborhood_centers(target, radius)
-        active, selected, stopped = minimum_probe_cover(target, grid, distance)
+        active = [x for x in grid if any(lo <= x <= hi for lo, hi in target)]
+        active_set = set(active)
+        invalid_reservations = [x for x in mandatory if x not in active_set]
+        if invalid_reservations:
+            selected, stopped, additions = None, None, None
+        elif mandatory:
+            residual = residual_probe_support(target, mandatory, distance)
+            _, additions, stopped = minimum_probe_cover(
+                residual, active_set - set(mandatory), distance,
+                admissible_support=target)
+            selected = None if additions is None else sorted(mandatory + additions)
+        else:
+            _, selected, stopped = minimum_probe_cover(target, active, distance)
+            additions = selected
         report["probe_grid_plan"] = {
             "mode": mode,
             "includes_frozen_quarantine_scenarios": quarantine_scenarios_raw is not None,
@@ -761,11 +811,21 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             "candidate_count": len(grid),
             "admissible_candidate_count": len(active),
             "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                       "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
                        "UNCOVERED_SUPPORT" if selected is None else "COVERED"),
             "minimum_probe_count": None if not target or selected is None else len(selected),
             "selected_offsets_exact": None if not target or selected is None else list(map(str, selected)),
             "uncovered_frontier_exact": None if stopped is None else str(stopped),
         }
+        if reservations:
+            report["probe_grid_plan"].update({
+                "mandatory_offsets_exact": list(map(str, mandatory)),
+                "inadmissible_mandatory_offsets_exact": list(map(str, invalid_reservations)),
+                "minimum_additional_probe_count": (
+                    None if not target or additions is None else len(additions)),
+                "additional_offsets_exact": (
+                    None if not target or additions is None else list(map(str, additions))),
+            })
     return report
 
 
