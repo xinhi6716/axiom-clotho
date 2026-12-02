@@ -21,7 +21,7 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
             include_source_line_end=False, time_channel=None, commanded_voltage=None,
-            terminal_minus_command=False):
+            terminal_minus_command=False, require_declared_extent=False):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -38,6 +38,16 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     for name in selected:
         if name not in channels:
             raise ValueError(f"Data Name does not contain {name!r}")
+    if require_declared_extent:
+        expected_size = channels[voltage][2]
+        for name in selected:
+            size = channels[name][2]
+            if size is None:
+                raise ValueError(f"selected channel {name!r} must declare Dimension1 "
+                                 "with --require-declared-extent")
+            if size != expected_size:
+                raise ValueError(f"selected channel {name!r} declares Dimension1 {size}, "
+                                 f"not the selected voltage Dimension1 {expected_size}")
     voltage_size, current_size = channels[voltage][2], channels[current][2]
     if voltage_size is not None and current_size is not None and voltage_size != current_size:
         raise ValueError(f"selected voltage/current columns disagree on Dimension1 "
@@ -134,6 +144,8 @@ def main(argv=None):
                      help="exact optional command Data Name; declares --voltage is separately measured terminal voltage")
     cli.add_argument("--terminal-minus-command", action="store_true",
                      help="append measured minus commanded voltage only on explicitly timed rows")
+    cli.add_argument("--require-declared-extent", action="store_true",
+                     help="require matching Dimension1 for all explicitly selected channels")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -145,7 +157,8 @@ def main(argv=None):
                     status=args.status, delimiter=DELIMITERS[args.delimiter],
                     include_source_line_end=args.source_line_end, time_channel=args.time_channel,
                     commanded_voltage=args.commanded_voltage,
-                    terminal_minus_command=args.terminal_minus_command)
+                    terminal_minus_command=args.terminal_minus_command,
+                    require_declared_extent=args.require_declared_extent)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

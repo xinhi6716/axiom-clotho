@@ -55,4 +55,13 @@ bases, or infer compliance. Repeated times remain in their original order.
 A difference the workbench cannot represent as a finite nonzero value
 fails conversion rather than publishing a partial export or a rounded zero.
 
+For a frozen import where the positional extent must be explicitly declared,
+add `--require-declared-extent`. Every selected channel (including an optional
+status vector) must declare the same Dimension1 as the selected voltage.
+Unselected longer vectors do not alter the selected extent. A blank on an
+existing row stays blank, while a missing declared tail is rejected rather
+than fabricated. This verifies the tagged roster declaration only; it does
+not establish pointwise timing, signal role, or acquisition completeness.
+Without this option the backward-compatible extent rules still apply.
+
 [ee]: https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=165
