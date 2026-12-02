@@ -339,7 +339,7 @@ function recalibrate(){
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
-  inspected=-1;updateInspector();
+  inspected=-1;$('pointRow').value='';updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
@@ -417,6 +417,7 @@ function describePoint(point){
 }
 function updateInspector(){
   const points=graph?.points??[];
+  $('pointJump').disabled=!dataset?.data.length;
   $('pointPrev').disabled=inspected<=0;
   $('pointNext').disabled=inspected>=points.length-1;
   $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
@@ -429,6 +430,23 @@ function stepInspector(delta){
 }
 $('pointPrev').onclick=()=>stepInspector(-1);
 $('pointNext').onclick=()=>stepInspector(1);
+$('pointJumpForm').onsubmit=e=>{
+  e.preventDefault();
+  const raw=$('pointRow').value.trim(), n=Number(raw), size=dataset?.data.length??0;
+  function unavailable(message){inspected=-1;updateInspector();$('pointInfo').textContent=message;schedule();}
+  if(!/^[0-9]{1,9}$/.test(raw)||n<1||n>size){
+    unavailable('請輸入 1 至 '+size+' 的資料列序號（不是檔案行號）。');return;
+  }
+  // The plotted subset retains acquisition order; do not select a neighbor.
+  const points=graph?.points??[];
+  let lo=0,hi=points.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(points[mid].k<n-1)lo=mid+1;else hi=mid;}
+  if(points[lo]?.k!==n-1){
+    unavailable('資料列 '+n+' 未顯示：可能是所選軸資料不足，或已抽樣略過。');return;
+  }
+  inspected=lo;updateInspector();schedule();
+};
+
 function hover(e){
   const tip=$('tip');if(!shown.length)return;
   const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;

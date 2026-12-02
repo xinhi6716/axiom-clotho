@@ -67,6 +67,13 @@ const demoDownload=async name=>{
   t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
   await demoDownload('3d_sweep_demo.csv');
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
+  await t('file').onchange({target:{files:[csv('jump.csv',Buffer.from('x,y,z\n1,2,3\n2,,4\n3,4,5'))]}});
+  const jump=value=>{t('pointRow').value=value;t('pointJumpForm').onsubmit({preventDefault(){}});};
+  jump('3');assert.match(t('pointInfo').textContent,/資料列 3/);
+  assert.match(render(),/strokeRect/);
+  jump('2');assert.match(t('pointInfo').textContent,/資料列 2 未顯示/);
+  assert.doesNotMatch(render(),/strokeRect/);
+  jump('2e0');assert.match(t('pointInfo').textContent,/不是檔案行號/);
   const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
   await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
   assert.equal(t('sampleCsv').hidden,true);
@@ -347,6 +354,11 @@ const demoDownload=async name=>{
   assert.deepEqual(sampledView.counts,{eligible:12002,displayed:12000,excludedAxes:0,ungrouped:0});
   assert.deepEqual([sampledView.points[0].record,sampledView.points.at(-1).record],[1,12002]);
   assert.equal(sampledView.points.filter(p=>p.previousDisplayedRecord===p.record-1).length,6000);
+  const displayedRecords=new Set(sampledView.points.map(p=>p.record));
+  const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
+  jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/已抽樣略過/);
+  jump('12002');assert.match(t('pointInfo').textContent,/顯示點 12000 \/ 12000/);
+  assert.match(t('pointInfo').textContent,/資料列 12002/);
   const loadColor=async data=>{
     t('file').onchange({target:{files:[csv('colors.csv',Buffer.from('x,y,z,condition\n'+data))]}});
     await new Promise(setImmediate);
