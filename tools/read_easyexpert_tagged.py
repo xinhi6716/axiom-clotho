@@ -85,7 +85,7 @@ def read_export(file, delimiter=","):
     }
 
 
-def describe_structure(archive):
+def describe_structure(archive, *, include_coverage_runs=False):
     """Summarize channel coverage without serializing any sample or preamble values."""
     samples = archive["samples"]
     columns = []
@@ -95,13 +95,28 @@ def describe_structure(archive):
         in_scope = row_count if declared is None else min(declared, row_count)
         populated = sum(bool(samples[row]["values"][index].strip())
                         for row in range(in_scope))
-        columns.append({
+        summary = {
             **column,
             "populated_rows": populated,
             "blank_rows": in_scope - populated,
             "declared_slots_without_rows": None if declared is None else max(0, declared - row_count),
             "rows_beyond_declared_extent": None if declared is None else max(0, row_count - declared),
-        })
+        }
+        if include_coverage_runs:
+            # Runs describe actual rows only, not missing declared records
+            # or auxiliary padding outside this particular vector.
+            runs, first = [], None
+            for ordinal in range(1, in_scope + 1):
+                blank = not samples[ordinal - 1]["values"][index].strip()
+                if blank and first is None:
+                    first = ordinal
+                elif not blank and first is not None:
+                    runs.append([first, ordinal - 1])
+                    first = None
+            if first is not None:
+                runs.append([first, in_scope])
+            summary["blank_data_value_ordinal_runs"] = runs
+        columns.append(summary)
     return {
         "schema": STRUCTURE_SCHEMA,
         "data_value_rows": row_count,
@@ -117,13 +132,18 @@ def main(argv=None):
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
     cli.add_argument("--structure-only", action="store_true",
                      help="report declared metadata and presence counts without sample/preamble values")
+    cli.add_argument("--coverage-runs", action="store_true",
+                     help="with --structure-only, include closed one-based runs of existing blank rows")
     args = cli.parse_args(argv)
+    if args.coverage_runs and not args.structure_only:
+        cli.error("--coverage-runs requires --structure-only")
     try:
         with open_measurement_text(args.file, args.source_sha256) as file:
             archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
-    json.dump(describe_structure(archive) if args.structure_only else archive,
+    json.dump(describe_structure(archive, include_coverage_runs=args.coverage_runs)
+              if args.structure_only else archive,
               sys.stdout, ensure_ascii=True)
     print()
     return 0

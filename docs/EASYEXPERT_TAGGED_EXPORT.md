@@ -28,6 +28,15 @@ point-level status, or infer physical device/calibration identity. Verify the
 channel setup and these identities separately, and save the non-public raw
 record with its metadata.
 
+For an alignment review, run the tagged reader with `--structure-only
+--coverage-runs`. This reports closed, one-based runs of blank **Data Value**
+record ordinals per channel, without serializing sample or setup values. For
+example, `[[2, 4], [7, 7]]` denotes blank records 2–4 and 7. These are not
+physical line numbers; a quoted multiline field remains one record.
+Blank padding in a longer auxiliary vector and declared positions without
+a record stay in their separate counts. Undeclared vectors use the
+existing tagged block as scope; the result does not establish completeness.
+
 When the saved setup independently identifies a **measured terminal voltage**
 and a separate command vector, opt in to preserving both:
 

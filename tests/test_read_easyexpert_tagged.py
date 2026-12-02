@@ -103,6 +103,35 @@ class EasyExpertTaggedTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertEqual(proc.stdout, b"")
 
+    def test_coverage_runs_distinguish_missing_records_from_existing_blanks(self):
+        tool = Path(__file__).resolve().parents[1] / "tools/read_easyexpert_tagged.py"
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "synthetic.txt"
+            source.write_text(
+                'Setup,"private setup"\nDimension1,4,9,,1\nData Name,V,I,T,Scalar\n'
+                'Data Value,  ,,0,secret\nData Value,,,,\n'
+                'Data Value,"nested\nrecord",1,2\nData Value,,2,3\n'
+                'Data Value,,,4\nData Value,,3,5\nData Value,,,6\n',
+                encoding="utf-8")
+            cli = [sys.executable, str(tool), str(source), "--delimiter", "comma"]
+            rejected = subprocess.run(cli + ["--coverage-runs"], capture_output=True, timeout=10)
+            self.assertEqual((rejected.returncode, rejected.stdout), (2, b""))
+            self.assertIn(b"requires --structure-only", rejected.stderr)
+            args = cli + ["--structure-only"]
+            default = json.loads(subprocess.run(args, capture_output=True, check=True,
+                                                timeout=10).stdout)
+            report = subprocess.run(args + ["--coverage-runs"], capture_output=True, check=True,
+                                    timeout=10)
+            for secret in (b"private setup", b"secret", b"nested"):
+                self.assertNotIn(secret, report.stdout)
+            detailed = json.loads(report.stdout)
+            runs = [c.pop("blank_data_value_ordinal_runs") for c in detailed["columns"]]
+            self.assertEqual(runs, [[[1, 2], [4, 4]], [[1, 2], [5, 5], [7, 7]], [[2, 2]], []])
+            self.assertEqual(sum(end - begin + 1 for begin, end in runs[1]), 4)
+            self.assertEqual(detailed["columns"][1]["declared_slots_without_rows"], 2)
+            self.assertEqual(detailed["columns"][0]["rows_beyond_declared_extent"], 3)
+            self.assertEqual(detailed, default)
+
     def test_cli_same_encoding_and_corruption_contract_as_converter(self):
         tools = Path(__file__).resolve().parents[1] / "tools"
         good = ('Setup,"機台,甲"\r\nData Name,電壓,I,旗標\r\n'
