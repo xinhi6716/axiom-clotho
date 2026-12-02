@@ -177,3 +177,16 @@ in plan order; it does not pool a poorly covered curve with better ones.
 A passing floor does not establish complete coverage, correct termination,
 or score eligibility. It can be combined with the full-sweep, pinned-window,
 and contiguous-gap gates.
+
+### Minimum contiguous qualified current
+
+Use `--min-qualified-current-run POINTS` (1 through 999999999) when a
+downstream method needs a contiguous block of observed current in **each**
+planned sub-sweep. The report gives the longest count and earliest tied
+ordinal interval (null if no current is qualified). Observed numeric zero
+counts; an absent, missing, invalid, or unknown point breaks continuity.
+An alternating sweep can pass both an aggregate fraction and a maximum gap
+of one while having no usable two-point run. This gate does not bridge
+gaps, guarantee elapsed-time continuity, or grant complete-sweep eligibility.
+A failed threshold gives status 1 and retains the JSON report; malformed
+thresholds give status 2.

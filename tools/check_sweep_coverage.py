@@ -124,6 +124,20 @@ def longest_unqualified_current_run(expected, points):
     longest = max(runs, key=lambda run: run[1] - run[0], default=None)
     return (0, None) if longest is None else (longest[1] - longest[0] + 1, longest)
 
+def longest_qualified_current_run(points):
+    """Return the earliest longest consecutive run of observed currents."""
+    start = end = 0
+    best_length, best = 0, None
+    for ordinal in sorted(i for i, status in points.items() if status == "observed"):
+        if not start or ordinal != end + 1:
+            start = ordinal
+        end = ordinal
+        length = end - start + 1
+        if length > best_length:
+            best_length, best = length, [start, end]
+    return best_length, best
+
+
 def ordinal_gap_context(gaps, points):
     """Describe absent rows relative to retained ordinals, not clock or termination."""
     if not points:
@@ -215,7 +229,8 @@ def window_current_coverage(window_stream, plan):
 
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
           gap_context=False, adjacent_current=False, window_stream=None, current_band=None,
-          adjacent_band=False, max_unqualified_run=None, min_qualified_fraction=None):
+          adjacent_band=False, max_unqualified_run=None, min_qualified_fraction=None,
+          min_qualified_run=None):
     if adjacent_band and current_band is None:
         raise ValueError("adjacent band transitions require an observed current band")
     plan = {}
@@ -271,6 +286,13 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
                 "earliest_longest_range": span,
                 "within_limit": length <= max_unqualified_run,
             }}
+        if min_qualified_run is not None:
+            length, span = longest_qualified_current_run(points)
+            run["qualified_current_run"] = {
+                "longest_points": length,
+                "earliest_longest_range": span,
+                "meets_minimum": length >= min_qualified_run,
+            }
         blocks.append({
             **run,
             "sub_sweep_id": key,
@@ -310,6 +332,10 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             "all_sub_sweeps_within_unqualified_run_limit":
                 all(row["unqualified_current_run"]["within_limit"] for row in blocks)}
            if max_unqualified_run is not None else {}),
+        **({"min_qualified_current_run": min_qualified_run,
+            "all_sub_sweeps_meet_qualified_run_minimum":
+                all(row["qualified_current_run"]["meets_minimum"] for row in blocks)}
+           if min_qualified_run is not None else {}),
         "sub_sweep_count": len(blocks),
         "expected_points": sum(row["expected_points"] for row in blocks),
         "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
@@ -376,6 +402,8 @@ def main(argv=None):
                         help="return 1 if any contiguous unqualified ordinal run exceeds this limit")
     parser.add_argument("--min-qualified-current-fraction", metavar="P/Q",
                         help="require at least P/Q qualified planned ordinals in each sub-sweep")
+    parser.add_argument("--min-qualified-current-run", metavar="POINTS",
+                        help="require a contiguous qualified current run of at least this length per sub-sweep")
     args = parser.parse_args(argv)
     if args.adjacent_band_transitions and args.observed_current_band is None:
         parser.error("--adjacent-band-transitions requires --observed-current-band")
@@ -395,6 +423,11 @@ def main(argv=None):
             if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", maximum_run):
                 raise ValueError("maximum unqualified current run must be an integer from 0 to 999999999")
             maximum_run = int(maximum_run)
+        minimum_run = args.min_qualified_current_run
+        if minimum_run is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", minimum_run):
+                raise ValueError("minimum qualified current run must be an integer from 1 to 999999999")
+            minimum_run = int(minimum_run)
         minimum_fraction = None
         if args.min_qualified_current_fraction is not None:
             match = re.fullmatch(r"(0|[1-9][0-9]{0,8})/([1-9][0-9]{0,8})",
@@ -419,7 +452,8 @@ def main(argv=None):
                            plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
                            current_band=current_band, adjacent_band=args.adjacent_band_transitions,
-                           max_unqualified_run=maximum_run, min_qualified_fraction=minimum_fraction)
+                           max_unqualified_run=maximum_run, min_qualified_fraction=minimum_fraction,
+                           min_qualified_run=minimum_run)
         if args.require_complete_ordinal_windows:
             result["all_ordinal_windows_current_complete"] = all(
                 window["current_coverage_complete"] for window in result["ordinal_windows"])
@@ -436,6 +470,7 @@ def main(argv=None):
     return int((args.require_complete and not result["all_sub_sweeps_eligible"])
                or not result.get("all_sub_sweeps_within_unqualified_run_limit", True)
                or not result.get("all_ordinal_windows_current_complete", True)
+               or not result.get("all_sub_sweeps_meet_qualified_run_minimum", True)
                or bool(result.get("below_minimum_qualified_current_fraction")))
 
 
