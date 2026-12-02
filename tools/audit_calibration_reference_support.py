@@ -122,8 +122,26 @@ def grouped_reference_support(domain, good_intervals, permanently_failed_count, 
     return reference_support(domain, good_intervals, max_invalid - permanently_failed_count)
 
 
+def fixed_cohort_centers(domain, units, max_invalid, radius, required_units=()):
+    """Centers with one valid frozen cohort over the entire closed neighborhood."""
+    lo, hi = domain[0] + radius, domain[1] - radius
+    if lo > hi:
+        return ()
+    eroded = {unit: (a + radius, b - radius) for unit, (a, b) in units.items()}
+    if required_units:
+        lo = max(lo, *(eroded[unit][0] for unit in required_units))
+        hi = min(hi, *(eroded[unit][1] for unit in required_units))
+    if lo > hi:
+        return ()
+    good, failed = _split_units(eroded)
+    return grouped_reference_support((lo, hi), good, failed, max_invalid)
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
-          probe_offset=None, perturbation_radius=None, required_units=()):
+          probe_offset=None, perturbation_radius=None, required_units=(),
+          fixed_perturbation_cohort=False):
+    if fixed_perturbation_cohort and perturbation_radius is None:
+        raise ValueError("fixed perturbation cohort requires a perturbation radius")
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
     if domain[0] > domain[1]:
@@ -192,6 +210,14 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
         }
         if probe_offset is not None:
             neighborhood["probe_neighborhood_admissible"] = any(a <= x <= b for a, b in centers)
+        if fixed_perturbation_cohort:
+            fixed = fixed_cohort_centers(domain, units, max_invalid, radius, required_units)
+            neighborhood["fixed_cohort_center_support_exact"] = [list(map(str, piece)) for piece in fixed]
+            if probe_offset is not None:
+                fixed_failures = sorted(unit for unit, (a, b) in units.items()
+                                        if not a <= x - radius <= x + radius <= b)
+                neighborhood["probe_fixed_cohort_failed_ids"] = fixed_failures
+                neighborhood["probe_fixed_cohort_admissible"] = any(a <= x <= b for a, b in fixed)
         report["perturbation_neighborhood"] = neighborhood
     return report
 
@@ -208,6 +234,8 @@ def main(argv=None):
     parser.add_argument("--probe-offset", help="audit the specific offset and name its failed units")
     parser.add_argument("--perturbation-radius", metavar="DECIMAL",
                         help="report centers whose entire closed +/- radius lies in offset support")
+    parser.add_argument("--fixed-perturbation-cohort", action="store_true",
+                        help="also audit a single cohort valid over the entire neighborhood")
     parser.add_argument("--require-valid", metavar="ID", action="append", default=[],
                         help="require the named frozen reference/failure unit, without changing the budget; repeatable")
     args = parser.parse_args(argv)
@@ -215,7 +243,8 @@ def main(argv=None):
         report = audit(args.references.read_bytes(), args.references_sha256,
                        args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units,
                        probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius,
-                       required_units=tuple(args.require_valid))
+                       required_units=tuple(args.require_valid),
+                       fixed_perturbation_cohort=args.fixed_perturbation_cohort)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

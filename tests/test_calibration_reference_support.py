@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_calibration_reference_support import reference_support
+from tools.audit_calibration_reference_support import fixed_cohort_centers, reference_support
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
 
@@ -45,6 +45,55 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
                 result = run(1, expected)
                 self.assertEqual((result.returncode, result.stdout), (2, b""))
                 self.assertIn(error, result.stderr)
+
+    def test_fixed_cohort_cli_rejects_pointwise_stitching(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"l1,L,-2,0\nl2,L,-1,0\nr1,R,0,1\nw1,W,-1,1\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refs.csv"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(path),
+                   "--references-sha256", sha256(raw).hexdigest(),
+                   "--grouped-fault-units", "--offset-low", "-1", "--offset-high", "1",
+                   "--max-invalid", "1", "--probe-offset", "0",
+                   "--fixed-perturbation-cohort"]
+            no_radius = subprocess.run(cmd, capture_output=True, check=False, timeout=10)
+            self.assertEqual((no_radius.returncode, no_radius.stdout), (2, b""))
+            self.assertIn(b"requires a perturbation radius", no_radius.stderr)
+            out = subprocess.check_output([*cmd, "--perturbation-radius", "1",
+                                           "--require-valid", "W"], timeout=10)
+            neighborhood = json.loads(out)["perturbation_neighborhood"]
+            self.assertEqual(neighborhood["center_support_exact"], [["0", "0"]])
+            self.assertTrue(neighborhood["probe_neighborhood_admissible"])
+            self.assertEqual(neighborhood["fixed_cohort_center_support_exact"], [])
+            self.assertFalse(neighborhood["probe_fixed_cohort_admissible"])
+            self.assertEqual(neighborhood["probe_fixed_cohort_failed_ids"], ["L", "R"])
+            zero = json.loads(subprocess.check_output([*cmd, "--perturbation-radius", "0",
+                                                       "--require-valid", "L"], timeout=10))
+            self.assertEqual(zero["perturbation_neighborhood"]["fixed_cohort_center_support_exact"],
+                             [["-1", "0"]])
+
+    def test_fixed_cohort_exact_against_brute_subsets(self):
+        rng = random.Random(2026120215)
+        checks = 0
+        for _ in range(500):
+            domain = tuple(sorted(Q(rng.randint(-8, 8), 2) for _ in range(2)))
+            units = {str(i): tuple(Q(rng.randint(-8, 8), 2) for _ in range(2))
+                     for i in range(rng.randint(1, 6))}
+            radius = Q(rng.randrange(5), 4)
+            budget = rng.randrange(len(units) + 1)
+            anchors = tuple(u for u in units if rng.randrange(4) == 0)
+            support = fixed_cohort_centers(domain, units, budget, radius, anchors)
+            self.assertTrue(all(b < c for (_, b), (c, _) in zip(support, support[1:])))
+            choices = list(combinations(units, len(units) - budget))
+            for x in (Q(t, 8) for t in range(-36, 37)):
+                a, b = x - radius, x + radius
+                expected = (domain[0] <= a <= b <= domain[1] and
+                            any(all(units[u][0] <= a <= b <= units[u][1]
+                                    for u in set(cohort) | set(anchors)) for cohort in choices))
+                self.assertEqual(any(lo <= x <= hi for lo, hi in support), expected)
+                checks += 1
+        self.assertEqual(checks, 36500)
 
     def test_singletons_clipping_and_impossible_outside_references(self):
         refs = [(Q(0), Q(1)), (Q(1), Q(2)), (Q(3), Q(4))]

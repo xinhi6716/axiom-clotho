@@ -74,3 +74,21 @@ computed on the constrained support. Without this option the report is unchanged
 
 The command does not establish that an anchor is physically privileged or
 justify selecting one after seeing which offset/model it favors.
+
+### One cohort for the entire perturbation neighborhood
+
+With `--perturbation-radius`, add `--fixed-perturbation-cohort` to distinguish
+two stability questions. The ordinary neighborhood result permits the units
+counted as faulty to change with the offset. The additional
+`fixed_cohort_center_support_exact` requires at least the original number of
+valid references or failure units to cover the entire neighborhood together;
+every mandatory unit must cover it too. For example, with hard domain
+`[-1, 1]`, left and right certificates `[-1, 0]` and `[0, 1]`, and one
+allowed fault, center zero has pointwise support at radius one, but no
+certificate covers its entire neighborhood.
+
+At a probe center, `probe_fixed_cohort_failed_ids` names the units that fail
+anywhere in the neighborhood, independently of whether the neighborhood
+fits the hard domain. `probe_fixed_cohort_admissible` applies both the hard
+domain and all reference constraints. This audit does not designate which
+references are physically faulty.
