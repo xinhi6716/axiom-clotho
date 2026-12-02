@@ -100,3 +100,52 @@ class CommandProjection(unittest.TestCase):
                 self.assertEqual(run.returncode, 2, run.stderr)
                 self.assertIn(message, run.stderr)
                 self.assertFalse(out.exists())
+
+    def test_exact_terminal_deviation_gate_preserves_outputs(self):
+        record = (
+            "Dimension1,2,2,2,2,2,3\r\nData Name,Sense,I,Status,T,Set,Aux\r\n"
+            "Data Unit,V,A,,s,mV,\r\n"
+            'Data Value,0.9,1,"line\r\nend",-1,1000,a\r\n'
+            'Data Value,-0.9,,missing I,-1,-1000,b\r\n'
+            'Data Value,,,,,,extra auxiliary\r\n')
+        roles = ("--commanded-voltage", "Set", "--time-channel", "T")
+        with tempfile.TemporaryDirectory() as path:
+            old, out = self.run_cli(path, record, *roles)
+            self.assertEqual(old.returncode, 0, old.stderr)
+            expected = out.read_bytes()
+            out.unlink()
+            same, out = self.run_cli(path, record, *roles, "--max-terminal-deviation-v", "0.1")
+            self.assertEqual(same.returncode, 0, same.stderr)
+            self.assertEqual(out.read_bytes(), expected)
+            out.unlink()
+            bad, out = self.run_cli(path, record.replace("-0.9,", "-0.8999999999999999999999999999999,"),
+                                    *roles, "--max-terminal-deviation-v", "0.1")
+            self.assertEqual(bad.returncode, 2, bad.stderr)
+            self.assertIn("line 6: absolute terminal/command difference", bad.stderr)
+            self.assertFalse(out.exists())
+
+    def test_terminal_deviation_rejects_invalid_or_incomplete_pairs(self):
+        header = ("Dimension1,1,1,1,1,1\nData Name,Sense,I,Status,T,Set\n"
+                  "Data Unit,V,A,,s,mV\n")
+        roles = ("--commanded-voltage", "Set", "--time-channel", "T")
+        for row, flags, limit, reason in [
+            ("1,,ok,0,1000", roles, "0", None),
+            ("0e-999999999,,ok,0,-0e-999999999", roles, "0e-999999999", None),
+            ("1,,ok,0,1000", (), "0", "requires --time-channel and --commanded-voltage"),
+            ("1,,ok,0,1000", roles, "-0.1", "must be nonnegative"),
+            ("1,,ok,0,1000", roles, "Inf", "expected a finite decimal number"),
+            ("1,,ok,0,1000", roles, "", "must be nonnegative"),
+            ("1,,ok,,1000", roles, "1", "line 4, T: missing required pointwise timestamp"),
+            (",,ok,0,1000", roles, "1", "line 4: terminal and commanded voltages required"),
+            ("1,,ok,0,", roles, "1", "line 4: terminal and commanded voltages required"),
+        ]:
+            with self.subTest(row=row, flags=flags, limit=limit), tempfile.TemporaryDirectory() as path:
+                run, out = self.run_cli(path, header + "Data Value," + row + "\n",
+                                        *flags, "--max-terminal-deviation-v", limit)
+                if reason is None:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertTrue(out.exists())
+                else:
+                    self.assertEqual(run.returncode, 2, run.stderr)
+                    self.assertIn(reason, run.stderr)
+                    self.assertFalse(out.exists())

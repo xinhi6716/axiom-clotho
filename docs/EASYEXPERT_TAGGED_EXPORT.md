@@ -96,3 +96,19 @@ times that would coincide in a binary64 plot, and reports the physical
 record lines on failure without publishing a partial CSV. Padding outside
 the selected records is not part of the clock. This is not a check against
 a scheduled start/stop time or an inference about missing measurements.
+
+### Paired terminal/command comparison
+
+For an independently specified tracking criterion, add
+`--commanded-voltage Force --time-channel Timer --max-terminal-deviation-v 0.01`
+(the bound is an example, not an instrument setting). This requires both
+voltages and a timestamp on every selected record. After exact SI conversion,
+`abs(measured - commanded)` must be at most the declared bound; equality passes
+and a zero bound requires exact agreement. Missing pairs and violations stop
+conversion before publication and report the physical ending line. Missing
+current on an existing timed pair does not drop it from the check, and
+unselected auxiliary padding does not add pairs. The check alone does not
+require monotone time or append new columns; choose the clock options and
+`--terminal-minus-command` independently if needed. A passing numerical
+comparison does not establish that the channel roles, origin, or hardware
+setup were correct, and does not identify compliance.
