@@ -735,6 +735,42 @@ def repair_with_independent_source(support, group_at, optional, distance):
         "REPAIR_AVAILABLE" if added else "ALREADY_REDUNDANT", added, None)
 
 
+def minimum_probe_source_coverage(support, group_at, distance):
+    """Exact minimum number of distinct covering sources on closed target support."""
+    if not support:
+        return None
+    starts, ends = {}, {}
+    enters, leaves = Counter(), Counter()
+    for x, group in group_at.items():
+        starts.setdefault(x-distance, []).append(group)
+        ends.setdefault(x+distance, []).append(group)
+    for lo, hi in support:
+        enters[lo] += 1
+        leaves[hi] += 1
+    events = sorted(starts.keys() | ends.keys() | enters.keys() | leaves.keys())
+    counts, open_targets, best = Counter(), 0, None
+
+    def check(x):
+        nonlocal best
+        if open_targets and (best is None or len(counts) < best[0]):
+            best = len(counts), x
+
+    for i, x in enumerate(events):
+        open_targets += enters[x]
+        counts.update(starts.get(x, ()))
+        check(x)
+        for group in ends.get(x, ()):
+            counts[group] -= 1
+            if not counts[group]:
+                del counts[group]
+        open_targets -= leaves[x]
+        if open_targets and i+1 < len(events):
+            check((Fraction(x)+events[i+1])/2)
+    n, witness = best
+    covering = sorted({g for x, g in group_at.items() if abs(x-witness) <= distance})
+    return n, witness, covering
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -745,11 +781,14 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
           probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
           probe_grid_audit_reservations=False, probe_source_groups_raw=None,
-          probe_source_groups_sha256=None, plan_independent_probe_source=False):
+          probe_source_groups_sha256=None, plan_independent_probe_source=False,
+          audit_probe_source_loss_budget=False):
     if (probe_source_groups_raw is None) != (probe_source_groups_sha256 is None):
         raise ValueError("probe source groups require a file and its SHA-256")
     if plan_independent_probe_source and probe_source_groups_raw is None:
         raise ValueError("independent probe source repair requires pinned source groups")
+    if audit_probe_source_loss_budget and probe_source_groups_raw is None:
+        raise ValueError("probe source loss budget requires pinned source groups")
     grid_requested = probe_grid_audit_reservations or any(x is not None for x in
                          (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
                           probe_grid_max_total_probes, probe_source_groups_raw))
@@ -1051,6 +1090,19 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "lost_offsets_exact": [str(x) for x in mandatory if group_at[x] == failed],
                 "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
             }
+            if audit_probe_source_loss_budget:
+                coverage = (None if invalid_reservations else
+                            minimum_probe_source_coverage(target, group_at, distance))
+                n, target_witness, covering = coverage if coverage is not None else (None, None, [])
+                report["probe_grid_plan"]["reserved_source_loss_budget"] = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "NOMINAL_GAP" if n == 0 else "CERTIFIED_UNDER_DECLARED_GROUPS"),
+                    "minimum_distinct_covering_sources": n,
+                    "maximum_guaranteed_source_losses": n-1 if n else None,
+                    "target_offset_witness_exact": None if target_witness is None else str(target_witness),
+                    "losing_all_of_these_sources_breaks_coverage": covering,
+                }
             if plan_independent_probe_source:
                 if not target:
                     state, added, frontier = "EMPTY_TARGET_SUPPORT", None, None
@@ -1132,6 +1184,8 @@ def main(argv=None):
     parser.add_argument("--probe-source-groups-sha256", metavar="SHA256")
     parser.add_argument("--plan-independent-probe-source", action="store_true",
                         help="find a minimum backup schedule for one independent new source")
+    parser.add_argument("--audit-probe-source-loss-budget", action="store_true",
+                        help="audit the number of distinct source losses a fixed roster can tolerate")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1156,7 +1210,8 @@ def main(argv=None):
                        probe_grid_audit_reservations=args.probe_grid_audit_reservations,
                        probe_source_groups_raw=args.probe_source_groups.read_bytes() if args.probe_source_groups else None,
                        probe_source_groups_sha256=args.probe_source_groups_sha256,
-                       plan_independent_probe_source=args.plan_independent_probe_source)
+                       plan_independent_probe_source=args.plan_independent_probe_source,
+                       audit_probe_source_loss_budget=args.audit_probe_source_loss_budget)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -378,3 +378,15 @@ distinguish an already redundant roster, a feasible minimum repair, nominal
 baseline gaps and no executable repair. An uncovered boundary may be the edge
 of a gap, not itself an uncovered point. This exact planning diagnostic neither
 uses a probabilistic failure model nor grants permission to place probes.
+
+Use `--audit-probe-source-loss-budget` with the same pinned source grouping to
+compute how many distinct declared sources the **existing mandatory roster**
+can lose while retaining full coverage at the requested radius. If the least
+covered target offset has (m) distinct covering sources, every loss of at
+most (m-1) sources is harmless to coverage, and removing those (m) sources
+at the witness breaks coverage. When (m=0), the nominal schedule already
+fails: the maximum guaranteed losses is null, not zero. At a touching boundary,
+closed probe neighborhoods still cover the point; the audit also checks each
+open gap between boundaries. A source covering an offset through several
+probes counts exactly once. This diagnostic neither reassigns/repairs the
+roster nor changes the existing admission gate or certifies physical independence.
