@@ -5,10 +5,12 @@ import argparse
 from bisect import bisect_right
 from collections import Counter
 import csv
+from fractions import Fraction
 import hashlib
 from heapq import heappush, heapreplace
 import io
 import json
+from math import lcm
 from pathlib import Path
 
 if __package__:
@@ -523,6 +525,12 @@ def minimum_probe_cover(support, grid, distance, *, admissible_support=None):
     """Minimum closed equal-radius cover, choosing only admissible probe centers."""
     admitted = support if admissible_support is None else admissible_support
     active = [x for x in sorted(grid) if any(lo <= x <= hi for lo, hi in admitted)]
+    selected, stopped = _greedy_probe_cover(support, active, distance)
+    return active, selected, stopped
+
+
+def _greedy_probe_cover(support, active, distance):
+    """Cover sorted components with sorted, pre-admitted centers."""
     selected = []
     reach = None
     for lo, hi in support:
@@ -536,14 +544,14 @@ def minimum_probe_cover(support, grid, distance, *, admissible_support=None):
             if i < 0 or active[i] + distance < frontier or (
                     active[i] + distance == frontier and frontier < hi):
                 # No interval can cover the point or advance into the component.
-                return active, None, frontier
+                return None, frontier
             x = active[i]
             selected.append(x)
             reach = x + distance
             if reach >= hi:
                 break
             frontier = reach
-    return active, selected, None
+    return selected, None
 
 
 def residual_probe_support(support, mandatory, distance):
@@ -576,6 +584,39 @@ def residual_probe_support(support, mandatory, distance):
     return residual
 
 
+def minimum_probe_distance(support, admissible, mandatory, max_total):
+    """Minimax distance on a fixed union with an already filtered grid."""
+    if not support or not admissible or max_total < max(1, len(mandatory)):
+        return None, None
+    scale = 2 * lcm(*(x.denominator for piece in support for x in piece),
+                    *(x.denominator for x in admissible))
+    # The nearest-probe distance achieves a maximum at an endpoint or
+    # at the bisector of adjacent selected probes inside a component.
+    # Twice the common denominator therefore represents every optimum.
+    # Search that integer lattice, not floating tolerances or subsets.
+    target = [(int(a * scale), int(b * scale)) for a, b in support]
+    reserved_set = set(mandatory)
+    reserved = sorted(int(x * scale) for x in reserved_set)
+    optional = sorted(int(x * scale) for x in admissible if x not in reserved_set)
+    anchor = reserved[0] if reserved else optional[0]
+    lo, hi = -1, max(abs(x - anchor) for piece in target for x in piece)
+
+    def plan(step):
+        additions, _ = _greedy_probe_cover(
+            residual_probe_support(target, reserved, step), optional, step)
+        if additions is None or len(additions) + len(reserved) > max_total:
+            return None
+        return additions
+
+    while hi - lo > 1:
+        mid = (hi + lo) // 2
+        if plan(mid) is None:
+            lo = mid
+        else:
+            hi = mid
+    return Fraction(hi, scale), [Fraction(x, scale) for x in sorted(reserved + plan(hi))]
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -584,12 +625,16 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           quarantine_set_ids=(), quarantine_set_count=None,
           quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None,
           minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
-          probe_grid_sha256=None, probe_grid_max_distance=None):
+          probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None):
     grid_requested = any(x is not None for x in
-                         (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance))
+                         (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
+                          probe_grid_max_total_probes))
     if grid_requested and any(x is None for x in
                               (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance)):
         raise ValueError("probe grid planning requires a file, SHA-256 and maximum distance")
+    if probe_grid_max_total_probes is not None and (
+            type(probe_grid_max_total_probes) is not int or probe_grid_max_total_probes < 0):
+        raise ValueError("probe grid maximum total probes must be a nonnegative integer")
     if (quarantine_scenarios_raw is None) != (quarantine_scenarios_sha256 is None):
         raise ValueError("quarantine scenarios diagnostic requires a file and its SHA-256")
     if minimum_scenario_quarantine_fault_budget and (
@@ -826,6 +871,21 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "additional_offsets_exact": (
                     None if not target or additions is None else list(map(str, additions))),
             })
+        if probe_grid_max_total_probes is not None:
+            cap = probe_grid_max_total_probes
+            optimum, schedule = (None, None) if invalid_reservations else minimum_probe_distance(
+                target, active, mandatory, cap)
+            report["probe_grid_plan"]["minimax_under_probe_cap"] = {
+                "maximum_total_probe_count": cap,
+                "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                           "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                           "PROBE_CAP_TOO_SMALL" if cap < max(1, len(mandatory)) else
+                           "NO_ADMISSIBLE_PROBE" if not active else "COVERED"),
+                "minimum_worst_distance_exact": None if optimum is None else str(optimum),
+                "selected_offsets_exact": None if schedule is None else list(map(str, schedule)),
+                "selected_probe_count": None if schedule is None else len(schedule),
+                "meets_requested_maximum_distance": None if optimum is None else optimum <= distance,
+            }
     return report
 
 
@@ -884,6 +944,8 @@ def main(argv=None):
                         help="plan the smallest executable probe cover on exact admissible support")
     parser.add_argument("--probe-grid-sha256", metavar="SHA256")
     parser.add_argument("--probe-grid-max-distance", metavar="DECIMAL")
+    parser.add_argument("--probe-grid-max-total-probes", metavar="K", type=int,
+                        help="diagnose least worst distance with at most K total slots")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -903,7 +965,8 @@ def main(argv=None):
                        minimum_scenario_quarantine_fault_budget=args.minimum_scenario_quarantine_fault_budget,
                        probe_grid_raw=args.probe_grid.read_bytes() if args.probe_grid else None,
                        probe_grid_sha256=args.probe_grid_sha256,
-                       probe_grid_max_distance=args.probe_grid_max_distance)
+                       probe_grid_max_distance=args.probe_grid_max_distance,
+                       probe_grid_max_total_probes=args.probe_grid_max_total_probes)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

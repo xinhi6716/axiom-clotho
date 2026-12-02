@@ -292,3 +292,24 @@ the remaining target exactly when it covers its closure, so the existing
 interval greedy step still minimizes additions after reserved coverage is
 subtracted. The pinned file binds the assignments, not a hardware booking;
 the planner still does not control equipment or modify eligibility gates.
+
+When the number of available slots is the constraint, add
+`--probe-grid-max-total-probes K` alongside the same pinned grid and declared
+maximum distance. The separate `minimax_under_probe_cap` diagnostic returns
+the smallest achievable worst-case distance and an executable schedule using
+at most K total probes, including all mandatory reservations. The original
+distance and admission gate are unchanged; compare the optimum with the
+declared distance via `meets_requested_maximum_distance`. For the example
+`[-4,-2] ∪ [2,4]` with grid `{-3,0,3}`, a one-slot cap has optimum 7
+and cannot meet a distance limit of 1. Two slots attain 1. Zero lies outside
+the target and cannot be chosen to improve either plan.
+
+For a fixed selection, the worst nearest-probe distance over the target is
+attained at a component endpoint or at the midpoint between two neighboring
+selected probes inside the target. Therefore the optimum is represented
+exactly on a lattice with twice the common denominator. An integer binary
+search uses the minimum-count greedy cover as its feasibility test; no
+floating tolerance, continuous probe placement, or subset search is used.
+A nonempty target needs at least one slot; a cap below the number of
+reservations is separately infeasible. This diagnostic does not select a
+tolerance or assert that a larger distance is physically acceptable.

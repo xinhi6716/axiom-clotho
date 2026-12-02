@@ -8,7 +8,9 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_calibration_reference_support import minimum_probe_cover, residual_probe_support
+from tools.audit_calibration_reference_support import (
+    minimum_probe_cover, minimum_probe_distance, residual_probe_support,
+)
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
 
@@ -71,6 +73,50 @@ class ProbeGridTests(unittest.TestCase):
                 if selected is not None:
                     self.assertEqual(self.cover_bits(baseline, selected, covers), full)
 
+    def test_probe_cap_against_subset_oracle(self):
+        domain = [F(-2), F(-1, 2), F(0), F(1), F(5, 2)]
+        supports = [((a, b),) for a in domain for b in domain if a <= b]
+        supports += [((a, b), (c, d)) for a, b, c, d in product(domain, repeat=4)
+                     if a <= b < c <= d]
+        for pieces in supports:
+            grid = [x for x in domain if any(a <= x <= b for a,b in pieces)]
+            for mask in product((0, 1, 2), repeat=len(grid)):
+                mandatory = [x for x, tag in zip(grid, mask) if tag == 1]
+                optional = [x for x, tag in zip(grid, mask) if tag == 2]
+                active = sorted(mandatory + optional)
+                values_by_count = {}
+                for k in range(len(optional)+1):
+                    for added in combinations(optional, k):
+                        chosen = mandatory + list(added)
+                        if chosen:
+                            # Use all pair intersections as candidate maxima;
+                            # extra interior points cannot inflate the true max.
+                            points = [x for ab in pieces for x in ab]
+                            points += [(a+b)/2 for a,b in combinations(chosen, 2)
+                                       if any(lo <= (a+b)/2 <= hi for lo,hi in pieces)]
+                            worst = max(min(abs(p-x) for x in chosen) for p in points)
+                            n = len(chosen)
+                            values_by_count[n] = min(worst, values_by_count.get(n, worst))
+                for cap in range(len(grid)+1):
+                    expected = min((v for n,v in values_by_count.items() if n <= cap), default=None)
+                    actual, schedule = minimum_probe_distance(pieces, active, mandatory, cap)
+                    self.assertEqual(actual, expected, (pieces, mandatory, optional, cap))
+                    if schedule is not None:
+                        self.assertTrue(set(mandatory) <= set(schedule) <= set(active))
+                        self.assertLessEqual(len(schedule), cap)
+                        residual = residual_probe_support(pieces, schedule, actual)
+                        self.assertFalse(residual)
+                    else:
+                        self.assertIsNone(expected)
+
+    def test_fractional_bisector_and_mandatory_upper_bound(self):
+        self.assertEqual(minimum_probe_distance(((F(0), F(1, 10)),),
+                                                 [F(0), F(1, 10)], [], 2),
+                         (F(1, 20), [F(0), F(1, 10)]))
+        self.assertEqual(minimum_probe_distance(((F(0), F(10)),),
+                                                 [F(5), F(10)], [F(10)], 1),
+                         (F(10), [F(10)]))
+
     @staticmethod
     def cover_bits(baseline, subset, covers):
         for x in subset:
@@ -130,3 +176,23 @@ class ProbeGridTests(unittest.TestCase):
             self.assertIsNone(invalid["selected_offsets_exact"])
             self.assertEqual(run(reserved.replace(b"mandatory",b"maybe")).returncode, 2)
             self.assertEqual(run(reserved+b"-4.0,optional\n").returncode, 2)
+
+            cap1 = output(run(offsets, extra=("--probe-grid-max-total-probes", "1")))
+            self.assertEqual(cap1["minimum_probe_count"], 2)
+            self.assertEqual(cap1["minimax_under_probe_cap"], {
+                "maximum_total_probe_count": 1, "status": "COVERED",
+                "minimum_worst_distance_exact": "7", "selected_offsets_exact": ["3"],
+                "selected_probe_count": 1, "meets_requested_maximum_distance": False,
+            })
+            cap2 = output(run(reserved, extra=("--probe-grid-max-total-probes", "2")))
+            self.assertEqual(cap2["minimax_under_probe_cap"]["minimum_worst_distance_exact"], "2")
+            self.assertEqual(cap2["minimax_under_probe_cap"]["selected_offsets_exact"], ["-4", "3"])
+            cap0 = output(run(offsets, extra=("--probe-grid-max-total-probes", "0")))
+            self.assertEqual(cap0["minimax_under_probe_cap"]["status"], "PROBE_CAP_TOO_SMALL")
+            excluded = output(run(b"offset\n0\n", extra=("--probe-grid-max-total-probes", "2")))
+            self.assertEqual(excluded["minimax_under_probe_cap"]["status"], "NO_ADMISSIBLE_PROBE")
+            rejected = output(run(b"offset,reservation\n0,mandatory\n",
+                                  extra=("--probe-grid-max-total-probes", "2")))
+            self.assertEqual(rejected["minimax_under_probe_cap"]["status"],
+                             "INADMISSIBLE_MANDATORY_PROBE")
+            self.assertEqual(run(offsets, extra=("--probe-grid-max-total-probes", "-1")).returncode, 2)
