@@ -645,6 +645,75 @@ def worst_after_single_probe_loss(support, reserved):
     return worst
 
 
+def frozen_probe_sources(raw, digest, mandatory):
+    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError("probe source groups SHA-256 invalid or mismatched")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != ["source_id", "offset"]:
+        raise ValueError("probe source groups: expected header source_id,offset")
+    group_at = {}
+    required = set(mandatory)
+    for row in reader:
+        if len(row) != 2 or not IDENTITY.fullmatch(row[0]):
+            raise ValueError(f"probe source groups line {reader.line_num}: invalid source or record")
+        x = exact_decimal(row[1], "probe source offset")
+        if x not in required or x in group_at:
+            raise ValueError("probe source groups must map each mandatory offset exactly once")
+        group_at[x] = row[0]
+    missing = required - group_at.keys()
+    if missing:
+        raise ValueError(f"probe source groups missing mandatory offset: {min(missing)}")
+    return group_at
+
+
+def worst_after_one_probe_source_loss(support, group_at):
+    """Examine endpoints and possible surviving Voronoi boundaries exactly."""
+    if not support or len(set(group_at.values())) < 2:
+        return None
+    centers = sorted(map(Fraction, group_at))
+    n = len(centers)
+    starts = [a for a, _ in support]
+    candidates = {p for pair in support for p in map(Fraction, pair)}
+
+    def add_midpoint(x, y):
+        p = (x + y) / 2
+        i = bisect_right(starts, p) - 1
+        if i >= 0 and p <= support[i][1]:
+            candidates.add(p)
+
+    for j in range(n - 1):
+        add_midpoint(centers[j], centers[j + 1])
+    groups = [group_at[x] for x in centers]
+    boundaries = [None] * n
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and groups[j] == groups[i]:
+            j += 1
+        # A new adjacent surviving pair can only bridge one whole run.
+        if i and j < n:
+            add_midpoint(centers[i - 1], centers[j])
+        boundaries[i:j] = [(i, j)] * (j - i)
+        i = j
+
+    def near(p, indices):
+        return min((abs(centers[j] - p), centers[j], j) for j in indices if 0 <= j < n)
+
+    worst = None
+    for p in candidates:
+        i = bisect_right(centers, p)
+        _, _, nearest_i = near(p, (i - 1, i))
+        first, after = boundaries[nearest_i]
+        # Removing any *other* source leaves the original nearest probe.
+        # The nearest different source is on either side of this run.
+        distance, survivor, _ = near(p, (first - 1, after))
+        row = (distance, p, groups[nearest_i], survivor)
+        if worst is None or (-row[0], *row[1:]) < (-worst[0], *worst[1:]):
+            worst = row
+    return worst
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -654,10 +723,13 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None,
           minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
           probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
-          probe_grid_audit_reservations=False):
+          probe_grid_audit_reservations=False, probe_source_groups_raw=None,
+          probe_source_groups_sha256=None):
+    if (probe_source_groups_raw is None) != (probe_source_groups_sha256 is None):
+        raise ValueError("probe source groups require a file and its SHA-256")
     grid_requested = probe_grid_audit_reservations or any(x is not None for x in
                          (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
-                          probe_grid_max_total_probes))
+                          probe_grid_max_total_probes, probe_source_groups_raw))
     if grid_requested and any(x is None for x in
                               (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance)):
         raise ValueError("probe grid planning requires a file, SHA-256 and maximum distance")
@@ -933,6 +1005,29 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
             }
             report["probe_grid_plan"]["single_loss_on_reserved_schedule"] = loss
+        if probe_source_groups_raw is not None:
+            group_at = frozen_probe_sources(probe_source_groups_raw, probe_source_groups_sha256, mandatory)
+            groups = set(group_at.values())
+            witness = (None if invalid_reservations else worst_after_one_probe_source_loss(target, group_at))
+            status = ("EMPTY_TARGET_SUPPORT" if not target else
+                      "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                      "NO_RESERVED_PROBES" if not mandatory else
+                      "NO_SURVIVING_PROBE" if len(groups) == 1 else
+                      "COVERED_AFTER_ANY_SOURCE_LOSS" if witness[0] <= distance else
+                      "UNCOVERED_AFTER_SOURCE_LOSS")
+            failed = (witness[2] if witness is not None else
+                      next(iter(groups)) if status == "NO_SURVIVING_PROBE" else None)
+            report["probe_grid_plan"]["single_source_loss_on_reserved_schedule"] = {
+                "status": status,
+                "source_groups_sha256": probe_source_groups_sha256,
+                "source_count": len(groups),
+                "reserved_probe_count": len(mandatory),
+                "worst_distance_exact": None if witness is None else str(witness[0]),
+                "target_offset_witness_exact": None if witness is None else str(witness[1]),
+                "lost_source_witness_id": failed,
+                "lost_offsets_exact": [str(x) for x in mandatory if group_at[x] == failed],
+                "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
+            }
     return report
 
 
@@ -995,6 +1090,9 @@ def main(argv=None):
                         help="diagnose least worst distance with at most K total slots")
     parser.add_argument("--probe-grid-audit-reservations", action="store_true",
                         help="audit fixed mandatory roster against loss of any one probe")
+    parser.add_argument("--probe-source-groups", type=Path, metavar="CSV",
+                        help="audit loss of one source in a frozen mandatory-probe grouping")
+    parser.add_argument("--probe-source-groups-sha256", metavar="SHA256")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1016,7 +1114,9 @@ def main(argv=None):
                        probe_grid_sha256=args.probe_grid_sha256,
                        probe_grid_max_distance=args.probe_grid_max_distance,
                        probe_grid_max_total_probes=args.probe_grid_max_total_probes,
-                       probe_grid_audit_reservations=args.probe_grid_audit_reservations)
+                       probe_grid_audit_reservations=args.probe_grid_audit_reservations,
+                       probe_source_groups_raw=args.probe_source_groups.read_bytes() if args.probe_source_groups else None,
+                       probe_source_groups_sha256=args.probe_source_groups_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

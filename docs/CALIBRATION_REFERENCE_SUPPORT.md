@@ -334,3 +334,26 @@ reported for that case or for invalid reservations. This is a geometric
 single-loss diagnostic, not a probability, a new admission gate, or
 certification of independent physical failures. A failure can remove
 several probes sharing a source, which is outside this check.
+
+### Check loss of a source that supplies several reserved probes
+
+Pass `--probe-source-groups groups.csv --probe-source-groups-sha256 HASH`
+along with the usual pinned probe grid and distance. The separately
+frozen CSV uses header `source_id,offset`; it must assign every mandatory
+offset exactly once and cannot assign an optional or unknown offset.
+Offsets are matched as exact decimals. Multiple offsets may share a source
+ID, even when not contiguous in the sorted grid. This is a partition,
+not a model for overlapping source chains or simultaneous multi-source
+failures. Give probes a shared identifier only when independent evidence
+supports a common failure source.
+
+The diagnostic `single_source_loss_on_reserved_schedule` removes all
+probes from one source together. It returns the worst exact distance, the
+witness offset, the entire failed source's offsets and the nearest survivor.
+If all mandatory probes share one source, no probe survives its loss and
+the reported distance is null. At any target point, losing the nearest
+probe's source is worst; the exact maximum is found on component endpoints
+and possible surviving adjacent-probe bisectors. This does not choose
+replacement probes, change the original support gate, or establish
+physical failure probabilities. Loss of the source can be more costly
+than losing just one physical probe; the two reports are distinct.
