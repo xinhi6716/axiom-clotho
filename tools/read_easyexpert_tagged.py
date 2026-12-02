@@ -85,7 +85,7 @@ def read_export(file, delimiter=","):
     }
 
 
-def describe_structure(archive, *, include_coverage_runs=False):
+def describe_structure(archive, *, include_coverage_runs=False, paired_coverage=()):
     """Summarize channel coverage without serializing any sample or preamble values."""
     samples = archive["samples"]
     columns = []
@@ -117,12 +117,50 @@ def describe_structure(archive, *, include_coverage_runs=False):
                 runs.append([first, in_scope])
             summary["blank_data_value_ordinal_runs"] = runs
         columns.append(summary)
-    return {
+    structure = {
         "schema": STRUCTURE_SCHEMA,
         "data_value_rows": row_count,
         "preamble_rows": len(archive["preamble"]),
         "columns": columns,
     }
+    if paired_coverage:
+        by_name = {c["name"]: (i, c["dimension1"]) for i, c in enumerate(columns)}
+        seen, pairs = set(), []
+        for left, right in paired_coverage:
+            pair = frozenset((left, right))
+            if left == right or pair in seen:
+                raise ValueError("--paired-coverage requires distinct channels and unique pairs")
+            if not pair <= by_name.keys():
+                raise ValueError("--paired-coverage requires exact existing Data Name labels")
+            seen.add(pair)
+            li, ls = by_name[left]
+            ri, rs = by_name[right]
+            declared = min(ls, rs) if ls is not None and rs is not None else None
+            common = min([row_count] + [n for n in (ls, rs) if n is not None])
+            labels = ("neither", "right_only", "left_only", "both")
+            counts = dict.fromkeys(labels, 0)
+            runs = {k: [] for k in labels[:-1]} if include_coverage_runs else None
+            for i in range(common):
+                values = samples[i]["values"]
+                label = labels[2 * bool(values[li].strip()) + bool(values[ri].strip())]
+                counts[label] += 1
+                if runs is not None and label in runs:
+                    ordinal = i + 1
+                    if runs[label] and runs[label][-1][1] == ordinal - 1:
+                        runs[label][-1][1] = ordinal
+                    else:
+                        runs[label].append([ordinal, ordinal])
+            summary = {
+                "left": left, "right": right, "common_observed_rows": common,
+                "common_declared_slots_without_rows": (
+                    None if declared is None else max(0, declared - row_count)),
+                "presence_counts": counts,
+            }
+            if runs is not None:
+                summary["incomplete_pair_data_value_ordinal_runs"] = runs
+            pairs.append(summary)
+        structure["paired_coverage"] = pairs
+    return structure
 
 
 def main(argv=None):
@@ -134,17 +172,23 @@ def main(argv=None):
                      help="report declared metadata and presence counts without sample/preamble values")
     cli.add_argument("--coverage-runs", action="store_true",
                      help="with --structure-only, include closed one-based runs of existing blank rows")
+    cli.add_argument("--paired-coverage", nargs=2, action="append", default=[],
+                     metavar=("LEFT", "RIGHT"),
+                     help="with --structure-only, report joint presence for an exact channel pair")
     args = cli.parse_args(argv)
     if args.coverage_runs and not args.structure_only:
         cli.error("--coverage-runs requires --structure-only")
+    if args.paired_coverage and not args.structure_only:
+        cli.error("--paired-coverage requires --structure-only")
     try:
         with open_measurement_text(args.file, args.source_sha256) as file:
             archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
+        report = (describe_structure(archive, include_coverage_runs=args.coverage_runs,
+                                     paired_coverage=args.paired_coverage)
+                  if args.structure_only else archive)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
-    json.dump(describe_structure(archive, include_coverage_runs=args.coverage_runs)
-              if args.structure_only else archive,
-              sys.stdout, ensure_ascii=True)
+    json.dump(report, sys.stdout, ensure_ascii=True)
     print()
     return 0
 

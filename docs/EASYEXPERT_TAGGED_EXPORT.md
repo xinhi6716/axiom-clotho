@@ -229,3 +229,27 @@ If the frozen recipe cannot be mapped to the actual exported ordinal (for
 example, because a mode skips planned slots), do not use this as an
 alignment substitute. Use `--source-sha256` to separately pin the raw export
 and the measured-voltage and timing gates when those checks are required.
+
+### Check that populated channels coincide on the same rows
+
+Marginal counts can hide nonoverlap: if voltage exists only on rows 1–2 and
+current only on 3–4, both channels have two values but there is no complete I/V
+pair. Inspect joint structure without serializing readings:
+
+```sh
+python tools/read_easyexpert_tagged.py my-export.txt --delimiter tab \
+  --structure-only --coverage-runs --paired-coverage Sense Current
+```
+
+Each `--paired-coverage LEFT RIGHT` names two distinct exact Data Name labels;
+repeat it for other pairs. The four mutually exclusive counts (both,
+left only, right only, neither) describe existing rows within both channels'
+known extents. Without a declaration, that channel's presence inside observed
+rows is still reported, but the expected number of absent common rows stays
+unknown. With both declarations, `common_declared_slots_without_rows` reports
+unobserved common slots separately from existing rows with blanks. Longer
+auxiliary vectors beyond the common extent do not inflate the counts.
+With `--coverage-runs`, incomplete pair runs use closed one-based Data Value
+row ordinals, not physical file line numbers or timestamps. Presence is
+nonblank text, not numeric validity, synchronization, calibration, or evidence
+that a declared but unobserved slot was measured.
