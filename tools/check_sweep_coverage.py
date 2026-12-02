@@ -11,12 +11,14 @@ import json
 import re
 import sys
 import tempfile
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal, InvalidOperation
 
 PLAN_COLUMNS = ("sub_sweep_id", "expected_points", "termination")
 SAMPLE_COLUMNS = ("sub_sweep_id", "ordinal", "current_status", "current_A")
+WINDOW_COLUMNS = ("sub_sweep_id", "first_ordinal", "last_ordinal")
 TERMINATIONS = ("completed", "truncated", "unknown")
 CURRENT_STATES = ("observed", "missing", "invalid", "unknown")
 ID_PATTERN = re.compile(r"[^\s\x00-\x1f\x7f]+")
@@ -111,8 +113,53 @@ def adjacent_current_coverage(expected, points):
     }
 
 
+def window_current_coverage(window_stream, plan):
+    """Count each predeclared interval without visiting absent planned ordinals."""
+    indexes = {}
+    seen = set()
+    windows = []
+    for context, (key, start, end) in rows(window_stream, WINDOW_COLUMNS, "windows"):
+        if key not in plan:
+            raise ValueError(f"{context}: unplanned sub_sweep_id {key!r}")
+        first = positive_int(start, context, "first_ordinal")
+        last = positive_int(end, context, "last_ordinal")
+        expected, _, points = plan[key]
+        if not first <= last <= expected:
+            raise ValueError(f"{context}: ordinal window outside or reversed for {key!r}")
+        window = key, first, last
+        if window in seen:
+            raise ValueError(f"{context}: duplicate ordinal window for {key!r}")
+        seen.add(window)
+        if key not in indexes:
+            by_status = {status: [] for status in CURRENT_STATES}
+            for ordinal, status in points.items():
+                by_status[status].append(ordinal)
+            for ordinals in by_status.values():
+                ordinals.sort()
+            indexes[key] = by_status
+        counts = {
+            status: bisect_right(ordinals, last) - bisect_left(ordinals, first)
+            for status, ordinals in indexes[key].items()
+        }
+        size = last - first + 1
+        present = sum(counts.values())
+        windows.append({
+            "sub_sweep_id": key,
+            "first_ordinal": first,
+            "last_ordinal": last,
+            "expected_points": size,
+            "rows_present": present,
+            "ordinals_absent": size - present,
+            "present_by_current_status": counts,
+            "current_coverage_complete": counts["observed"] == size,
+        })
+    if not windows:
+        raise ValueError("windows requires at least one ordinal interval")
+    return windows
+
+
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
-          gap_context=False, adjacent_current=False):
+          gap_context=False, adjacent_current=False, window_stream=None):
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -174,6 +221,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
         "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
         "all_sub_sweeps_eligible": all(row["eligible_for_complete_sweep_scoring"] for row in blocks),
         "sub_sweeps": blocks,
+        **({"ordinal_windows": window_current_coverage(window_stream, plan)}
+           if window_stream is not None else {}),
     }
 
 
@@ -217,17 +266,30 @@ def main(argv=None):
                         help="classify absent ordinals relative to retained rows, not elapsed time")
     parser.add_argument("--adjacent-current-coverage", action="store_true",
                         help="count planned adjacent ordinal pairs by observed current endpoints")
+    parser.add_argument("--ordinal-windows",
+                        help="CSV of explicit ordinal intervals to audit separately")
+    parser.add_argument("--ordinal-windows-sha256",
+                        help="independently recorded SHA-256 of the interval CSV bytes")
     args = parser.parse_args(argv)
+    if args.ordinal_windows_sha256 is not None and args.ordinal_windows is None:
+        parser.error("--ordinal-windows-sha256 requires --ordinal-windows")
+    window_input = (
+        audit_input(args.ordinal_windows, args.ordinal_windows_sha256, "windows")
+        if args.ordinal_windows is not None else nullcontext()
+    )
     try:
         with (audit_input(args.plan, args.plan_sha256, "plan") as plan,
-              audit_input(args.samples, args.samples_sha256, "samples") as samples):
+              audit_input(args.samples, args.samples_sha256, "samples") as samples,
+              window_input as windows):
             result = audit(plan, samples, acquisition_order=args.acquisition_order,
                            plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
-                           adjacent_current=args.adjacent_current_coverage)
+                           adjacent_current=args.adjacent_current_coverage, window_stream=windows)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
             result["samples_sha256"] = args.samples_sha256
+        if args.ordinal_windows_sha256 is not None:
+            result["ordinal_windows_sha256"] = args.ordinal_windows_sha256
     except (OSError, ValueError, csv.Error) as exc:
         print(f"sweep coverage: {exc}", file=sys.stderr)
         return 2

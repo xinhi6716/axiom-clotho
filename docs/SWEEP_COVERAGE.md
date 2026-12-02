@@ -93,3 +93,21 @@ ordinal, independent of input row order. It never pairs over a gap or across
 sub-sweeps; a one-point plan has no pairs. These are ordinal counts only,
 not proof of uninterrupted timing, correct voltage alignment, or permission
 to use a partial sweep in complete-sweep scoring. Eligibility is unchanged.
+
+### Qualify separately specified point windows
+
+Pass `--ordinal-windows windows.csv` with columns
+`sub_sweep_id,first_ordinal,last_ordinal`. Each inclusive interval must be
+inside the named plan; repeated triples are rejected, but overlapping windows
+are allowed and counted separately. Supply an independently recorded
+`--ordinal-windows-sha256 HEX` to bind the window specification; the
+verified digest is echoed in the report. Select the intervals before
+inspecting sample outcomes if using them to support a confirmatory metric.
+
+The output `ordinal_windows` preserves input window order and counts
+observed, missing, invalid, unknown and absent positions separately for each
+window. It does not combine counts across overlapping intervals or convert
+ordinal spans into elapsed time. Complete current coverage in a window does
+not make a truncated, unknown, or incomplete sub-sweep eligible for
+complete-sweep scoring. `--require-complete` still applies to the original
+full sweep roster. No window report fields appear by default.
