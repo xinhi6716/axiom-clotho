@@ -42,6 +42,18 @@ def positive_int(token, context, field):
     return int(token)
 
 
+def coverage_fraction(token, label):
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,8})/([1-9][0-9]{0,8})", token)
+    if not match or int(match[1]) > int(match[2]):
+        raise ValueError(f"{label} must be P/Q (0 <= P <= Q <= 999999999, Q positive)")
+    return int(match[1]), int(match[2])
+
+
+def below_current_fraction(row, fraction):
+    numerator, denominator = fraction
+    return row["present_by_current_status"]["observed"] * denominator < row["expected_points"] * numerator
+
+
 def finite_decimal(token, context):
     if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", token):
         raise ValueError(f"{context} must be a finite decimal")
@@ -345,8 +357,7 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
         numerator, denominator = min_qualified_fraction
         failures = [
             row["sub_sweep_id"] for row in blocks
-            if row["present_by_current_status"]["observed"] * denominator
-            < row["expected_points"] * numerator
+            if below_current_fraction(row, min_qualified_fraction)
         ]
         minimum = {
             "minimum_qualified_current_fraction": {"numerator": numerator, "denominator": denominator},
@@ -426,6 +437,8 @@ def main(argv=None):
                         help="independently recorded SHA-256 of the interval CSV bytes")
     parser.add_argument("--require-complete-ordinal-windows", action="store_true",
                         help="require qualified current in every slot of each hash-pinned window")
+    parser.add_argument("--min-ordinal-window-current-fraction", metavar="P/Q",
+                        help="require at least P/Q qualified planned ordinals in each hash-pinned window")
     parser.add_argument("--observed-current-band", metavar="LOWER_A,UPPER_A",
                         help="count qualified currents against an inclusive signed band in amperes")
     parser.add_argument("--require-observed-current-band", action="store_true",
@@ -451,6 +464,10 @@ def main(argv=None):
             args.ordinal_windows is None or args.ordinal_windows_sha256 is None):
         parser.error("--require-complete-ordinal-windows requires "
                      "--ordinal-windows and --ordinal-windows-sha256")
+    if args.min_ordinal_window_current_fraction is not None and (
+            args.ordinal_windows is None or args.ordinal_windows_sha256 is None):
+        parser.error("--min-ordinal-window-current-fraction requires "
+                     "--ordinal-windows and --ordinal-windows-sha256")
     window_input = (
         audit_input(args.ordinal_windows, args.ordinal_windows_sha256, "windows")
         if args.ordinal_windows is not None else nullcontext()
@@ -474,12 +491,12 @@ def main(argv=None):
             minimum_run = int(minimum_run)
         minimum_fraction = None
         if args.min_qualified_current_fraction is not None:
-            match = re.fullmatch(r"(0|[1-9][0-9]{0,8})/([1-9][0-9]{0,8})",
-                                 args.min_qualified_current_fraction)
-            if not match or int(match[1]) > int(match[2]):
-                raise ValueError("minimum qualified current fraction must be P/Q "
-                                 "(0 <= P <= Q <= 999999999, Q positive)")
-            minimum_fraction = int(match[1]), int(match[2])
+            minimum_fraction = coverage_fraction(args.min_qualified_current_fraction,
+                                                 "minimum qualified current fraction")
+        window_fraction = None
+        if args.min_ordinal_window_current_fraction is not None:
+            window_fraction = coverage_fraction(args.min_ordinal_window_current_fraction,
+                                               "minimum ordinal window current fraction")
         current_band = None
         if args.observed_current_band is not None:
             endpoints = args.observed_current_band.split(",")
@@ -501,6 +518,13 @@ def main(argv=None):
         if args.require_complete_ordinal_windows:
             result["all_ordinal_windows_current_complete"] = all(
                 window["current_coverage_complete"] for window in result["ordinal_windows"])
+        if window_fraction is not None:
+            p, q = window_fraction
+            result["minimum_ordinal_window_current_fraction"] = {"numerator": p, "denominator": q}
+            result["below_minimum_ordinal_window_current_fraction"] = [
+                {k: window[k] for k in ("sub_sweep_id", "first_ordinal", "last_ordinal")}
+                for window in result["ordinal_windows"] if below_current_fraction(window, window_fraction)
+            ]
         if args.require_observed_current_band:
             empty = []
             outside = []
@@ -531,6 +555,7 @@ def main(argv=None):
                or not result.get("all_sub_sweeps_meet_qualified_run_minimum", True)
                or not result.get("all_sub_sweeps_meet_adjacent_current_step_limit", True)
                or bool(result.get("below_minimum_qualified_current_fraction"))
+               or bool(result.get("below_minimum_ordinal_window_current_fraction"))
                or not result.get("observed_current_band_gate", {}).get("met", True))
 
 

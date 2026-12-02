@@ -121,6 +121,15 @@ current counts as observed. The check is purely window coverage: passing
 does not certify termination, observations outside the windows, or whole
 sweep eligibility. Combine it with `--require-complete` to require both.
 
+For a prespecified allowance of unavailable samples, use
+`--min-ordinal-window-current-fraction P/Q` with the same hash-pinned windows.
+For each window independently, require `observed × Q >= planned × P` (inclusive);
+invalid, unknown, missing, and absent slots remain in the denominator. Overlap
+does not pool evidence or allow a well-covered window to rescue another.
+Status 1 gives the failing window identities in roster order; malformed or
+unpinned inputs return 2. This can be stricter than a whole-sweep fraction
+without claiming complete-window evidence.
+
 
 ### Audit a signed current band without changing eligibility
 

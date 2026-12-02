@@ -117,6 +117,33 @@ class WindowCoverage(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (2, ""))
         self.assertIn("windows SHA-256 mismatch", result.stderr)
 
+    def test_window_fraction_is_exact_pinned_and_not_pooled_over_overlaps(self):
+        self.write("p.csv", ["sub_sweep_id", "expected_points", "termination"],
+                   [("z", 8, "completed")])
+        self.samples({("z", k): ("missing" if k == 4 else "observed")
+                      for k in (1, 2, 3, 4, 7, 8)})
+        self.write("w.csv", HEADER, [("z", 2, 4), ("z", 7, 8), ("z", 3, 6)])
+        digest = hashlib.sha256((self.root / "w.csv").read_bytes()).hexdigest()
+        decl = ("--ordinal-windows", "w.csv", "--ordinal-windows-sha256", digest)
+        gate = "--min-ordinal-window-current-fraction"
+        self.assertEqual(self.cli(*decl, "--min-qualified-current-fraction", "5/8").returncode, 0)
+        r = self.cli(*decl, gate, "2/3")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertEqual(report.pop("below_minimum_ordinal_window_current_fraction"),
+                         [{"sub_sweep_id": "z", "first_ordinal": 3, "last_ordinal": 6}])
+        self.assertEqual(report.pop("minimum_ordinal_window_current_fraction"),
+                         {"numerator": 2, "denominator": 3})
+        self.assertEqual(report, json.loads(self.cli(*decl).stdout))
+        self.assertEqual(self.cli(*decl, gate, "1/4").returncode, 0)
+        self.assertEqual(self.cli(*decl, gate, "1/4", "--require-complete-ordinal-windows").returncode, 1)
+        for flags in ((gate, "1/4"), (gate, "1/4", "--ordinal-windows", "w.csv"),
+                      (*decl, gate, "2/1"), (*decl, gate, "1/0")):
+            result = self.cli(*flags)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.write("w.csv", HEADER, [("z", 2, 4)])
+        self.assertEqual(self.cli(*decl, gate, "1/4").returncode, 2)
+
     def test_bad_inputs_and_changed_window_hash(self):
         self.samples({})
         for records in ([], [("unknown", 1, 2)], [("z", 2, 1)], [("z", 0, 1)],
