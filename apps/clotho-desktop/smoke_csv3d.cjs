@@ -37,6 +37,18 @@ const view=async()=>{
   assert.equal(blobs.size,0);
   return parsed;
 };
+const exclusionDownload=async()=>{
+  assert.equal(t('exclusionAudit').disabled,false);
+  t('exclusionAudit').click();
+  assert.deepEqual(actions.at(-1),['download','Clotho_3D_exclusions.json','blob:test']);
+  const blob=blobs.get('blob:test');
+  assert.equal(blob.type,'application/json');
+  const parsed=JSON.parse(await blob.text());
+  assert.equal(timers.length,1);
+  timers.shift()();
+  assert.equal(blobs.size,0);
+  return parsed;
+};
 const recordDownload=async n=>{
   assert.equal(t('pointExport').disabled,false);
   t('pointExport').click();
@@ -440,6 +452,7 @@ const demoDownload=async name=>{
   assert.deepEqual(sampledView.counts,{eligible:12002,displayed:12000,excludedAxes:0,ungrouped:0});
   assert.deepEqual([sampledView.points[0].record,sampledView.points.at(-1).record],[1,12002]);
   assert.equal(sampledView.points.filter(p=>p.previousDisplayedRecord===p.record-1).length,6000);
+  assert.deepEqual((await exclusionDownload()).records,{parsed:12002,assessed:12002,unassessed:0,eligible:12002,excludedAxes:0,displayed:12000,sampledOut:2});
   const displayedRecords=new Set(sampledView.points.map(p=>p.record));
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
   jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
@@ -496,6 +509,10 @@ const demoDownload=async name=>{
   assert.equal(t('provenance').disabled,true);
   assert.doesNotThrow(()=>t('provenance').click());
   assert.equal(blobs.size,0);
+  const unavailable=await exclusionDownload();
+  assert.equal(unavailable.status,'no-plottable-numeric-column');
+  assert.deepEqual(unavailable.records,{parsed:1,assessed:0,unassessed:1,eligible:0,excludedAxes:0,displayed:0,sampledOut:0});
+  assert.deepEqual(unavailable.byOriginalColumn,[]);
   const lineage=Buffer.from('x,x,z,grp,secret\n9007199254740992,1,2,A,omit-me\n9007199254740993,2,3,A,omit-me\nNA,3,4,A,omit-me\n6,4,5,A,omit-me\n7,5,6,,omit-me');
   t('file').onchange({target:{files:[csv('lineage.csv',lineage)]}});await new Promise(setImmediate);
   t('mode').value='line';t('group').value=3;t('mode').onchange();
@@ -525,6 +542,20 @@ const demoDownload=async name=>{
   assert.equal(JSON.stringify(axisAudit).includes('bad-Y'),false);
   t('z').value=-2;t('z').onchange();
   assert.deepEqual((await view()).axisExclusions[2],{axis:'Z',missing:0,nonDecimal:0,outOfRange:0});
+  t('y').value=0;t('z').value=2;t('z').onchange();
+  const repeatedColumn=await exclusionDownload();
+  assert.equal(repeatedColumn.schema,'clotho.csv3d.exclusion-audit.v1');
+  assert.deepEqual(repeatedColumn.records,{parsed:4,assessed:4,unassessed:0,eligible:1,excludedAxes:3,displayed:1,sampledOut:0});
+  assert.deepEqual(repeatedColumn.distinctExcludedRecordsByReason,{missing:2,nonDecimal:1,outOfRange:1});
+  assert.deepEqual(repeatedColumn.byOriginalColumn,[
+    {column:1,axes:['X','Y'],reasons:{missing:1,nonDecimal:1,outOfRange:1}},
+    {column:3,axes:['Z'],reasons:{missing:1,nonDecimal:0,outOfRange:1}}
+  ]);
+  assert.doesNotMatch(JSON.stringify(repeatedColumn),/axis-audit.csv|bad-Y|unit-x|omit-this|secret|sha256|decoded/);
+  await t('file').onchange({target:{files:[csv('no-overlap.csv',Buffer.from('x,y,z\n1,NA,2\nNA,2,3'))]}});
+  t('x').value=0;t('y').value=1;t('z').value=2;t('z').onchange();
+  assert.equal(t('provenance').disabled,true);
+  assert.deepEqual((await exclusionDownload()).records,{parsed:2,assessed:2,unassessed:0,eligible:0,excludedAxes:2,displayed:0,sampledOut:0});
   // Use actual WebCrypto and compare to Node's independent streaming hash.
   const sha=input=>createHash('sha256').update(input).digest('hex');
   const original=Buffer.from('\uFEFFx,y,z\r\n1,2,3\r\n');

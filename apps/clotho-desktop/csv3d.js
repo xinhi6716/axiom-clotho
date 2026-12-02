@@ -232,8 +232,9 @@ function recalibrate(){
   const colorCounts={solid:0,missing:0,unplottable:0,mapped:0,overflow:0};
   const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
   const excludedRecords={all:[],missing:[],nonDecimal:[],outOfRange:[]};
+  const assessable=ds.columns.some(c=>c.count);
   const axisExclusions=axisLabels.map(axis=>({axis,missing:0,nonDecimal:0,outOfRange:0}));
-  if(ds.columns.some(c=>c.count)){
+  if(assessable){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
       const unassigned=line&&gi>=0&&g.trim()==='';
@@ -299,7 +300,7 @@ function recalibrate(){
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,excludedRecords,groupCoverage,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,excludedRecords,groupCoverage,assessable,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
     precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
       {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
       {method:n>limit?"evenly-spaced":"none"}};
@@ -333,12 +334,13 @@ function recalibrate(){
   });
   if(coverage.length)legend.append(el('span','排除原因（可跨軸重疊）：'+coverage.join('；')));
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
-  hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';
+  hint.textContent=!assessable?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';
   if(aliases.size){
     const axes=[...aliases].sort().map(i=>axisLabels[i]+' · '+label(xyz[i])).join('、');
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
+  $('exclusionAudit').disabled=false;
   inspected=sourceFocus=-1;$('pointRow').value='';updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
@@ -548,6 +550,27 @@ $('pointExport').onclick=()=>{
     // Array by original column ordinal: duplicate and empty headers remain unambiguous.
     decodedFields:row.map((value,i)=>({column:i+1,header:dataset.originalNames[i],value}))};
   downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_record_'+manifest.record+'.json');
+};
+$('exclusionAudit').onclick=()=>{
+  if(!dataset||!graph)return;
+  const {xyz,axisExclusions,excludedRecords,assessable,eligible,skipped,points}=graph;
+  const records=dataset.data.length, displayed=points.length;
+  const reasons=['missing','nonDecimal','outOfRange'];
+  const byColumn=new Map();
+  if(assessable)xyz.forEach((index,j)=>{
+    if(index===rowAxis)return;
+    const column=index+1, axis=axisExclusions[j];
+    if(byColumn.has(column))byColumn.get(column).axes.push(axis.axis);
+    else byColumn.set(column,{column,axes:[axis.axis],reasons:Object.fromEntries(reasons.map(reason=>[reason,axis[reason]]))});
+  });
+  // Only ordinal columns and aggregate counts: no source identity or row contents.
+  const audit={schema:'clotho.csv3d.exclusion-audit.v1',scope:'selected-axes-before-sampling',
+    status:assessable?'assessed':'no-plottable-numeric-column',
+    selectedAxes:xyz.map((index,j)=>({axis:axisLabels[j],column:index===rowAxis?null:index+1})),
+    records:{parsed:records,assessed:assessable?records:0,unassessed:assessable?0:records,eligible,excludedAxes:skipped,displayed,sampledOut:eligible-displayed},
+    distinctExcludedRecordsByReason:Object.fromEntries(reasons.map(reason=>[reason,excludedRecords[reason].length])),
+    byOriginalColumn:[...byColumn.values()].sort((a,b)=>a.column-b.column)};
+  downloadText(JSON.stringify(audit,null,2)+'\n','application/json','Clotho_3D_exclusions.json');
 };
 $('provenance').onclick=()=>{
   if(!graph?.hasPoints)return;
