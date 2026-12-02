@@ -50,6 +50,18 @@ const exclusionDownload=async()=>{
   assert.equal(blobs.size,0);
   return parsed;
 };
+const cohortDownload=async()=>{
+  assert.equal(t('cohortExport').disabled,false);
+  t('cohortExport').click();
+  assert.deepEqual(actions.at(-1),['download','Clotho_3D_cohort_ranges.json','blob:test']);
+  const blob=blobs.get('blob:test');
+  assert.equal(blob.type,'application/json');
+  const parsed=JSON.parse(await blob.text());
+  assert.equal(timers.length,1);
+  timers.shift()();
+  assert.equal(blobs.size,0);
+  return parsed;
+};
 const recordDownload=async n=>{
   assert.equal(t('pointExport').disabled,false);
   t('pointExport').click();
@@ -604,6 +616,16 @@ const demoDownload=async name=>{
   assert.deepEqual((await exclusionDownload()).records,{parsed:12002,assessed:12002,unassessed:0,eligible:12002,excludedAxes:0,displayed:12000,sampledOut:2});
   const displayedRecords=new Set(sampledView.points.map(p=>p.record));
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
+  const sampledRoster=await cohortDownload();
+  assert.equal(sampledRoster.schema,'clotho.csv3d.cohort-ranges.v1');
+  assert.equal(sampledRoster.records,12002);
+  assert.deepEqual(sampledRoster.runFields,['firstRecord','lastRecordInclusive','status']);
+  const expanded=sampledRoster.runs.flatMap(([a,b,k])=>Array.from({length:b-a+1},(_,i)=>[a+i,k]));
+  assert.deepEqual(expanded,Array.from({length:12002},(_,i)=>[i+1,displayedRecords.has(i+1)?'displayed':'sampled-out']));
+  t('projection').value='xy';t('projection').onchange();
+  assert.deepEqual(await cohortDownload(),sampledRoster,'camera projection does not change the roster');
+  t('projection').value='perspective';t('projection').onchange();
+
   compare(0,1);
   assert.equal((await pairDownload()).counts.both,12002,'pair summary includes rows omitted by plot sampling');
   jump(String(omittedRecord-1));t('pairNext').click();
@@ -666,6 +688,7 @@ const demoDownload=async name=>{
   assert.equal(unavailable.status,'no-plottable-numeric-column');
   assert.deepEqual(unavailable.records,{parsed:1,assessed:0,unassessed:1,eligible:0,excludedAxes:0,displayed:0,sampledOut:0});
   assert.deepEqual(unavailable.byOriginalColumn,[]);
+  assert.deepEqual((await cohortDownload()).runs,[[1,1,'unassessed-no-numeric-axis']]);
   // Native select text distinguishes a duplicate, a literal synthesized-looking
   // header and a blank; numeric values still point to the original CSV ordinals.
   const choiceCsv=Buffer.from('x,x,x (2),"  ","line\nnext",group\n1,20,300,4000,5,A\n2,21,301,4001,6,B');
@@ -720,6 +743,10 @@ const demoDownload=async name=>{
     {column:3,axes:['Z'],reasons:{missing:1,nonDecimal:0,outOfRange:1}}
   ]);
   assert.doesNotMatch(JSON.stringify(repeatedColumn),/axis-audit.csv|bad-Y|unit-x|omit-this|secret|sha256|decoded/);
+  const axisRoster=await cohortDownload();
+  assert.deepEqual(axisRoster.runs,[[1,1,'displayed'],[2,4,'excluded-axes']]);
+  assert.deepEqual(axisRoster.axes,[{axis:'X',column:1},{axis:'Y',column:1},{axis:'Z',column:3}]);
+  assert.doesNotMatch(JSON.stringify(axisRoster),/axis-audit.csv|bad-Y|unit-x|omit-this|secret|sha256|decoded/);
   await t('file').onchange({target:{files:[csv('no-overlap.csv',Buffer.from('x,y,z\n1,NA,2\nNA,2,3'))]}});
   t('x').value=0;t('y').value=1;t('z').value=2;t('z').onchange();
   assert.equal(t('provenance').disabled,true);

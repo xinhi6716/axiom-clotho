@@ -394,7 +394,7 @@ function recalibrate(){
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
-  $('exclusionAudit').disabled=false;
+  $('exclusionAudit').disabled=$('cohortExport').disabled=false;
   inspected=sourceFocus=-1;$('pointRow').value='';updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
@@ -684,6 +684,28 @@ $('exclusionAudit').onclick=()=>{
     distinctExcludedRecordsByReason:Object.fromEntries(reasons.map(reason=>[reason,excludedRecords[reason].length])),
     byOriginalColumn:[...byColumn.values()].sort((a,b)=>a.column-b.column)};
   downloadText(JSON.stringify(audit,null,2)+'\n','application/json','Clotho_3D_exclusions.json');
+};
+$('cohortExport').onclick=()=>{
+  if(!dataset||!graph)return;
+  const {xyz,points,assessable,excludedRecords}=graph, records=dataset.data.length;
+  const states=['sampled-out','displayed','excluded-axes','unassessed-no-numeric-axis'];
+  const memberships=new Uint8Array(records);
+  if(!assessable)memberships.fill(3);
+  else{
+    for(const k of excludedRecords.all)memberships[k]=2;
+    for(const p of points)memberships[p.k]=1;
+  }
+  // One sorted, gapless partition of the original data-record ordinals.
+  const runs=[];
+  for(let k=0;k<records;k++){
+    const state=states[memberships[k]], last=runs.at(-1);
+    if(last?.[2]===state)last[1]=k+1;
+    else runs.push([k+1,k+1,state]);
+  }
+  const result={schema:'clotho.csv3d.cohort-ranges.v1',basis:'one-based-parsed-data-record',
+    records,axes:xyz.map((index,j)=>({axis:axisLabels[j],column:index===rowAxis?null:index+1})),
+    runFields:['firstRecord','lastRecordInclusive','status'],runs};
+  downloadText(JSON.stringify(result,null,2)+'\n','application/json','Clotho_3D_cohort_ranges.json');
 };
 $('provenance').onclick=()=>{
   if(!graph?.hasPoints)return;
