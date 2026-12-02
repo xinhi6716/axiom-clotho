@@ -162,3 +162,18 @@ The option returns 1 on any violation (with JSON), separately from
 positive gap limit is not proof of full coverage, elapsed-time continuity or
 eligibility for complete-sweep scoring. Set this limit before viewing data
 if it is used as a prespecified input-quality criterion.
+
+### Per-sub-sweep coverage floor
+
+`--min-qualified-current-fraction P/Q` makes the CLI return status 1 when any
+planned sub-sweep has fewer than `P/Q` qualified-current ordinals. Provide
+integer `0 <= P <= Q <= 999999999` with positive `Q`; equality passes by exact
+integer cross multiplication. The denominator is **all planned ordinals**,
+not present rows. Only `observed` currents count, including observed zero.
+Invalid policy syntax returns status 2 with no JSON.
+
+The optional report contains the exact threshold and failing sub-sweep IDs
+in plan order; it does not pool a poorly covered curve with better ones.
+A passing floor does not establish complete coverage, correct termination,
+or score eligibility. It can be combined with the full-sweep, pinned-window,
+and contiguous-gap gates.

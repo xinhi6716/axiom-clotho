@@ -215,7 +215,7 @@ def window_current_coverage(window_stream, plan):
 
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
           gap_context=False, adjacent_current=False, window_stream=None, current_band=None,
-          adjacent_band=False, max_unqualified_run=None):
+          adjacent_band=False, max_unqualified_run=None, min_qualified_fraction=None):
     if adjacent_band and current_band is None:
         raise ValueError("adjacent band transitions require an observed current band")
     plan = {}
@@ -290,7 +290,20 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             "current_coverage_complete": observed == expected,
             "eligible_for_complete_sweep_scoring": termination == "completed" and observed == expected,
         })
+    minimum = {}
+    if min_qualified_fraction is not None:
+        numerator, denominator = min_qualified_fraction
+        failures = [
+            row["sub_sweep_id"] for row in blocks
+            if row["present_by_current_status"]["observed"] * denominator
+            < row["expected_points"] * numerator
+        ]
+        minimum = {
+            "minimum_qualified_current_fraction": {"numerator": numerator, "denominator": denominator},
+            "below_minimum_qualified_current_fraction": failures,
+        }
     return {
+        **minimum,
         "acquisition_order_checked": acquisition_order or plan_order,
         **({"sequential_plan_order_checked": True} if plan_order else {}),
         **({"max_unqualified_current_run": max_unqualified_run,
@@ -361,6 +374,8 @@ def main(argv=None):
                         help="count directed band changes only between qualified adjacent ordinals")
     parser.add_argument("--max-unqualified-current-run", metavar="POINTS",
                         help="return 1 if any contiguous unqualified ordinal run exceeds this limit")
+    parser.add_argument("--min-qualified-current-fraction", metavar="P/Q",
+                        help="require at least P/Q qualified planned ordinals in each sub-sweep")
     args = parser.parse_args(argv)
     if args.adjacent_band_transitions and args.observed_current_band is None:
         parser.error("--adjacent-band-transitions requires --observed-current-band")
@@ -380,6 +395,14 @@ def main(argv=None):
             if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", maximum_run):
                 raise ValueError("maximum unqualified current run must be an integer from 0 to 999999999")
             maximum_run = int(maximum_run)
+        minimum_fraction = None
+        if args.min_qualified_current_fraction is not None:
+            match = re.fullmatch(r"(0|[1-9][0-9]{0,8})/([1-9][0-9]{0,8})",
+                                 args.min_qualified_current_fraction)
+            if not match or int(match[1]) > int(match[2]):
+                raise ValueError("minimum qualified current fraction must be P/Q "
+                                 "(0 <= P <= Q <= 999999999, Q positive)")
+            minimum_fraction = int(match[1]), int(match[2])
         current_band = None
         if args.observed_current_band is not None:
             endpoints = args.observed_current_band.split(",")
@@ -396,7 +419,7 @@ def main(argv=None):
                            plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
                            current_band=current_band, adjacent_band=args.adjacent_band_transitions,
-                           max_unqualified_run=maximum_run)
+                           max_unqualified_run=maximum_run, min_qualified_fraction=minimum_fraction)
         if args.require_complete_ordinal_windows:
             result["all_ordinal_windows_current_complete"] = all(
                 window["current_coverage_complete"] for window in result["ordinal_windows"])
@@ -412,7 +435,8 @@ def main(argv=None):
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int((args.require_complete and not result["all_sub_sweeps_eligible"])
                or not result.get("all_sub_sweeps_within_unqualified_run_limit", True)
-               or not result.get("all_ordinal_windows_current_complete", True))
+               or not result.get("all_ordinal_windows_current_complete", True)
+               or bool(result.get("below_minimum_qualified_current_fraction")))
 
 
 if __name__ == "__main__":
