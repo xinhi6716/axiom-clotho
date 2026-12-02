@@ -10,7 +10,8 @@ import tempfile
 import unittest
 
 from tools.audit_calibration_reference_support import (
-    fixed_cohort_centers, minimum_fixed_cohort_budget, reference_support, widest_fixed_cohort_window,
+    fixed_cohort_centers, minimum_fixed_cohort_budget, minimum_pointwise_budget,
+    reference_support, widest_fixed_cohort_window,
 )
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
@@ -149,6 +150,73 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
             self.assertEqual(minimum, expected)
             for x, failed in points:
                 self.assertEqual(any(a <= x <= b for a, b in support),
+                                 failed is not None and failed == expected)
+
+    def test_minimum_pointwise_budget_reports_rotation_without_waiving_gate(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"l,L,-1,0\nr,R,0,1\nx,X,-1,-1\ny,X,1,1\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refs.csv"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(path),
+                   "--references-sha256", sha256(raw).hexdigest(),
+                   "--offset-low", "-1", "--offset-high", "1", "--max-invalid", "2",
+                   "--grouped-fault-units", "--minimum-pointwise-fault-budget",
+                   "--minimum-fixed-cohort-fault-budget"]
+
+            def run(*args):
+                return subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+
+            incomplete = run()
+            self.assertEqual((incomplete.returncode, incomplete.stdout), (2, b""))
+            common = ("--perturbation-radius", "1", "--probe-offset", "0", "--require-admissible")
+            passed = run(*common)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            n = json.loads(passed.stdout)["perturbation_neighborhood"]
+            self.assertEqual(n["minimum_pointwise_fault_budget"], {
+                "minimum_invalid": 2, "additional_invalid_needed": 0,
+                "center_support_exact": [["0", "0"]], "probe_minimum_invalid": 2,
+                "probe_additional_invalid_needed": 0,
+            })
+            self.assertEqual(n["minimum_fixed_cohort_fault_budget"]["minimum_invalid"], 3)
+            rejected = run(*common, "--fixed-perturbation-cohort")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            anchored = run(*common, "--require-valid", "L")
+            self.assertEqual(anchored.returncode, 1, anchored.stderr)
+            b = json.loads(anchored.stdout)["perturbation_neighborhood"]["minimum_pointwise_fault_budget"]
+            self.assertIsNone(b["minimum_invalid"])
+            self.assertIsNone(b["probe_minimum_invalid"])
+            outside = run("--perturbation-radius", "1", "--probe-offset", "1")
+            o = json.loads(outside.stdout)["perturbation_neighborhood"]["minimum_pointwise_fault_budget"]
+            self.assertEqual(o["minimum_invalid"], 2)
+            self.assertIsNone(o["probe_minimum_invalid"])
+
+    def test_minimum_pointwise_budget_against_exact_partition(self):
+        rng = random.Random(2026120218)
+        for _ in range(250):
+            domain = (-Q(2), Q(2))
+            units = {str(i): (Q(rng.randint(-4, 4), 2), Q(rng.randint(-4, 4), 2))
+                     for i in range(rng.randint(1, 7))}
+            anchors = tuple(k for k in units if rng.randrange(5) == 0)
+            radius = Q(rng.randrange(11), 4)
+
+            def faults(center):
+                a, b = center - radius, center + radius
+                if not domain[0] <= a <= b <= domain[1]:
+                    return None
+                if any(not units[k][0] <= a <= b <= units[k][1] for k in anchors):
+                    return None
+                knots = sorted({a, b} | {p for pair in units.values() for p in pair if a <= p <= b})
+                points = knots + [(x + y) / 2 for x, y in zip(knots, knots[1:])]
+                return max(sum(not x <= t <= y for x, y in units.values()) for t in points)
+
+            centers = [Q(i, 8) for i in range(-16, 17)]
+            evaluated = [(c, faults(c)) for c in centers]
+            expected = min((f for _, f in evaluated if f is not None), default=None)
+            minimum, support = minimum_pointwise_budget(domain, units, radius, anchors)
+            self.assertEqual(minimum, expected)
+            for c, failed in evaluated:
+                self.assertEqual(any(a <= c <= b for a, b in support),
                                  failed is not None and failed == expected)
 
     def test_require_admissible_exit_codes_keep_exact_report(self):

@@ -133,3 +133,15 @@ internally contradictory groups. Its additional-budget fields are gaps to
 the supplied budget, not changes to it. Neither admission nor
 `--require-admissible` changes unless its existing options are changed.
 Do not relax a frozen budget based on this audit.
+
+For a policy that permits different references to be invalid at different
+offsets, `--minimum-pointwise-fault-budget` reports the smallest possible
+worst-point failure count within the requested closed neighborhood, all
+optimal centers, and the corresponding budget at the optional probe. It
+uses the same frozen units, hard domain and mandatory IDs as the fixed
+diagnostic. Passing pointwise with a smaller budget than fixed cohort
+identifies a rotating set of agreeing references, not an interchangeable
+physical calibration cohort. For example with references `[-1,0]` and
+`[0,1]`, radius one over `[-1,1]) needs one pointwise failure versus
+two fixed-cohort failures. The diagnostic can be requested alone or
+alongside the fixed-budget diagnostic and does not change exit or budget.
