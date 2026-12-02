@@ -111,3 +111,17 @@ ordinal spans into elapsed time. Complete current coverage in a window does
 not make a truncated, unknown, or incomplete sub-sweep eligible for
 complete-sweep scoring. `--require-complete` still applies to the original
 full sweep roster. No window report fields appear by default.
+
+### Audit a signed current band without changing eligibility
+
+Supply `--observed-current-band=LOWER_A,UPPER_A` to count how many qualified
+observed currents lie below, inside or above a declared signed interval in
+amperes. Both endpoints are inclusive; exact decimal comparisons distinguish
+near-boundary values that would round together in binary64. The report lists
+the lowest planned ordinal on each side, regardless of export row order.
+No aggregate or individual current values are disclosed by this diagnostic.
+Missing, invalid, unknown and absent points are not counted in any band;
+their separate coverage diagnostics remain available. This check deliberately
+does not infer the analyzer's compliance status, reject a sweep for
+out-of-band observations, or certify measurement uncertainty. Decide the
+band independently before inspecting observations for confirmatory use.
