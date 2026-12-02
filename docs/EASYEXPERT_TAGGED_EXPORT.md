@@ -28,4 +28,21 @@ point-level status, or infer physical device/calibration identity. Verify the
 channel setup and these identities separately, and save the non-public raw
 record with its metadata.
 
+When the saved setup independently identifies a **measured terminal voltage**
+and a separate command vector, opt in to preserving both:
+
+```sh
+python tools/normalize_easyexpert_iv.py my-export.txt normalized.csv --delimiter tab \
+  --voltage Sense --current Current --commanded-voltage Force
+```
+
+Use the exact real Data Name labels in place of these examples. In this mode
+`voltage_V` is the selected measured terminal voltage; the extra
+`commanded_voltage_raw`, `commanded_voltage_unit`, and `commanded_voltage_V`
+fields preserve the independent command. The command must declare a supported
+voltage unit and the same Dimension1 as the selected record extent. Blanks
+remain blank and are never filled from the other channel. This does not
+verify the user's channel designation, sense location, compliance or clock.
+Without the option, the normalized fields and their interpretation are unchanged.
+
 [ee]: https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=165

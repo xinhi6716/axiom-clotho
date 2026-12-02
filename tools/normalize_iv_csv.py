@@ -108,7 +108,8 @@ def _in_si(value, power, label):
 
 def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
               status=None, delimiter=",", include_source_line_end=False, source_line_ends=None,
-              time_channel=None, time_unit=None):
+              time_channel=None, time_unit=None,
+              commanded_voltage=None, commanded_voltage_unit=None):
     """Preserve source record order, missing values and optional raw status."""
     reader = csv.reader(source, delimiter=delimiter, strict=True)
     writer = csv.writer(output, lineterminator="\r\n")
@@ -121,17 +122,23 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
         if time_unit not in TIME_UNITS:
             raise ValueError("a selected time channel requires a supported declared time unit")
         selected.append(time_channel)
+    if commanded_voltage is not None:
+        if commanded_voltage_unit not in VOLTAGE_UNITS:
+            raise ValueError("a selected command channel requires a supported declared voltage unit")
+        selected.append(commanded_voltage)
     if len(set(selected)) != len(selected):
         raise ValueError("selected channels must refer to different columns")
     for name in selected:
         if name not in header:
             raise ValueError(f"selected column not found: {name!r}")
-    columns = [header.index(name) for name in selected]
+    columns = {name: header.index(name) for name in selected}
     extra_fields = ["status_raw"] if status is not None else []
     if include_source_line_end:
         extra_fields.append("source_line_end")
     if time_channel is not None:
         extra_fields.extend(("time_raw", "time_unit", "time_s"))
+    if commanded_voltage is not None:
+        extra_fields.extend(("commanded_voltage_raw", "commanded_voltage_unit", "commanded_voltage_V"))
     writer.writerow(["index", "voltage_V", "current_A", *extra_fields])
     source_positions = iter(source_line_ends) if source_line_ends is not None else None
     count = 0
@@ -143,17 +150,22 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
             raise ValueError("source line mapping is shorter than measurement records")
         if len(row) != len(header):
             raise ValueError(f"line {position}: expected {len(header)} fields, got {len(row)}")
-        v = _in_si(row[columns[0]], VOLTAGE_UNITS[voltage_unit], f"line {position}, {voltage}")
-        i = _in_si(row[columns[1]], CURRENT_UNITS[current_unit], f"line {position}, {current}")
+        v = _in_si(row[columns[voltage]], VOLTAGE_UNITS[voltage_unit], f"line {position}, {voltage}")
+        i = _in_si(row[columns[current]], CURRENT_UNITS[current_unit], f"line {position}, {current}")
         result = [count, v, i]
         if status is not None:
-            result.append(row[columns[2]])
+            result.append(row[columns[status]])
         if include_source_line_end:
             result.append(position)
         if time_channel is not None:
-            time_raw = row[columns[-1]]
+            time_raw = row[columns[time_channel]]
             time_s = _in_si(time_raw, TIME_UNITS[time_unit], f"line {position}, {time_channel}")
             result.extend((time_raw, time_unit, time_s))
+        if commanded_voltage is not None:
+            raw = row[columns[commanded_voltage]]
+            command_v = _in_si(raw, VOLTAGE_UNITS[commanded_voltage_unit],
+                               f"line {position}, {commanded_voltage}")
+            result.extend((raw, commanded_voltage_unit, command_v))
         writer.writerow(result)
         count += 1
     if source_positions is not None and next(source_positions, None) is not None:

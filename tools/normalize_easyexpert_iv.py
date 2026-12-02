@@ -20,7 +20,7 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
-            include_source_line_end=False, time_channel=None):
+            include_source_line_end=False, time_channel=None, commanded_voltage=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
@@ -28,6 +28,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     selected = [voltage, current] + ([status] if status is not None else [])
     if time_channel is not None:
         selected.append(time_channel)
+    if commanded_voltage is not None:
+        selected.append(commanded_voltage)
     if len(set(selected)) != len(selected):
         raise ValueError("selected channels must refer to different columns")
     for name in selected:
@@ -84,6 +86,17 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError(f"time channel {time_channel!r} must declare Dimension1 "
                              f"{selected_count} matching the selected I/V rows; got {time_size!r}")
 
+    command_unit = None
+    if commanded_voltage is not None:
+        _, command_unit, command_size = channels[commanded_voltage]
+        if command_unit not in VOLTAGE_UNITS:
+            raise ValueError(f"Data Unit for {commanded_voltage!r} is {command_unit!r}; expected "
+                             f"one of {', '.join(VOLTAGE_UNITS)}")
+        if command_size != selected_count:
+            raise ValueError(f"commanded-voltage channel {commanded_voltage!r} must declare "
+                             f"Dimension1 {selected_count} matching the selected I/V rows; "
+                             f"got {command_size!r}")
+
     # A CSV adapter feeds the same strict numeric conversion as plain I/V CSV.
     # Prefix/suffix metadata has already been stripped by the narrow reader.
     indices = [channels[name][0] for name in selected]
@@ -100,7 +113,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                          voltage_unit=voltage_unit, current_unit=current_unit, status=status,
                          include_source_line_end=include_source_line_end,
                          source_line_ends=(sample["source_line_end"] for sample in selected_samples()),
-                         time_channel=time_channel, time_unit=time_unit)
+                         time_channel=time_channel, time_unit=time_unit,
+                         commanded_voltage=commanded_voltage, commanded_voltage_unit=command_unit)
 
 
 def main(argv=None):
@@ -112,6 +126,8 @@ def main(argv=None):
     cli.add_argument("--current", required=True, help="exact Data Name for current")
     cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
     cli.add_argument("--time-channel", help="exact optional pointwise time Data Name (no inferred clock)")
+    cli.add_argument("--commanded-voltage",
+                     help="exact optional command Data Name; declares --voltage is separately measured terminal voltage")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -121,7 +137,8 @@ def main(argv=None):
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter],
-                    include_source_line_end=args.source_line_end, time_channel=args.time_channel)
+                    include_source_line_end=args.source_line_end, time_channel=args.time_channel,
+                    commanded_voltage=args.commanded_voltage)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
