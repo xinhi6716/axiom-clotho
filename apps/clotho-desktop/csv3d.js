@@ -143,10 +143,6 @@ function display(s,name,kind,encoding='',byteIdentity=null){
   options('color',[[-1,'單色'],...all],kind==='sweep'?3:numeric.find(([i])=>!init.includes(i))?.[0]??-1);
   options('group',[[-1,'不分組'],...all],kind==='sweep'?4:-1);
   $('mode').value=kind==='sweep'?'line':'scatter';
-  const table=$('table'),thead=el('thead',''),tbody=el('tbody',''),tr=el('tr','');
-  const visible=Math.min(20,dataset.names.length);for(const x of dataset.names.slice(0,visible))tr.append(el('th',x));thead.append(tr);
-  for(const {row} of dataset.data.slice(0,6)){const t=el('tr','');for(const x of row.slice(0,visible)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}tbody.append(t);}
-  table.replaceChildren(thead,tbody);$('previewLabel').textContent='前 '+Math.min(dataset.data.length,6)+' 列 × '+visible+' 欄';
   const {delimiter,delimiterBasis}=dataset.parsing;
   const format=delimiter===';'?'分號':delimiter==='\t'?'Tab':'逗號';
   const basis=delimiterBasis==='explicit-directive'?'（sep= 指定）':
@@ -415,6 +411,23 @@ function describePoint(point){
   const {xyz,ci}=graph,r=dataset.data[point.k];
   return ['資料列 '+(point.k+1),physicalLines(r.firstLine,r.lastLine),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?point.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(point.c||'缺值')]:[])].join('\n');
 }
+function previewRows(focus=-1){
+  const table=$('table'),thead=el('thead',''),tbody=el('tbody',''),head=el('tr','');
+  const rows=dataset?.data??[], columns=(dataset?.names??[]).slice(0,20);
+  const count=Math.min(rows.length,6), start=focus<0?0:Math.max(0,Math.min(rows.length-count,focus-2));
+  head.append(el('th','資料列／檔案行'),...columns.map(x=>el('th',x)));thead.append(head);
+  for(let k=start;k<start+count;k++){
+    const {row,firstLine,lastLine}=rows[k], t=el('tr','');
+    if(k===focus)t.className='previewFocus';
+    const ordinal=el('th',(k+1)+' · '+physicalLines(firstLine,lastLine)+(k===focus?'（檢視中）':''));
+    ordinal.scope='row';
+    t.append(ordinal);
+    for(const x of row.slice(0,columns.length)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}
+    tbody.append(t);
+  }
+  table.replaceChildren(thead,tbody);
+  $('previewLabel').textContent=(focus<0?'前 '+count+' 列':'第 '+(start+1)+'–'+(start+count)+' 列')+' × '+columns.length+' 欄';
+}
 function updateInspector(){
   const points=graph?.points??[];
   $('pointJump').disabled=!dataset?.data.length;
@@ -422,6 +435,7 @@ function updateInspector(){
   $('pointNext').disabled=inspected>=points.length-1;
   $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
   $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
+  previewRows(inspected<0?-1:points[inspected].k);
 }
 function stepInspector(delta){
   const next=inspected+delta;
@@ -442,7 +456,8 @@ $('pointJumpForm').onsubmit=e=>{
   let lo=0,hi=points.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(points[mid].k<n-1)lo=mid+1;else hi=mid;}
   if(points[lo]?.k!==n-1){
-    unavailable('資料列 '+n+' 未顯示：可能是所選軸資料不足，或已抽樣略過。');return;
+    unavailable('資料列 '+n+' 未顯示：可能是所選軸資料不足，或已抽樣略過。可在原始資料預覽查看該列。');
+    previewRows(n-1);return;
   }
   inspected=lo;updateInspector();schedule();
 };

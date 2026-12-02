@@ -12,3 +12,5 @@ button,select{color:var(--ink);border:1px solid #33465e;border-radius:8px;backgr
 @media(max-width:750px){.workspace{grid-template-columns:minmax(0,1fr)}.intro{align-items:flex-start;flex-direction:column;padding:25px 0 18px}.workspace aside{grid-template-columns:1fr 1fr}.stage{height:420px}.visualtop button{font-size:.75rem}}@media(max-width:480px){.workspace aside{grid-template-columns:1fr}.brand{font-size:.7rem}.stage{height:365px}.box{padding:11px}}
 
 .pointInspector{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px;margin:0 0 8px;color:var(--dim);font-size:.8rem}.pointInspector p{width:100%;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.pointInspector p:empty{display:none}
+
+.previewFocus th,.previewFocus td{background:#20373f;color:#e6fff9}

@@ -69,11 +69,15 @@ const demoDownload=async name=>{
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
   await t('file').onchange({target:{files:[csv('jump.csv',Buffer.from('x,y,z\n1,2,3\n2,,4\n3,4,5'))]}});
   const jump=value=>{t('pointRow').value=value;t('pointJumpForm').onsubmit({preventDefault(){}});};
+  const previewFocus=()=>t('table').children[1].children.find(r=>r.className==='previewFocus');
   jump('3');assert.match(t('pointInfo').textContent,/資料列 3/);
+  assert.match(txt(previewFocus()),/3 · 來源第 4 行（檢視中） 3 4 5/);
   assert.match(render(),/strokeRect/);
   jump('2');assert.match(t('pointInfo').textContent,/資料列 2 未顯示/);
+  assert.match(txt(previewFocus()),/2 · 來源第 3 行（檢視中） 2 ∅ 4/);
   assert.doesNotMatch(render(),/strokeRect/);
   jump('2e0');assert.match(t('pointInfo').textContent,/不是檔案行號/);
+  assert.equal(previewFocus(),undefined);
   const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
   await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
   assert.equal(t('sampleCsv').hidden,true);
@@ -195,7 +199,7 @@ const demoDownload=async name=>{
     t('file').onchange({target:{files:[csv(codec+'.txt',buf)]}});await new Promise(setImmediate);
     assert.match(txt(t('status')),new RegExp(codec+'\\.txt.*2 筆.*4 欄.*'+codec));
     assert.equal(t('chartTitle').textContent,'時間 × 電壓 × 電流');
-    assert.equal(t('table').children[1].children[0].children[3].textContent,'含\t分隔');
+    assert.equal(t('table').children[1].children[0].children[4].textContent,'含\t分隔');
   }
   const badUnicode=Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('a,b,c\n1,2,3\n','utf16le'),Buffer.from([0x61])]);
   t('file').onchange({target:{files:[csv('truncated.txt',badUnicode)]}});await new Promise(setImmediate);
@@ -219,7 +223,7 @@ const demoDownload=async name=>{
   t('file').onchange({target:{files:[csv('physical.csv',physical)]}});await new Promise(setImmediate);
   render();moveTo(lastPoint());
   assert.match(t('tip').textContent,/資料列 1\n來源第 4–7 行\n/);
-  assert.equal(t('table').children[1].children[0].children[3].textContent,'alpha\r\nbeta\rgamma\ndelta');
+  assert.equal(t('table').children[1].children[0].children[4].textContent,'alpha\r\nbeta\rgamma\ndelta');
   const first=await view();
   assert.equal(first.source.name,'physical.csv');
   assert.equal(first.source.kind,'upload');
@@ -259,12 +263,12 @@ const demoDownload=async name=>{
   assert.match(txt(t('legend')),/3 點.*略過 1/);
   assert.match(txt(t('legend')),/顏色數值超出範圍：灰藍/);
   assert.ok(t('legend').children.some(c=>c.className==='gradient'),'invalid decimal must not force categorical color');
-  assert.equal(t('table').children[1].children[1].children[0].textContent,'-1e-999','keep original value in preview');
+  assert.equal(t('table').children[1].children[1].children[1].textContent,'-1e-999','keep original value in preview');
   const gaps=Buffer.from('x,y,z,note\r\n1,2,3,"two\nlines"\r\n,,,\r\n\r\n3,4,5,b\r\n"","","",""\r\n5,6,7,c\r\n6,7,8,d');
   t('file').onchange({target:{files:[csv('gaps.csv',gaps)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/gaps\.csv.*6 筆.*4 欄/);
   assert.match(txt(t('legend')),/4 點.*略過 2/);
-  assert.equal(t('table').children[1].children.map(row=>row.children[0].textContent).join('|'),'1|∅|3|∅|5|6');
+  assert.equal(t('table').children[1].children.map(row=>row.children[1].textContent).join('|'),'1|∅|3|∅|5|6');
   const lineToCount=()=>JSON.parse(render()).filter(([name])=>name==='lineTo').length;
   const gridLines=lineToCount();
   t('mode').value='line';t('mode').onchange();
@@ -291,7 +295,7 @@ const demoDownload=async name=>{
   // Quoted spaces are part of a textual key, but not of numeric interpretation.
   const quotedKeys=Buffer.from('x,y,z,device\n" 1 ",0,0,A\n2,1,1,"A "\n3,2,2,A\n4,3,3,"A "\n5,4,4,"  "');
   t('file').onchange({target:{files:[csv('quoted-keys.csv',quotedKeys)]}});await new Promise(setImmediate);
-  assert.equal(t('table').children[1].children[1].children[3].title,'A ','quoted group ID is textual data, not surrounding syntax');
+  assert.equal(t('table').children[1].children[1].children[4].title,'A ','quoted group ID is textual data, not surrounding syntax');
   assert.match(txt(t('legend')),/5 點/);
   const quotedGrid=lineToCount();
   t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
@@ -357,8 +361,11 @@ const demoDownload=async name=>{
   const displayedRecords=new Set(sampledView.points.map(p=>p.record));
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
   jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/已抽樣略過/);
+  assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
   jump('12002');assert.match(t('pointInfo').textContent,/顯示點 12000 \/ 12000/);
   assert.match(t('pointInfo').textContent,/資料列 12002/);
+  assert.match(txt(previewFocus()),/12002 · 來源第 12003 行/);
+  assert.match(t('previewLabel').textContent,/第 11997–12002 列/);
   const loadColor=async data=>{
     t('file').onchange({target:{files:[csv('colors.csv',Buffer.from('x,y,z,condition\n'+data))]}});
     await new Promise(setImmediate);
