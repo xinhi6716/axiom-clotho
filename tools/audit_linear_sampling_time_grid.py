@@ -100,10 +100,26 @@ def record_aperture(report, t, i, spec):
         report["first_not_guaranteed_index"] = i
 
 
+def common_aperture_bounds(rectangles):
+    """Exact min/max duration common to all independent uncertainty rectangles."""
+    starts_and_widths = list(rectangles)
+    # For the same channel, the start cancels; do not extremize it twice.
+    pair_min = min(l_i + m_i - u_j if i != j else m_i
+                   for i, ((l_i, _), (m_i, _)) in enumerate(starts_and_widths)
+                   for j, ((_, u_j), _) in enumerate(starts_and_widths))
+    latest_required_start = max(l for (l, _), _ in starts_and_widths)
+    earliest_possible_end = min(u + M for (_, u), (_, M) in starts_and_widths)
+    # A common segment cannot be longer than any channel's own maximum width.
+    best = min(min(M for _, (_, M) in starts_and_widths),
+               earliest_possible_end - latest_required_start)
+    return max(Fraction(0), pair_min), max(Fraction(0), best)
+
+
 def channel_aperture_spec(spec, n_points):
     keys = {"time_basis", "window_s", "reference_channel", "reference_start_error_s",
             "required_channels", "channel_evidence"}
-    if not isinstance(spec, dict) or set(spec) != keys or spec["time_basis"] != "CAPTURE_NATIVE":
+    if (not isinstance(spec, dict) or not keys <= spec.keys() <= keys | {"minimum_common_aperture_s"}
+            or spec["time_basis"] != "CAPTURE_NATIVE"):
         raise ValueError("channel_aperture_gate requires the capture-native time basis")
     roster = spec["required_channels"]
     ref = spec["reference_channel"]
@@ -120,6 +136,13 @@ def channel_aperture_spec(spec, n_points):
     a, b = aperture_bounds(spec, "reference_start_error_s")
     by_channel = {}
     summary = {}
+    rectangles = {}
+    requested = spec.get("minimum_common_aperture_s")
+    minimum = None
+    if "minimum_common_aperture_s" in spec:
+        minimum = seconds(requested)
+        if minimum <= 0 or len(roster) < 2:
+            raise ValueError("common aperture requires a positive duration and at least two channels")
     for name in roster:
         if name not in evidence:
             summary[name] = {"status": "MISSING_CHANNEL_EVIDENCE"}
@@ -131,9 +154,19 @@ def channel_aperture_spec(spec, n_points):
         width = aperture_bounds(row, "integration_width_s")
         if width[0] <= 0 or (name == ref and (lo or hi)):
             raise ValueError("reference lag must be zero and channel integration widths positive")
+        rectangles[name] = ((lo, hi), width)
         by_channel[name] = (window, (a+lo, b+hi), width)
         summary[name] = new_aperture_counts()
-    return ref, by_channel, summary
+    overlap = None
+    if minimum is not None:
+        overlap = {"required_s": str(minimum), "minimum_s": None, "maximum_s": None,
+                   "status": "MISSING_CHANNEL_EVIDENCE"}
+        if len(rectangles) == len(roster):
+            lower, upper = common_aperture_bounds(rectangles.values())
+            overlap.update(minimum_s=str(lower), maximum_s=str(upper),
+                           status="GUARANTEED" if lower >= minimum else
+                           "POSSIBLE_NOT_GUARANTEED" if upper >= minimum else "IMPOSSIBLE")
+    return ref, by_channel, summary, overlap
 
 
 def audit(receipt):
@@ -206,7 +239,7 @@ def audit(receipt):
             if aperture["first_not_guaranteed_index"] is not None:
                 status = "INCOMPATIBLE"
         if channel_specs is not None:
-            ref, _, summaries = channel_specs
+            ref, _, summaries, overlap = channel_specs
             for v in summaries.values():
                 if "status" not in v:
                     v["status"] = ("GUARANTEED_FULL" if v["first_not_guaranteed_index"] is None
@@ -217,6 +250,10 @@ def audit(receipt):
             fields["channel_aperture_gate"] = {"time_basis": "CAPTURE_NATIVE",
                                                "reference_channel": ref, "channels": summaries,
                                                "issues": issues}
+            if overlap is not None:
+                fields["channel_aperture_gate"]["common_aperture"] = overlap
+                if overlap["status"] != "GUARANTEED":
+                    status = "INCOMPATIBLE"
             if issues or any(v["status"] != "GUARANTEED_FULL" for v in summaries.values()):
                 status = "INCOMPATIBLE"
         if setup is not None:
@@ -241,7 +278,7 @@ def audit(receipt):
         if spec is not None:
             record_aperture(aperture, t, i, spec)
         if channel_specs is not None:
-            _, specs, summaries = channel_specs
+            _, specs, summaries, _ = channel_specs
             for name, rule in specs.items():
                 record_aperture(summaries[name], t, i, rule)
         excess = t - hold - interval * (i - 1)

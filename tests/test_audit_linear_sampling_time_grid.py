@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_linear_sampling_time_grid import aperture_class, audit
+from tools.audit_linear_sampling_time_grid import aperture_class, audit, common_aperture_bounds
 
 
 def receipt(times, lag=("0", "0")):
@@ -257,6 +257,41 @@ class SamplingAudit(unittest.TestCase):
         self.assertEqual(check.returncode, 1, check.stderr)
         self.assertEqual(json.loads(check.stdout)["channel_aperture_gate"]["issues"],
                          ["SETUP_AND_CHANNEL_ROSTER_COUNT_DISAGREE"])
+
+    def test_required_common_duration_is_not_window_containment(self):
+        for lag, w_a, threshold, status, lower, upper, code in [
+            (["0.004","0.004"], ["0.004","0.004"], "0.001", "IMPOSSIBLE", "0", "0", 1),
+            (["0.003","0.004"], ["0.004","0.005"], "0.001", "POSSIBLE_NOT_GUARANTEED", "0", "1/500", 1),
+            (["0.002","0.003"], ["0.004","0.005"], "0.001", "GUARANTEED", "1/1000", "1/500", 0),
+            (None, ["0.004","0.005"], "0.001", "MISSING_CHANNEL_EVIDENCE", None, None, 1),
+        ]:
+            with self.subTest(lag=lag, w_a=w_a, threshold=threshold):
+                d = receipt(["0.01"])
+                evidence = {"reference": dict(relative_start_s=["0","0"], integration_width_s=w_a)}
+                if lag is not None:
+                    evidence["other"] = dict(relative_start_s=lag, integration_width_s=["0.002","0.002"])
+                d["channel_aperture_gate"] = dict(
+                    time_basis="CAPTURE_NATIVE", window_s=["0","1"], reference_channel="reference",
+                    reference_start_error_s=["0","0.4"], required_channels=["reference","other"],
+                    channel_evidence=evidence, minimum_common_aperture_s=threshold)
+                p = self.cli(d)
+                self.assertEqual(p.returncode, code, p.stderr)
+                audit_result = json.loads(p.stdout)["channel_aperture_gate"]
+                self.assertEqual(audit_result["channels"]["reference"]["status"], "GUARANTEED_FULL")
+                if lag is not None:
+                    self.assertEqual(audit_result["channels"]["other"]["status"], "GUARANTEED_FULL")
+                self.assertEqual(audit_result["common_aperture"],
+                                 dict(required_s="1/1000", status=status, minimum_s=lower, maximum_s=upper))
+
+    def test_common_duration_exact_three_channel_grid(self):
+        cases = [((l,u),(m,M)) for l,u in itertools.combinations_with_replacement(range(-1, 2), 2)
+                 for m,M in itertools.combinations_with_replacement(range(1, 4), 2)]
+        for rectangles in itertools.combinations_with_replacement(cases, 3):
+            actual = []
+            for chosen in itertools.product(*(list(itertools.product(range(l,u+1),range(m,M+1)))
+                                               for (l,u),(m,M) in rectangles)):
+                actual.append(max(0, min(s+w for s,w in chosen) - max(s for s,_ in chosen)))
+            self.assertEqual(common_aperture_bounds(rectangles), (min(actual),max(actual)))
 
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):
