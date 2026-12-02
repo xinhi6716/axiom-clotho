@@ -123,6 +123,14 @@ function parseRecords(s,start,line,sep){
 }
 function status(s,error=false){$('status').textContent=s;$('status').toggleAttribute('data-error',error);}
 const label=i=>i===rowAxis?'資料列序號':dataset.names[i];
+// The selector identifies original CSV columns, not synthesized chart labels.
+// Keep native options for browser keyboard navigation. Make control/bidi
+// characters visible so a multiline or directional header cannot hide the ordinal.
+function columnChoice(header,i){
+  const visible=header.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,c=>
+    c==='\n'?'\\n':c==='\r'?'\\r':c==='\t'?'\\t':'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  return '第 '+(i+1)+' 欄：'+(header.trim()?visible:'（無欄名）');
+}
 function options(id, choices, start){const x=$(id);x.replaceChildren();for(const [val,name] of choices){const o=el('option',name);o.value=val;x.append(o)}x.value=start;x.disabled=!choices.length;}
 function example(kind){
   let rows=[];
@@ -138,7 +146,7 @@ function example(kind){
 function display(s,name,kind,encoding='',byteIdentity=null){
   const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
-  const all=dataset.names.map((n,i)=>[i,n]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
+  const all=dataset.originalNames.map((header,i)=>[i,columnChoice(header,i)]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
   IDs.forEach((id,i)=>{options(id,axis,init[i]);$(id).disabled=!numeric.length;});

@@ -513,6 +513,21 @@ const demoDownload=async name=>{
   assert.equal(unavailable.status,'no-plottable-numeric-column');
   assert.deepEqual(unavailable.records,{parsed:1,assessed:0,unassessed:1,eligible:0,excludedAxes:0,displayed:0,sampledOut:0});
   assert.deepEqual(unavailable.byOriginalColumn,[]);
+  // Native select text distinguishes a duplicate, a literal synthesized-looking
+  // header and a blank; numeric values still point to the original CSV ordinals.
+  const choiceCsv=Buffer.from('x,x,x (2),"  ","line\nnext",group\n1,20,300,4000,5,A\n2,21,301,4001,6,B');
+  await t('file').onchange({target:{files:[csv('column-choices.csv',choiceCsv)]}});
+  const wanted=['第 1 欄：x','第 2 欄：x','第 3 欄：x (2)','第 4 欄：（無欄名）','第 5 欄：line\\nnext'];
+  for(const id of ['x','y','z','color','group']){
+    assert.deepEqual(t(id).children.slice(1).map(o=>o.textContent),
+      ['color','group'].includes(id)?[...wanted,'第 6 欄：group']:wanted);
+    assert.deepEqual(t(id).children.slice(1,6).map(o=>Number(o.value)),[0,1,2,3,4]);
+  }
+  assert.equal(t('x').children[0].textContent,'資料列序號');
+  t('x').value=1;t('y').value=2;t('z').value=3;t('z').onchange();
+  const resolved=await view();
+  assert.deepEqual(resolved.axes.map(a=>[a.column.column,a.column.header]),[[2,'x'],[3,'x (2)'],[4,'  ']]);
+  assert.deepEqual(resolved.points[0].coordinates,[20,300,4000]);
   const lineage=Buffer.from('x,x,z,grp,secret\n9007199254740992,1,2,A,omit-me\n9007199254740993,2,3,A,omit-me\nNA,3,4,A,omit-me\n6,4,5,A,omit-me\n7,5,6,,omit-me');
   t('file').onchange({target:{files:[csv('lineage.csv',lineage)]}});await new Promise(setImmediate);
   t('mode').value='line';t('group').value=3;t('mode').onchange();
