@@ -313,3 +313,24 @@ floating tolerance, continuous probe placement, or subset search is used.
 A nonempty target needs at least one slot; a cap below the number of
 reservations is separately infeasible. This diagnostic does not select a
 tolerance or assert that a larger distance is physically acceptable.
+
+### Audit a fixed reservation roster after one lost probe
+
+Add `--probe-grid-audit-reservations` to audit the mandatory rows of the
+SHA-256-pinned grid without selecting any optional replacements. It answers:
+on the existing target support, with all offsets and targets held fixed,
+what is the largest distance to the nearest remaining mandatory probe
+after any one distinct mandatory probe is lost? A finite result gives the
+exact rational distance, a target offset attaining it, a particular lost
+probe and the nearest survivor as a checkable witness. The maximum is
+computed on the target components, not their convex hull.
+
+For target `[-4,-2] ∪ [2,4]`, mandatory probes at −3 and 3 cover the
+target within distance 1 before any loss. Losing −3 leaves offset −4 at
+distance 7 from 3. The report therefore fails a distance-1 loss audit
+even if unused optional candidates could replace the lost probe later.
+Exactly one scheduled probe leaves no survivor; no finite distance is
+reported for that case or for invalid reservations. This is a geometric
+single-loss diagnostic, not a probability, a new admission gate, or
+certification of independent physical failures. A failure can remove
+several probes sharing a source, which is outside this check.

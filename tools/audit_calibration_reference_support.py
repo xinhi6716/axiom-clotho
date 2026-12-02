@@ -617,6 +617,34 @@ def minimum_probe_distance(support, admissible, mandatory, max_total):
     return Fraction(hi, scale), [Fraction(x, scale) for x in sorted(reserved + plan(hi))]
 
 
+def worst_after_single_probe_loss(support, reserved):
+    """Exact maximum distance and witness for a fixed schedule after any one loss."""
+    if not support or len(reserved) < 2:
+        return None
+    centers = sorted(map(Fraction, reserved))
+    starts = [a for a, _ in support]
+    candidates = {p for component in support for p in component}
+    # Surviving adjacent centers were either originally adjacent or
+    # separated by exactly the deleted center. Endpoints plus their
+    # in-domain Voronoi boundaries contain every scenario maximum.
+    for gap in (1, 2):
+        for left, right in zip(centers, centers[gap:]):
+            p = (left + right) / 2
+            i = bisect_right(starts, p) - 1
+            if i >= 0 and p <= support[i][1]:
+                candidates.add(p)
+    worst = None
+    for p in candidates:
+        pos = bisect_right(centers, p)
+        near = sorted((abs(p - x), x) for x in centers[max(0, pos-2):pos+2])
+        # Deleting a nearest center maximizes the distance at p. Use
+        # deterministic tie breaks for both the lost center and witness.
+        row = (near[1][0], p, near[0][1], near[1][1])
+        if worst is None or (-row[0], *row[1:]) < (-worst[0], *worst[1:]):
+            worst = row
+    return worst
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -625,8 +653,9 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           quarantine_set_ids=(), quarantine_set_count=None,
           quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None,
           minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
-          probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None):
-    grid_requested = any(x is not None for x in
+          probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
+          probe_grid_audit_reservations=False):
+    grid_requested = probe_grid_audit_reservations or any(x is not None for x in
                          (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
                           probe_grid_max_total_probes))
     if grid_requested and any(x is None for x in
@@ -886,6 +915,24 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "selected_probe_count": None if schedule is None else len(schedule),
                 "meets_requested_maximum_distance": None if optimum is None else optimum <= distance,
             }
+        if probe_grid_audit_reservations:
+            witness = (None if invalid_reservations else
+                       worst_after_single_probe_loss(target, mandatory))
+            status = ("EMPTY_TARGET_SUPPORT" if not target else
+                      "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                      "NO_RESERVED_PROBES" if not mandatory else
+                      "NO_SURVIVING_PROBE" if len(mandatory) == 1 else
+                      "COVERED_AFTER_ANY_SINGLE_LOSS" if witness[0] <= distance else
+                      "UNCOVERED_AFTER_SINGLE_LOSS")
+            loss = {
+                "status": status,
+                "reserved_probe_count": len(mandatory),
+                "worst_distance_exact": None if witness is None else str(witness[0]),
+                "target_offset_witness_exact": None if witness is None else str(witness[1]),
+                "lost_probe_witness_exact": None if witness is None else str(witness[2]),
+                "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
+            }
+            report["probe_grid_plan"]["single_loss_on_reserved_schedule"] = loss
     return report
 
 
@@ -946,6 +993,8 @@ def main(argv=None):
     parser.add_argument("--probe-grid-max-distance", metavar="DECIMAL")
     parser.add_argument("--probe-grid-max-total-probes", metavar="K", type=int,
                         help="diagnose least worst distance with at most K total slots")
+    parser.add_argument("--probe-grid-audit-reservations", action="store_true",
+                        help="audit fixed mandatory roster against loss of any one probe")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -966,7 +1015,8 @@ def main(argv=None):
                        probe_grid_raw=args.probe_grid.read_bytes() if args.probe_grid else None,
                        probe_grid_sha256=args.probe_grid_sha256,
                        probe_grid_max_distance=args.probe_grid_max_distance,
-                       probe_grid_max_total_probes=args.probe_grid_max_total_probes)
+                       probe_grid_max_total_probes=args.probe_grid_max_total_probes,
+                       probe_grid_audit_reservations=args.probe_grid_audit_reservations)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

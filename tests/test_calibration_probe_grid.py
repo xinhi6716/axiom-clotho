@@ -10,6 +10,7 @@ import unittest
 
 from tools.audit_calibration_reference_support import (
     minimum_probe_cover, minimum_probe_distance, residual_probe_support,
+    worst_after_single_probe_loss,
 )
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
@@ -109,6 +110,37 @@ class ProbeGridTests(unittest.TestCase):
                     else:
                         self.assertIsNone(expected)
 
+    def test_fixed_reservation_loss_against_explicit_deletion(self):
+        domain = [F(-2), F(-3, 5), F(0), F(1, 3), F(1), F(5, 2)]
+        supports = [((a, b),) for a in domain for b in domain if a <= b]
+        supports += [((a, b), (c, d)) for a, b, c, d in product(domain, repeat=4)
+                     if a <= b < c <= d]
+        for pieces in supports:
+            grid = [p for p in domain if any(a <= p <= b for a, b in pieces)]
+            for n in range(len(grid)+1):
+                for fixed in combinations(grid, n):
+                    values = []
+                    for lost in fixed:
+                        left = sorted(set(fixed) - {lost})
+                        if not left:
+                            continue
+                        # Independent oracle enumerates every deletion and
+                        # all pairwise equal-distance crossings of survivors.
+                        points = [p for segment in pieces for p in segment]
+                        points += [(a+b)/2 for a, b in combinations(left, 2)
+                                   if any(lo <= (a+b)/2 <= hi for lo,hi in pieces)]
+                        values.extend(min(abs(p-x) for x in left) for p in points)
+                    actual = worst_after_single_probe_loss(pieces, list(reversed(fixed)))
+                    self.assertEqual(None if actual is None else actual[0], max(values, default=None))
+                    if actual is not None:
+                        value, point, lost, survivor = actual
+                        self.assertTrue(any(a <= point <= b for a,b in pieces))
+                        self.assertIn(lost, fixed)
+                        self.assertIn(survivor, fixed)
+                        self.assertNotEqual(lost, survivor)
+                        self.assertEqual(abs(point-survivor), value)
+                        self.assertEqual(min(abs(point-x) for x in fixed if x != lost), value)
+
     def test_fractional_bisector_and_mandatory_upper_bound(self):
         self.assertEqual(minimum_probe_distance(((F(0), F(1, 10)),),
                                                  [F(0), F(1, 10)], [], 2),
@@ -196,3 +228,22 @@ class ProbeGridTests(unittest.TestCase):
             self.assertEqual(rejected["minimax_under_probe_cap"]["status"],
                              "INADMISSIBLE_MANDATORY_PROBE")
             self.assertEqual(run(offsets, extra=("--probe-grid-max-total-probes", "-1")).returncode, 2)
+
+            audit = ("--probe-grid-audit-reservations",)
+            fixed = b"offset,reservation\n-3,mandatory\n3,mandatory\n-2,optional\n2,optional\n"
+            loss = output(run(fixed, extra=audit))["single_loss_on_reserved_schedule"]
+            self.assertEqual(loss, {
+                "status": "UNCOVERED_AFTER_SINGLE_LOSS", "reserved_probe_count": 2,
+                "worst_distance_exact": "7", "target_offset_witness_exact": "-4",
+                "lost_probe_witness_exact": "-3", "nearest_surviving_probe_exact": "3",
+            })
+            self.assertEqual(output(run(fixed, radius="7", extra=audit))[
+                "single_loss_on_reserved_schedule"]["status"], "COVERED_AFTER_ANY_SINGLE_LOSS")
+            for raw, status in [
+                (offsets, "NO_RESERVED_PROBES"),
+                (b"offset,reservation\n-3,mandatory\n3,optional\n", "NO_SURVIVING_PROBE"),
+                (b"offset,reservation\n0,mandatory\n3,mandatory\n", "INADMISSIBLE_MANDATORY_PROBE"),
+            ]:
+                loss = output(run(raw, extra=audit))["single_loss_on_reserved_schedule"]
+                self.assertEqual(loss["status"], status)
+                self.assertIsNone(loss["worst_distance_exact"])
