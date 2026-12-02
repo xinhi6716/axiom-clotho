@@ -10,7 +10,9 @@ import io
 import json
 import re
 import sys
+import tempfile
 from collections import Counter
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 
 PLAN_COLUMNS = ("sub_sweep_id", "expected_points", "termination")
@@ -119,32 +121,49 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False):
     }
 
 
+@contextmanager
+def audit_input(path, expected, label):
+    """Open text normally or verify and replay one private binary snapshot."""
+    if expected is None:
+        with open(path, newline="", encoding="utf-8-sig") as file:
+            yield file
+        return
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError(f"expected lowercase 64-digit {label} SHA-256")
+    digest = hashlib.sha256()
+    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as snapshot:
+        with open(path, "rb") as original:
+            while chunk := original.read(64 * 1024):
+                digest.update(chunk)
+                snapshot.write(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError(f"{label} SHA-256 mismatch")
+        snapshot.seek(0)
+        with io.TextIOWrapper(snapshot, encoding="utf-8-sig", newline="") as file:
+            yield file
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", help="explicit planned sub-sweep and termination CSV")
     parser.add_argument("samples", help="explicit ordinal and current status CSV")
     parser.add_argument("--plan-sha256",
                         help="independently recorded SHA-256 of the original planned roster bytes")
+    parser.add_argument("--samples-sha256",
+                        help="independently recorded SHA-256 of the exact samples CSV bytes")
     parser.add_argument("--require-complete", action="store_true",
                         help="return 1 if any planned sub-sweep is not eligible; still write report")
     parser.add_argument("--acquisition-order", action="store_true",
                         help="validate per-sweep ordinal order when file order is acquisition order")
     args = parser.parse_args(argv)
     try:
-        if args.plan_sha256 is None:
-            plan = open(args.plan, newline="", encoding="utf-8-sig")
-        else:
-            if not re.fullmatch(r"[0-9a-f]{64}", args.plan_sha256):
-                raise ValueError("expected lowercase 64-digit plan SHA-256")
-            with open(args.plan, "rb") as original:
-                raw = original.read()
-            if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
-                raise ValueError("plan SHA-256 mismatch")
-            plan = io.StringIO(raw.decode("utf-8-sig"), newline="")
-        with plan, open(args.samples, newline="", encoding="utf-8-sig") as samples:
+        with (audit_input(args.plan, args.plan_sha256, "plan") as plan,
+              audit_input(args.samples, args.samples_sha256, "samples") as samples):
             result = audit(plan, samples, acquisition_order=args.acquisition_order)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
+        if args.samples_sha256 is not None:
+            result["samples_sha256"] = args.samples_sha256
     except (OSError, ValueError, csv.Error) as exc:
         print(f"sweep coverage: {exc}", file=sys.stderr)
         return 2

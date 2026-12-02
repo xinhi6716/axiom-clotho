@@ -58,3 +58,17 @@ no JSON. The digest pins the roster to the declared value; a digest computed
 after editing the plan is not evidence of predeclaration. In particular,
 if termination is only assigned at acquisition, a digest of that file
 pins the resulting record, not the earlier timing of its design.
+
+### Replay a specific acquisition export
+
+Record the SHA-256 of the exact sample CSV at evidence capture and pass it
+as `--samples-sha256 HEX`. Use both pins to bind a report to the specific
+plan and sample byte streams. A value-only edit or a cross-sweep reorder
+can leave the entire coverage report unchanged but cannot reuse the original
+sample pin. A mismatched sample hash exits 2 with no JSON; a verified hash
+is echoed as `samples_sha256`. Each pinned file is read once, hashed before
+CSV parsing, and parsed from that same private snapshot. Large snapshots can
+use temporary disk space. Neither digest proves the instrument generated
+the file, that the export order is acquisition order, or that normalization
+retained every raw field. Retain an independent acquisition log and the
+associated raw-file pin if either claim is relevant.
