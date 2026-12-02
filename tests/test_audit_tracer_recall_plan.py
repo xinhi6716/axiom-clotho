@@ -72,3 +72,48 @@ class TracerRecallTests(unittest.TestCase):
         record = self.fixture()
         record["source"].pop("effective_var2_hold_s")
         self.assertIn("expected object", self.call(record, code=2))
+
+    def test_secondary_schedule_normalizes_exact_values_but_keeps_no_of_steps(self):
+        record = self.fixture()
+        src = {"channel_id": "SMU2", "unit": "V", "start": "-0.200", "stop": "0.20", "steps": 5}
+        recalled = dict(src, start="-.2", stop="+0.2000")
+        record["secondary_sweep"] = {"source": src, "recalled": recalled}
+        out = self.call(record)
+        self.assertEqual(out["var2_schedule_comparison"]["differing_fields"], [])
+        self.assertEqual(out["var2_schedule_comparison"]["source"]["start"], "-1/5")
+        self.assertFalse(out["full_protocol_equivalence_assessed"])
+        recalled["steps"] = 3  # Same endpoints and hold; interior bias settings not preserved.
+        out = self.call(record, code=1)
+        self.assertEqual(out["reasons"], ["recalled_var2_schedule_differs_from_source"])
+        self.assertEqual(out["var2_schedule_comparison"]["differing_fields"], ["steps"])
+
+    def test_secondary_schedule_detects_order_unit_channel_and_missing_sweep(self):
+        record = self.fixture()
+        src = {"channel_id": "SMU2", "unit": "A", "start": "0.01", "stop": "-0.01", "steps": 3}
+        recalled = dict(src, channel_id="SMU3", unit="V", start=src["stop"], stop=src["start"])
+        record["secondary_sweep"] = {"source": src, "recalled": recalled}
+        out = self.call(record, code=1)
+        self.assertEqual(out["var2_schedule_comparison"]["differing_fields"],
+                         ["channel_id", "unit", "start", "stop"])
+        for pair in [(src, None), (None, recalled)]:
+            with self.subTest(pair=pair):
+                record["secondary_sweep"] = dict(zip(("source", "recalled"), pair))
+                self.assertEqual(self.call(record, code=1)["var2_schedule_comparison"]["differing_fields"],
+                                 ["active"])
+        record["secondary_sweep"] = {"source": None, "recalled": None}
+        self.assertEqual(self.call(record)["var2_schedule_comparison"]["differing_fields"], [])
+        del record["secondary_sweep"]
+        self.assertNotIn("var2_schedule_comparison", self.call(record))
+
+    def test_secondary_schedule_rejects_invalid_declared_steps_or_partial_capture(self):
+        record = self.fixture()
+        src = {"channel_id": "SMU2", "unit": "V", "start": "0", "stop": "1", "steps": 1}
+        record["secondary_sweep"] = {"source": src, "recalled": dict(src)}
+        self.assertEqual(self.call(record)["var2_schedule_comparison"]["source"]["steps"], 1)
+        record["secondary_sweep"]["recalled"]["steps"] = 102
+        self.assertEqual(self.call(record, code=1)["var2_schedule_comparison"]["differing_fields"], ["steps"])
+        for steps in (False, 0, "1", 102):
+            src["steps"] = steps
+            self.assertIn("invalid VAR2 No. of Steps", self.call(record, code=2))
+        del record["secondary_sweep"]["recalled"]
+        self.assertIn("expected object", self.call(record, code=2))
