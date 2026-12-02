@@ -58,7 +58,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             differential_low=None, max_differential_residual_v=None,
             shunt_high=None, shunt_low=None, shunt_resistance_ohm=None,
             max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None,
-            command_plan=None, command_plan_sha256=None, max_command_plan_error_v=None):
+            command_plan=None, command_plan_sha256=None, max_command_plan_error_v=None,
+            shunt_resistance_lower_ohm=None, shunt_resistance_upper_ohm=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -186,20 +187,34 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         if not bound_v or Decimal(bound_v) < 0:
             raise ValueError("--max-differential-residual-v must be nonnegative")
         differential_limit = Fraction(Decimal(bound_v))
-    shunt_options = (shunt_high, shunt_low, shunt_resistance_ohm, max_shunt_residual_v)
+    shunt_options = (shunt_high, shunt_low, max_shunt_residual_v)
+    interval_options = (shunt_resistance_lower_ohm, shunt_resistance_upper_ohm)
     shunt = None
-    if any(option is not None for option in shunt_options):
+    shunt_interval = any(option is not None for option in interval_options)
+    if any(option is not None for option in (*shunt_options, shunt_resistance_ohm, *interval_options)):
         if not require_declared_extent or any(option is None for option in shunt_options):
             raise ValueError("shunt closure requires --shunt-high, --shunt-low, "
-                             "--shunt-resistance-ohm, --max-shunt-residual-v and "
-                             "--require-declared-extent")
-        resistance = _in_si(shunt_resistance_ohm, 0, "--shunt-resistance-ohm")
+                             "--max-shunt-residual-v, --require-declared-extent, and resistance")
+        if shunt_interval:
+            if shunt_resistance_ohm is not None or None in interval_options:
+                raise ValueError("supply both shunt resistance bounds, without --shunt-resistance-ohm")
+            fields = zip(interval_options, ("--shunt-resistance-lower-ohm", "--shunt-resistance-upper-ohm"))
+        elif shunt_resistance_ohm is not None:
+            fields = [(shunt_resistance_ohm, "--shunt-resistance-ohm")] * 2
+        else:
+            raise ValueError("shunt closure requires --shunt-resistance-ohm or both resistance bounds")
+        endpoints = []
+        for raw, flag in fields:
+            value = _in_si(raw, 0, flag)
+            if not value or Decimal(value) <= 0:
+                raise ValueError(f"{flag} must be strictly positive")
+            endpoints.append(Fraction(Decimal(value)))
+        if endpoints[0] > endpoints[1]:
+            raise ValueError("shunt resistance lower bound cannot exceed upper bound")
         residual = _in_si(max_shunt_residual_v, 0, "--max-shunt-residual-v")
-        if not resistance or Decimal(resistance) <= 0:
-            raise ValueError("--shunt-resistance-ohm must be strictly positive")
         if not residual or Decimal(residual) < 0:
             raise ValueError("--max-shunt-residual-v must be nonnegative")
-        shunt = Fraction(Decimal(resistance)), Fraction(Decimal(residual))
+        shunt = endpoints[0], endpoints[1], Fraction(Decimal(residual))
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
@@ -328,6 +343,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         previous_time = None
         previous_line = None
         first_endpoint = None
+        if shunt is not None:
+            r_low, r_high, shunt_limit = shunt
         for ordinal, sample in enumerate(selected_samples()):
             if planned_commands is not None:
                 line = sample["source_line_end"]
@@ -438,8 +455,19 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                         raise ValueError(f"{label}: missing measured value for shunt closure")
                     observed.append(Fraction(Decimal(value)))
                 high, low, measured_current = observed
-                r_ohm, limit = shunt
-                if abs(high - low - r_ohm * measured_current) > limit:
+                drop = high - low
+                if shunt_interval:
+                    if measured_current == 0:
+                        feasible = abs(drop) <= shunt_limit
+                    else:
+                        edges = sorted(((drop - shunt_limit) / measured_current,
+                                        (drop + shunt_limit) / measured_current))
+                        r_low, r_high = max(r_low, edges[0]), min(r_high, edges[1])
+                        feasible = r_low <= r_high
+                    if not feasible:
+                        raise ValueError(f"line {line_number}: no shared shunt resistance "
+                                         "within the declared bounds fits all rows through this line")
+                elif abs(drop - r_low * measured_current) > shunt_limit:
                     raise ValueError(f"line {line_number}: measured shunt residual for "
                                      f"{shunt_high!r} minus {shunt_low!r} versus "
                                      f"resistance times signed {current!r} exceeds "
@@ -541,6 +569,10 @@ def main(argv=None):
                      help="exact Data Name of the other measured shunt node, same voltage reference")
     cli.add_argument("--shunt-resistance-ohm",
                      help="known positive constant series shunt resistance, in ohms")
+    cli.add_argument("--shunt-resistance-lower-ohm",
+                     help="inclusive lower bound for one shared positive shunt resistance")
+    cli.add_argument("--shunt-resistance-upper-ohm",
+                     help="inclusive upper bound for one shared positive shunt resistance")
     cli.add_argument("--max-shunt-residual-v",
                      help="max absolute residual between the shunt voltage drop and R times "
                           "measured current, in volts; the shunt columns are not exported")
@@ -578,6 +610,8 @@ def main(argv=None):
                     shunt_high=args.shunt_high, shunt_low=args.shunt_low,
                     shunt_resistance_ohm=args.shunt_resistance_ohm,
                     max_shunt_residual_v=args.max_shunt_residual_v,
+                    shunt_resistance_lower_ohm=args.shunt_resistance_lower_ohm,
+                    shunt_resistance_upper_ohm=args.shunt_resistance_upper_ohm,
                     time_window_min_s=args.time_window_min_s,
                     time_window_max_s=args.time_window_max_s,
                     command_plan=args.command_plan, command_plan_sha256=args.command_plan_sha256,

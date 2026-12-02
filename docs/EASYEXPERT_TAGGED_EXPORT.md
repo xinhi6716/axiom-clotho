@@ -253,3 +253,15 @@ With `--coverage-runs`, incomplete pair runs use closed one-based Data Value
 row ordinals, not physical file line numbers or timestamps. Presence is
 nonblank text, not numeric validity, synchronization, calibration, or evidence
 that a declared but unobserved slot was measured.
+
+For bounded uncertainty in one **constant** shunt resistance, replace
+`--shunt-resistance-ohm` with both `--shunt-resistance-lower-ohm` and
+`--shunt-resistance-upper-ohm` in ohms. Freeze both positive inclusive bounds
+and the residual tolerance independently. The tool intersects those bounds
+with the exact feasible resistance interval from each signed
+`|V_high - V_low - R * I| <= tolerance` row. A zero-current row requires a drop
+within tolerance but gives no additional resistance constraint. A capture can
+fail even if each row in isolation fits a resistance in the predeclared range:
+the same value must fit every row. Exact boundary touches are accepted. This is
+an existential consistency check, not proof all resistances fit, a resistance
+estimate, or a calibration. It does not add fields to the normalized CSV.

@@ -74,3 +74,40 @@ class ShuntClosureTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(expected, result.stderr)
                 self.assertFalse(out.exists())
+
+    def test_resistance_interval_requires_one_shared_value_and_accepts_exact_touch(self):
+        options = FLAGS[:4] + ("--shunt-resistance-lower-ohm", "90",
+                               "--shunt-resistance-upper-ohm", "110") + FLAGS[6:]
+        first = ("2", "101.200", "101000")
+        touch = ("-2", "101.798", "102000")
+        split = ("-2", "101.79799999999999999999999999999", "102000")
+        with tempfile.TemporaryDirectory() as root:
+            passed, out = self.run_case(root, (first, touch, ROWS[2]), options)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            baseline = out.read_bytes()
+            failed, _ = self.run_case(root, (first, split, ROWS[2]), options)
+            self.assertEqual(failed.returncode, 2)
+            self.assertIn(b"line 5: no shared shunt resistance", failed.stderr)
+            self.assertEqual(out.read_bytes(), baseline)
+            out.unlink()
+            individual, _ = self.run_case(root, (split, split, ROWS[2]), options)
+            self.assertEqual(individual.returncode, 0, individual.stderr)
+
+    def test_interval_zero_current_and_option_validation(self):
+        bounds = ("--shunt-resistance-lower-ohm", "100", "--shunt-resistance-upper-ohm", "100")
+        options = FLAGS[:4] + bounds + FLAGS[6:]
+        with tempfile.TemporaryDirectory() as root:
+            good, _ = self.run_case(root, (ROWS[0], ROWS[1], ("0", "101.001", "101000")), options)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            bad, _ = self.run_case(root, (ROWS[0], ROWS[1], ("0", "101.00101", "101000")), options)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(b"line 6: no shared shunt resistance", bad.stderr)
+            for flags, msg in (
+                    (FLAGS + bounds, b"supply both"),
+                    (FLAGS[:4] + bounds[:2] + FLAGS[6:], b"supply both"),
+                    (FLAGS[:4] + bounds[:3] + ("99",) + FLAGS[6:], b"cannot exceed"),
+                    (FLAGS[:4] + (bounds[0], "0") + bounds[2:] + FLAGS[6:], b"strictly positive")):
+                with self.subTest(flags=flags):
+                    invalid, _ = self.run_case(root, options=flags)
+                    self.assertEqual(invalid.returncode, 2)
+                    self.assertIn(msg, invalid.stderr)
