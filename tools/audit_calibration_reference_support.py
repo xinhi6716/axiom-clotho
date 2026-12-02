@@ -93,22 +93,45 @@ def reference_support(domain, refs, max_invalid):
     return tuple(out)
 
 
-def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False):
+def _failure_units(rows):
+    units = {}
+    for unit, lo, hi in rows:
+        previous = units.get(unit)
+        units[unit] = (max(lo, previous[0]), min(hi, previous[1])) if previous else (lo, hi)
+    return units
+
+
+def _split_units(units):
+    good = tuple((lo, hi) for lo, hi in units.values() if lo <= hi)
+    return good, len(units) - len(good)
+
+
+def grouped_reference_intervals(raw, digest):
+    """Return consistent interval intersections and the permanent failure count."""
+    return _split_units(_failure_units(_frozen_rows(raw, digest, grouped=True)))
+
+
+def grouped_reference_support(domain, good_intervals, permanently_failed_count, max_invalid):
+    """Apply a hard budget over all frozen failure units, including contradictions."""
+    if domain[0] > domain[1]:
+        raise ValueError("offset lower exceeds upper")
+    if type(max_invalid) is not int or not 0 <= max_invalid <= len(good_intervals) + permanently_failed_count:
+        raise ValueError("max_invalid must be an integer between zero and the failure unit count")
+    if max_invalid < permanently_failed_count:
+        return ()
+    return reference_support(domain, good_intervals, max_invalid - permanently_failed_count)
+
+
+def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
+          probe_offset=None):
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
     if domain[0] > domain[1]:
         raise ValueError("offset lower exceeds upper")
+    units = _failure_units(rows)
     if grouped:
-        units = {}
-        for unit, lo, hi in rows:
-            previous = units.get(unit)
-            units[unit] = (max(lo, previous[0]), min(hi, previous[1])) if previous else (lo, hi)
-        if type(max_invalid) is not int or not 0 <= max_invalid <= len(units):
-            raise ValueError("max_invalid must be an integer between zero and the failure unit count")
-        consistent = tuple((lo, hi) for lo, hi in units.values() if lo <= hi)
-        inconsistent_count = len(units) - len(consistent)
-        support = (reference_support(domain, consistent, max_invalid - inconsistent_count)
-                   if max_invalid >= inconsistent_count else ())
+        consistent, inconsistent_count = _split_units(units)
+        support = grouped_reference_support(domain, consistent, inconsistent_count, max_invalid)
         counting = {
             "fault_count_unit": "failure_unit",
             "failure_unit_count": len(units),
@@ -116,9 +139,9 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             "required_failure_unit_count": len(units) - max_invalid,
         }
     else:
-        support = reference_support(domain, tuple((lo, hi) for _, lo, hi in rows), max_invalid)
+        support = reference_support(domain, tuple(units.values()), max_invalid)
         counting = {"required_reference_count": len(rows) - max_invalid}
-    return {
+    report = {
         "schema_version": 1,
         "status": "FEASIBLE" if support else "EMPTY_REFERENCE_SUPPORT",
         "references_sha256": expected_sha256,
@@ -128,6 +151,18 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
         "hard_offset_domain_exact": list(map(str, domain)),
         "offset_support_exact": [list(map(str, piece)) for piece in support],
     }
+    if probe_offset is not None:
+        x = exact_decimal(probe_offset, "probe offset")
+        failed = sorted(unit for unit, (a, b) in units.items() if not a <= x <= b)
+        in_domain = domain[0] <= x <= domain[1]
+        report["probe"] = {
+            "offset_exact": str(x), "in_hard_domain": in_domain,
+            "counting_unit": "failure_unit" if grouped else "reference",
+            "failed_ids": failed, "failure_count": len(failed),
+            "admissible": in_domain and len(failed) <= max_invalid,
+        }
+    return report
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -138,10 +173,12 @@ def main(argv=None):
     parser.add_argument("--max-invalid", required=True, type=int)
     parser.add_argument("--grouped-fault-units", action="store_true",
                         help="count frozen failure units, each valid only if all its certificates agree")
+    parser.add_argument("--probe-offset", help="audit the specific offset and name its failed units")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
-                       args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units)
+                       args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units,
+                       probe_offset=args.probe_offset)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

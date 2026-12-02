@@ -37,3 +37,11 @@ fault budget; do not tune the budget from held-out losses. A probabilistic
 uncertainty interval cannot be substituted for a hard bound without changing
 the guarantee. The tool does not establish reference correctness, infer
 unseen-device coverage, or inspect any model outcomes.
+
+To audit a particular proposed correction, add `--probe-offset DECIMAL`.
+The optional JSON probe separates hard-domain membership from the number
+of failed certificates or physical failure units. It reports the sorted
+failed IDs, their count and the resulting admissibility. A contradictory
+failure unit appears once at every probe. Failure at a proposed offset
+does not itself identify a malfunctioning reference. No probe changes the
+budget, its evidence, or the reported support.
