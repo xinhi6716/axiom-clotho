@@ -211,3 +211,19 @@ block makes the diagnostic infeasible.
 
 This is a deterministic diagnostic, not a fault probability. It leaves the
 original feasibility report and `--require-admissible` exit condition unchanged.
+
+With a declared `--probe-offset`, `probe_scenario_witness` explains each
+alternative at the given closed window (the probe alone when no radius is
+provided). `pointwise_worst_point` names an actual exact offset and every
+unit failing there, including any forced or pre-existing failures.
+`fixed_cohort` lists all units that fail anywhere over the window, even if
+they fail at different offsets. `failed_required_ids_over_window` and
+`in_hard_domain` distinguish hard failures from a budget shortfall:
+`additional_invalid_needed` is null when relaxing the budget cannot repair
+the diagnostic. No recommendation to increase the configured budget is implied.
+
+For example, two surviving references supported on [-1, 0] and [0, 1],
+plus a third forcibly quarantined reference, can cover [-1, 1] pointwise
+with budget 2. A single unchanging cohort would instead need budget 3.
+The witness names the failing references in both interpretations without
+changing the underlying acceptance or assuming which scenario occurs.

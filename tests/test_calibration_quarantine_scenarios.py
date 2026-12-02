@@ -64,6 +64,41 @@ class CorrelatedQuarantineTests(unittest.TestCase):
             self.assertEqual(run(scenario=combined, bad_digest=True).returncode, 2)
             self.assertEqual(run("--quarantine-scenarios", str(blocks)).returncode, 2)
 
+    def test_cli_explains_rotating_cohort_and_hard_failures(self):
+        refs = b"reference,offset_lower,offset_upper\nL,-1,0\nR,0,1\nQ,-1,1\n"
+        scenarios = b"scenario,failure_id\nblock,Q\n"
+        with tempfile.TemporaryDirectory() as temp:
+            ref, blocks = Path(temp, "refs.csv"), Path(temp, "blocks.csv")
+            ref.write_bytes(refs)
+            blocks.write_bytes(scenarios)
+            cmd = [sys.executable, str(CLI), "--references", str(ref),
+                   "--references-sha256", sha256(refs).hexdigest(),
+                   "--offset-low=-1", "--offset-high=1", "--max-invalid", "2",
+                   "--probe-offset", "0", "--quarantine-scenarios", str(blocks),
+                   "--quarantine-scenarios-sha256", sha256(scenarios).hexdigest()]
+
+            def run(*args):
+                out = subprocess.run([*cmd, *args], capture_output=True, timeout=10, check=True)
+                witness = json.loads(out.stdout)["scenario_quarantine_counterfactual"]["probe_scenario_witness"]
+                return witness["window_exact"], witness["by_scenario"]["block"]
+
+            window, case = run("--perturbation-radius", "1")
+            self.assertEqual(window, ["-1", "1"])
+            self.assertEqual(case["pointwise_worst_point"], {
+                "offset_exact": "-1", "failed_ids": ["Q", "R"], "failure_count": 2,
+                "additional_invalid_needed": 0, "admissible": True})
+            self.assertEqual(case["fixed_cohort"], {
+                "failed_ids": ["L", "Q", "R"], "failure_count": 3,
+                "additional_invalid_needed": 1, "admissible": False})
+            self.assertEqual(run()[0], ["0", "0"])
+            _, case = run("--require-valid", "Q")
+            self.assertEqual(case["failed_required_ids_over_window"], ["Q"])
+            self.assertIsNone(case["pointwise_worst_point"]["additional_invalid_needed"])
+            self.assertFalse(case["pointwise_worst_point"]["admissible"])
+            _, case = run("--perturbation-radius", "2")
+            self.assertFalse(case["in_hard_domain"])
+            self.assertIsNone(case["fixed_cohort"]["additional_invalid_needed"])
+
     def test_reference_support_against_independent_point_and_open_cell_oracle(self):
         rng = random.Random(2757)
         grid = [Q(i, 2) for i in range(-4, 5)]

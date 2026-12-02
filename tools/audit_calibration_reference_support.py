@@ -385,12 +385,40 @@ def intersect_support(left, right):
     return tuple(result)
 
 
+def quarantine_window_witness(domain, units, max_invalid, required_units, window):
+    """Certify the fault cost at a declared closed window, not an optimized center."""
+    lo, hi = window
+    in_domain = domain[0] <= lo <= hi <= domain[1]
+    fixed_failed = sorted(key for key, (a, b) in units.items() if not a <= lo <= hi <= b)
+    missing_required = sorted(set(required_units).intersection(fixed_failed))
+    at, point_failed = worst_point_witness(window, units)
+
+    def gate(failed):
+        count = len(failed)
+        return {
+            "failed_ids": failed,
+            "failure_count": count,
+            # Extra allowance cannot repair a mandatory unit or a hard-domain violation.
+            "additional_invalid_needed": (
+                max(0, count - max_invalid) if in_domain and not missing_required else None),
+            "admissible": in_domain and not missing_required and count <= max_invalid,
+        }
+
+    return {
+        "in_hard_domain": in_domain,
+        "failed_required_ids_over_window": missing_required,
+        "pointwise_worst_point": {"offset_exact": str(at), **gate(point_failed)},
+        "fixed_cohort": gate(fixed_failed),
+    }
+
+
 def scenario_quarantine_counterfactual(domain, units, max_invalid, required_units, scenarios,
                                        digest, *, radius=None, probe=None):
     """Find common support when each pinned block is considered one alternative."""
     scalar = (domain,)
     fixed = (domain,)
     rejected = []
+    probe_cases = {}
     for name, members in sorted(scenarios.items()):
         altered = dict(units)
         for member in members:
@@ -398,8 +426,12 @@ def scenario_quarantine_counterfactual(domain, units, max_invalid, required_unit
             altered[member] = (domain[1], domain[0] - 1)
         one = fixed_cohort_centers(domain, altered, max_invalid, 0, required_units)
         scalar = intersect_support(scalar, one)
-        if probe is not None and not any(a <= probe <= b for a, b in one):
-            rejected.append(name)
+        if probe is not None:
+            if not any(a <= probe <= b for a, b in one):
+                rejected.append(name)
+            reach = 0 if radius is None else radius
+            probe_cases[name] = quarantine_window_witness(
+                domain, altered, max_invalid, required_units, (probe - reach, probe + reach))
         if radius is not None:
             one_fixed = fixed_cohort_centers(domain, altered, max_invalid, radius, required_units)
             fixed = intersect_support(fixed, one_fixed)
@@ -415,6 +447,11 @@ def scenario_quarantine_counterfactual(domain, units, max_invalid, required_unit
     if probe is not None:
         result["probe_admissible"] = not rejected
         result["probe_rejected_scenarios"] = rejected
+        reach = 0 if radius is None else radius
+        result["probe_scenario_witness"] = {
+            "window_exact": [str(probe - reach), str(probe + reach)],
+            "by_scenario": probe_cases,
+        }
     if radius is not None:
         pointwise = _neighborhood_centers(scalar, radius)
         result.update({"pointwise_center_support_exact": serial(pointwise),
