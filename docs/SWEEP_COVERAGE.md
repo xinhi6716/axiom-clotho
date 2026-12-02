@@ -80,3 +80,16 @@ sub-sweeps remain explicit coverage gaps rather than shifting later rows.
 Ordinary `--acquisition-order` still allows interleaved streams and checks
 only each sub-sweep's ordinals. The stricter structural check neither proves
 timestamps nor recovers the actual acquisition order of reordered exports.
+
+### Audit adjacent observations without closing gaps
+
+Use `--adjacent-current-coverage` to add an `adjacent_current_coverage`
+section per sub-sweep. The planned pairs are `(1, 2), (2, 3), …, (N-1, N)`
+within that sub-sweep only. Counts partition them into two, one, or no
+qualified current endpoints. An observed zero qualifies. An absent row, or
+a row marked missing, invalid, or unknown, does not. The report includes
+inclusive maximal `observed_current_runs` (singletons included), sorted by
+ordinal, independent of input row order. It never pairs over a gap or across
+sub-sweeps; a one-point plan has no pairs. These are ordinal counts only,
+not proof of uninterrupted timing, correct voltage alignment, or permission
+to use a partial sweep in complete-sweep scoring. Eligibility is unchanged.

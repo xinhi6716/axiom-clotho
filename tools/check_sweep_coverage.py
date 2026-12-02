@@ -91,8 +91,28 @@ def ordinal_gap_context(gaps, points):
     }
 
 
+def adjacent_current_coverage(expected, points):
+    """Count planned adjacent pairs by observed endpoints without expanding gaps."""
+    runs = []
+    for ordinal in sorted(k for k, status in points.items() if status == "observed"):
+        if runs and ordinal == runs[-1][1] + 1:
+            runs[-1][1] = ordinal
+        else:
+            runs.append([ordinal, ordinal])
+    both = sum(last - first for first, last in runs)
+    one = sum(int(first > 1) + int(last < expected) for first, last in runs)
+    total = expected - 1
+    return {
+        "planned_adjacent_pairs": total,
+        "both_observed_pairs": both,
+        "one_observed_pairs": one,
+        "neither_observed_pairs": total - both - one,
+        "observed_current_runs": runs,
+    }
+
+
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
-          gap_context=False):
+          gap_context=False, adjacent_current=False):
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -139,6 +159,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             "ordinals_absent": expected - len(points),
             "absent_ordinal_ranges": gaps,
             **({"ordinal_gap_context": ordinal_gap_context(gaps, points)} if gap_context else {}),
+            **({"adjacent_current_coverage": adjacent_current_coverage(expected, points)}
+               if adjacent_current else {}),
             "present_by_current_status": {status: counts[status] for status in CURRENT_STATES},
             "rows_complete": len(points) == expected,
             "current_coverage_complete": observed == expected,
@@ -193,12 +215,15 @@ def main(argv=None):
                         help="reject interleaving or reversals when plan rows define sequential acquisition")
     parser.add_argument("--ordinal-gap-context", action="store_true",
                         help="classify absent ordinals relative to retained rows, not elapsed time")
+    parser.add_argument("--adjacent-current-coverage", action="store_true",
+                        help="count planned adjacent ordinal pairs by observed current endpoints")
     args = parser.parse_args(argv)
     try:
         with (audit_input(args.plan, args.plan_sha256, "plan") as plan,
               audit_input(args.samples, args.samples_sha256, "samples") as samples):
             result = audit(plan, samples, acquisition_order=args.acquisition_order,
-                           plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context)
+                           plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
+                           adjacent_current=args.adjacent_current_coverage)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
