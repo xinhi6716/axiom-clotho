@@ -145,3 +145,19 @@ physical calibration cohort. For example with references `[-1,0]` and
 `[0,1]`, radius one over `[-1,1]) needs one pointwise failure versus
 two fixed-cohort failures. The diagnostic can be requested alone or
 alongside the fixed-budget diagnostic and does not change exit or budget.
+
+### Reproducible witness at the requested neighborhood
+
+With both `--probe-offset` and `--perturbation-radius`, optionally use
+`--explain-probe-neighborhood`. For a neighborhood inside the hard domain,
+`probe_pointwise_witness.worst_point` reports an exact offset attaining the
+largest pointwise failure count, its sorted failing IDs and whether it exceeds
+the unchanged budget. Closed endpoints are checked separately from open spans;
+an open-span witness is its exact midpoint. The first encountered maximizer
+is used within this left-to-right endpoint/span traversal. Internally
+contradictory groups count once. Separately, `failed_required_ids` names
+mandatory units that fail anywhere in the whole neighborhood, even if they pass
+at the chosen worst-count point. If the neighborhood lies partly outside the
+hard domain, no pointwise witness is reported. This does not change the
+existing admission decisions or report without the option, and does not
+identify a physical cause for disagreement.

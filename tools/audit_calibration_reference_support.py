@@ -165,6 +165,30 @@ def minimum_pointwise_budget(domain, units, radius, required_units=()):
     return _minimum_budget(len(units), centers)
 
 
+def worst_point_witness(window, units):
+    """Return one actual offset of maximal failure, including gaps between endpoints."""
+    lo, hi = window
+    starts, ends = Counter(), Counter()
+    for a, b in units.values():
+        a, b = max(a, lo), min(b, hi)
+        if a <= b:
+            starts[a] += 1
+            ends[b] += 1
+    marks = sorted(starts.keys() | ends.keys() | {lo, hi})
+    depth = 0
+    best_depth = len(units) + 1
+    witness = lo
+    for index, x in enumerate(marks):
+        depth += starts[x]
+        if depth < best_depth:
+            best_depth, witness = depth, x
+        depth -= ends[x]
+        if index + 1 < len(marks) and depth < best_depth:
+            best_depth, witness = depth, (x + marks[index + 1]) / 2
+    failed = sorted(key for key, (a, b) in units.items() if not a <= witness <= b)
+    return witness, failed
+
+
 def _neighborhood_centers(support, radius):
     # Erode connected components individually. Eroding the hull hides impossible offsets.
     return tuple((a + radius, b - radius) for a, b in support if b - a >= 2 * radius)
@@ -230,7 +254,10 @@ def window_receipt(window):
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
-          minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False):
+          minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False,
+          explain_probe_neighborhood=False):
+    if explain_probe_neighborhood and (probe_offset is None or perturbation_radius is None):
+        raise ValueError("probe neighborhood witness requires a probe offset and perturbation radius")
     if fixed_perturbation_cohort and perturbation_radius is None:
         raise ValueError("fixed perturbation cohort requires a perturbation radius")
     if minimum_fixed_cohort_fault_budget and perturbation_radius is None:
@@ -314,6 +341,22 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
         }
         if probe_offset is not None:
             neighborhood["probe_neighborhood_admissible"] = any(a <= x <= b for a, b in centers)
+        if explain_probe_neighborhood:
+            lower, upper = x - radius, x + radius
+            in_domain = domain[0] <= lower and upper <= domain[1]
+            # An anchor can fail even when the selected worst-count offset
+            # happens to agree with it. State whole-window anchor failures.
+            failed_anchors = sorted(key for key in required_units
+                                    if not units[key][0] <= lower <= upper <= units[key][1])
+            witness = None
+            if in_domain:
+                at, failed = worst_point_witness((lower, upper), units)
+                witness = {"offset_exact": str(at), "failed_ids": failed,
+                           "failure_count": len(failed), "exceeds_budget": len(failed) > max_invalid}
+            neighborhood["probe_pointwise_witness"] = {
+                "in_hard_domain": in_domain, "failed_required_ids": failed_anchors,
+                "worst_point": witness,
+            }
         if fixed_perturbation_cohort:
             fixed = fixed_cohort_centers(domain, units, max_invalid, radius, required_units)
             neighborhood["fixed_cohort_center_support_exact"] = [list(map(str, piece)) for piece in fixed]
@@ -387,6 +430,8 @@ def main(argv=None):
                         help="report centers whose entire closed +/- radius lies in offset support")
     parser.add_argument("--fixed-perturbation-cohort", action="store_true",
                         help="also audit a single cohort valid over the entire neighborhood")
+    parser.add_argument("--explain-probe-neighborhood", action="store_true",
+                        help="report one exact worst point and whole-window mandatory failures")
     parser.add_argument("--maximum-perturbation-radius", action="store_true",
                         help="report the widest exact pointwise and fixed-cohort windows")
     parser.add_argument("--minimum-fixed-cohort-fault-budget", action="store_true",
@@ -406,7 +451,8 @@ def main(argv=None):
                        fixed_perturbation_cohort=args.fixed_perturbation_cohort,
                        maximum_perturbation_radius=args.maximum_perturbation_radius,
                        minimum_fixed_cohort_fault_budget=args.minimum_fixed_cohort_fault_budget,
-                       minimum_pointwise_fault_budget=args.minimum_pointwise_fault_budget)
+                       minimum_pointwise_fault_budget=args.minimum_pointwise_fault_budget,
+                       explain_probe_neighborhood=args.explain_probe_neighborhood)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

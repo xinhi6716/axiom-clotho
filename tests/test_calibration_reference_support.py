@@ -11,13 +11,56 @@ import unittest
 
 from tools.audit_calibration_reference_support import (
     fixed_cohort_centers, minimum_fixed_cohort_budget, minimum_pointwise_budget,
-    reference_support, widest_fixed_cohort_window,
+    reference_support, widest_fixed_cohort_window, worst_point_witness,
 )
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
 
 
 class CalibrationReferenceSupportTests(unittest.TestCase):
+    def test_neighborhood_witness_reports_open_gap_and_permanent_group_failure(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"l,L,-2,-1\nr,R,1,2\nw,W,-2,2\n"
+               b"q1,Q,-2,-1\nq2,Q,1,2\n")
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "refs.csv"
+            p.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(p), "--references-sha256",
+                   sha256(raw).hexdigest(), "--offset-low", "-2", "--offset-high", "2",
+                   "--grouped-fault-units", "--max-invalid", "2", "--require-admissible"]
+            def run(*args):
+                return subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+            args = ["--probe-offset", "0", "--perturbation-radius", "2"]
+            absent = run(*args)
+            with_witness = run(*args, "--explain-probe-neighborhood")
+            self.assertEqual((absent.returncode, with_witness.returncode), (1, 1))
+            value = json.loads(with_witness.stdout)
+            self.assertEqual(value["perturbation_neighborhood"].pop("probe_pointwise_witness"), {
+                "in_hard_domain": True, "failed_required_ids": [], "worst_point": {
+                    "offset_exact": "0", "failed_ids": ["L", "Q", "R"],
+                    "failure_count": 3, "exceeds_budget": True}})
+            self.assertEqual(value, json.loads(absent.stdout))
+            outside = run("--probe-offset", "1", "--perturbation-radius", "2",
+                          "--explain-probe-neighborhood", "--require-valid", "L")
+            self.assertEqual(outside.returncode, 1)
+            self.assertEqual(json.loads(outside.stdout)["perturbation_neighborhood"]["probe_pointwise_witness"],
+                             {"in_hard_domain": False, "failed_required_ids": ["L"], "worst_point": None})
+            self.assertEqual(run("--explain-probe-neighborhood").returncode, 2)
+
+    def test_worst_witness_against_independent_rational_partition(self):
+        r = random.Random(721)
+        grid = [Q(i, 3) for i in range(-8, 9)]
+        for _ in range(300):
+            lo, hi = sorted(r.choices(grid, k=2))
+            units = {str(i): tuple(r.choices(grid, k=2)) for i in range(r.randrange(1, 18))}
+            offsets = sorted({lo, hi, *(x for pair in units.values() for x in pair if lo <= x <= hi)})
+            points = sorted([*offsets, *((a+b)/2 for a, b in zip(offsets, offsets[1:]))])
+            probes = [(x, sorted(k for k, (a,b) in units.items() if x < a or x > b)) for x in points]
+            witness, failed = worst_point_witness((lo, hi), units)
+            self.assertTrue(lo <= witness <= hi)
+            self.assertEqual(failed, sorted(k for k, (a, b) in units.items() if not a <= witness <= b))
+            self.assertEqual(len(failed), max(len(ids) for _, ids in probes))
+
     def test_real_cli_preserves_disconnected_support_and_empty_conflict(self):
         header = b"reference,offset_lower,offset_upper\r\n"
         raw = header + b"left,-2,-1\r\nwide,-2,2\r\nright,1,2\r\n"
