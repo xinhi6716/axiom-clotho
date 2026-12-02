@@ -9,11 +9,12 @@
 <p id="status" role="status" aria-live="polite"></p></section>
 <section class="box setup"><h2><span>02</span> 設定圖表</h2>
 <div class="selectors"><label><i class="x">X</i> 水平軸<select id="x"></select></label><label><i class="y">Y</i> 深度軸<select id="y"></select></label><label><i class="z">Z</i> 高度軸<select id="z"></select></label><label>◈ 顏色<select id="color"></select></label></div>
+<label title="正投影只改視角，仍使用符合三軸的相同資料">觀察平面<select id="projection"><option value="perspective">3D 透視</option><option value="xy">X–Y 平面</option><option value="xz">X–Z 平面</option><option value="yz">Y–Z 平面</option></select></label>
 <label>顯示方式<select id="mode"><option value="scatter">散佈點</option><option value="line">依原始列順序連線</option></select></label>
 <label id="groupWrap" hidden>連線分組<select id="group"></select></label>
 <p id="modeNote" hidden>每組依原始列順序連線；缺值處斷開，不自動按 X 排序。</p></section></aside>
 <section class="box visual" aria-label="3D 圖表"><div class="visualtop"><div><p class="eyebrow">LIVE VIEWPORT</p><h2 id="chartTitle">3D 資料圖</h2></div><div class="tools"><button id="reset">重設視角</button><button id="download">匯出 PNG</button><button id="provenance" title="包含檔名、所繪資料與原始行號；分享前請檢查內容">匯出圖表紀錄</button></div></div>
 <div class="stage" id="stage"><canvas id="plot" tabindex="0" aria-label="三維資料圖。拖曳或方向鍵旋轉，滾輪或加減鍵縮放。"></canvas><div class="hint" id="hint" hidden></div><div class="tip" id="tip" hidden></div></div>
-<div class="visualbottom"><div id="legend" class="legend"></div><small>拖曳旋轉 · 滾輪縮放 · 指向資料點查看原值</small></div></section></div>
+<div class="visualbottom"><div id="legend" class="legend"></div><small>3D 可拖曳旋轉 · 滾輪縮放 · 指向資料點查看原值</small></div></section></div>
 <section class="box preview"><h2><span>03</span> 原始資料預覽 <small id="previewLabel"></small></h2><div class="scroll"><table id="table"></table></div></section>
 </main><footer>AXIOM CLOTHO / CSV 3D · 此頁呈現資料，不會自動訓練模型。</footer></body></html>

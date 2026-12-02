@@ -54,6 +54,22 @@ const view=async()=>{
   t('reset').click();assert.equal(render(),before);
   t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
+  const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
+  await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
+  const locate=()=>JSON.parse(render()).filter(([fn])=>fn==='arc').slice(-4).map(([,args])=>args.slice(0,3));
+  const setProjection=value=>{t('projection').value=value;t('projection').onchange();};
+  const original3d=render();
+  for(const [plane,a,b,hidden] of [['xy',0,1,'z'],['xz',0,3,'y'],['yz',0,2,'x']]){
+    setProjection(plane);
+    const dots=locate();
+    assert.deepEqual(dots[a],dots[b],plane+' must collapse points that differ only on '+hidden);
+    assert.equal(new Set(dots.map(JSON.stringify)).size,3);
+    assert.equal((await view()).camera.projection,plane);
+    assert.equal(JSON.parse(render()).some(([fn,[label]])=>fn==='fillText'&&label.endsWith(' · '+hidden)),false);
+  }
+  t('plot').events.keydown({key:'ArrowLeft',preventDefault(){}});
+  setProjection('perspective');
+  assert.equal(render(),original3d,'the temporary projection and an attempted rotation must not alter the 3D view');
   // An arbitrary upload must not choose line topology based on a filename.
   // Even the exact packaged sample uses presets only via its button above.
   const sweepUpload=fs.readFileSync(path.join(__dirname,'samples','3d_sweep_demo.csv'));

@@ -4,6 +4,8 @@ const $=id=>document.getElementById(id), canvas=$('plot'), ctx=canvas.getContext
 const rampStops=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]],
   defaultFill='#66eee4',noValueFill='#8694aa',overflowFill='#a0acbf',cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
+const planes={xy:[0,1],xz:[0,2],yz:[1,2]};
+const projection=()=>{const value=$('projection').value;return Object.hasOwn(planes,value)?value:'perspective';};
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
 function num(s){
@@ -329,6 +331,7 @@ function schedule(){
   shown=[];$('tip').hidden=true;
   if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});
 }
+$('projection').onchange=schedule;
 function render(){
   const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(window.devicePixelRatio||1,2.5);
   if(!w||!h)return;
@@ -338,30 +341,40 @@ function render(){
   grd.addColorStop(0,'#183248');grd.addColorStop(1,'#09111e');ctx.fillStyle=grd;ctx.fillRect(0,0,w,h);
   if(!graph?.hasPoints){shown=[];return;}
   const scale=Math.min(w,h)*.255*zoom,cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
-  const proj=([a,b,c])=>{const xr=a*cy-b*sy, depth=a*sy+b*cy, vertical=c*cp-depth*sp, z=depth*cp+c*sp, f=6/(6-z);return {x:w*.50+xr*scale*f,y:h*.53-vertical*scale*f,z,f};};
+  const plane=planes[projection()], plotAxes=plane??[0,1,2];
+  const planeScale=Math.min(w,h)*.335*zoom;
+  const proj=plane?v=>({x:w*.5+v[plane[0]]*planeScale,y:h*.53-v[plane[1]]*planeScale,z:0,f:1}):([a,b,c])=>{const xr=a*cy-b*sy, depth=a*sy+b*cy, vertical=c*cp-depth*sp, z=depth*cp+c*sp, f=6/(6-z);return {x:w*.50+xr*scale*f,y:h*.53-vertical*scale*f,z,f};};
   const l=(a,b,c,width=1)=>{ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=width;ctx.strokeStyle=c;ctx.stroke();};
   for(let i=0;i<=5;i++){
     const k=-1+i*.4;
-    l(proj([k,-1,-1]),proj([k,1,-1]),'#35506c83');
-    l(proj([-1,k,-1]),proj([1,k,-1]),'#35506c83');
+    if(plane){
+      const a=[-1,-1,-1],b=a.slice(),c=a.slice(),d=a.slice();
+      a[plane[0]]=b[plane[0]]=k;b[plane[1]]=1;
+      c[plane[1]]=d[plane[1]]=k;d[plane[0]]=1;
+      l(proj(a),proj(b),'#35506c83');l(proj(c),proj(d),'#35506c83');
+    }else{
+      l(proj([k,-1,-1]),proj([k,1,-1]),'#35506c83');
+      l(proj([-1,k,-1]),proj([1,k,-1]),'#35506c83');
+    }
   }
-  for(let i=0;i<8;i++){
+  if(!plane)for(let i=0;i<8;i++){
     const v=[i&1?1:-1,i&2?1:-1,i&4?1:-1];
     for(let j=0;j<3;j++)if(v[j]<0){const end=v.slice();end[j]=1;l(proj(v),proj(end),'#3b59758a');}
   }
   const origin=proj([-1,-1,-1]);
-  for(let i=0;i<3;i++){
+  for(const i of plotAxes){
+    const vertical=plane?i===plane[1]:i===2;
     const pos=[-1,-1,-1];pos[i]=1;const end=proj(pos);
     l(origin,end,axisColors[i],1.6);
     const tickLabels=ticks(...graph.ranges[i]);
     for(let j=0;j<3;j++){
       const spot=pos.slice();spot[i]=j-1;const p=proj(spot);
       ctx.fillStyle=axisColors[i];ctx.beginPath();ctx.arc(p.x,p.y,2.3,0,Math.PI*2);ctx.fill();
-      if(w>450&&(j!==0||i===0)){ctx.font='11px ui-monospace,monospace';ctx.textAlign=i===2?'right':'center';ctx.textBaseline='middle';
-        ctx.fillText(tickLabels[j],p.x+(i===2?-8:0),p.y+(i===2?0:13));}
+      if(w>450&&(j!==0||i===plotAxes[0])){ctx.font='11px ui-monospace,monospace';ctx.textAlign=vertical?'right':'center';ctx.textBaseline='middle';
+        ctx.fillText(tickLabels[j],p.x+(vertical?-8:0),p.y+(vertical?0:13));}
     }
-    ctx.fillStyle=axisColors[i];ctx.font='bold 13px system-ui';ctx.textAlign=i===2?'center':end.x<origin.x?'right':'left';ctx.textBaseline='middle';
-    const axisName=label(graph.xyz[i]);ctx.fillText(axisLabels[i]+' · '+(axisName.length>17?axisName.slice(0,16)+'…':axisName),end.x+(i===2?0:end.x<origin.x?-10:10),end.y+(i===2?-13:-6));
+    ctx.fillStyle=axisColors[i];ctx.font='bold 13px system-ui';ctx.textAlign=vertical?'center':end.x<origin.x?'right':'left';ctx.textBaseline='middle';
+    const axisName=label(graph.xyz[i]);ctx.fillText(axisLabels[i]+' · '+(axisName.length>17?axisName.slice(0,16)+'…':axisName),end.x+(vertical?0:end.x<origin.x?-10:10),end.y+(vertical?-13:-6));
   }
   const projected=graph.points.map(p=>({...p,...proj(p.coords)}));
   if(graph.line){const last=new Map(),segments=[]; for(const p of projected){const a=last.get(p.key);if(a)segments.push({a,b:p,z:(a.z+p.z)/2});last.set(p.key,p);}segments.sort((a,b)=>a.z-b.z);
@@ -385,9 +398,9 @@ function hover(e){
   tip.textContent=['資料列 '+(best.k+1),physicalLines(r.firstLine,r.lastLine),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?best.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(best.c||'缺值')]:[])].join('\n');
   tip.hidden=false;tip.style.left=Math.max(5,Math.min(x+13,b.width-tip.offsetWidth-5))+'px';tip.style.top=Math.max(5,Math.min(y+13,b.height-tip.offsetHeight-5))+'px';
 }
-function adjust(dx,dy){yaw+=dx;pitch=Math.max(-1.48,Math.min(1.48,pitch+dy));$('tip').hidden=true;schedule();}
+function adjust(dx,dy){if(projection()!=='perspective')return;yaw+=dx;pitch=Math.max(-1.48,Math.min(1.48,pitch+dy));$('tip').hidden=true;schedule();}
 function zoomBy(x){zoom=Math.max(.45,Math.min(3.2,zoom*x));$('tip').hidden=true;schedule();}
-canvas.addEventListener('pointerdown',e=>{if(e.button!==0||drag)return;drag={x:e.clientX,y:e.clientY,id:e.pointerId};canvas.setPointerCapture(e.pointerId);$('tip').hidden=true;});
+canvas.addEventListener('pointerdown',e=>{if(e.button!==0||drag||projection()!=='perspective')return;drag={x:e.clientX,y:e.clientY,id:e.pointerId};canvas.setPointerCapture(e.pointerId);$('tip').hidden=true;});
 canvas.addEventListener('pointermove',e=>{if(!drag){hover(e);return;}if(drag.id!==e.pointerId)return;adjust((e.clientX-drag.x)*.008,(e.clientY-drag.y)*.008);drag.x=e.clientX;drag.y=e.clientY;});
 for(const ev of ['pointerup','lostpointercapture','pointercancel'])canvas.addEventListener(ev,e=>{if(drag?.id===e.pointerId)drag=null;});
 canvas.addEventListener('pointerleave',()=>$('tip').hidden=true);
@@ -418,7 +431,7 @@ $('provenance').onclick=()=>{
     columns:ds.names.length,parsing:ds.parsing,byteIdentity:ds.byteIdentity},
     axes,colorColumn:column(ci),colorScale:graph.colorScale,groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
-    axisExclusions:graph.axisExclusions,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
+    axisExclusions:graph.axisExclusions,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom,projection:projection()},points};
   const a=document.createElement('a'),url=URL.createObjectURL(
     new Blob([JSON.stringify(manifest,null,2)+'\n'],{type:'application/json'}));
   a.href=url;a.download='Clotho_3D_view.json';
