@@ -81,3 +81,21 @@ zero and current 1 mA. Removing dynamic storage must leave 1 V DC correct
 but eliminate AC phase lag and produce 3 + j0 mS across all three frequencies.
 A compiler error, missing output, or unrelated mismatch does not count as a
 successful negative control. Each plugin is built and loaded in its own workdir.
+
+## Matched-current inverse I–V path control
+
+`python tools/check_inverse_iv_path.py --ngspice /path/to/ngspice` runs an
+independent synthetic DC fixture with known intrinsic inverse sinh curve.
+Voltage is sampled at the same three equally spaced **measured** currents.
+The second voltage difference `V₁ − 2 V₂ + V₃` cancels a constant series
+resistance and constant voltage offset. A quadratic path is a positive
+detection control, with a known 6.25 mV contrast shift. The report also verifies
+the terminal and intrinsic voltages individually, so equal wrong contrasts
+are not a pass. A bound e on each voltage contributes at most 4e to each
+contrast and 8e to a two-path contrast difference.
+
+This is a fixture, not a way to infer an intrinsic parameter from a single
+terminal sweep. Other nonlinear terms can cancel on three points, and an
+unknown common nonlinear drop can remain in both curves. Unequal current
+spacing, drift, current mismatch, or compliance invalidate this particular
+contrast. The synthetic values are not bench settings.
