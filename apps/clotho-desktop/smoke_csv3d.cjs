@@ -1,5 +1,6 @@
 'use strict';
 // Dependency-free behavioral smoke test. Canvas calls are recorded, not rasterized.
+const {webcrypto,createHash}=require('node:crypto');
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm'), path=require('node:path');
 class Node {
   constructor(tag='div'){Object.assign(this,{tag,children:[],attrs:{},events:{},textContent:'',value:'',hidden:false,disabled:false,style:{},classList:{add(){},remove(){}},clientWidth:970,clientHeight:490});}
@@ -21,7 +22,8 @@ newNode('plot').getContext=()=>chart;
 const document={getElementById:newNode, createElement(tag){const n=new Node(tag);if(tag==='a')n.click=()=>actions.push(['download',n.download,n.href]);return n;}, createTextNode(s){return s;}};
 let raf;
 const blobs=new Map(), timers=[], objectURLs={createObjectURL(blob){const url='blob:test'; assert.equal(blobs.has(url),false); blobs.set(url,blob); return url;},revokeObjectURL(url){assert.equal(blobs.delete(url),true);}};
-vm.runInNewContext(fs.readFileSync(path.join(__dirname,'csv3d.js'),'utf8'),{document, window:new Node('window'), TextDecoder, Uint8Array, Blob, URL:objectURLs, setTimeout(fn){timers.push(fn);}, requestAnimationFrame(f){raf=f;return 1;},ResizeObserver:class{constructor(fn){this.fn=fn;}observe(){this.fn();}}});
+const contextCrypto={subtle:{digest(algorithm,bytes){assert.equal(algorithm,'SHA-256');return createHash('sha256').update(bytes).digest();}}};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,'csv3d.js'),'utf8'),{document, window:new Node('window'), crypto:contextCrypto, TextDecoder, Uint8Array, Blob, URL:objectURLs, setTimeout(fn){timers.push(fn);}, requestAnimationFrame(f){raf=f;return 1;},ResizeObserver:class{constructor(fn){this.fn=fn;}observe(){this.fn();}}});
 const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(actions);}, txt=n=>typeof n==='string'?n:[n.textContent,...n.children.map(txt)].join(' '), csv=(name,buf)=>({name,size:buf.length,arrayBuffer:async()=>buf});
 const view=async()=>{
   t('provenance').click();
@@ -41,6 +43,7 @@ const view=async()=>{
   assert.equal(demo.source.kind,'synthetic-demo');
   assert.deepEqual(demo.source.headerLines,[1,1]);
   assert.equal(demo.source.columns,5);
+  assert.equal(demo.source.byteIdentity,null);
   assert.deepEqual(demo.source.parsing,{delimiter:',',delimiterBasis:'header-ranked',directiveLine:null,
     headerSeparatorCounts:{',':4,';':0,'\t':0}});
   assert.deepEqual(demo.counts,{eligible:455,displayed:455,excludedAxes:0,ungrouped:0});
@@ -313,5 +316,39 @@ const view=async()=>{
   assert.deepEqual(manifest.points[1].decodedAxisFields,['9007199254740993','2',null]);
   assert.equal(manifest.points[1].coordinates[0],9007199254740992);
   assert.equal(JSON.stringify(manifest).includes('omit-me'),false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
+  // Use actual WebCrypto and compare to Node's independent streaming hash.
+  const sha=input=>createHash('sha256').update(input).digest('hex');
+  const original=Buffer.from('\uFEFFx,y,z\r\n1,2,3\r\n');
+  const normalized=Buffer.from('x,y,z\n1,2,3\n');
+  const importFile=(name,bytes)=>t('file').onchange({target:{files:[csv(name,bytes)]}});
+  contextCrypto.subtle=webcrypto.subtle;
+  await importFile('same-name.csv',original);
+  const originalView=await view();
+  assert.deepEqual(originalView.source.byteIdentity,{length:original.length,sha256:sha(original)});
+  await importFile('same-name.csv',normalized);
+  const normalizedView=await view();
+  assert.deepEqual(normalizedView.source.byteIdentity,{length:normalized.length,sha256:sha(normalized)});
+  assert.deepEqual(originalView.points,normalizedView.points);
+  assert.notEqual(normalizedView.source.byteIdentity.sha256,originalView.source.byteIdentity.sha256);
+  // An older hashing task cannot overwrite the most recent successful source.
+  let release,started;
+  const startedHash=new Promise(resolve=>{started=resolve;});
+  contextCrypto.subtle={digest(){started();return new Promise(resolve=>{release=resolve;});}};
+  const stale=importFile('stale.csv',original);
+  await startedHash;
+  contextCrypto.subtle=webcrypto.subtle;
+  await importFile('current.csv',normalized);
+  release(Buffer.alloc(32));await stale;
+  const latest=(await view()).source;
+  assert.equal(latest.name,'current.csv');
+  assert.equal(latest.byteIdentity.sha256,sha(normalized));
+  await importFile('rejected.csv',Buffer.from('x,y,z\n1,2'));
+  assert.deepEqual((await view()).source,latest);
+  // Offline engines may omit or deny crypto without making CSV unusable.
+  for(const subtle of [undefined,{digest(){throw Error('disabled');}}]){
+    contextCrypto.subtle=subtle;
+    await importFile('no-sha.csv',normalized);
+    assert.deepEqual((await view()).source.byteIdentity,{length:normalized.length,sha256:null});
+  }
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

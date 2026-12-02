@@ -130,8 +130,8 @@ function example(kind){
   }
   return rows.join('\n')+'\n';
 }
-function display(s,name,kind,encoding=''){
-  const fresh=parse(s); dataset={...fresh,name,kind,encoding};
+function display(s,name,kind,encoding='',byteIdentity=null){
+  const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity};
   const all=dataset.names.map((n,i)=>[i,n]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
@@ -385,7 +385,7 @@ $('provenance').onclick=()=>{
   // This is a snapshot of the chosen view, not a full-fidelity source-file export.
   const manifest={schema:"clotho.csv3d.view.v1",source:{kind:ds.kind?'synthetic-demo':'upload',
     name:ds.name,encoding:ds.encoding||null,headerLines:span(ds.header),records:ds.data.length,
-    columns:ds.names.length,parsing:ds.parsing},
+    columns:ds.names.length,parsing:ds.parsing,byteIdentity:ds.byteIdentity},
     axes,colorColumn:column(ci),groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
     sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
@@ -395,12 +395,25 @@ $('provenance').onclick=()=>{
   try{a.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
 for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
+async function rawIdentity(bytes){
+  const result={length:bytes.byteLength,sha256:null};
+  try{
+    const subtle=globalThis.crypto?.subtle;
+    if(subtle){
+      const digest=new Uint8Array(await subtle.digest('SHA-256',bytes));
+      if(digest.length===32)result.sha256=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+    }
+  }catch{/* Keep offline CSV viewing usable when the browser does not expose SHA-256. */}
+  return result;
+}
 async function read(file){
   if(!file)return;
   const id=++request;try{
     if(file.size>15*1024*1024)throw Error('檔案超過 15 MiB。請拆成較小的 CSV。');
     status('正在讀取 '+file.name+'…');
     const bytes=new Uint8Array(await file.arrayBuffer());if(id!==request)return;
+    // Check the actual bytes too; source identity is independent of the File size metadata.
+    if(bytes.byteLength>15*1024*1024)throw Error('檔案超過 15 MiB。請拆成較小的 CSV。');
     const utf16=bytes[0]===0xff&&bytes[1]===0xfe?'UTF-16LE':
       bytes[0]===0xfe&&bytes[1]===0xff?'UTF-16BE':null;
     let s,encoding=utf16||'UTF-8';
@@ -414,10 +427,11 @@ async function read(file){
     if(s.includes('\u0000'))throw Error('這不是支援的文字 CSV；請另存成 UTF-8 CSV，不要直接匯入 XLSX。');
     // An uploaded filename and header do not establish acquisition topology.
     // Line and grouping presets belong only to the built-in example button.
-    display(s,file.name,null,encoding);
+    const byteIdentity=await rawIdentity(bytes);if(id!==request)return;
+    display(s,file.name,null,encoding,byteIdentity);
   }catch(e){if(id===request)status('無法匯入：'+e.message+(graph?.hasPoints?' 下方保留上一份圖。':''),true);}
 }
-$('file').onchange=e=>{read(e.target.files[0]);e.target.value='';};
+$('file').onchange=e=>{const importing=read(e.target.files[0]);e.target.value='';return importing;};
 const drop=$('drop');
 for(const ev of ['dragover','dragenter'])drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');});
 drop.addEventListener('dragleave',e=>{if(!drop.contains(e.relatedTarget))drop.classList.remove('over');});
