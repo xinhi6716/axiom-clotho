@@ -28,8 +28,15 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             max_terminal_deviation_v=None, min_pointwise_span_s=None,
             max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None,
             allowed_status_tokens=None, require_complete_iv=False,
-            terminal_voltage_center_v=None, terminal_voltage_tolerance_v=None):
-    """Convert using the declared units; never infer a channel's physical meaning."""
+            terminal_voltage_center_v=None, terminal_voltage_tolerance_v=None,
+            reference_current=None, reference_current_polarity=None,
+            max_current_disagreement_a=None):
+    """Convert with declared units; never infer a channel's physical meaning.
+
+    A paired-current gate assumes independently acquired, already aligned
+    channels and the supplied wiring convention. It does not establish
+    independence, simultaneity or bounds on shared measurement error.
+    """
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
     if require_complete_increasing_time and time_channel is None:
@@ -86,6 +93,22 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         nominal, radius = (Fraction(value) if value else Fraction(0)
                            for value in (Decimal(center), Decimal(tolerance)))
         fixed_voltage_window = nominal - radius, nominal + radius
+    current_agreement_limit = None
+    reference_direction = None
+    agreement_options = (reference_current, reference_current_polarity, max_current_disagreement_a)
+    if any(option is not None for option in agreement_options):
+        if not require_declared_extent or any(option is None for option in agreement_options):
+            raise ValueError("current agreement requires --reference-current, "
+                             "--reference-current-polarity, --max-current-disagreement-a "
+                             "and --require-declared-extent")
+        if reference_current_polarity not in ("same", "opposite"):
+            raise ValueError("--reference-current-polarity must be same or opposite")
+        reference_direction = 1 if reference_current_polarity == "same" else -1
+        bound_a = _in_si(max_current_disagreement_a, 0, "--max-current-disagreement-a")
+        if not bound_a or Decimal(bound_a) < 0:
+            raise ValueError("--max-current-disagreement-a must be nonnegative")
+        number = Decimal(bound_a)
+        current_agreement_limit = Fraction(number) if number else Fraction(0)
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
@@ -103,6 +126,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         selected.append(time_channel)
     if commanded_voltage is not None:
         selected.append(commanded_voltage)
+    if reference_current is not None:
+        selected.append(reference_current)
     if len(set(selected)) != len(selected):
         raise ValueError("selected channels must refer to different columns")
     for name in selected:
@@ -155,8 +180,12 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     if endpoint_limits is not None and selected_count < 2:
         raise ValueError("endpoint comparison requires at least two selected timed records")
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
-    for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
-                                (current, current_unit, CURRENT_UNITS)):
+    units_to_check = [(voltage, voltage_unit, VOLTAGE_UNITS),
+                      (current, current_unit, CURRENT_UNITS)]
+    if reference_current is not None:
+        reference_unit = channels[reference_current][1]
+        units_to_check.append((reference_current, reference_unit, CURRENT_UNITS))
+    for name, unit, allowed in units_to_check:
         if unit not in allowed:
             raise ValueError(f"Data Unit for {name!r} is {unit!r}; expected "
                              f"one of {', '.join(allowed)}")
@@ -253,6 +282,19 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 exact = Fraction(number) if number else Fraction(0)
                 if not lo <= exact <= hi:
                     raise ValueError(f"{label}: measured voltage falls outside the fixed terminal-voltage window")
+            if current_agreement_limit is not None:
+                paired = []
+                for name, unit in ((current, current_unit), (reference_current, reference_unit)):
+                    label = f"line {sample['source_line_end']}, {name}"
+                    value = _in_si(sample["values"][channels[name][0]], CURRENT_UNITS[unit], label)
+                    if not value:
+                        raise ValueError(f"{label}: missing measured current for pointwise agreement")
+                    number = Decimal(value)
+                    paired.append(Fraction(number) if number else Fraction(0))
+                if abs(paired[0] - reference_direction * paired[1]) > current_agreement_limit:
+                    raise ValueError(f"line {sample['source_line_end']}: signed currents "
+                                     f"{current!r} and {reference_current!r} disagree by more than "
+                                     f"--max-current-disagreement-a {bound_a}")
             if endpoint_limits is not None and ordinal in (0, selected_count - 1):
                 endpoint = []
                 for name, power in ((voltage, VOLTAGE_UNITS[voltage_unit]),
@@ -322,6 +364,13 @@ def main(argv=None):
                      help="signed nominal measured terminal voltage for a fixed-bias read, in volts")
     cli.add_argument("--terminal-voltage-tolerance-v",
                      help="nonnegative symmetric tolerance in volts for every selected measured voltage")
+    cli.add_argument("--reference-current",
+                     help="exact Data Name of a separately measured paired current; "
+                          "used only for the gate, not exported")
+    cli.add_argument("--reference-current-polarity", choices=("same", "opposite"),
+                     help="explicit reference sign relative to --current per known wiring convention")
+    cli.add_argument("--max-current-disagreement-a",
+                     help="maximum absolute signed current difference in amps at every declared row")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -346,7 +395,10 @@ def main(argv=None):
                     allowed_status_tokens=args.allow_status_token,
                     require_complete_iv=args.require_complete_iv,
                     terminal_voltage_center_v=args.terminal_voltage_center_v,
-                    terminal_voltage_tolerance_v=args.terminal_voltage_tolerance_v)
+                    terminal_voltage_tolerance_v=args.terminal_voltage_tolerance_v,
+                    reference_current=args.reference_current,
+                    reference_current_polarity=args.reference_current_polarity,
+                    max_current_disagreement_a=args.max_current_disagreement_a)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
