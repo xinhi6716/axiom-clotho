@@ -136,3 +136,19 @@ never connects across missing, invalid, unknown or absent rows, or between
 sub-sweeps. A direct below-to-above transition locates two observed endpoints;
 it neither proves a continuous crossing nor estimates its timing. This is
 a diagnostic only and leaves complete-sweep eligibility unchanged.
+
+### Gate on contiguous intervals without qualified current
+
+Use `--max-unqualified-current-run POINTS` to require a maximum number of
+consecutive planned ordinals without a qualified observed current. A run can
+include any combination of absent rows and present rows marked missing,
+invalid, or unknown. A qualified observed zero breaks the run. Each sweep
+reports the maximum length and the earliest inclusive range if tied; a fully
+observed sweep reports zero and no range. The threshold is inclusive, and
+an entirely unseen sweep has one run as long as its plan.
+
+The option returns 1 on any violation (with JSON), separately from
+`--require-complete` and its dependence on declared termination. Passing a
+positive gap limit is not proof of full coverage, elapsed-time continuity or
+eligibility for complete-sweep scoring. Set this limit before viewing data
+if it is used as a prespecified input-quality criterion.

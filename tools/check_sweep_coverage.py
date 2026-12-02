@@ -117,6 +117,13 @@ def missing_ranges(ordinals, expected):
     return gaps
 
 
+
+def longest_unqualified_current_run(expected, points):
+    """Find the earliest longest span without ever expanding absent ordinals."""
+    runs = missing_ranges((i for i, status in points.items() if status == "observed"), expected)
+    longest = max(runs, key=lambda run: run[1] - run[0], default=None)
+    return (0, None) if longest is None else (longest[1] - longest[0] + 1, longest)
+
 def ordinal_gap_context(gaps, points):
     """Describe absent rows relative to retained ordinals, not clock or termination."""
     if not points:
@@ -208,7 +215,7 @@ def window_current_coverage(window_stream, plan):
 
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
           gap_context=False, adjacent_current=False, window_stream=None, current_band=None,
-          adjacent_band=False):
+          adjacent_band=False, max_unqualified_run=None):
     if adjacent_band and current_band is None:
         raise ValueError("adjacent band transitions require an observed current band")
     plan = {}
@@ -256,7 +263,16 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
         counts = Counter(points.values())
         observed = counts["observed"]
         gaps = missing_ranges(points, expected)
+        run = {}
+        if max_unqualified_run is not None:
+            length, span = longest_unqualified_current_run(expected, points)
+            run = {"unqualified_current_run": {
+                "longest_points": length,
+                "earliest_longest_range": span,
+                "within_limit": length <= max_unqualified_run,
+            }}
         blocks.append({
+            **run,
             "sub_sweep_id": key,
             "termination": termination,
             "expected_points": expected,
@@ -277,6 +293,10 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
     return {
         "acquisition_order_checked": acquisition_order or plan_order,
         **({"sequential_plan_order_checked": True} if plan_order else {}),
+        **({"max_unqualified_current_run": max_unqualified_run,
+            "all_sub_sweeps_within_unqualified_run_limit":
+                all(row["unqualified_current_run"]["within_limit"] for row in blocks)}
+           if max_unqualified_run is not None else {}),
         "sub_sweep_count": len(blocks),
         "expected_points": sum(row["expected_points"] for row in blocks),
         "observed_current_points": sum(row["present_by_current_status"]["observed"] for row in blocks),
@@ -337,6 +357,8 @@ def main(argv=None):
                         help="count qualified currents against an inclusive signed band in amperes")
     parser.add_argument("--adjacent-band-transitions", action="store_true",
                         help="count directed band changes only between qualified adjacent ordinals")
+    parser.add_argument("--max-unqualified-current-run", metavar="POINTS",
+                        help="return 1 if any contiguous unqualified ordinal run exceeds this limit")
     args = parser.parse_args(argv)
     if args.adjacent_band_transitions and args.observed_current_band is None:
         parser.error("--adjacent-band-transitions requires --observed-current-band")
@@ -347,6 +369,11 @@ def main(argv=None):
         if args.ordinal_windows is not None else nullcontext()
     )
     try:
+        maximum_run = args.max_unqualified_current_run
+        if maximum_run is not None:
+            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", maximum_run):
+                raise ValueError("maximum unqualified current run must be an integer from 0 to 999999999")
+            maximum_run = int(maximum_run)
         current_band = None
         if args.observed_current_band is not None:
             endpoints = args.observed_current_band.split(",")
@@ -362,7 +389,8 @@ def main(argv=None):
             result = audit(plan, samples, acquisition_order=args.acquisition_order,
                            plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
-                           current_band=current_band, adjacent_band=args.adjacent_band_transitions)
+                           current_band=current_band, adjacent_band=args.adjacent_band_transitions,
+                           max_unqualified_run=maximum_run)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
@@ -373,7 +401,8 @@ def main(argv=None):
         print(f"sweep coverage: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(args.require_complete and not result["all_sub_sweeps_eligible"])
+    return int((args.require_complete and not result["all_sub_sweeps_eligible"])
+               or not result.get("all_sub_sweeps_within_unqualified_run_limit", True))
 
 
 if __name__ == "__main__":
