@@ -33,7 +33,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             max_current_disagreement_a=None, differential_high=None,
             differential_low=None, max_differential_residual_v=None,
             shunt_high=None, shunt_low=None, shunt_resistance_ohm=None,
-            max_shunt_residual_v=None):
+            max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -48,6 +48,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     The declared wiring gives positive current from high to low. It checks
     consistency only, not channel independence, simultaneity or resistance
     calibration. Freeze a voltage tolerance that accounts for these errors.
+    The fixed time window compares complete increasing exported timestamps
+    only in their declared capture-local origin. It neither estimates an
+    offset across captures nor certifies the ADC integration aperture.
     """
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -57,10 +60,10 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     if max_pointwise_gap_s is not None:
         if time_channel is None:
             raise ValueError("--max-pointwise-gap-s requires --time-channel")
-        bound = _in_si(max_pointwise_gap_s, 0, "--max-pointwise-gap-s")
-        if not bound or Decimal(bound) <= 0:
+        gap_bound = _in_si(max_pointwise_gap_s, 0, "--max-pointwise-gap-s")
+        if not gap_bound or Decimal(gap_bound) <= 0:
             raise ValueError("--max-pointwise-gap-s must be strictly positive")
-        gap_limit = Fraction(Decimal(bound))
+        gap_limit = Fraction(Decimal(gap_bound))
     span_limit = None
     if min_pointwise_span_s is not None:
         if time_channel is None:
@@ -82,7 +85,22 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             value = Decimal(bound)
             limits.append((Fraction(value) if value else Fraction(0), flag))
         endpoint_limits = limits
-    strict_time = (require_complete_increasing_time or gap_limit is not None
+    time_window = None
+    if time_window_min_s is not None or time_window_max_s is not None:
+        if time_channel is None or not require_declared_extent or None in (time_window_min_s, time_window_max_s):
+            raise ValueError("fixed time window requires --time-channel, --require-declared-extent, "
+                             "--time-window-min-s and --time-window-max-s")
+        bounds = []
+        for raw, flag in ((time_window_min_s, "--time-window-min-s"),
+                          (time_window_max_s, "--time-window-max-s")):
+            value = _in_si(raw, 0, flag)
+            if not value:
+                raise ValueError(f"{flag} must be a finite time in seconds")
+            bounds.append(Fraction(Decimal(value)))
+        if bounds[0] > bounds[1]:
+            raise ValueError("--time-window-min-s cannot exceed --time-window-max-s")
+        time_window = bounds
+    strict_time = (time_window is not None or require_complete_increasing_time or gap_limit is not None
                    or span_limit is not None or endpoint_limits is not None)
     deviation_limit = None
     if max_terminal_deviation_v is not None:
@@ -293,6 +311,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 exact_time = Decimal(time_value)
                 if strict_time and previous_time is not None and exact_time <= previous_time:
                     raise ValueError(f"{label}: timestamp must be strictly increasing")
+                if time_window is not None and not time_window[0] <= Fraction(exact_time) <= time_window[1]:
+                    raise ValueError(f"{label}: timestamp is outside the fixed time window")
                 if gap_limit is not None and previous_time is not None:
                     # Fraction avoids Decimal context rounding when absolute
                     # source timestamps dwarf the last printed digits.
@@ -300,7 +320,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     end = Fraction(exact_time) if exact_time else Fraction(0)
                     if end - start > gap_limit:
                         raise ValueError(f"{label}: gap from preceding line {previous_line} "
-                                         f"exceeds --max-pointwise-gap-s {bound}")
+                                         f"exceeds --max-pointwise-gap-s {gap_bound}")
                 if first_time is None:
                     first_time, first_line = exact_time, line
                 previous_time, previous_line = exact_time, line
@@ -419,6 +439,10 @@ def main(argv=None):
     cli.add_argument("--current", required=True, help="exact Data Name for current")
     cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
     cli.add_argument("--time-channel", help="exact optional pointwise time Data Name (no inferred clock)")
+    cli.add_argument("--time-window-min-s",
+                     help="inclusive earliest timestamp within the declared native time origin (seconds)")
+    cli.add_argument("--time-window-max-s",
+                     help="inclusive latest timestamp within the same origin; rejects rather than trimming")
     cli.add_argument("--commanded-voltage",
                      help="exact optional command Data Name; declares --voltage is separately measured terminal voltage")
     cli.add_argument("--terminal-minus-command", action="store_true",
@@ -498,7 +522,9 @@ def main(argv=None):
                     max_differential_residual_v=args.max_differential_residual_v,
                     shunt_high=args.shunt_high, shunt_low=args.shunt_low,
                     shunt_resistance_ohm=args.shunt_resistance_ohm,
-                    max_shunt_residual_v=args.max_shunt_residual_v)
+                    max_shunt_residual_v=args.max_shunt_residual_v,
+                    time_window_min_s=args.time_window_min_s,
+                    time_window_max_s=args.time_window_max_s)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
