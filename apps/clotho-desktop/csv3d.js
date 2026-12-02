@@ -6,7 +6,7 @@ const rampStops=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]],
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
 const planes={xy:[0,1],xz:[0,2],yz:[1,2]};
 const projection=()=>{const value=$('projection').value;return Object.hasOwn(planes,value)?value:'perspective';};
-let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0, inspected=-1;
+let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0, inspected=-1, sourceFocus=-1;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
 function num(s){
   s=s.trim();const m=decimal.exec(s);if(!m)return NaN;
@@ -336,7 +336,7 @@ function recalibrate(){
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
-  inspected=-1;$('pointRow').value='';updateInspector();
+  inspected=sourceFocus=-1;$('pointRow').value='';updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
@@ -429,6 +429,10 @@ function previewRows(focus=-1){
   table.replaceChildren(thead,tbody);
   $('previewLabel').textContent=(focus<0?'前 '+count+' 列':'第 '+(start+1)+'–'+(start+count)+' 列')+' × '+columns.length+' 欄';
 }
+function rowAxisIssues(row){
+  return graph.xyz.flatMap((i,j)=>i!==rowAxis&&!Number.isFinite(num(row[i]))?
+    [{axis:axisLabels[j],column:i+1,reason:axisIssue(row[i])}]:[]);
+}
 function updateInspector(){
   const points=graph?.points??[];
   $('pointJump').disabled=!dataset?.data.length;
@@ -436,35 +440,37 @@ function updateInspector(){
   $('pointNext').disabled=inspected>=points.length-1;
   $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
   $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
-  previewRows(inspected<0?-1:points[inspected].k);
+  $('pointExport').disabled=sourceFocus<0;
+  previewRows(sourceFocus);
 }
 function stepInspector(delta){
   const next=inspected+delta;
   if(next<0||next>=(graph?.points.length??0))return;
-  inspected=next;updateInspector();schedule();
+  inspected=next;sourceFocus=graph.points[next].k;updateInspector();schedule();
 }
 $('pointPrev').onclick=()=>stepInspector(-1);
 $('pointNext').onclick=()=>stepInspector(1);
 $('pointJumpForm').onsubmit=e=>{
   e.preventDefault();
   const raw=$('pointRow').value.trim(), n=Number(raw), size=dataset?.data.length??0;
-  function unavailable(message){inspected=-1;updateInspector();$('pointInfo').textContent=message;schedule();}
   if(!/^[0-9]{1,9}$/.test(raw)||n<1||n>size){
-    unavailable('請輸入 1 至 '+size+' 的資料列序號（不是檔案行號）。');return;
+    inspected=sourceFocus=-1;updateInspector();
+    $('pointInfo').textContent='請輸入 1 至 '+size+' 的資料列序號（不是檔案行號）。';schedule();return;
   }
   // The plotted subset retains acquisition order; do not select a neighbor.
   const points=graph?.points??[];
   let lo=0,hi=points.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(points[mid].k<n-1)lo=mid+1;else hi=mid;}
-  if(points[lo]?.k!==n-1){
-    const r=dataset.data[n-1];
-    const issues=graph.xyz.flatMap((i,j)=>i!==rowAxis&&!Number.isFinite(num(r.row[i]))?
-      [axisLabels[j]+' 軸'+axisIssueLabel[axisIssue(r.row[i])]]:[]);
-    unavailable('資料列 '+n+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
-      (issues.length?issues.join('、'):'軸值有效，但已抽樣略過')+'。可在原始資料預覽查看該列。');
-    previewRows(n-1);return;
+  sourceFocus=n-1;
+  inspected=points[lo]?.k===sourceFocus?lo:-1;
+  updateInspector();
+  if(inspected<0){
+    const r=dataset.data[sourceFocus], issues=rowAxisIssues(r.row);
+    $('pointInfo').textContent='資料列 '+n+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
+      (issues.length?issues.map(({axis,reason})=>axis+' 軸'+axisIssueLabel[reason]).join('、'):'軸值有效，但已抽樣略過')+
+      '。可在原始資料預覽查看該列。';
   }
-  inspected=lo;updateInspector();schedule();
+  schedule();
 };
 
 function hover(e){
@@ -498,6 +504,20 @@ $('sampleCsv').onclick=()=>{
   if(!dataset?.sampleCsv)return;
   const filename=dataset.kind==='sweep'?'3d_sweep_demo.csv':'3d_sensor_demo.csv';
   downloadText(dataset.sampleCsv,'text/csv;charset=utf-8',filename);
+};
+$('pointExport').onclick=()=>{
+  if(sourceFocus<0||!dataset||!graph)return;
+  const {row,firstLine,lastLine}=dataset.data[sourceFocus];
+  const issues=rowAxisIssues(row);
+  const manifest={schema:'clotho.csv3d.source-record.v1',source:{kind:dataset.kind?'synthetic-demo':'upload',
+    name:dataset.name,encoding:dataset.encoding||null,byteIdentity:dataset.byteIdentity,
+    headerLines:[dataset.header.firstLine,dataset.header.lastLine],delimiter:dataset.parsing.delimiter},
+    record:sourceFocus+1,sourceLines:[firstLine,lastLine],
+    plotStatus:inspected>=0?'displayed':issues.length?'excluded-axes':'sampled-out',
+    axes:graph.xyz.map((i,j)=>({axis:axisLabels[j],column:i===rowAxis?null:i+1})),axisIssues:issues,
+    // Array by original column ordinal: duplicate and empty headers remain unambiguous.
+    decodedFields:row.map((value,i)=>({column:i+1,header:dataset.originalNames[i],value}))};
+  downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_record_'+manifest.record+'.json');
 };
 $('provenance').onclick=()=>{
   if(!graph?.hasPoints)return;

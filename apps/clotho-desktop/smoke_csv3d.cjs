@@ -36,6 +36,18 @@ const view=async()=>{
   assert.equal(blobs.size,0);
   return parsed;
 };
+const recordDownload=async n=>{
+  assert.equal(t('pointExport').disabled,false);
+  t('pointExport').click();
+  assert.deepEqual(actions.at(-1),['download','Clotho_3D_record_'+n+'.json','blob:test']);
+  const blob=blobs.get('blob:test');
+  assert.equal(blob.type,'application/json');
+  const parsed=JSON.parse(await blob.text());
+  assert.equal(timers.length,1);
+  timers.shift()();
+  assert.equal(blobs.size,0);
+  return parsed;
+};
 const demoDownload=async name=>{
   assert.equal(t('sampleCsv').hidden,false);
   t('sampleCsv').click();
@@ -70,16 +82,35 @@ const demoDownload=async name=>{
   await t('file').onchange({target:{files:[csv('jump.csv',Buffer.from('x,y,z\n1,2,3\n2,,4\n3,4,5'))]}});
   const jump=value=>{t('pointRow').value=value;t('pointJumpForm').onsubmit({preventDefault(){}});};
   const previewFocus=()=>t('table').children[1].children.find(r=>r.className==='previewFocus');
+  function noRecord(){
+    assert.equal(t('pointExport').disabled,true);
+    const count=actions.length;
+    t('pointExport').click();
+    assert.equal(actions.length,count,'no export without a focused source record');
+  }
+  noRecord();
   jump('3');assert.match(t('pointInfo').textContent,/資料列 3/);
   assert.match(txt(previewFocus()),/3 · 來源第 4 行（檢視中） 3 4 5/);
   assert.match(render(),/strokeRect/);
+  const shownRecord=await recordDownload(3);
+  assert.equal(shownRecord.schema,'clotho.csv3d.source-record.v1');
+  assert.equal(shownRecord.plotStatus,'displayed');
+  assert.equal(shownRecord.record,3);
+  assert.deepEqual(shownRecord.axes,[{axis:'X',column:1},{axis:'Y',column:2},{axis:'Z',column:3}]);
+  assert.deepEqual(shownRecord.axisIssues,[]);
   jump('2');assert.match(t('pointInfo').textContent,/資料列 2 未顯示/);
   assert.match(t('pointInfo').textContent,/來源第 3 行.*Y 軸缺值/);
   assert.doesNotMatch(t('pointInfo').textContent,/抽樣/);
   assert.match(txt(previewFocus()),/2 · 來源第 3 行（檢視中） 2 ∅ 4/);
   assert.doesNotMatch(render(),/strokeRect/);
+  const excluded=await recordDownload(2);
+  assert.equal(excluded.plotStatus,'excluded-axes');
+  assert.deepEqual(excluded.sourceLines,[3,3]);
+  assert.deepEqual(excluded.axisIssues,[{axis:'Y',column:2,reason:'missing'}]);
+  assert.deepEqual(excluded.decodedFields,[{column:1,header:'x',value:'2'},{column:2,header:'y',value:''},{column:3,header:'z',value:'4'}]);
   jump('2e0');assert.match(t('pointInfo').textContent,/不是檔案行號/);
   assert.equal(previewFocus(),undefined);
+  noRecord();
   await t('file').onchange({target:{files:[csv('reason.csv',Buffer.from('x,y,z\n1,2,3\nprivate-token,1e999,NaN\n3,4,5'))]}});
   jump('2');
   assert.match(t('pointInfo').textContent,/X 軸非數值、Y 軸超出可繪範圍、Z 軸缺值/);
@@ -126,7 +157,9 @@ const demoDownload=async name=>{
   assert.match(t('pointInfo').textContent,/資料列 4/);
   t('pointPrev').click();
   assert.match(t('pointInfo').textContent,/資料列 3/);
+  assert.equal((await recordDownload(3)).plotStatus,'displayed');
   t('x').onchange();
+  noRecord();
   assert.equal(t('pointInfo').textContent,'');
   assert.equal(highlight(),undefined);
   setProjection('perspective');
@@ -250,6 +283,21 @@ const demoDownload=async name=>{
     assert.match(txt(t('status')),diagnostic);
     assert.match(txt(t('status')),/下方保留上一份圖/);
   }
+  // Explicit single-record export keeps original column identities and fields beyond the preview.
+  const manyHeaders=['x','y','z','dup','dup','',...Array(15).fill('x'),'last'];
+  const manyFields=['1','2','3','left','right','',...Array(15).fill('unused'),'"  two\nlines  "'];
+  const many=Buffer.from(manyHeaders.join(',')+'\r\n'+manyFields.join(','));
+  await t('file').onchange({target:{files:[csv('wide-record.csv',many)]}});
+  noRecord();
+  jump('1');
+  const full=await recordDownload(1);
+  assert.equal(full.source.name,'wide-record.csv');
+  assert.deepEqual(full.source.byteIdentity,{length:many.length,sha256:createHash('sha256').update(many).digest('hex')});
+  assert.deepEqual(full.sourceLines,[2,3]);
+  assert.deepEqual(full.decodedFields.slice(3,6),[
+    {column:4,header:'dup',value:'left'},{column:5,header:'dup',value:'right'},{column:6,header:'',value:''}]);
+  assert.deepEqual(full.decodedFields.at(-1),{column:22,header:'last',value:'  two\nlines  '});
+  assert.equal(JSON.stringify(await view()).includes('two\\nlines'),false);
   const precision=Buffer.from('x,y,z,c\n1000000,0,0,1.7976931348623157e308\n1000001,1,1,1.7976931348623155e308');
   t('file').onchange({target:{files:[csv('precision.csv',precision)]}});await new Promise(setImmediate);
   assert.match(txt(t('legend')),/1\.7976931348623155e\+308.*1\.7976931348623157e\+308/);
@@ -368,6 +416,10 @@ const demoDownload=async name=>{
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
   jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
+  const sampledRecord=await recordDownload(omittedRecord);
+  assert.equal(sampledRecord.plotStatus,'sampled-out');
+  assert.equal(sampledRecord.record,omittedRecord);
+  assert.deepEqual(sampledRecord.axisIssues,[]);
   jump('12002');assert.match(t('pointInfo').textContent,/顯示點 12000 \/ 12000/);
   assert.match(t('pointInfo').textContent,/資料列 12002/);
   assert.match(txt(previewFocus()),/12002 · 來源第 12003 行/);
