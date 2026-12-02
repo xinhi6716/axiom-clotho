@@ -82,3 +82,31 @@ class CompactStateReferenceTest(unittest.TestCase):
             with self.subTest(size=len(variant)):
                 self.assertEqual(self.trace_run(variant).returncode, 2)
         self.assertEqual(run("--max-gap-s", "inf").returncode, 2)
+
+    def test_exact_decimal_gap_boundary_and_near_endpoint(self):
+        # An arbitrary positive error tolerance isolates timestamp admission.
+        rows = [(f"{j // 1_000_000}.{j % 1_000_000:06d}", 0, 0, 0)
+                for j in range(0, 3031, 5)]
+        args = ("--max-error-v", "2", "--max-error-a", "1")
+        got = self.trace_run(rows, *args)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout)["largest_gap_s"], 5e-6)
+        self.assertEqual(self.trace_run(rows, *args, "--max-gap-s",
+                                       "0.0000049999999999999999").returncode, 2)
+        for time in ("0.003029999999999999999999999999", "0.003030000000000000000000000001"):
+            with self.subTest(time=time):
+                self.assertEqual(self.trace_run([*rows[:-1], (time, 0, 0, 0)],
+                                                *args).returncode, 2)
+        self.assertEqual(run("--max-gap-s", "1e-900000000").returncode, 2)
+
+    def test_explicit_ngspice_stop_roundoff_does_not_accept_truncation(self):
+        rows = list(rk4_trace())
+        opt = "--allow-binary64-endpoint-roundoff"
+        slightly_short = [*rows[:-1], ("0.00302999999999999971", *rows[-1][1:])]
+        self.assertEqual(self.trace_run(slightly_short).returncode, 2)
+        got = self.trace_run(slightly_short, opt)
+        self.assertEqual(got.returncode, 0, got.stderr + got.stdout)
+        self.assertAlmostEqual(json.loads(got.stdout)["endpoint_delta_s"], -2.9e-19, 29)
+        self.assertEqual(self.trace_run(rows[:-1], opt).returncode, 2)
+        out = self.trace_run([*rows[:-1], ("0.003030000000000001", *rows[-1][1:])], opt)
+        self.assertEqual(out.returncode, 2)

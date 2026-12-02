@@ -24,7 +24,13 @@ CSV columns against analytic values at the reported times, not at nearest
 breakpoints. Use the exact 0 and 3.03 ms endpoints. A trace that skips too long
 a window, repeats timestamps, or contains nonfinite observations is invalid
 (status 2); a valid trace exceeding an absolute tolerance is a mismatch
-(status 1). The maximum output gap is not the solver's internal step. Repeat
+(status 1). Endpoint, monotonicity and gap admission use the exact decimal timestamps,
+not rounded binary64 subtraction. If a simulator prints its actual adaptive
+stop time one binary64 ULP from the declared endpoint, explicitly add
+`--allow-binary64-endpoint-roundoff`; the signed endpoint difference is
+reported. This does not accept a truncated or interpolated trace that misses
+the endpoint, and it never relaxes the origin or gap limit. Model evaluation
+and the reported largest output gap use binary64. The maximum output gap is not the solver's internal step. Repeat
 a comparison under smaller internal steps and record simulator/compiler
 versions separately. Passing this fixture validates only this equation,
 initialization, and trace conventions; it is not validation of RRAM physics.
