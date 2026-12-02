@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 from tools.audit_calibration_reference_support import (
-    fixed_cohort_centers, reference_support, widest_fixed_cohort_window,
+    fixed_cohort_centers, minimum_fixed_cohort_budget, reference_support, widest_fixed_cohort_window,
 )
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
@@ -96,6 +96,60 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
                 self.assertEqual(any(lo <= x <= hi for lo, hi in support), expected)
                 checks += 1
         self.assertEqual(checks, 36500)
+
+    def test_minimum_budget_cli_preserves_gate_and_anchors(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"l,L,-1,0\nr,R,0,1\nw,W,-1,1\nx,X,-1,-1\ny,X,1,1\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refs.csv"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(path),
+                   "--references-sha256", sha256(raw).hexdigest(),
+                   "--offset-low", "-1", "--offset-high", "1", "--max-invalid", "2",
+                   "--grouped-fault-units", "--minimum-fixed-cohort-fault-budget"]
+            def run(*args):
+                return subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+            bad = run()
+            self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+            rejected = run("--perturbation-radius", "1", "--probe-offset", "0",
+                           "--fixed-perturbation-cohort", "--require-admissible")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            diag = json.loads(rejected.stdout)["perturbation_neighborhood"]["minimum_fixed_cohort_fault_budget"]
+            self.assertEqual(diag, {"minimum_invalid": 3, "additional_invalid_needed": 1,
+                                    "center_support_exact": [["0", "0"]], "probe_minimum_invalid": 3,
+                                    "probe_additional_invalid_needed": 1})
+            anchored = run("--perturbation-radius", "1", "--probe-offset", "0", "--require-valid", "L")
+            a = json.loads(anchored.stdout)["perturbation_neighborhood"]["minimum_fixed_cohort_fault_budget"]
+            self.assertIsNone(a["minimum_invalid"])
+            self.assertIsNone(a["probe_minimum_invalid"])
+            self.assertEqual(a["center_support_exact"], [])
+            local = run("--perturbation-radius", "0.5", "--probe-offset", "0")
+            b = json.loads(local.stdout)["perturbation_neighborhood"]["minimum_fixed_cohort_fault_budget"]
+            self.assertEqual(b["minimum_invalid"], 2)
+            self.assertEqual(b["probe_minimum_invalid"], 3)
+            self.assertEqual(b["center_support_exact"], [["-1/2", "-1/2"], ["1/2", "1/2"]])
+
+    def test_minimum_budget_against_exact_partition(self):
+        rng = random.Random(2026120217)
+        for _ in range(300):
+            domain = (-Q(2), Q(2))
+            units = {str(i): (Q(rng.randint(-4, 4), 2), Q(rng.randint(-4, 4), 2))
+                     for i in range(rng.randint(1, 7))}
+            anchors = tuple(k for k in units if rng.randrange(5) == 0)
+            radius = Q(rng.randrange(11), 4)
+            def faults(x):
+                if not domain[0] <= x - radius <= x + radius <= domain[1]:
+                    return None
+                failed = {k for k, (a, b) in units.items() if not a <= x - radius <= x + radius <= b}
+                return None if failed.intersection(anchors) else len(failed)
+            # All breakpoints are quarter-grid; include all and the midpoint of every cell.
+            points = [(Q(i, 8), faults(Q(i, 8))) for i in range(-16, 17)]
+            expected = min((f for _, f in points if f is not None), default=None)
+            minimum, support = minimum_fixed_cohort_budget(domain, units, radius, anchors)
+            self.assertEqual(minimum, expected)
+            for x, failed in points:
+                self.assertEqual(any(a <= x <= b for a, b in support),
+                                 failed is not None and failed == expected)
 
     def test_require_admissible_exit_codes_keep_exact_report(self):
         raw = b"reference,offset_lower,offset_upper\nL,-1,0\nR,0,1\n"

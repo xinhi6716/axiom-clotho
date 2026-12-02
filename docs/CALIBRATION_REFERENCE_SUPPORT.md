@@ -118,3 +118,18 @@ a common cohort. For the left/right example, the pointwise radius is one,
 whereas the fixed-cohort radius is one half with witness `[-1,0]`.
 The maximum is an engineering margin under the frozen assumed budget,
 not a recommendation to pick tolerances after evaluating test data.
+
+### Minimum fault budget at a declared radius
+
+With an explicit `--perturbation-radius`, an optional
+`--minimum-fixed-cohort-fault-budget` diagnostic reports the mathematical
+minimum allowed failures needed to keep one common cohort over that
+neighborhood. It returns every closed center component at that minimum.
+When a probe is supplied, it also reports the separate minimum for that
+exact center. Both results preserve the hard domain and the mandatory
+reference IDs: impossible constraints give null, not an all-fail budget.
+The diagnostic counts the original reference/failure units, including
+internally contradictory groups. Its additional-budget fields are gaps to
+the supplied budget, not changes to it. Neither admission nor
+`--require-admissible` changes unless its existing options are changed.
+Do not relax a frozen budget based on this audit.

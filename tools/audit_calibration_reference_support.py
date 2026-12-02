@@ -138,6 +138,27 @@ def fixed_cohort_centers(domain, units, max_invalid, radius, required_units=()):
     return grouped_reference_support((lo, hi), good, failed, max_invalid)
 
 
+def minimum_fixed_cohort_budget(domain, units, radius, required_units=()):
+    """Find the least budget and every feasible center at that budget.
+
+    Feasibility is monotone in the budget. Even the all-fail budget does
+    not waive the hard domain or a mandatory reference.
+    """
+    lo, hi = 0, len(units)
+    support = fixed_cohort_centers(domain, units, hi, radius, required_units)
+    if not support:
+        return None, ()
+    while lo < hi:
+        mid = (lo + hi) // 2
+        candidate = fixed_cohort_centers(domain, units, mid, radius, required_units)
+        if candidate:
+            support = candidate
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo, support
+
+
 def widest_fixed_cohort_window(domain, units, max_invalid, required_units=()):
     """Return one widest common window, with ties broken by lower offset."""
     lo, hi = domain
@@ -181,9 +202,12 @@ def window_receipt(window):
 
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
-          fixed_perturbation_cohort=False, maximum_perturbation_radius=False):
+          fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
+          minimum_fixed_cohort_fault_budget=False):
     if fixed_perturbation_cohort and perturbation_radius is None:
         raise ValueError("fixed perturbation cohort requires a perturbation radius")
+    if minimum_fixed_cohort_fault_budget and perturbation_radius is None:
+        raise ValueError("minimum fixed-cohort fault budget requires a perturbation radius")
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
     if domain[0] > domain[1]:
@@ -271,6 +295,23 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                                         if not a <= x - radius <= x + radius <= b)
                 neighborhood["probe_fixed_cohort_failed_ids"] = fixed_failures
                 neighborhood["probe_fixed_cohort_admissible"] = any(a <= x <= b for a, b in fixed)
+        if minimum_fixed_cohort_fault_budget:
+            minimum, optimal = minimum_fixed_cohort_budget(domain, units, radius, required_units)
+            diagnostic = {
+                "minimum_invalid": minimum,
+                "additional_invalid_needed": None if minimum is None else max(0, minimum - max_invalid),
+                "center_support_exact": [list(map(str, pair)) for pair in optimal],
+            }
+            if probe_offset is not None:
+                lower, upper = x - radius, x + radius
+                failed = {key for key, (start, stop) in units.items()
+                          if not start <= lower <= upper <= stop}
+                probe_minimum = (len(failed) if domain[0] <= lower <= upper <= domain[1]
+                                 and not failed.intersection(required_units) else None)
+                diagnostic["probe_minimum_invalid"] = probe_minimum
+                diagnostic["probe_additional_invalid_needed"] = (
+                    None if probe_minimum is None else max(0, probe_minimum - max_invalid))
+            neighborhood["minimum_fixed_cohort_fault_budget"] = diagnostic
         report["perturbation_neighborhood"] = neighborhood
     return report
 
@@ -304,6 +345,8 @@ def main(argv=None):
                         help="also audit a single cohort valid over the entire neighborhood")
     parser.add_argument("--maximum-perturbation-radius", action="store_true",
                         help="report the widest exact pointwise and fixed-cohort windows")
+    parser.add_argument("--minimum-fixed-cohort-fault-budget", action="store_true",
+                        help="diagnose the minimum budget for one cohort at the requested radius")
     parser.add_argument("--require-valid", metavar="ID", action="append", default=[],
                         help="require the named frozen reference/failure unit, without changing the budget; repeatable")
     parser.add_argument("--require-admissible", action="store_true",
@@ -315,7 +358,8 @@ def main(argv=None):
                        probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius,
                        required_units=tuple(args.require_valid),
                        fixed_perturbation_cohort=args.fixed_perturbation_cohort,
-                       maximum_perturbation_radius=args.maximum_perturbation_radius)
+                       maximum_perturbation_radius=args.maximum_perturbation_radius,
+                       minimum_fixed_cohort_fault_budget=args.minimum_fixed_cohort_fault_budget)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
