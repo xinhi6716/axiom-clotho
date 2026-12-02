@@ -11,12 +11,16 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .audit_calibration_reference_support import frozen_references, reference_support
+    from .audit_calibration_reference_support import (
+        frozen_references, grouped_reference_intervals, grouped_reference_support, reference_support,
+    )
     from .calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from .epoch_linkage import read_epoch_linkage
     from .paired_planned_mae import classify
 else:
-    from audit_calibration_reference_support import frozen_references, reference_support
+    from audit_calibration_reference_support import (
+        frozen_references, grouped_reference_intervals, grouped_reference_support, reference_support,
+    )
     from calibrate_device_max import DIGEST, IDENTITY, exact_decimal, keyed_rows
     from epoch_linkage import read_epoch_linkage
     from paired_planned_mae import classify
@@ -220,7 +224,7 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
           *, bounded_residuals=False, epochs_bytes=None, epochs_digest=None,
           max_epoch_difference=None, links_bytes=None, links_digest=None,
           references_bytes=None, references_digest=None, max_invalid=None,
-          all_reference_budgets=False):
+          all_reference_budgets=False, grouped_fault_units=False):
     """Exact A-minus-B equal-device MAE over a common or epoch-partitioned offset."""
     if not DIGEST.fullmatch(expected_hash):
         raise ValueError("expected lowercase 64-digit roster SHA-256")
@@ -236,6 +240,8 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         raise ValueError("choose max-invalid or all-reference-budgets, not both")
     if frozen_refs != (references_digest is not None) or frozen_refs != (max_invalid is not None or all_reference_budgets):
         raise ValueError("provide references manifest, its SHA-256, and max-invalid or all-reference-budgets together")
+    if grouped_fault_units and not frozen_refs:
+        raise ValueError("grouped fault units require a frozen references manifest")
     if frozen_refs and epochs:
         raise ValueError("frozen references require a scalar offset, not epochs")
     frozen_link = links_bytes is not None
@@ -276,9 +282,13 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
         if lo > hi:
             raise ValueError("offset lower exceeds upper")
         if frozen_refs:
-            refs = frozen_references(references_bytes, references_digest)
+            if grouped_fault_units:
+                refs, permanent = grouped_reference_intervals(references_bytes, references_digest)
+            else:
+                refs, permanent = frozen_references(references_bytes, references_digest), 0
             if not all_reference_budgets:
-                reference_components = reference_support((lo, hi), refs, max_invalid)
+                reference_components = (grouped_reference_support((lo, hi), refs, permanent, max_invalid)
+                                        if grouped_fault_units else reference_support((lo, hi), refs, max_invalid))
                 if not reference_components:
                     raise ValueError("reference constraints leave no feasible common offset")
                 hard_domain = lo, hi
@@ -317,13 +327,21 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
 
     if all_reference_budgets:
         profile = reference_budget_profile(lower_sweeps[None], upper_sweeps[None], refs, tolerance)
+        if permanent:
+            profile = ([{"max_invalid": k, "status": "EMPTY_REFERENCE_SUPPORT"} for k in range(permanent)]
+                       + [dict(row, max_invalid=row["max_invalid"] + permanent) for row in profile])
+        grouped_count = ({
+            "failure_unit_count": len(refs) + permanent,
+            "internally_inconsistent_failure_unit_count": permanent,
+        } if grouped_fault_units else {})
         return {
             "schema_version": 1,
             "contrast": "MAE_A_minus_MAE_B",
             "weighting": "equal_device_then_equal_planned_slot",
             "roster_sha256": digest,
             "references_sha256": references_digest,
-            "fault_unit": "one_reference_interval_row",
+            "fault_unit": "failure_unit" if grouped_fault_units else "one_reference_interval_row",
+            **grouped_count,
             "bounded_residuals": bounded_residuals,
             "slot_count": slots,
             "device_count": len(devices),
@@ -383,6 +401,10 @@ def audit(roster_bytes, expected_hash, readings, offset_low=None, offset_high=No
             report["offset_domain_exact"] = list(map(str, hard_domain))
             report["references_sha256"] = references_digest
             report["max_invalid"] = max_invalid
+            if grouped_fault_units:
+                report["fault_unit"] = "failure_unit"
+                report["failure_unit_count"] = len(refs) + permanent
+                report["internally_inconsistent_failure_unit_count"] = permanent
             report["offset_support_components_exact"] = [list(map(str, c)) for c in reference_components]
             report["offset_hull_bounds_exact"] = list(map(str, (hull_low, hull_high)))
             report["offset_hull_decision"] = classify(hull_low, hull_high, tolerance)
@@ -401,6 +423,8 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--references", type=Path, help="frozen calibration reference intervals for scalar offset")
     parser.add_argument("--references-sha256", help="independently recorded reference manifest digest")
+    parser.add_argument("--grouped-fault-units", action="store_true",
+                        help="count frozen physical failure units, not individual certificate rows")
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--max-invalid", type=int, help="external upper bound on invalid reference intervals")
     budget.add_argument("--all-reference-budgets", action="store_true",
@@ -428,7 +452,8 @@ def main(argv=None):
                            references_bytes=args.references.read_bytes() if args.references else None,
                            references_digest=args.references_sha256,
                            max_invalid=args.max_invalid,
-                           all_reference_budgets=args.all_reference_budgets)
+                           all_reference_budgets=args.all_reference_budgets,
+                           grouped_fault_units=args.grouped_fault_units)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

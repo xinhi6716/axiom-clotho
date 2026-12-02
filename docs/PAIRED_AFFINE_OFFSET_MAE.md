@@ -122,9 +122,11 @@ budget separately: an empty support makes no directional claim.
 Each feasible budget reports exact bounds, strict-margin decision, and
 attainable witnesses (smallest offset on ties). These are sensitivity
 results, not a rule for choosing an acceptable budget after scoring.
-A certificate row is the fault unit here; correlated rows must not be
-misrepresented as separate physical units. The grouped standalone
-support format is not accepted by this paired profile.
+A certificate row is the default fault unit. Supply `--grouped-fault-units`
+with the grouped frozen manifest to count physical units in either fixed
+or all-budget mode. All certificates in a unit must agree at the offset;
+internally contradictory units consume one failure at every offset.
+Duplicating correlated reference rows must not make one unit count twice.
 
 The profile scans reference and loss knots once and records the exact
 number of excluded rows at each candidate. Where a continuous affine
