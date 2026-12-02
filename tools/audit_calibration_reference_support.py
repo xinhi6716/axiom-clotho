@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 import csv
 import hashlib
+from heapq import heappush, heapreplace
 import io
 import json
 from pathlib import Path
@@ -137,9 +138,50 @@ def fixed_cohort_centers(domain, units, max_invalid, radius, required_units=()):
     return grouped_reference_support((lo, hi), good, failed, max_invalid)
 
 
+def widest_fixed_cohort_window(domain, units, max_invalid, required_units=()):
+    """Return one widest common window, with ties broken by lower offset."""
+    lo, hi = domain
+    if required_units:
+        lo = max(lo, *(units[key][0] for key in required_units))
+        hi = min(hi, *(units[key][1] for key in required_units))
+    if lo > hi:
+        return None
+    required = len(units) - max_invalid
+    if required == 0:
+        return lo, hi
+
+    # At a candidate left endpoint, the required-th largest right
+    # endpoint is the farthest any required-size cohort can extend.
+    # A feasible optimum can start at the latest clipped start of its cohort.
+    clipped = ((max(lo, a), min(hi, b)) for a, b in units.values())
+    rights = []
+    best = None
+    for a, b in sorted((a, b) for a, b in clipped if a <= b):
+        if len(rights) < required:
+            heappush(rights, b)
+        elif b > rights[0]:
+            heapreplace(rights, b)
+        if len(rights) == required and rights[0] >= a:
+            width = rights[0] - a
+            if best is None or width > best[1] - best[0]:
+                best = a, rights[0]
+    return best
+
+
+def window_receipt(window):
+    if window is None:
+        return None
+    a, b = window
+    return {
+        "window_exact": [str(a), str(b)],
+        "center_exact": str((a + b) / 2),
+        "radius_exact": str((b - a) / 2),
+    }
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
-          fixed_perturbation_cohort=False):
+          fixed_perturbation_cohort=False, maximum_perturbation_radius=False):
     if fixed_perturbation_cohort and perturbation_radius is None:
         raise ValueError("fixed perturbation cohort requires a perturbation radius")
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
@@ -197,6 +239,17 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             failed_required = sorted(set(required_units).intersection(failed))
             report["probe"]["failed_required_ids"] = failed_required
             report["probe"]["admissible"] &= not failed_required
+    if maximum_perturbation_radius:
+        pointwise = max(support, key=lambda p: p[1] - p[0], default=None)
+        fixed = widest_fixed_cohort_window(domain, units, max_invalid, required_units)
+        fixed_receipt = window_receipt(fixed)
+        if fixed is not None:
+            a, b = fixed
+            fixed_receipt["covering_ids"] = sorted(
+                key for key, (lower, upper) in units.items() if lower <= a <= b <= upper)
+        report["maximum_perturbation_radius"] = {
+            "pointwise": window_receipt(pointwise), "fixed_cohort": fixed_receipt,
+        }
     if perturbation_radius is not None:
         radius = exact_decimal(perturbation_radius, "perturbation radius")
         if radius < 0:
@@ -249,6 +302,8 @@ def main(argv=None):
                         help="report centers whose entire closed +/- radius lies in offset support")
     parser.add_argument("--fixed-perturbation-cohort", action="store_true",
                         help="also audit a single cohort valid over the entire neighborhood")
+    parser.add_argument("--maximum-perturbation-radius", action="store_true",
+                        help="report the widest exact pointwise and fixed-cohort windows")
     parser.add_argument("--require-valid", metavar="ID", action="append", default=[],
                         help="require the named frozen reference/failure unit, without changing the budget; repeatable")
     parser.add_argument("--require-admissible", action="store_true",
@@ -259,7 +314,8 @@ def main(argv=None):
                        args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units,
                        probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius,
                        required_units=tuple(args.require_valid),
-                       fixed_perturbation_cohort=args.fixed_perturbation_cohort)
+                       fixed_perturbation_cohort=args.fixed_perturbation_cohort,
+                       maximum_perturbation_radius=args.maximum_perturbation_radius)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

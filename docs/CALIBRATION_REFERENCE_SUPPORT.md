@@ -102,3 +102,19 @@ radius is specified, the gate applies to the neighborhood rather than to
 the unperturbed support. With fixed cohort requested it applies to that
 stricter result. Input errors, including a hash mismatch, still exit 2
 without a JSON result. Without the flag, ordinary audit results still exit 0.
+
+### Maximum symmetric implementation margin
+
+Use `--maximum-perturbation-radius` to audit the largest possible closed
+neighborhood, separately for pointwise support and for one fixed cohort.
+It needs no requested radius and does not change a requested probe, the
+budget, or the pipeline exit criterion. The result reports one optimal
+exact window, its midpoint and half-width. It breaks ties at the lowest
+left endpoint. A null means no feasible offset; radius zero means a
+feasible singleton. For the fixed cohort result the JSON includes every
+unit covering the reported window and all nominated anchors must be among
+them. Pointwise support can stitch adjacent intervals, so it does not claim
+a common cohort. For the left/right example, the pointwise radius is one,
+whereas the fixed-cohort radius is one half with witness `[-1,0]`.
+The maximum is an engineering margin under the frozen assumed budget,
+not a recommendation to pick tolerances after evaluating test data.

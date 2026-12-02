@@ -9,7 +9,9 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_calibration_reference_support import fixed_cohort_centers, reference_support
+from tools.audit_calibration_reference_support import (
+    fixed_cohort_centers, reference_support, widest_fixed_cohort_window,
+)
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
 
@@ -125,6 +127,52 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
                     self.assertEqual(standard.returncode, 2 if expected == 2 else 0)
                     if expected != 2:
                         self.assertIn("offset_support_exact", json.loads(gated.stdout))
+
+    def test_maximum_perturbation_radius_real_cli(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"l1,L,-2,0\nl2,L,-1,0\nr,R,0,1\nw,W,-1,1\nc1,C,-3,-2\nc2,C,2,3\n")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refs.csv"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(path),
+                   "--references-sha256", sha256(raw).hexdigest(),
+                   "--grouped-fault-units", "--offset-low", "-1", "--offset-high", "1"]
+            def run(budget, *options):
+                return json.loads(subprocess.check_output(
+                    [*cmd, "--max-invalid", str(budget), *options], timeout=10))
+            standard = run(2)
+            report = run(2, "--maximum-perturbation-radius")
+            result = report.pop("maximum_perturbation_radius")
+            self.assertEqual(report, standard)
+            self.assertEqual(result["pointwise"], dict(window_exact=["-1", "1"],
+                                                       center_exact="0", radius_exact="1"))
+            self.assertEqual(result["fixed_cohort"], dict(window_exact=["-1", "0"],
+                center_exact="-1/2", radius_exact="1/2", covering_ids=["L", "W"]))
+            impossible = run(2, "--maximum-perturbation-radius", "--require-valid", "C")
+            self.assertEqual(impossible["maximum_perturbation_radius"],
+                             dict(pointwise=None, fixed_cohort=None))
+            singleton = run(1, "--maximum-perturbation-radius")
+            self.assertEqual(singleton["maximum_perturbation_radius"]["fixed_cohort"],
+                             dict(window_exact=["0", "0"], center_exact="0", radius_exact="0",
+                                  covering_ids=["L", "R", "W"]))
+
+    def test_widest_fixed_window_against_brute_exact_cohorts(self):
+        rng = random.Random(2026120216)
+        for _ in range(1800):
+            def point():
+                return Q(rng.randint(-10, 10), rng.randint(1, 7))
+            domain = tuple(sorted((point(), point())))
+            units = {str(i): (point(), point()) for i in range(rng.randrange(1, 10))}
+            budget = rng.randrange(len(units) + 1)
+            anchors = tuple(u for u in units if rng.randrange(4) == 0)
+            possible = set()
+            for cohort in combinations(units, len(units) - budget):
+                intervals = (domain,) + tuple(units[u] for u in set(cohort) | set(anchors))
+                lo, hi = max(a for a, _ in intervals), min(b for _, b in intervals)
+                if lo <= hi:
+                    possible.add((lo, hi))
+            expected = min(possible, key=lambda w: (w[0] - w[1], w[0]), default=None)
+            self.assertEqual(widest_fixed_cohort_window(domain, units, budget, anchors), expected)
 
     def test_singletons_clipping_and_impossible_outside_references(self):
         refs = [(Q(0), Q(1)), (Q(1), Q(2)), (Q(3), Q(4))]
