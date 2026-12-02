@@ -97,6 +97,15 @@ record lines on failure without publishing a partial CSV. Padding outside
 the selected records is not part of the clock. This is not a check against
 a scheduled start/stop time or an inference about missing measurements.
 
+For a predeclared minimum observation span, add
+`--time-channel Timer --min-pointwise-span-s 0.002`. This independently
+requires at least two selected records, with a complete strictly increasing
+clock, and checks that the exact last timestamp minus the first is at least
+the bound in seconds. Equality passes. A short export can pass the adjacent-gap
+gate yet fail this span gate; combine both when required. This checks the
+selected record clock only, not a known clock origin, planned schedule, or
+instrument completion.
+
 ### Paired terminal/command comparison
 
 For an independently specified tracking criterion, add

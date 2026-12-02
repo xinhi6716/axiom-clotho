@@ -109,6 +109,48 @@ class TaggedTimeProjectionTests(unittest.TestCase):
                 self.assertIn(message, run.stderr)
                 self.assertFalse(out.exists())
 
+    def test_pointwise_span_is_exact_inclusive_and_independent_of_gap_and_padding(self):
+        fixture = ("Dimension1,3,3,3,4\nData Name,V,I,Timer,Audit\nData Unit,V,A,ms,\n"
+                   "Data Value,0,1,1000000000000000000000\n"
+                   "Data Value,,,1000000000000000000001\n"
+                   "Data Value,0,2,{last}\nData Value,,,,auxiliary only\n")
+        for last, message in [
+            ("1000000000000000000002", None),
+            ("1000000000000000000001.99999999999999999999", "lines 4–6, Timer"),
+            ("", "missing required pointwise timestamp"),
+            ("1000000000000000000001", "strictly increasing"),
+        ]:
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as folder:
+                run, out = self.run_converter(folder, fixture.format(last=last), "--time-channel", "Timer",
+                                              "--max-pointwise-gap-s", "0.001", "--min-pointwise-span-s", "0.002")
+                if message:
+                    self.assertEqual((run.returncode, run.stdout), (2, ""))
+                    self.assertIn(message, run.stderr)
+                    self.assertFalse(out.exists())
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    with out.open(newline="", encoding="utf-8") as f:
+                        rows = list(csv.DictReader(f))
+                    self.assertEqual([row["source_line_end"] for row in rows], ["4", "5", "6"])
+                    self.assertEqual(len({float(row["time_s"]) for row in rows}), 1)
+
+    def test_pointwise_span_requires_positive_bound_and_at_least_two_clock_records(self):
+        fixture = ("Dimension1,1,1,1\nData Name,V,I,Timer\nData Unit,V,A,s\n"
+                   "Data Value,0,1,-1\n")
+        for timed, val, message in [
+            (False, "1", "requires --time-channel"),
+            (True, "0", "must be strictly positive"),
+            (True, "-1", "must be strictly positive"),
+            (True, "Inf", "expected a finite decimal"),
+            (True, "1", "at least two selected timed records"),
+        ]:
+            with self.subTest(timed=timed, val=val), tempfile.TemporaryDirectory() as folder:
+                flags = ("--time-channel", "Timer") if timed else ()
+                run, out = self.run_converter(folder, fixture, *flags, "--min-pointwise-span-s", val)
+                self.assertEqual(run.returncode, 2)
+                self.assertIn(message, run.stderr)
+                self.assertFalse(out.exists())
+
     def test_bad_timing_never_publishes_partial_output(self):
         for extent, unit, value, channel, expected in [
             ("", "s", "2", "Timer", "matching the selected I/V rows"),

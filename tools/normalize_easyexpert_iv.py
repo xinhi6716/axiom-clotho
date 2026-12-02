@@ -25,7 +25,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             include_source_line_end=False, time_channel=None, commanded_voltage=None,
             terminal_minus_command=False, require_declared_extent=False,
             require_complete_increasing_time=False, max_pointwise_gap_s=None,
-            max_terminal_deviation_v=None):
+            max_terminal_deviation_v=None, min_pointwise_span_s=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -39,6 +39,15 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         if not bound or Decimal(bound) <= 0:
             raise ValueError("--max-pointwise-gap-s must be strictly positive")
         gap_limit = Fraction(Decimal(bound))
+    span_limit = None
+    if min_pointwise_span_s is not None:
+        if time_channel is None:
+            raise ValueError("--min-pointwise-span-s requires --time-channel")
+        span_bound = _in_si(min_pointwise_span_s, 0, "--min-pointwise-span-s")
+        if not span_bound or Decimal(span_bound) <= 0:
+            raise ValueError("--min-pointwise-span-s must be strictly positive")
+        span_limit = Fraction(Decimal(span_bound))
+    strict_time = require_complete_increasing_time or gap_limit is not None or span_limit is not None
     deviation_limit = None
     if max_terminal_deviation_v is not None:
         if time_channel is None or commanded_voltage is None:
@@ -142,10 +151,11 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         def selected_samples():
             return islice(report["samples"], selected_count)
 
+        first_time = None
         previous_time = None
         previous_line = None
         for sample in selected_samples():
-            if require_complete_increasing_time or gap_limit is not None or deviation_limit is not None:
+            if strict_time or deviation_limit is not None:
                 line = sample["source_line_end"]
                 label = f"line {line}, {time_channel}"
                 time_value = _in_si(sample["values"][channels[time_channel][0]],
@@ -153,8 +163,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 if not time_value:
                     raise ValueError(f"{label}: missing required pointwise timestamp")
                 exact_time = Decimal(time_value)
-                if ((require_complete_increasing_time or gap_limit is not None)
-                        and previous_time is not None and exact_time <= previous_time):
+                if strict_time and previous_time is not None and exact_time <= previous_time:
                     raise ValueError(f"{label}: timestamp must be strictly increasing")
                 if gap_limit is not None and previous_time is not None:
                     # Fraction avoids Decimal context rounding when absolute
@@ -164,6 +173,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     if end - start > gap_limit:
                         raise ValueError(f"{label}: gap from preceding line {previous_line} "
                                          f"exceeds --max-pointwise-gap-s {bound}")
+                if first_time is None:
+                    first_time, first_line = exact_time, line
                 previous_time, previous_line = exact_time, line
             if deviation_limit is not None:
                 terminal = _in_si(sample["values"][channels[voltage][0]],
@@ -179,6 +190,14 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     raise ValueError(f"line {line}: absolute terminal/command difference "
                                      f"exceeds --max-terminal-deviation-v {deviation_bound}")
             writer.writerow([sample["values"][i] for i in indices])
+        if span_limit is not None:
+            if selected_count < 2:
+                raise ValueError("--min-pointwise-span-s requires at least two selected timed records")
+            start = Fraction(first_time) if first_time else Fraction(0)
+            end = Fraction(previous_time) if previous_time else Fraction(0)
+            if end - start < span_limit:
+                raise ValueError(f"lines {first_line}–{previous_line}, {time_channel}: elapsed selected span "
+                                 f"is below --min-pointwise-span-s {span_bound}")
         table.seek(0)
         return normalize(table, output, voltage=voltage, current=current,
                          voltage_unit=voltage_unit, current_unit=current_unit, status=status,
@@ -208,6 +227,8 @@ def main(argv=None):
                      help="require a timestamp on every selected record, strictly increasing exactly")
     cli.add_argument("--max-pointwise-gap-s",
                      help="require a complete increasing clock and bound adjacent selected records in seconds")
+    cli.add_argument("--min-pointwise-span-s",
+                     help="require a complete increasing clock and a minimum first-to-last selected span in seconds")
     cli.add_argument("--max-terminal-deviation-v",
                      help="require paired timed voltages within this absolute difference in volts")
     cli.add_argument("--source-line-end", action="store_true",
@@ -225,7 +246,8 @@ def main(argv=None):
                     require_declared_extent=args.require_declared_extent,
                     require_complete_increasing_time=args.require_complete_increasing_time,
                     max_pointwise_gap_s=args.max_pointwise_gap_s,
-                    max_terminal_deviation_v=args.max_terminal_deviation_v)
+                    max_terminal_deviation_v=args.max_terminal_deviation_v,
+                    min_pointwise_span_s=args.min_pointwise_span_s)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
