@@ -98,5 +98,11 @@ class OSDIFixtureTest(unittest.TestCase):
         self.assertAlmostEqual(y0[1], 0)
         self.assertAlmostEqual(y1[0], .0025)
         self.assertAlmostEqual(y1[1], -.0005)
+        controls = out["stamp_controls"]
+        self.assertTrue(all(c["passed"] for c in controls.values()))
+        self.assertEqual(len({out["plugin_sha256"], *(c["plugin_sha256"] for c in controls.values())}), 3)
+        self.assertFalse(controls["missing_static"]["dc"]["passed"])
+        self.assertTrue(controls["missing_dynamic"]["dc"]["passed"])
+        self.assertTrue(all(not p["passed"] for p in controls["missing_dynamic"]["ac"]))
         self.assertEqual(len(out["cases"]), 3)
         self.assertTrue(all(x["passed"] for x in out["cases"]))

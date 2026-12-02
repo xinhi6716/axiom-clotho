@@ -74,3 +74,10 @@ Real and imaginary components are both checked, not just magnitude, against
 the [ngspice small-signal convention](https://ngspice.sourceforge.io/docs/ngspice-manual.pdf#page=40).
 This validates this synthetic stamp and the declared toolchain, not Xyce,
 another solver, or real RRAM physics.
+
+The harness also compiles two independent mutant plugins. Removing static
+feedback must preserve a successful simulator run but make the 1 V DC state
+zero and current 1 mA. Removing dynamic storage must leave 1 V DC correct
+but eliminate AC phase lag and produce 3 + j0 mS across all three frequencies.
+A compiler error, missing output, or unrelated mismatch does not count as a
+successful negative control. Each plugin is built and loaded in its own workdir.

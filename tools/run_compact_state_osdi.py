@@ -136,6 +136,32 @@ def read_ac(source: Path, bias: int) -> list[dict]:
     return report
 
 
+def dc_case(source: Path, v: int) -> dict:
+    values = rows(source, transient=False)
+    require(len(values) == 1, "expected a single DC row")
+    scale, *got = map(float, values[0])
+    require(all(math.isfinite(x) for x in (scale, *got)), "non-finite OSDI DC component")
+    require(scale == got[0], "DC result scale does not match the reported drive node")
+    passed = all(abs(a-b) <= tol for a, b, tol in
+                 zip(got, (v, v, .002*v), (1e-5, 1e-5, 1e-8)))
+    return {"source_v": v, "drive_v": got[0], "state_v": got[1],
+            "current_a": got[2], "passed": passed}
+
+
+def compile_model(compiler: Path, directory: Path, model: str) -> tuple[tuple[int, int], str]:
+    (directory / "e0.va").write_text(model, encoding="ascii")
+    (directory / "e0disc.vams").write_text(DISCIPLINE, encoding="ascii")
+    build = subprocess.run([compiler, "e0.va"], cwd=directory, capture_output=True, text=True, timeout=90)
+    plugin = directory / "e0.osdi"
+    require(build.returncode == 0 and plugin.is_file(),
+            "Verilog-A compile failure: " + build.stderr.strip()[-250:])
+    library = ctypes.CDLL(str(plugin))
+    major, minor = (ctypes.c_uint32.in_dll(library, f"OSDI_VERSION_{key}").value
+                    for key in ("MAJOR", "MINOR"))
+    require((major, minor) == (0, 3), f"compiled library ABI {(major, minor)} is not OSDI 0.3")
+    return (major, minor), hashlib.sha256(plugin.read_bytes()).hexdigest()
+
+
 def run(compiler: str, simulator: str) -> dict:
     ov, ng = executable(compiler), executable(simulator)
     validate_compiler(ov)
@@ -144,23 +170,13 @@ def run(compiler: str, simulator: str) -> dict:
     require(version is not None, "simulator did not report an ngspice version")
     with tempfile.TemporaryDirectory(prefix="clotho-osdi-state-") as tmp:
         work = Path(tmp)
-        (work / "e0.va").write_text(MODEL, encoding="ascii")
-        (work / "e0disc.vams").write_text(DISCIPLINE, encoding="ascii")
-        build = subprocess.run([ov, "e0.va"], cwd=work, capture_output=True, text=True, timeout=90)
-        plugin = work / "e0.osdi"
-        require(build.returncode == 0 and plugin.is_file(),
-                "Verilog-A compile failure: " + build.stderr.strip()[-250:])
-        library = ctypes.CDLL(str(plugin))
-        abi = tuple(ctypes.c_uint32.in_dll(library, f"OSDI_VERSION_{key}").value
-                    for key in ("MAJOR", "MINOR"))
-        require(abi == (0, 3), f"compiled library ABI {abi} is not OSDI 0.3")
-        digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
+        abi, digest = compile_model(ov, work, MODEL)
 
-        def solve(text: str) -> subprocess.CompletedProcess:
-            out = work / "result.txt"
+        def solve(text: str, where: Path = work) -> subprocess.CompletedProcess:
+            out = where / "result.txt"
             out.unlink(missing_ok=True)
-            (work / "case.cir").write_text(text, encoding="ascii")
-            return subprocess.run([ng, "-n", "-b", "case.cir"], cwd=work,
+            (where / "case.cir").write_text(text, encoding="ascii")
+            return subprocess.run([ng, "-n", "-b", "case.cir"], cwd=where,
                                   capture_output=True, text=True, timeout=30)
 
         negative = solve(deck(load=False).replace("\nquit\n", "\n"))
@@ -171,14 +187,7 @@ def run(compiler: str, simulator: str) -> dict:
         for v in (0, 1):
             result = solve(deck(dc=v))
             require(result.returncode == 0, f"ngspice DC exit {result.returncode}")
-            values = rows(work / "result.txt", transient=False)
-            require(len(values) == 1, "expected a single DC row")
-            scale, *got = map(float, values[0])
-            require(scale == got[0], "DC result scale does not match the reported drive node")
-            passed = all(abs(a-b) <= tol for a, b, tol in
-                         zip(got, (v, v, .002*v), (1e-5, 1e-5, 1e-8)))
-            dc.append({"source_v": v, "drive_v": got[0], "state_v": got[1],
-                       "current_a": got[2], "passed": passed})
+            dc.append(dc_case(work / "result.txt", v))
         ac = []
         for bias in (0, 1):
             result = solve(deck(ac=bias))
@@ -195,12 +204,41 @@ def run(compiler: str, simulator: str) -> dict:
                 writer.writerows(rows(work / "result.txt", transient=True))
             report = compare(normalized, 1e-5, 1e-8, Fraction("5e-6"), True)
             cases.append({"tmax_s": step, **report})
+        controls = {}
+        for name, removed in (
+            ("missing_static", "  I(x,n) <+ 1.0e-6*(V(x,n)-V(p,n));\n"),
+            ("missing_dynamic", "  I(x,n) <+ 1.0e-9*ddt(V(x,n));\n"),
+        ):
+            require(MODEL.count(removed) == 1, f"expected one source contribution for {name}")
+            case = work / name
+            case.mkdir()
+            _, altered = compile_model(ov, case, MODEL.replace(removed, ""))
+            require(altered != digest, f"{name} produced the unchanged plugin")
+            result = solve(deck(dc=1), case)
+            require(result.returncode == 0, f"{name} DC simulator exit {result.returncode}")
+            point = dc_case(case / "result.txt", 1)
+            control = {"plugin_sha256": altered, "dc": point}
+            if name == "missing_static":
+                control["passed"] = (not point["passed"] and abs(point["drive_v"] - 1) <= 1e-5
+                                     and abs(point["state_v"]) <= 1e-5
+                                     and abs(point["current_a"] - .001) <= 1e-8)
+            else:
+                result = solve(deck(ac=1), case)
+                require(result.returncode == 0, f"{name} AC simulator exit {result.returncode}")
+                control["ac"] = read_ac(case / "result.txt", 1)
+                control["passed"] = point["passed"] and all(
+                    not p["passed"] and abs(complex(*p["drive_v"]) - 1) <= 1e-9
+                    and abs(complex(*p["state_v"]) - 1) <= 1e-6
+                    and abs(complex(*p["admittance_s"]) - .003) <= 1e-9 for p in control["ac"]
+                )
+            controls[name] = control
     return {"backend": "verilog-a-osdi-ngspice", "ngspice": version,
             "compiler": "OpenVAF-Reloaded f47d557", "osdi_abi": list(abi),
             "plugin_sha256": digest, "missing_load_control": "rejected",
-            "dc": dc, "ac": ac, "cases": cases,
+            "dc": dc, "ac": ac, "cases": cases, "stamp_controls": controls,
             "passed": all(x["passed"] for x in dc+cases) and
-                      all(point["passed"] for a in ac for point in a["points"])}
+                      all(point["passed"] for a in ac for point in a["points"]) and
+                      all(control["passed"] for control in controls.values())}
 
 
 def main() -> int:
