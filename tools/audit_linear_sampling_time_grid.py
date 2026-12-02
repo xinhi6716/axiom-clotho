@@ -56,9 +56,39 @@ def classic_b1500_setup(settings, hold, interval, visible, completion):
             "regime": "FAST" if fast else "STANDARD", "max_samples_per_channel": cap, "issues": issues}
 
 
+def aperture_spec(spec):
+    keys = {"time_basis", "window_s", "start_error_s", "integration_width_s"}
+    if not isinstance(spec, dict) or set(spec) != keys or spec["time_basis"] != "CAPTURE_NATIVE":
+        raise ValueError("aperture_gate requires the capture-native time basis")
+
+    def bounds(field):
+        pair = spec[field]
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError(f"{field} requires two exact bounds")
+        lo, hi = map(seconds, pair)
+        if lo > hi:
+            raise ValueError(f"{field} bounds are reversed")
+        return lo, hi
+
+    window, error, width = (bounds(k) for k in ("window_s", "start_error_s", "integration_width_s"))
+    if width[0] <= 0:
+        raise ValueError("integration_width_s must be positive")
+    return window, error, width
+
+
+def aperture_class(t, spec):
+    (lower, upper), (minus, plus), (width_min, width_max) = spec
+    earliest, latest = t + minus, t + plus
+    if earliest >= lower and latest + width_max <= upper:
+        return "GUARANTEED_FULL"
+    if max(earliest, lower) <= min(latest, upper - width_min):
+        return "POSSIBLE_NOT_GUARANTEED"
+    return "IMPOSSIBLE_FULL"
+
+
 def audit(receipt):
     required = {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}
-    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup"}:
+    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup", "aperture_gate"}:
         raise ValueError("invalid receipt fields")
     if receipt["mode"] != "LINEAR":
         raise ValueError("only the LINEAR timestamp formula is supported")
@@ -112,7 +142,16 @@ def audit(receipt):
     setup = (classic_b1500_setup(receipt["classic_b1500_setup"], hold, interval, len(points), completion)
              if "classic_b1500_setup" in receipt else None)
 
+    spec = aperture_spec(receipt["aperture_gate"]) if "aperture_gate" in receipt else None
+    aperture = ({"time_basis": "CAPTURE_NATIVE",
+                 "counts": dict.fromkeys(("GUARANTEED_FULL", "POSSIBLE_NOT_GUARANTEED", "IMPOSSIBLE_FULL"), 0),
+                 "first_not_guaranteed_index": None} if spec is not None else None)
+
     def result(status, **fields):
+        if aperture is not None:
+            fields["aperture_gate"] = aperture
+            if aperture["first_not_guaranteed_index"] is not None:
+                status = "INCOMPATIBLE"
         if setup is not None:
             fields["classic_b1500_setup"] = setup
             if setup["issues"]:
@@ -132,6 +171,11 @@ def audit(receipt):
         if previous_time is not None and t <= previous_time:
             raise ValueError("returned timestamps must be strictly increasing")
         previous_time = t
+        if spec is not None:
+            label = aperture_class(t, spec)
+            aperture["counts"][label] += 1
+            if label != "GUARANTEED_FULL" and aperture["first_not_guaranteed_index"] is None:
+                aperture["first_not_guaranteed_index"] = i
         excess = t - hold - interval * (i - 1)
         lower = max(0, ceil((excess - lag_high) / interval))
         upper = floor((excess - lag_low) / interval)

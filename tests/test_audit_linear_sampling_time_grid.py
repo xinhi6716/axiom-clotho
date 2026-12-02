@@ -1,4 +1,5 @@
 import itertools
+from fractions import Fraction
 import json
 from pathlib import Path
 import subprocess
@@ -6,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_linear_sampling_time_grid import audit
+from tools.audit_linear_sampling_time_grid import aperture_class, audit
 
 
 def receipt(times, lag=("0", "0")):
@@ -139,6 +140,58 @@ class SamplingAudit(unittest.TestCase):
                          ["VISIBLE_COUNT_EXCEEDS_CONFIGURED", "SETUP_AND_COMPLETION_COUNT_DISAGREE"])
         d["classic_b1500_setup"]["all_high_speed_adc"] = 1
         self.assertEqual(self.cli(d).returncode, 2)
+
+    def test_optional_aperture_gate_distinguishes_start_only(self):
+        for start, error, width, label, code in [
+            ("0.999", ["0", "0"], ["0.01", "0.02"], "IMPOSSIBLE_FULL", 1),
+            ("0.999", ["0", "0"], ["0.001", "0.01"], "POSSIBLE_NOT_GUARANTEED", 1),
+            ("0.999", ["-0.001", "0.001"], ["0.004", "0.005"], "GUARANTEED_FULL", 0),
+            ("-0.001", ["0", "0.001"], ["0.001", "0.002"], "POSSIBLE_NOT_GUARANTEED", 1),
+            ("-0.001", ["0", "0"], ["0.002", "0.003"], "IMPOSSIBLE_FULL", 1),
+        ]:
+            with self.subTest(start=start, width=width):
+                d = receipt([start])
+                d["hold_s"] = start
+                self.assertEqual(self.cli(d).returncode, 0)
+                d["aperture_gate"] = dict(time_basis="CAPTURE_NATIVE", window_s=["0", "1.005"],
+                                          start_error_s=error, integration_width_s=width)
+                p = self.cli(d)
+                self.assertEqual(p.returncode, code, p.stderr)
+                ans = json.loads(p.stdout)["aperture_gate"]
+                self.assertEqual(ans["counts"][label], 1)
+                self.assertEqual(ans["first_not_guaranteed_index"], 1 if code else None)
+        d["aperture_gate"]["time_basis"] = "UNALIGNED_EXTERNAL"
+        self.assertEqual(self.cli(d).returncode, 2)
+        d["aperture_gate"]["time_basis"] = "CAPTURE_NATIVE"
+        d["aperture_gate"]["integration_width_s"] = ["0", "0.002"]
+        self.assertEqual(self.cli(d).returncode, 2)
+
+    def test_aperture_gate_keeps_original_roster(self):
+        d = receipt(["0.01", "0.015", "0.02"])
+        d["aperture_gate"] = dict(time_basis="CAPTURE_NATIVE", window_s=["0.01", "0.022"],
+                                  start_error_s=["0", "0"], integration_width_s=["0.001", "0.003"])
+        p = self.cli(d)
+        self.assertEqual(p.returncode, 1)
+        ans = json.loads(p.stdout)
+        self.assertEqual(ans["points"], 3)
+        self.assertEqual(ans["aperture_gate"]["first_not_guaranteed_index"], 3)
+        self.assertEqual(ans["aperture_gate"]["counts"], dict(GUARANTEED_FULL=2,
+                         POSSIBLE_NOT_GUARANTEED=1, IMPOSSIBLE_FULL=0))
+
+    def test_independent_aperture_integer_grid_oracle(self):
+        # Start-window and end-window thresholds are integral here; feasible
+        # continuous rectangles always contain a tested integral witness.
+        for lower, upper in itertools.combinations_with_replacement(range(-2, 5), 2):
+            for e0, e1 in itertools.combinations_with_replacement(range(-2, 3), 2):
+                for w0, w1 in itertools.combinations_with_replacement(range(1, 5), 2):
+                    for t in range(-2, 5):
+                        checks = [lower <= z and z + w <= upper
+                                  for z in range(t + e0, t + e1 + 1)
+                                  for w in range(w0, w1 + 1)]
+                        expected = ("GUARANTEED_FULL" if all(checks) else
+                                    "POSSIBLE_NOT_GUARANTEED" if any(checks) else "IMPOSSIBLE_FULL")
+                        self.assertEqual(aperture_class(Fraction(t), ((lower, upper), (e0, e1),
+                                                                       (w0, w1))), expected)
 
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):

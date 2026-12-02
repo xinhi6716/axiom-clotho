@@ -33,3 +33,14 @@ If the setup and active measurement-channel count were independently captured, o
 The [B1500 Classic rules in the EasyEXPERT guide, printed 4-16–4-17](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=310) are tested with exact decimals. A fast interval is strictly below 2 ms, on a 10 µs grid, at least 100 µs plus 20 µs per additional **measurement** channel, and requires high-speed ADCs without SPGU. Otherwise the supported grid is 2–65,535 ms at 1 ms steps. Each uses a per-channel sample cap of floor(100001 divided by the number of measurement channels). Nonnegative Hold is checked on 10 ms increments up to 655.35 s; negative Hold is permitted only in the fast regime, from −90 ms to −0.1 ms on 0.1 ms increments. Here a negative timestamp can be consistent with sampling before the Source transition.
 
 An incompatible declared setup returns exit 1 even if the model fits all timestamps; malformed or incomplete settings return exit 2. If a completion receipt is supplied, its configured count must agree. This is a documented-setting consistency check, not instrumentation, setup authentication, or a universal specification for B2900/other platforms. Omitting it leaves the capture-local timestamp audit unchanged. Unlike the separate research preflight for planning nominal standard-interval captures, this checks a declared setup against the actual receipt without inferring hardware settings or physical timing.
+
+## Require every visible integration aperture to fit inside a local window
+
+If both the allowed window and independently justified bounds are in the **same capture-native time basis**, add, for example:
+
+```json
+"aperture_gate":{"time_basis":"CAPTURE_NATIVE","window_s":["0","1.005"],
+                 "start_error_s":["0","0"],"integration_width_s":["0.001","0.01"]}
+```
+
+The [EasyEXPERT guide, printed 4-18](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=312) relates the returned Time to the start of ADC integration. Under this optional gate the start lies at the reported timestamp plus any declared start error; it tests the entire interval from that start through the end after the declared positive integration width. The endpoints of the allowed window are inclusive. A start at 0.999 s under this example can fit for a 1 ms integration width, but not for 10 ms. A 10–20 ms width cannot fit at all. The output counts the guaranteed, possible-only and impossible rows without dropping any; only all-guaranteed passes. The per-point envelope is the full Cartesian product of the supplied bounds; possible-only does not establish a common clock/error witness across points. This extension does not measure integration width, infer absolute time, or align a separate strobe, device write, channel or capture. Do not substitute measurement interval or overhead time for integration width.
