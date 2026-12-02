@@ -12,12 +12,16 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .audit_calibration_reference_support import frozen_references, reference_support
+    from .audit_calibration_reference_support import (
+        frozen_references, grouped_reference_intervals, grouped_reference_support, reference_support,
+    )
     from .audit_device_coverage_bounds import _radius
     from .calibrate_device_max import DIGEST, IDENTITY, ROSTER, exact_decimal, keyed_rows
     from .epoch_linkage import read_epoch_linkage
 else:
-    from audit_calibration_reference_support import frozen_references, reference_support
+    from audit_calibration_reference_support import (
+        frozen_references, grouped_reference_intervals, grouped_reference_support, reference_support,
+    )
     from audit_device_coverage_bounds import _radius
     from calibrate_device_max import DIGEST, IDENTITY, ROSTER, exact_decimal, keyed_rows
 
@@ -73,7 +77,8 @@ def _residual_limits(predictions, residuals_bytes, residuals_digest):
 
 def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high, *,
           residuals_bytes=None, residuals_digest=None, witness_devices=False,
-          references_bytes=None, references_digest=None, max_invalid=None):
+          references_bytes=None, references_digest=None, max_invalid=None,
+          grouped_fault_units=False):
     """Return sharp empirical bounds when target = reading + the same offset."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
@@ -81,18 +86,30 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
     support = None
     annotation = {}
     supplied = (references_bytes is not None, references_digest is not None, max_invalid is not None)
+    if grouped_fault_units and not all(supplied):
+        raise ValueError("grouped-fault-units requires frozen reference certificates, SHA-256 and max-invalid")
     if any(supplied):
         if not all(supplied):
             raise ValueError("references, SHA-256 and max-invalid must be provided together")
-        refs = frozen_references(references_bytes, references_digest)
-        support = reference_support((low, high), refs, max_invalid)
+        if grouped_fault_units:
+            refs, permanent = grouped_reference_intervals(references_bytes, references_digest)
+            support = grouped_reference_support((low, high), refs, permanent, max_invalid)
+            annotation = {
+                "fault_count_unit": "failure_unit",
+                "max_invalid_failure_units": max_invalid,
+                "failure_unit_count": len(refs) + permanent,
+                "internally_inconsistent_failure_unit_count": permanent,
+            }
+        else:
+            refs = frozen_references(references_bytes, references_digest)
+            support = reference_support((low, high), refs, max_invalid)
+            annotation = {"max_invalid_references": max_invalid}
         if not support:
             raise ValueError("reference certificates give empty offset support")
-        annotation = {
+        annotation.update({
             "references_sha256": references_digest,
-            "max_invalid_references": max_invalid,
             "offset_support_exact": [[str(a), str(b)] for a, b in support],
-        }
+        })
     groups = dict.fromkeys(predictions, None)
     limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
     guaranteed, possible = _device_intervals(
@@ -482,6 +499,8 @@ def main(argv=None):
     parser.add_argument("--references", type=Path, help="frozen scalar reference certificates")
     parser.add_argument("--references-sha256")
     parser.add_argument("--max-invalid", type=int, help="externally justified invalid certificate allowance")
+    parser.add_argument("--grouped-fault-units", action="store_true",
+                        help="count a frozen group as one unit that passes only if all its rows pass")
     parser.add_argument("--epochs", type=Path, help="frozen epoch assignment and offset range CSV")
     parser.add_argument("--epochs-sha256")
     parser.add_argument("--residuals", type=Path, help="frozen symmetric slot residual limits CSV")
@@ -502,7 +521,8 @@ def main(argv=None):
         parser.error("--residuals and --residuals-sha256 must be provided together")
     references_requested = (args.references is not None, args.references_sha256 is not None,
                             args.max_invalid is not None)
-    if any(references_requested) and (not all(references_requested) or args.epochs is not None):
+    if (any(references_requested) or args.grouped_fault_units) and (
+            not all(references_requested) or args.epochs is not None):
         parser.error("--references, --references-sha256 and --max-invalid require scalar offsets and each other")
     if args.epochs is not None:
         if args.epochs_sha256 is None or args.offset_low is not None or args.offset_high is not None:
@@ -521,6 +541,7 @@ def main(argv=None):
                                witness_devices=args.witness_devices,
                                references_bytes=args.references.read_bytes() if args.references else None,
                                references_digest=args.references_sha256, max_invalid=args.max_invalid,
+                               grouped_fault_units=args.grouped_fault_units,
                                **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,

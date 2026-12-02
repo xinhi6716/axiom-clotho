@@ -167,3 +167,18 @@ checked. A convex hull can admit offsets no valid certificate assignment
 allows; checking only endpoints can miss a lower count between two knots.
 An empty support is an error, not a zero-coverage result. This option is
 scalar only, and composes with the existing frozen per-slot residual limits.
+
+Add `--grouped-fault-units` when several certificate rows can share one
+physical failure mechanism. The pinned header is then
+`reference,failure_unit,offset_lower,offset_upper`. A unit passes only if all
+its member certificates pass at the same offset, so contradictory members
+consume one failure for every offset rather than disappearing. The allowance
+counts distinct failure-unit IDs, not rows. This mode reports
+`max_invalid_failure_units`, `failure_unit_count`, and
+`internally_inconsistent_failure_unit_count` and is available only in the
+scalar mode. Freeze the unit assignments from physical evidence, not from
+the held results.
+
+Coverage is a discontinuous device count. Unlike a continuous paired loss,
+closed breakpoint evaluations are insufficient: the algorithm evaluates both
+points and open cells, retaining singleton support and excluding gaps.
