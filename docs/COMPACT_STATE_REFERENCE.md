@@ -99,3 +99,20 @@ terminal sweep. Other nonlinear terms can cancel on three points, and an
 unknown common nonlinear drop can remain in both curves. Unequal current
 spacing, drift, current mismatch, or compliance invalidate this particular
 contrast. The synthetic values are not bench settings.
+
+For a separately qualified stationary-read comparison, the lightweight
+`audit_matched_current_chord.py pair.csv --voltage-error-bound-v 0.0005`
+accepts exactly three ordered rows in SI units, headed
+`current_a_a,current_b_a,voltage_a_v,voltage_b_v`. Both current columns
+must contain the same achieved currents as exact decimals. There is no
+tolerance, nearest-point pairing, interpolation, or automatic sorting.
+The current spacing may be unequal. The chord is the middle voltage
+minus the linearly interpolated endpoint voltage. It cancels any affine
+voltage term in current. Each chord has error bound 2e from three voltage
+errors ≤e, so the two-path difference is bounded by ±4e. Rational values
+are JSON strings. A difference whose interval excludes zero returns status 1;
+zero in the interval returns 0 (not falsified), malformed or unpaired input
+returns 2. This is only a necessary condition: common nonlinear drops,
+drift, or state and measurement-plane changes are not ruled out.
+External admission must establish the stationary branch, sense roles,
+current support, and per-voltage error bound before using this contrast.
