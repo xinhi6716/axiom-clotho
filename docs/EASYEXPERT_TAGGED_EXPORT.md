@@ -45,4 +45,14 @@ remain blank and are never filled from the other channel. This does not
 verify the user's channel designation, sense location, compliance or clock.
 Without the option, the normalized fields and their interpretation are unchanged.
 
+If the saved setup also identifies a pointwise time channel for the same
+declared record extent, add `--time-channel Time --terminal-minus-command`
+to append `terminal_minus_command_V` (measured terminal minus command, in V).
+The difference is an exact decimal subtraction, emitted only when both
+voltages and the selected time are present on the same row. It does not
+require a current observation, fill gaps, interpolate, align separate time
+bases, or infer compliance. Repeated times remain in their original order.
+A difference the workbench cannot represent as a finite nonzero value
+fails conversion rather than publishing a partial export or a rounded zero.
+
 [ee]: https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=165

@@ -20,8 +20,11 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
-            include_source_line_end=False, time_channel=None, commanded_voltage=None):
+            include_source_line_end=False, time_channel=None, commanded_voltage=None,
+            terminal_minus_command=False):
     """Convert using the declared units; never infer a channel's physical meaning."""
+    if terminal_minus_command and (time_channel is None or commanded_voltage is None):
+        raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
@@ -114,7 +117,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                          include_source_line_end=include_source_line_end,
                          source_line_ends=(sample["source_line_end"] for sample in selected_samples()),
                          time_channel=time_channel, time_unit=time_unit,
-                         commanded_voltage=commanded_voltage, commanded_voltage_unit=command_unit)
+                         commanded_voltage=commanded_voltage, commanded_voltage_unit=command_unit,
+                         terminal_minus_command=terminal_minus_command)
 
 
 def main(argv=None):
@@ -128,6 +132,8 @@ def main(argv=None):
     cli.add_argument("--time-channel", help="exact optional pointwise time Data Name (no inferred clock)")
     cli.add_argument("--commanded-voltage",
                      help="exact optional command Data Name; declares --voltage is separately measured terminal voltage")
+    cli.add_argument("--terminal-minus-command", action="store_true",
+                     help="append measured minus commanded voltage only on explicitly timed rows")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -138,7 +144,8 @@ def main(argv=None):
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter],
                     include_source_line_end=args.source_line_end, time_channel=args.time_channel,
-                    commanded_voltage=args.commanded_voltage)
+                    commanded_voltage=args.commanded_voltage,
+                    terminal_minus_command=args.terminal_minus_command)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

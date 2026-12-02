@@ -63,3 +63,40 @@ class CommandProjection(unittest.TestCase):
                     self.assertEqual(run.returncode, 2, run.stderr)
                     self.assertIn(message, run.stderr)
                     self.assertFalse(out.exists())
+
+    def test_terminal_minus_command_uses_only_complete_timed_rows(self):
+        record = (
+            "Dimension1,6,6,6,6,6\nData Name,Sense,I,Status,T,Set\n"
+            "Data Unit,V,A,,ms,mV\n"
+            "Data Value,0.9,1,ok,0,1000\n"
+            "Data Value,1.0000000000000000000000000000001,1,ok,1,1000\n"
+            "Data Value,1,1,ok,,800\n"
+            "Data Value,,2,limit,2,1000\n"
+            "Data Value,0,3,ok,3,\n"
+            "Data Value,0,,limit,3,100\n")
+        with tempfile.TemporaryDirectory() as path:
+            run, out = self.run_cli(path, record, "--commanded-voltage", "Set", "--time-channel", "T",
+                                    "--terminal-minus-command")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            with out.open(newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["terminal_minus_command_V"] for r in rows],
+                             ["-0.100", "1E-31", "", "", "", "-0.100"])
+            self.assertEqual([r["time_s"] for r in rows],
+                             ["0.000", "0.001", "", "0.002", "0.003", "0.003"])
+
+    def test_terminal_minus_command_requires_roles_and_fails_closed(self):
+        record = ("Dimension1,1,1,1,1,1\nData Name,Sense,I,Status,T,Set\n"
+                  "Data Unit,V,A,,s,V\nData Value,1e308,1,ok,0,-1e308\n")
+        complete = ("--commanded-voltage", "Set", "--time-channel", "T")
+        for flags, message in [
+            ((), "requires --time-channel and --commanded-voltage"),
+            (complete[:2], "requires --time-channel and --commanded-voltage"),
+            (complete[2:], "requires --time-channel and --commanded-voltage"),
+            (complete, "line 4, terminal minus command: outside"),
+        ]:
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as path:
+                run, out = self.run_cli(path, record, "--terminal-minus-command", *flags)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(message, run.stderr)
+                self.assertFalse(out.exists())

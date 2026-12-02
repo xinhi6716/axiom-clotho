@@ -5,7 +5,7 @@ import argparse
 import codecs
 from contextlib import contextmanager
 import csv
-from decimal import Decimal, DecimalException
+from decimal import Decimal, DecimalException, localcontext
 import hashlib
 import io
 import math
@@ -101,16 +101,38 @@ def _in_si(value, power, label):
         plotted = float(scaled)
     except (DecimalException, OverflowError, ValueError):
         raise ValueError(f"{label}: unsupported numeric range") from None
+    return _plottable_si(scaled, plotted, label)
+
+
+def _plottable_si(scaled, plotted, label):
     if not math.isfinite(plotted) or (not scaled.is_zero() and plotted == 0):
         raise ValueError(f"{label}: outside the workbench numeric range")
     return str(scaled)
 
 
+def _terminal_delta(terminal, command, label):
+    left, right = (Decimal(v) for v in (terminal, command))
+    # A decimal zero with an extreme written exponent must not inflate the
+    # arithmetic context; distinct nonzero operands are already range checked.
+    if left.is_zero():
+        difference = right.copy_negate() if not right.is_zero() else Decimal(0)
+    elif right.is_zero():
+        difference = left
+    else:
+        with localcontext() as ctx:
+            exponent = min(left.as_tuple().exponent, right.as_tuple().exponent)
+            ctx.prec = max(left.adjusted(), right.adjusted()) - exponent + 2
+            difference = left - right
+    return _plottable_si(difference, float(difference), label)
+
+
 def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
               status=None, delimiter=",", include_source_line_end=False, source_line_ends=None,
               time_channel=None, time_unit=None,
-              commanded_voltage=None, commanded_voltage_unit=None):
+              commanded_voltage=None, commanded_voltage_unit=None, terminal_minus_command=False):
     """Preserve source record order, missing values and optional raw status."""
+    if terminal_minus_command and (time_channel is None or commanded_voltage is None):
+        raise ValueError("terminal-minus-command requires explicitly selected time and command channels")
     reader = csv.reader(source, delimiter=delimiter, strict=True)
     writer = csv.writer(output, lineterminator="\r\n")
     rows = measurement_rows(reader)
@@ -139,6 +161,8 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
         extra_fields.extend(("time_raw", "time_unit", "time_s"))
     if commanded_voltage is not None:
         extra_fields.extend(("commanded_voltage_raw", "commanded_voltage_unit", "commanded_voltage_V"))
+    if terminal_minus_command:
+        extra_fields.append("terminal_minus_command_V")
     writer.writerow(["index", "voltage_V", "current_A", *extra_fields])
     source_positions = iter(source_line_ends) if source_line_ends is not None else None
     count = 0
@@ -166,6 +190,9 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
             command_v = _in_si(raw, VOLTAGE_UNITS[commanded_voltage_unit],
                                f"line {position}, {commanded_voltage}")
             result.extend((raw, commanded_voltage_unit, command_v))
+        if terminal_minus_command:
+            result.append(_terminal_delta(v, command_v, f"line {position}, terminal minus command")
+                          if v and command_v and time_s else "")
         writer.writerow(result)
         count += 1
     if source_positions is not None and next(source_positions, None) is not None:
