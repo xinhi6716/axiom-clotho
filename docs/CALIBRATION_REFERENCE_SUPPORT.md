@@ -45,3 +45,15 @@ failed IDs, their count and the resulting admissibility. A contradictory
 failure unit appears once at every probe. Failure at a proposed offset
 does not itself identify a malfunctioning reference. No probe changes the
 budget, its evidence, or the reported support.
+
+If an externally justified implementation tolerance applies, add
+`--perturbation-radius DECIMAL` to report the centers for which every
+offset in the closed symmetric neighborhood remains inside the frozen
+support. For each component `[a,b]` and radius `r`, this emits
+`[a+r,b-r]` only if `b-a >= 2r`. It includes exact-fit singletons,
+respects the hard range, never fills a hole, and does not require the
+same certificates to pass at every offset. The underlying support and
+its status do not change. With `--probe-offset`, the report shows
+whether the whole neighborhood fits as well as whether the point alone
+is admissible. This checks the stated deterministic budget, not the
+probability of calibration drift.

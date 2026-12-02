@@ -123,7 +123,7 @@ def grouped_reference_support(domain, good_intervals, permanently_failed_count, 
 
 
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
-          probe_offset=None):
+          probe_offset=None, perturbation_radius=None):
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
     if domain[0] > domain[1]:
@@ -161,6 +161,20 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             "failed_ids": failed, "failure_count": len(failed),
             "admissible": in_domain and len(failed) <= max_invalid,
         }
+    if perturbation_radius is not None:
+        radius = exact_decimal(perturbation_radius, "perturbation radius")
+        if radius < 0:
+            raise ValueError("perturbation radius must be nonnegative")
+        # Any admissible neighborhood is connected, so it must fit inside
+        # a single component. Eroding the hull would hide impossible offsets.
+        centers = [(a + radius, b - radius) for a, b in support if b - a >= 2 * radius]
+        neighborhood = {
+            "radius_exact": str(radius),
+            "center_support_exact": [list(map(str, piece)) for piece in centers],
+        }
+        if probe_offset is not None:
+            neighborhood["probe_neighborhood_admissible"] = any(a <= x <= b for a, b in centers)
+        report["perturbation_neighborhood"] = neighborhood
     return report
 
 
@@ -174,11 +188,13 @@ def main(argv=None):
     parser.add_argument("--grouped-fault-units", action="store_true",
                         help="count frozen failure units, each valid only if all its certificates agree")
     parser.add_argument("--probe-offset", help="audit the specific offset and name its failed units")
+    parser.add_argument("--perturbation-radius", metavar="DECIMAL",
+                        help="report centers whose entire closed +/- radius lies in offset support")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
                        args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units,
-                       probe_offset=args.probe_offset)
+                       probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
