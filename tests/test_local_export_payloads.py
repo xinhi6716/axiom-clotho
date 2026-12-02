@@ -155,6 +155,8 @@ class PayloadTests(unittest.TestCase):
         good = self.run_tool(0, strict=True)
         self.assertTrue(good["strict_inventory"]["complete"])
         self.assertEqual(good["strict_inventory"]["listed_entries"], 2)
+        self.assertEqual(good["strict_inventory"]["changed_after_hashing"], [])
+        self.assertEqual(good["strict_inventory"]["unreadable_after_hashing"], [])
         (self.payload / "RECORD.CSV").write_bytes((self.payload / "record.csv").read_bytes())
         (self.payload / ".hidden").write_text("undeclared")
         (self.payload / "nested").mkdir()
@@ -184,15 +186,42 @@ class PayloadTests(unittest.TestCase):
     def test_strict_inventory_detects_directory_change_while_hashing(self):
         verify_file = module.verify_file
 
-        def add_extra(fd, receipt):
+        def add_extra(fd, receipt, **kwargs):
             (self.payload / "new").write_text("extra")
-            return verify_file(fd, receipt)
+            return verify_file(fd, receipt, **kwargs)
 
         with patch.object(module, "verify_file", side_effect=add_extra):
             bad = module.verify(self.data, self.payload, strict_inventory=True)
         self.assertTrue(bad["all_declared_payloads_verified"])
         self.assertTrue(bad["strict_inventory"]["changed_during_verification"])
         self.assertFalse(bad["complete"])
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_rechecks_earlier_hashed_file(self):
+        verify_file = module.verify_file
+        target = self.payload / "record.bin"
+        original_size = target.stat().st_size
+
+        def edit_previous(fd, receipt, **kwargs):
+            if receipt["file_name"] == "record.csv":
+                with target.open("r+b") as stream:
+                    stream.write(b"X")
+                # Make metadata difference deterministic even if consecutive
+                # operations occur during one filesystem clock tick.
+                status = target.stat()
+                os.utime(target, ns=(status.st_atime_ns, status.st_mtime_ns - 2_000_000_000))
+            return verify_file(fd, receipt, **kwargs)
+
+        before = self.payload.stat()
+        with patch.object(module, "verify_file", side_effect=edit_previous):
+            report = module.verify(self.data, self.payload, strict_inventory=True, distinct_files=True)
+        self.assertEqual(target.stat().st_size, original_size)
+        self.assertEqual(module.signature(before), module.signature(self.payload.stat()))
+        self.assertTrue(report["all_declared_payloads_verified"])
+        self.assertTrue(report["distinct_declared_files"]["complete"])
+        self.assertFalse(report["strict_inventory"]["changed_during_verification"])
+        self.assertEqual(report["strict_inventory"]["changed_after_hashing"], ["record.bin"])
+        self.assertFalse(report["complete"])
 
     @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
     def test_strict_inventory_refuses_partial_census(self):

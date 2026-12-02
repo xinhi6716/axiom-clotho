@@ -44,7 +44,12 @@ hidden names), casefold aliases of observed or expected names, non-regular
 entries and entry stat errors. It checks a flat directory only: do not put the
 manifest, notes, subdirectories, links, or other runs in that directory. It
 does not descend into or read undeclared entries. Success also requires no
-observed directory metadata change from before the census through hashing.
+observed directory metadata change from before the census through hashing
+and a final metadata recheck of each hashed name. The final pass can catch an
+earlier file edited in place while a later one was hashing, even when directory
+metadata is unchanged. A file with matching bytes when read can therefore
+still make the strict check fail via `changed_after_hashing` or
+`unreadable_after_hashing`.
 An inventory over 4,096 entries is unavailable (exit 2), never a partial pass.
 This is not an atomic snapshot, portable filesystem collision model, or
 substitute for a quiescent directory.

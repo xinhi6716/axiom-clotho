@@ -21,7 +21,7 @@ def signature(status: os.stat_result) -> tuple[int, ...]:
 
 
 def verify_file(folder_fd: int, receipt: dict, *,
-                identities: dict[str, tuple[int, int]] | None = None) -> dict:
+                fingerprints: dict[str, tuple[int, ...]] | None = None) -> dict:
     name = receipt["file_name"]
     row = {**receipt, "actual_sha256": None, "size_bytes": None}
     try:
@@ -54,8 +54,8 @@ def verify_file(folder_fd: int, receipt: dict, *,
                 return {**row, "status": "changed_during_read"}
             if signature(before) != signature(after) or signature(before) != signature(still_named):
                 return {**row, "status": "changed_during_read"}
-        if identities is not None and before.st_ino != 0:
-            identities[name] = (before.st_dev, before.st_ino)
+        if fingerprints is not None:
+            fingerprints[name] = signature(before)
         actual = digest.hexdigest()
         return {**row, "actual_sha256": actual, "size_bytes": before.st_size,
                 "status": "verified" if actual == receipt["sha256"] else "sha256_mismatch"}
@@ -99,6 +99,24 @@ def inspect_inventory(folder_fd: int, expected: set[str]) -> dict:
     }
 
 
+def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]]) -> dict:
+    """Compare current names to the metadata of the bytes previously hashed."""
+    changed = []
+    unreadable = []
+    for name, original in fingerprints.items():
+        try:
+            status = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            changed.append(name)
+        except OSError as exc:
+            unreadable.append({"file_name": name, "errno": exc.errno})
+        else:
+            if not stat.S_ISREG(status.st_mode) or signature(status) != original:
+                changed.append(name)
+    return {"changed_after_hashing": sorted(changed),
+            "unreadable_after_hashing": sorted(unreadable, key=lambda row: row["file_name"])}
+
+
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
            distinct_files: bool = False, expected_plan_sha256: str | None = None) -> dict:
     ledger = reconcile(manifest, expected_plan_sha256=expected_plan_sha256)
@@ -112,17 +130,18 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         raise ValueError("strict inventory requires directory-descriptor scanning")
     fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     inventory = None
-    identities: dict[str, tuple[int, int]] = {}
+    fingerprints: dict[str, tuple[int, ...]] = {}
     try:
         if strict_inventory:
             before = signature(os.fstat(fd))
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
-        if distinct_files:
-            rows = [verify_file(fd, item, identities=identities) for item in manifest["exports"]]
+        if strict_inventory or distinct_files:
+            rows = [verify_file(fd, item, fingerprints=fingerprints) for item in manifest["exports"]]
         else:
             rows = [verify_file(fd, item) for item in manifest["exports"]]
         if inventory is not None:
+            inventory.update(recheck_fingerprints(fd, fingerprints))
             inventory["changed_during_verification"] = before != signature(os.fstat(fd))
             inventory["complete"] = not any(value for key, value in inventory.items()
                                             if key != "listed_entries")
@@ -146,10 +165,13 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         report["complete"] = report["complete"] and inventory["complete"]
     if distinct_files:
         by_identity: dict[tuple[int, int], list[str]] = {}
-        for name, identity in identities.items():
-            by_identity.setdefault(identity, []).append(name)
+        for name, fingerprint in fingerprints.items():
+            dev, ino = fingerprint[:2]
+            if ino != 0:
+                by_identity.setdefault((dev, ino), []).append(name)
         aliases = sorted(sorted(group) for group in by_identity.values() if len(group) > 1)
-        unverified = sorted(row["file_name"] for row in rows if row["file_name"] not in identities)
+        identified = {name for group in by_identity.values() for name in group}
+        unverified = sorted(row["file_name"] for row in rows if row["file_name"] not in identified)
         distinct = bool(rows) and not aliases and not unverified
         report["distinct_declared_files"] = {
             "aliased_basenames": aliases,
