@@ -87,3 +87,5 @@ split,recipe,device,step,voltage,pulse_1,pulse_2,current
 ### Reapply chart settings without exporting data
 
 Import the CSV, set the axes/color/group, mode and camera, then use **下載圖表設定** to download a small JSON. To restore, import the same CSV bytes (the name can differ), then select the JSON using **套用圖表設定**. Both operations run in the browser; no settings are transmitted or automatically persisted. The file includes original one-based column ordinals and an SHA-256 fingerprint/byte count, but no filename, header text, source rows, or plotted coordinates. A fingerprint can flag a match to a known file; do not publish it if that association is sensitive. Even differences in line endings reject a restore. If the browser does not expose SHA-256, basic CSV viewing works but these two settings controls remain disabled.
+
+觸控或不使用滾輪時，可按圖上方的箭頭旋轉、加減鍵按鈕縮放。切到正投影平面時，只有旋轉按鈕停用，仍可縮放；返回 3D 後會保留原先的旋轉角度。

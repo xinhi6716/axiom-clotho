@@ -401,6 +401,7 @@ function schedule(){
   // A queued repaint may refer to different data, axes, or screen coordinates.
   // Do not pair a point from the last frame with the current dataset.
   shown=[];$('tip').hidden=true;
+  for(const id of ['cameraLeft','cameraRight','cameraUp','cameraDown'])$(id).disabled=projection()!=='perspective';
   if(!frame)frame=requestAnimationFrame(()=>{frame=0;render();});
 }
 $('projection').onchange=schedule;
@@ -593,6 +594,8 @@ for(const ev of ['pointerup','lostpointercapture','pointercancel'])canvas.addEve
 canvas.addEventListener('pointerleave',()=>$('tip').hidden=true);
 canvas.addEventListener('wheel',e=>{e.preventDefault();zoomBy(Math.exp(-Math.max(-80,Math.min(80,e.deltaY))*.003));},{passive:false});
 const keys={ArrowLeft:()=>adjust(-.12,0),ArrowRight:()=>adjust(.12,0),ArrowUp:()=>adjust(0,-.12),ArrowDown:()=>adjust(0,.12),'+':()=>zoomBy(1.15),'=':()=>zoomBy(1.15),'-':()=>zoomBy(1/1.15),'0':()=>reset()};
+for(const [id,key] of Object.entries({cameraLeft:'ArrowLeft',cameraRight:'ArrowRight',
+  cameraUp:'ArrowUp',cameraDown:'ArrowDown',cameraIn:'+',cameraOut:'-'}))$(id).onclick=keys[key];
 canvas.addEventListener('keydown',e=>{if(Object.hasOwn(keys,e.key)){e.preventDefault();keys[e.key]();}});
 new ResizeObserver(schedule).observe(canvas);
 $('reset').onclick=()=>reset();

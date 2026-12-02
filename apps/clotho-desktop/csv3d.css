@@ -26,3 +26,5 @@ button,select{color:var(--ink);border:1px solid #33465e;border-radius:8px;backgr
 .pairStats { width:100%; margin:8px 0; border-collapse:collapse; font-size:.82rem; }
 .pairStats caption { text-align:left; padding:0 0 5px; }
 .pairStats th,.pairStats td { padding:4px; text-align:center; white-space:normal; }
+
+.camera-tools{margin-top:8px}.camera-tools button{min-width:44px;min-height:44px;font-size:1.05rem;touch-action:manipulation}

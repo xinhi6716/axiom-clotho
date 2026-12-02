@@ -75,6 +75,29 @@ const demoDownload=async name=>{
 (async()=>{
   await demoDownload('3d_sensor_demo.csv');
   assert.match(txt(t('legend')),/455 點/);
+  const buttonMarkup=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
+  for(const id of ['cameraLeft','cameraRight','cameraUp','cameraDown','cameraIn','cameraOut'])
+    assert.match(buttonMarkup,new RegExp('<button type="button" id="'+id+'" aria-label="[^"]+"'));
+  const initialCamera=(await view()).camera;
+  t('cameraRight').click();t('cameraUp').click();t('cameraIn').click();
+  let stepped=(await view()).camera;
+  assert.ok(stepped.yaw>initialCamera.yaw&&stepped.pitch<initialCamera.pitch&&stepped.zoom>initialCamera.zoom);
+  t('cameraLeft').click();t('cameraDown').click();t('cameraOut').click();
+  stepped=(await view()).camera;
+  for(const key of ['yaw','pitch','zoom'])assert.ok(Math.abs(stepped[key]-initialCamera[key])<1e-12);
+  t('projection').value='xy';t('projection').onchange();
+  for(const id of ['cameraLeft','cameraRight','cameraUp','cameraDown']){
+    assert.equal(t(id).disabled,true);
+    t(id).click();
+  }
+  for(let i=0;i<20;i++)t('cameraIn').click();
+  stepped=(await view()).camera;
+  assert.equal(stepped.zoom,3.2);assert.equal(stepped.projection,'xy');
+  for(const key of ['yaw','pitch'])assert.ok(Math.abs(stepped[key]-initialCamera[key])<1e-12);
+  for(let i=0;i<30;i++)t('cameraOut').click();
+  assert.equal((await view()).camera.zoom,.45);
+  t('projection').value='perspective';t('projection').onchange();
+  assert.equal(t('cameraLeft').disabled,false);t('reset').click();
   const demo=await view();
   assert.equal(demo.schema,'clotho.csv3d.view.v1');
   assert.equal(demo.source.kind,'synthetic-demo');
