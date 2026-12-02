@@ -30,12 +30,17 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             allowed_status_tokens=None, require_complete_iv=False,
             terminal_voltage_center_v=None, terminal_voltage_tolerance_v=None,
             reference_current=None, reference_current_polarity=None,
-            max_current_disagreement_a=None):
+            max_current_disagreement_a=None, differential_high=None,
+            differential_low=None, max_differential_residual_v=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
     channels and the supplied wiring convention. It does not establish
     independence, simultaneity or bounds on shared measurement error.
+    Differential voltage closure likewise assumes aligned, measured legs
+    referred to a common node and the declared high-minus-low convention.
+    Passing establishes algebraic agreement only; shared errors or
+    computing terminal voltage from those same channels can conceal faults.
     """
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -109,6 +114,16 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError("--max-current-disagreement-a must be nonnegative")
         number = Decimal(bound_a)
         current_agreement_limit = Fraction(number) if number else Fraction(0)
+    differential_limit = None
+    differential_options = (differential_high, differential_low, max_differential_residual_v)
+    if any(option is not None for option in differential_options):
+        if not require_declared_extent or any(option is None for option in differential_options):
+            raise ValueError("differential closure requires --differential-high, --differential-low, "
+                             "--max-differential-residual-v and --require-declared-extent")
+        bound_v = _in_si(max_differential_residual_v, 0, "--max-differential-residual-v")
+        if not bound_v or Decimal(bound_v) < 0:
+            raise ValueError("--max-differential-residual-v must be nonnegative")
+        differential_limit = Fraction(Decimal(bound_v))
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
@@ -128,6 +143,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         selected.append(commanded_voltage)
     if reference_current is not None:
         selected.append(reference_current)
+    if differential_limit is not None:
+        selected.extend((differential_high, differential_low))
     if len(set(selected)) != len(selected):
         raise ValueError("selected channels must refer to different columns")
     for name in selected:
@@ -185,6 +202,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     if reference_current is not None:
         reference_unit = channels[reference_current][1]
         units_to_check.append((reference_current, reference_unit, CURRENT_UNITS))
+    if differential_limit is not None:
+        units_to_check.extend((name, channels[name][1], VOLTAGE_UNITS)
+                              for name in (differential_high, differential_low))
     for name, unit, allowed in units_to_check:
         if unit not in allowed:
             raise ValueError(f"Data Unit for {name!r} is {unit!r}; expected "
@@ -295,6 +315,21 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     raise ValueError(f"line {sample['source_line_end']}: signed currents "
                                      f"{current!r} and {reference_current!r} disagree by more than "
                                      f"--max-current-disagreement-a {bound_a}")
+            if differential_limit is not None:
+                line_number = sample["source_line_end"]
+                voltages = []
+                for name in (voltage, differential_high, differential_low):
+                    column, unit, _ = channels[name]
+                    label = f"line {line_number}, {name}"
+                    value = _in_si(sample["values"][column], VOLTAGE_UNITS[unit], label)
+                    if not value:
+                        raise ValueError(f"{label}: missing measured voltage for differential closure")
+                    voltages.append(Fraction(Decimal(value)))
+                terminal, high, low = voltages
+                if abs(terminal - (high - low)) > differential_limit:
+                    raise ValueError(f"line {line_number}: measured differential residual for "
+                                     f"{voltage!r} vs {differential_high!r} minus {differential_low!r} "
+                                     f"exceeds --max-differential-residual-v {bound_v}")
             if endpoint_limits is not None and ordinal in (0, selected_count - 1):
                 endpoint = []
                 for name, power in ((voltage, VOLTAGE_UNITS[voltage_unit]),
@@ -371,6 +406,12 @@ def main(argv=None):
                      help="explicit reference sign relative to --current per known wiring convention")
     cli.add_argument("--max-current-disagreement-a",
                      help="maximum absolute signed current difference in amps at every declared row")
+    cli.add_argument("--differential-high",
+                     help="exact Data Name of measured positive leg relative to a common node")
+    cli.add_argument("--differential-low",
+                     help="exact Data Name of measured negative leg relative to the same node")
+    cli.add_argument("--max-differential-residual-v",
+                     help="max absolute residual between measured terminal V and high minus low, in volts")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -398,7 +439,10 @@ def main(argv=None):
                     terminal_voltage_tolerance_v=args.terminal_voltage_tolerance_v,
                     reference_current=args.reference_current,
                     reference_current_polarity=args.reference_current_polarity,
-                    max_current_disagreement_a=args.max_current_disagreement_a)
+                    max_current_disagreement_a=args.max_current_disagreement_a,
+                    differential_high=args.differential_high,
+                    differential_low=args.differential_low,
+                    max_differential_residual_v=args.max_differential_residual_v)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
