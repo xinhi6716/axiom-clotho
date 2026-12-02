@@ -31,7 +31,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             terminal_voltage_center_v=None, terminal_voltage_tolerance_v=None,
             reference_current=None, reference_current_polarity=None,
             max_current_disagreement_a=None, differential_high=None,
-            differential_low=None, max_differential_residual_v=None):
+            differential_low=None, max_differential_residual_v=None,
+            shunt_high=None, shunt_low=None, shunt_resistance_ohm=None,
+            max_shunt_residual_v=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -41,6 +43,11 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     referred to a common node and the declared high-minus-low convention.
     Passing establishes algebraic agreement only; shared errors or
     computing terminal voltage from those same channels can conceal faults.
+    The shunt gate compares two measured nodes referred to a common node
+    against R times the measured current through a known constant resistor.
+    The declared wiring gives positive current from high to low. It checks
+    consistency only, not channel independence, simultaneity or resistance
+    calibration. Freeze a voltage tolerance that accounts for these errors.
     """
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -124,6 +131,20 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         if not bound_v or Decimal(bound_v) < 0:
             raise ValueError("--max-differential-residual-v must be nonnegative")
         differential_limit = Fraction(Decimal(bound_v))
+    shunt_options = (shunt_high, shunt_low, shunt_resistance_ohm, max_shunt_residual_v)
+    shunt = None
+    if any(option is not None for option in shunt_options):
+        if not require_declared_extent or any(option is None for option in shunt_options):
+            raise ValueError("shunt closure requires --shunt-high, --shunt-low, "
+                             "--shunt-resistance-ohm, --max-shunt-residual-v and "
+                             "--require-declared-extent")
+        resistance = _in_si(shunt_resistance_ohm, 0, "--shunt-resistance-ohm")
+        residual = _in_si(max_shunt_residual_v, 0, "--max-shunt-residual-v")
+        if not resistance or Decimal(resistance) <= 0:
+            raise ValueError("--shunt-resistance-ohm must be strictly positive")
+        if not residual or Decimal(residual) < 0:
+            raise ValueError("--max-shunt-residual-v must be nonnegative")
+        shunt = Fraction(Decimal(resistance)), Fraction(Decimal(residual))
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
     allowed_status = None
@@ -145,6 +166,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         selected.append(reference_current)
     if differential_limit is not None:
         selected.extend((differential_high, differential_low))
+    if shunt is not None:
+        selected.extend((shunt_high, shunt_low))
     if len(set(selected)) != len(selected):
         raise ValueError("selected channels must refer to different columns")
     for name in selected:
@@ -205,6 +228,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     if differential_limit is not None:
         units_to_check.extend((name, channels[name][1], VOLTAGE_UNITS)
                               for name in (differential_high, differential_low))
+    if shunt is not None:
+        units_to_check.extend((name, channels[name][1], VOLTAGE_UNITS)
+                              for name in (shunt_high, shunt_low))
     for name, unit, allowed in units_to_check:
         if unit not in allowed:
             raise ValueError(f"Data Unit for {name!r} is {unit!r}; expected "
@@ -330,6 +356,24 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     raise ValueError(f"line {line_number}: measured differential residual for "
                                      f"{voltage!r} vs {differential_high!r} minus {differential_low!r} "
                                      f"exceeds --max-differential-residual-v {bound_v}")
+            if shunt is not None:
+                line_number = sample["source_line_end"]
+                observed = []
+                for name, units in ((shunt_high, VOLTAGE_UNITS), (shunt_low, VOLTAGE_UNITS),
+                                    (current, CURRENT_UNITS)):
+                    column, unit, _ = channels[name]
+                    label = f"line {line_number}, {name}"
+                    value = _in_si(sample["values"][column], units[unit], label)
+                    if not value:
+                        raise ValueError(f"{label}: missing measured value for shunt closure")
+                    observed.append(Fraction(Decimal(value)))
+                high, low, measured_current = observed
+                r_ohm, limit = shunt
+                if abs(high - low - r_ohm * measured_current) > limit:
+                    raise ValueError(f"line {line_number}: measured shunt residual for "
+                                     f"{shunt_high!r} minus {shunt_low!r} versus "
+                                     f"resistance times signed {current!r} exceeds "
+                                     f"--max-shunt-residual-v {residual}")
             if endpoint_limits is not None and ordinal in (0, selected_count - 1):
                 endpoint = []
                 for name, power in ((voltage, VOLTAGE_UNITS[voltage_unit]),
@@ -412,6 +456,15 @@ def main(argv=None):
                      help="exact Data Name of measured negative leg relative to the same node")
     cli.add_argument("--max-differential-residual-v",
                      help="max absolute residual between measured terminal V and high minus low, in volts")
+    cli.add_argument("--shunt-high",
+                     help="exact Data Name of measured shunt node from which positive current flows")
+    cli.add_argument("--shunt-low",
+                     help="exact Data Name of the other measured shunt node, same voltage reference")
+    cli.add_argument("--shunt-resistance-ohm",
+                     help="known positive constant series shunt resistance, in ohms")
+    cli.add_argument("--max-shunt-residual-v",
+                     help="max absolute residual between the shunt voltage drop and R times "
+                          "measured current, in volts; the shunt columns are not exported")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -442,7 +495,10 @@ def main(argv=None):
                     max_current_disagreement_a=args.max_current_disagreement_a,
                     differential_high=args.differential_high,
                     differential_low=args.differential_low,
-                    max_differential_residual_v=args.max_differential_residual_v)
+                    max_differential_residual_v=args.max_differential_residual_v,
+                    shunt_high=args.shunt_high, shunt_low=args.shunt_low,
+                    shunt_resistance_ohm=args.shunt_resistance_ohm,
+                    max_shunt_residual_v=args.max_shunt_residual_v)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
