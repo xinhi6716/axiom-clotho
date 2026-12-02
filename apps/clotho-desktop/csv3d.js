@@ -25,6 +25,8 @@ function exactDecimalKey(text){
   return (negative?'-':'')+significant+'e'+(Number(e||0)-fraction.length+digits.length-significant.length);
 }
 const missing=s=>/^(?:|na|n\/a|null|nan)$/i.test(s.trim());
+const axisIssue=s=>missing(s)?'missing':decimal.test(s.trim())?'outOfRange':'nonDecimal';
+const axisIssueLabel={missing:'缺值',nonDecimal:'非數值',outOfRange:'超出可繪範圍'};
 function labels(values){
   const distinct=new Set(values).size;
   // Round the displayed labels only when finite, distinct values remain distinguishable.
@@ -238,8 +240,7 @@ function recalibrate(){
         skipped++;
         for(let j=0;j<3;j++)if(!Number.isFinite(v[j])){
           const field=r.row[xyz[j]];
-          const reason=missing(field)?'missing':decimal.test(field.trim())?'outOfRange':'nonDecimal';
-          axisExclusions[j][reason]++;
+          axisExclusions[j][axisIssue(field)]++;
         }
         if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);
         continue;
@@ -456,7 +457,11 @@ $('pointJumpForm').onsubmit=e=>{
   let lo=0,hi=points.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(points[mid].k<n-1)lo=mid+1;else hi=mid;}
   if(points[lo]?.k!==n-1){
-    unavailable('資料列 '+n+' 未顯示：可能是所選軸資料不足，或已抽樣略過。可在原始資料預覽查看該列。');
+    const r=dataset.data[n-1];
+    const issues=graph.xyz.flatMap((i,j)=>i!==rowAxis&&!Number.isFinite(num(r.row[i]))?
+      [axisLabels[j]+' 軸'+axisIssueLabel[axisIssue(r.row[i])]]:[]);
+    unavailable('資料列 '+n+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
+      (issues.length?issues.join('、'):'軸值有效，但已抽樣略過')+'。可在原始資料預覽查看該列。');
     previewRows(n-1);return;
   }
   inspected=lo;updateInspector();schedule();

@@ -74,10 +74,16 @@ const demoDownload=async name=>{
   assert.match(txt(previewFocus()),/3 · 來源第 4 行（檢視中） 3 4 5/);
   assert.match(render(),/strokeRect/);
   jump('2');assert.match(t('pointInfo').textContent,/資料列 2 未顯示/);
+  assert.match(t('pointInfo').textContent,/來源第 3 行.*Y 軸缺值/);
+  assert.doesNotMatch(t('pointInfo').textContent,/抽樣/);
   assert.match(txt(previewFocus()),/2 · 來源第 3 行（檢視中） 2 ∅ 4/);
   assert.doesNotMatch(render(),/strokeRect/);
   jump('2e0');assert.match(t('pointInfo').textContent,/不是檔案行號/);
   assert.equal(previewFocus(),undefined);
+  await t('file').onchange({target:{files:[csv('reason.csv',Buffer.from('x,y,z\n1,2,3\nprivate-token,1e999,NaN\n3,4,5'))]}});
+  jump('2');
+  assert.match(t('pointInfo').textContent,/X 軸非數值、Y 軸超出可繪範圍、Z 軸缺值/);
+  assert.doesNotMatch(t('pointInfo').textContent,/private-token|1e999|NaN|抽樣/);
   const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
   await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
   assert.equal(t('sampleCsv').hidden,true);
@@ -360,7 +366,7 @@ const demoDownload=async name=>{
   assert.equal(sampledView.points.filter(p=>p.previousDisplayedRecord===p.record-1).length,6000);
   const displayedRecords=new Set(sampledView.points.map(p=>p.record));
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
-  jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/已抽樣略過/);
+  jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
   jump('12002');assert.match(t('pointInfo').textContent,/顯示點 12000 \/ 12000/);
   assert.match(t('pointInfo').textContent,/資料列 12002/);
