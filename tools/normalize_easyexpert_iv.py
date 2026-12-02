@@ -11,14 +11,38 @@ import tempfile
 
 if __package__:
     from .normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, _in_si, normalize,
-                                   open_measurement_text, publish_measurement_csv)
+                                   measurement_rows, open_measurement_text, publish_measurement_csv)
     from .read_easyexpert_tagged import read_export
 else:
     from normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, _in_si, normalize,
-                                  open_measurement_text, publish_measurement_csv)
+                                  measurement_rows, open_measurement_text, publish_measurement_csv)
     from read_easyexpert_tagged import read_export
 
 DELIMITERS = {"comma": ",", "tab": "\t"}
+
+
+def _read_command_plan(path, expected_sha256, count):
+    """Require one signed voltage in volts per original zero-based row."""
+    try:
+        with open_measurement_text(path, expected_sha256) as source:
+            records = measurement_rows(csv.reader(source, strict=True))
+            if next(records, None) != ["index", "planned_command_V"]:
+                raise ValueError("expected exact header index,planned_command_V")
+            values = []
+            for ordinal, row in enumerate(records):
+                if ordinal >= count:
+                    raise ValueError(f"more than {count} selected planned rows")
+                if len(row) != 2 or row[0] != str(ordinal):
+                    raise ValueError(f"expected exact zero-based index {ordinal} and one voltage")
+                value = _in_si(row[1], 0, f"index {ordinal}")
+                if not value:
+                    raise ValueError(f"index {ordinal}: missing planned command voltage")
+                values.append(Fraction(Decimal(value)))
+            if len(values) != count:
+                raise ValueError(f"expected {count} rows, got {len(values)}")
+            return values
+    except (OSError, csv.Error, ValueError) as exc:
+        raise ValueError(f"command plan: {exc}") from exc
 
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
@@ -33,7 +57,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             max_current_disagreement_a=None, differential_high=None,
             differential_low=None, max_differential_residual_v=None,
             shunt_high=None, shunt_low=None, shunt_resistance_ohm=None,
-            max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None):
+            max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None,
+            command_plan=None, command_plan_sha256=None, max_command_plan_error_v=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -52,6 +77,18 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     only in their declared capture-local origin. It neither estimates an
     offset across captures nor certifies the ADC integration aperture.
     """
+    command_plan_limit = None
+    plan_options = (command_plan, command_plan_sha256, max_command_plan_error_v)
+    if any(option is not None for option in plan_options):
+        if (not require_declared_extent or commanded_voltage is None
+                or any(option is None for option in plan_options)):
+            raise ValueError("command plan comparison requires --command-plan, --command-plan-sha256, "
+                             "--max-command-plan-error-v, --commanded-voltage and "
+                             "--require-declared-extent")
+        bound = _in_si(max_command_plan_error_v, 0, "--max-command-plan-error-v")
+        if not bound or Decimal(bound) < 0:
+            raise ValueError("--max-command-plan-error-v must be nonnegative")
+        command_plan_limit = Fraction(Decimal(bound))
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
     if require_complete_increasing_time and time_channel is None:
@@ -275,6 +312,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                              f"Dimension1 {selected_count} matching the selected I/V rows; "
                              f"got {command_size!r}")
 
+    planned_commands = (_read_command_plan(command_plan, command_plan_sha256, selected_count)
+                        if command_plan_limit is not None else None)
+
     # A CSV adapter feeds the same strict numeric conversion as plain I/V CSV.
     # Prefix/suffix metadata has already been stripped by the narrow reader.
     indices = [channels[name][0] for name in selected]
@@ -289,6 +329,16 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         previous_line = None
         first_endpoint = None
         for ordinal, sample in enumerate(selected_samples()):
+            if planned_commands is not None:
+                line = sample["source_line_end"]
+                value = _in_si(sample["values"][channels[commanded_voltage][0]],
+                               VOLTAGE_UNITS[command_unit], f"line {line}, {commanded_voltage}")
+                if not value:
+                    raise ValueError(f"line {line}: missing exported command voltage "
+                                     f"for command plan index {ordinal}")
+                if abs(Fraction(Decimal(value)) - planned_commands[ordinal]) > command_plan_limit:
+                    raise ValueError(f"line {line}: exported command voltage at index {ordinal} "
+                                     "exceeds --max-command-plan-error-v")
             if require_complete_iv:
                 for name, role in ((voltage, "voltage"), (current, "current")):
                     if not sample["values"][channels[name][0]].strip():
@@ -445,6 +495,11 @@ def main(argv=None):
                      help="inclusive latest timestamp within the same origin; rejects rather than trimming")
     cli.add_argument("--commanded-voltage",
                      help="exact optional command Data Name; declares --voltage is separately measured terminal voltage")
+    cli.add_argument("--command-plan", type=Path,
+                     help="separate frozen CSV with index,planned_command_V for each selected row")
+    cli.add_argument("--command-plan-sha256", help="independently frozen full raw-byte plan SHA-256")
+    cli.add_argument("--max-command-plan-error-v",
+                     help="inclusive nonnegative absolute command-to-plan tolerance in volts")
     cli.add_argument("--terminal-minus-command", action="store_true",
                      help="append measured minus commanded voltage only on explicitly timed rows")
     cli.add_argument("--require-declared-extent", action="store_true",
@@ -524,7 +579,9 @@ def main(argv=None):
                     shunt_resistance_ohm=args.shunt_resistance_ohm,
                     max_shunt_residual_v=args.max_shunt_residual_v,
                     time_window_min_s=args.time_window_min_s,
-                    time_window_max_s=args.time_window_max_s)
+                    time_window_max_s=args.time_window_max_s,
+                    command_plan=args.command_plan, command_plan_sha256=args.command_plan_sha256,
+                    max_command_plan_error_v=args.max_command_plan_error_v)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

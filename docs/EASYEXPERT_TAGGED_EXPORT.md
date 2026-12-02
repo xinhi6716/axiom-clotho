@@ -195,3 +195,37 @@ digest separately before collection and pass it to
 The reported digest is useful for comparing or recording the exact plan but
 does not establish when it was created. Neither the roster nor the pin proves
 source data authenticity, export contents, or independent acquisitions.
+
+### Check an exported command against the frozen recipe
+
+A measured voltage close to the exported command does not show that the
+correct recipe was used: both can agree on the wrong interior setpoint.
+Before acquisition, save a separate comma CSV with an exact
+`index,planned_command_V` header and one signed voltage in volts for each
+zero-based planned record, in order. Archive its raw-byte SHA-256 separately.
+For example, three planned commands could be:
+
+```csv
+index,planned_command_V
+0,-0.125
+1,0
+2,-0.125
+```
+
+```sh
+python tools/normalize_easyexpert_iv.py my-export.txt normalized.csv --delimiter tab \
+  --voltage Sense --current Current --commanded-voltage Force --require-declared-extent \
+  --command-plan planned.csv --command-plan-sha256 "$FROZEN_PLAN_SHA256" \
+  --max-command-plan-error-v 0.0005
+```
+
+The plan must contain exactly the selected extent, including repeated
+setpoints. Every exported command must be present and within the inclusive
+absolute tolerance after unit conversion. Rejection publishes no normalized
+CSV and does not change the raw export. This checks command values by original
+record ordinal; it neither matches by nearest voltage nor certifies the
+measured terminal voltage, physical timing, or absolute sample identity.
+If the frozen recipe cannot be mapped to the actual exported ordinal (for
+example, because a mode skips planned slots), do not use this as an
+alignment substitute. Use `--source-sha256` to separately pin the raw export
+and the measured-voltage and timing gates when those checks are required.
