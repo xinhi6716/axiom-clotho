@@ -34,3 +34,14 @@ and the reported largest output gap use binary64. The maximum output gap is not 
 a comparison under smaller internal steps and record simulator/compiler
 versions separately. Passing this fixture validates only this equation,
 initialization, and trace conventions; it is not validation of RRAM physics.
+
+## Native ngspice control
+
+With a separately installed ngspice, run `python tools/run_compact_state_ngspice.py`
+(or supply `--ngspice /path/to/ngspice`). It runs a fixed synthetic RC with a
+separate replicated voltage port, so the port current excludes state-capacitor
+charging. It compares native adaptive samples at three internal maximum steps
+without rewriting their timestamps. It starts from the default quiescent
+operating point (no UIC) and does not request interpolated output. Run-directory
+files are transient; output is a JSON comparison, not a physical measurement.
+This is a native control, not a Verilog-A compiler, OSDI plugin, or Xyce test.
