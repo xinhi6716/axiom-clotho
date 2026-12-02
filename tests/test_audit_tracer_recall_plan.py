@@ -117,3 +117,58 @@ class TracerRecallTests(unittest.TestCase):
             self.assertIn("invalid VAR2 No. of Steps", self.call(record, code=2))
         del record["secondary_sweep"]["recalled"]
         self.assertIn("expected object", self.call(record, code=2))
+
+    def primary(self, record):
+        source = {"channel_id": "SMU1", "unit": "V", "sweep_mode": "LIN-DBL",
+                  "steps": 101, "interlacing": 1}
+        recalled = {"channel_id": "SMU1", "unit": "V", "direction": "double",
+                    "spacing": "LINEAR", "steps": 101}
+        record["primary_grid"] = {"source": source, "recalled": recalled}
+        return source, recalled
+
+    def test_primary_grid_catches_same_endpoints_but_dropped_return_and_step_change(self):
+        record = self.fixture()
+        _, recalled = self.primary(record)
+        control = self.call(record)
+        self.assertFalse(control["full_protocol_equivalence_assessed"])
+        self.assertTrue(control["var1_grid_comparison"]["step_count_compared"])
+        recalled.update(direction="single", steps=51)
+        out = self.call(record, code=1)
+        self.assertEqual(out["status"], "NOT_PRESERVED")
+        self.assertEqual(out["var1_grid_comparison"]["differing_fields"], ["direction", "steps"])
+        self.assertEqual(out["reasons"], ["recalled_var1_grid_differs_from_source"])
+
+    def test_primary_grid_catches_channel_unit_and_spacing_family(self):
+        record = self.fixture()
+        _, recalled = self.primary(record)
+        recalled.update(channel_id="SMU2", unit="A", spacing="LOG25")
+        out = self.call(record, code=1)
+        self.assertEqual(out["var1_grid_comparison"]["differing_fields"],
+                         ["channel_id", "unit", "spacing_family"])
+        self.assertFalse(out["var1_grid_comparison"]["step_count_compared"])
+
+    def test_primary_grid_refuses_to_certify_log_or_interlaced_grid(self):
+        for mode, spacing, interlacing, why in [
+            ("LOG-DBL", "LOG50", 1, "nonlinear_point_grid_not_compared"),
+            ("LIN-DBL", "LINEAR", 3, "interlaced_point_grid_not_compared"),
+        ]:
+            with self.subTest(mode=mode, interlacing=interlacing):
+                record = self.fixture()
+                source, recalled = self.primary(record)
+                source.update(sweep_mode=mode, interlacing=interlacing)
+                recalled["spacing"] = spacing
+                out = self.call(record, code=1)
+                self.assertEqual(out["status"], "CHECKED_SUBSET_UNVERIFIED")
+                self.assertEqual(out["var1_grid_comparison"]["unverified"], [why])
+                self.assertEqual(out["reasons"], [])
+
+    def test_primary_grid_rejects_partial_and_invalid_settings(self):
+        record = self.fixture()
+        source, _ = self.primary(record)
+        for value in (0, True, 101):
+            with self.subTest(value=value):
+                source["interlacing"] = value
+                self.assertIn("invalid VAR1 No. of Steps", self.call(record, code=2))
+        source["interlacing"] = 1
+        del record["primary_grid"]["recalled"]
+        self.assertIn("expected object", self.call(record, code=2))

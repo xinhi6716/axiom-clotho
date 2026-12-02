@@ -1,7 +1,7 @@
 """Audit recorded Tracer-to-Quick-Test sweep settings, not waveforms.
 
 Keysight EasyEXPERT User's Guide Vol. 1, Edition 5, printed pp. 1-57,
-1-58 and 1-73 (PDF pp. 73, 74 and 89):
+1-58, 1-73, and 2-11 (PDF pp. 72–74, 89, and 185):
 https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=89
 
 Use one JSON evidence file, with source and recalled values transcribed from
@@ -18,6 +18,17 @@ Omit the field if either setup has unknown VAR2 settings. The guide describes
 VAR2 Start/Stop/No. of Steps as effective even in short mode. This comparison
 does not assume Quick Test necessarily preserves these settings, infer a
 point sequence, or test the achieved waveform.
+
+Optional root field `primary_grid` contains paired metadata. Both sides use
+`channel_id` (common physical naming), `unit` ("V" or "A"), and `steps`
+(displayed No. of Steps). Source also uses `sweep_mode` (LIN-SGL, LIN-DBL,
+LOG-SGL, LOG-DBL) and `interlacing` (effective positive integer); recalled
+uses `direction` (single or double) and `spacing` (LINEAR, LOG10, LOG25,
+LOG50). Step counts are compared only for non-interlaced linear source and
+linear recall. A documented change is classified NOT_PRESERVED; otherwise
+an interlaced or log comparison with incomplete grid comparability is
+CHECKED_SUBSET_UNVERIFIED (exit 1). No commanded samples are reconstructed.
+Omit the entire field if either setup lacks independently observed settings.
 """
 from __future__ import annotations
 
@@ -59,14 +70,61 @@ def pair(start_stop):
     return {key: str(value) for key, value in zip(("start", "stop"), start_stop)}
 
 
+def checked_channel(value):
+    if (type(value) is not str or not value or len(value) > 64
+            or value != value.strip() or not value.isprintable()):
+        raise ValueError("channel_id must be a bounded physical-channel name")
+    return value
+
+
+def primary_comparison(section):
+    fields(section, "source recalled")
+    src, dst = section["source"], section["recalled"]
+    fields(src, "channel_id unit sweep_mode steps interlacing")
+    fields(dst, "channel_id unit direction spacing steps")
+    modes = {"LIN-SGL": ("linear", "single"), "LIN-DBL": ("linear", "double"),
+             "LOG-SGL": ("log", "single"), "LOG-DBL": ("log", "double")}
+    if type(src["sweep_mode"]) is not str or src["sweep_mode"] not in modes:
+        raise ValueError("invalid source VAR1 sweep_mode")
+    if dst["direction"] not in ("single", "double"):
+        raise ValueError("invalid recalled VAR1 direction")
+    if dst["spacing"] not in ("LINEAR", "LOG10", "LOG25", "LOG50"):
+        raise ValueError("invalid recalled VAR1 spacing")
+    for value, maximum in ((src["steps"], 2500), (dst["steps"], None), (src["interlacing"], 100)):
+        if type(value) is not int or value < 1 or (maximum is not None and value > maximum):
+            raise ValueError("invalid VAR1 No. of Steps or interlacing count")
+    for side in (src, dst):
+        checked_channel(side["channel_id"])
+        if side["unit"] not in ("V", "A"):
+            raise ValueError("VAR1 unit must be V or A")
+    spacing, direction = modes[src["sweep_mode"]]
+    dst_spacing = "linear" if dst["spacing"] == "LINEAR" else "log"
+    differences = [key for key in ("channel_id", "unit") if src[key] != dst[key]]
+    if direction != dst["direction"]:
+        differences.append("direction")
+    if spacing != dst_spacing:
+        differences.append("spacing_family")
+    unverified = []
+    if spacing != "linear" or dst_spacing != "linear":
+        unverified.append("nonlinear_point_grid_not_compared")
+    if src["interlacing"] != 1:
+        unverified.append("interlaced_point_grid_not_compared")
+    if not unverified and src["steps"] != dst["steps"]:
+        differences.append("steps")
+    return {
+        "source": src,
+        "recalled": dst,
+        "differing_fields": differences,
+        "step_count_compared": not unverified,
+        "unverified": unverified,
+    }
+
+
 def secondary_schedule(value, *, source):
     if value is None:
         return None
     fields(value, "channel_id unit start stop steps")
-    channel = value["channel_id"]
-    if (type(channel) is not str or not channel or len(channel) > 64
-            or channel != channel.strip() or not channel.isprintable()):
-        raise ValueError("VAR2 channel_id must be a bounded physical-channel name")
+    channel = checked_channel(value["channel_id"])
     steps = value["steps"]
     if type(steps) is not int or steps < 1 or (source and steps > 101):
         raise ValueError("invalid VAR2 No. of Steps")
@@ -83,7 +141,10 @@ def secondary_schedule(value, *, source):
 
 def audit(record):
     secondary_declared = type(record) is dict and "secondary_sweep" in record
-    fields(record, "source recalled secondary_sweep" if secondary_declared else "source recalled")
+    primary_declared = type(record) is dict and "primary_grid" in record
+    fields(record, "source recalled"
+           + (" secondary_sweep" if secondary_declared else "")
+           + (" primary_grid" if primary_declared else ""))
     source, recalled = record["source"], record["recalled"]
     fields(source, "var1_start var1_stop dual_polarity var1_hold_s effective_var2_hold_s")
     fields(recalled, "mode var1_start var1_stop hold_s")
@@ -127,8 +188,16 @@ def audit(record):
             "differing_fields": differences,
         }
         scope = scope.removesuffix(" only") + ", and declared VAR2 schedule settings only"
+    primary = primary_comparison(record["primary_grid"]) if primary_declared else None
+    if primary is not None:
+        scope = scope.removesuffix(" only") + ", and declared VAR1 grid settings only"
+        if primary["differing_fields"]:
+            reasons.append("recalled_var1_grid_differs_from_source")
+    status = "NOT_PRESERVED" if reasons else "CHECKED_SUBSET_PRESERVED"
+    if not reasons and primary is not None and primary["unverified"]:
+        status = "CHECKED_SUBSET_UNVERIFIED"
     result = {
-        "status": "NOT_PRESERVED" if reasons else "CHECKED_SUBSET_PRESERVED",
+        "status": status,
         "scope": scope,
         "full_protocol_equivalence_assessed": False,
         "reasons": reasons,
@@ -142,6 +211,8 @@ def audit(record):
     }
     if secondary_declared:
         result["var2_schedule_comparison"] = secondary_comparison
+    if primary is not None:
+        result["var1_grid_comparison"] = primary
     return result
 
 
