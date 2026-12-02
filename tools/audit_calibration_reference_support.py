@@ -251,11 +251,40 @@ def window_receipt(window):
     }
 
 
+def quarantine_counterfactual(domain, units, max_invalid, required_units, key, *, radius=None, probe=None):
+    """Force one frozen unit to fail without dropping it from the denominator."""
+    if key not in units:
+        raise ValueError(f"unknown quarantine reference or failure unit ID: {key}")
+    altered = dict(units)
+    altered[key] = (domain[1], domain[0] - 1)  # Empty intersection, counted once.
+    scalar = fixed_cohort_centers(domain, altered, max_invalid, 0, required_units)
+
+    def serialize(intervals):
+        return [list(map(str, piece)) for piece in intervals]
+
+    def contains(intervals):
+        return any(a <= probe <= b for a, b in intervals)
+
+    report = {"quarantined_id": key, "offset_support_exact": serialize(scalar),
+              "mandatory_anchor_quarantined": key in required_units}
+    if probe is not None:
+        report["probe_admissible"] = contains(scalar)
+    if radius is not None:
+        pointwise = _neighborhood_centers(scalar, radius)
+        fixed = fixed_cohort_centers(domain, altered, max_invalid, radius, required_units)
+        report.update({"pointwise_center_support_exact": serialize(pointwise),
+                       "fixed_cohort_center_support_exact": serialize(fixed)})
+        if probe is not None:
+            report["probe_pointwise_admissible"] = contains(pointwise)
+            report["probe_fixed_cohort_admissible"] = contains(fixed)
+    return report
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
           minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False,
-          explain_probe_neighborhood=False):
+          explain_probe_neighborhood=False, quarantine_id=None):
     if explain_probe_neighborhood and (probe_offset is None or perturbation_radius is None):
         raise ValueError("probe neighborhood witness requires a probe offset and perturbation radius")
     if fixed_perturbation_cohort and perturbation_radius is None:
@@ -400,6 +429,11 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                     None if probe_minimum is None else max(0, probe_minimum - max_invalid))
             neighborhood["minimum_pointwise_fault_budget"] = diagnostic
         report["perturbation_neighborhood"] = neighborhood
+    if quarantine_id is not None:
+        report["quarantine_counterfactual"] = quarantine_counterfactual(
+            domain, units, max_invalid, required_units, quarantine_id,
+            radius=None if perturbation_radius is None else radius,
+            probe=None if probe_offset is None else x)
     return report
 
 
@@ -442,6 +476,8 @@ def main(argv=None):
                         help="require the named frozen reference/failure unit, without changing the budget; repeatable")
     parser.add_argument("--require-admissible", action="store_true",
                         help="emit JSON but exit 1 if the requested support or probe fails")
+    parser.add_argument("--quarantine-id", metavar="ID",
+                        help="diagnose forcing one frozen unit to fail, without changing the actual audit")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -452,7 +488,8 @@ def main(argv=None):
                        maximum_perturbation_radius=args.maximum_perturbation_radius,
                        minimum_fixed_cohort_fault_budget=args.minimum_fixed_cohort_fault_budget,
                        minimum_pointwise_fault_budget=args.minimum_pointwise_fault_budget,
-                       explain_probe_neighborhood=args.explain_probe_neighborhood)
+                       explain_probe_neighborhood=args.explain_probe_neighborhood,
+                       quarantine_id=args.quarantine_id)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

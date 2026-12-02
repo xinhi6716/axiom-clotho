@@ -18,6 +18,37 @@ CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_s
 
 
 class CalibrationReferenceSupportTests(unittest.TestCase):
+    def test_quarantine_preserves_budget_denominator_and_actual_gate(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"a1,A,-2,2\na2,A,-1,2\nb,B,-2,0\nc,C,0,2\n")
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "refs.csv"
+            p.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(p), "--references-sha256",
+                   sha256(raw).hexdigest(), "--offset-low=-2", "--offset-high=2",
+                   "--grouped-fault-units", "--max-invalid", "1", "--require-admissible",
+                   "--probe-offset", "1", "--perturbation-radius", "0.5", "--fixed-perturbation-cohort"]
+            def call(*args):
+                return subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+            baseline = call()
+            mutated = call("--quarantine-id", "A")
+            self.assertEqual((baseline.returncode, mutated.returncode), (0, 0))
+            report = json.loads(mutated.stdout)
+            q = report.pop("quarantine_counterfactual")
+            self.assertEqual(report, json.loads(baseline.stdout))
+            # Removing A from both numerator and denominator would pass at 1.
+            self.assertEqual(q["offset_support_exact"], [["0", "0"]])
+            self.assertFalse(q["probe_admissible"])
+            self.assertFalse(q["probe_fixed_cohort_admissible"])
+            self.assertEqual(q["pointwise_center_support_exact"], [])
+            self.assertEqual(q["fixed_cohort_center_support_exact"], [])
+            self.assertEqual(call("--quarantine-id", "a1").returncode, 2)
+            required = call("--quarantine-id", "A", "--require-valid", "A")
+            self.assertEqual(required.returncode, 0)
+            q = json.loads(required.stdout)["quarantine_counterfactual"]
+            self.assertTrue(q["mandatory_anchor_quarantined"])
+            self.assertEqual(q["offset_support_exact"], [])
+
     def test_neighborhood_witness_reports_open_gap_and_permanent_group_failure(self):
         raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
                b"l,L,-2,-1\nr,R,1,2\nw,W,-2,2\n"

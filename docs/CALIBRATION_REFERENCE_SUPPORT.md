@@ -161,3 +161,13 @@ at the chosen worst-count point. If the neighborhood lies partly outside the
 hard domain, no pointwise witness is reported. This does not change the
 existing admission decisions or report without the option, and does not
 identify a physical cause for disagreement.
+
+Use `--quarantine-id ID` to ask what support would survive if one frozen
+reference (or an entire failure unit in grouped mode) were always invalid.
+The unit stays in the denominator and consumes one slot in the same budget,
+so this is not leave-one-out with a smaller reference roster. Quarantining a
+mandatory anchor gives empty counterfactual support. The diagnostic includes
+scalar support, and with a radius includes pointwise and fixed-cohort center
+support. With a probe it also reports the counterfactual decisions. It never
+changes the original report's admissibility or CLI exit status; an unknown
+ID is an input error.
