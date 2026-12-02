@@ -2,6 +2,7 @@
 """Audit exact scalar calibration support under a frozen reference fault budget."""
 
 import argparse
+from bisect import bisect_right
 from collections import Counter
 import csv
 import hashlib
@@ -491,6 +492,53 @@ def minimum_scenario_fault_budget(domain, units, required_units, scenarios, radi
     return possible
 
 
+def frozen_probe_grid(raw, digest):
+    """Hash-pin the executable offsets; aliases of one exact offset are invalid."""
+    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError("probe grid SHA-256 invalid or mismatched")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != ["offset"]:
+        raise ValueError("probe grid: expected header offset")
+    values = set()
+    for row in reader:
+        if len(row) != 1:
+            raise ValueError(f"probe grid line {reader.line_num}: expected one offset")
+        value = exact_decimal(row[0], "probe grid offset")
+        if value in values:
+            raise ValueError("duplicate exact probe grid offset")
+        values.add(value)
+    if not values:
+        raise ValueError("probe grid is empty")
+    return sorted(values)
+
+
+def minimum_probe_cover(support, grid, distance):
+    """Minimum closed equal-radius cover, choosing only admissible probe centers."""
+    active = [x for x in sorted(grid) if any(lo <= x <= hi for lo, hi in support)]
+    selected = []
+    reach = None
+    for lo, hi in support:
+        frontier = lo if reach is None else max(lo, reach)
+        if reach is not None and reach >= hi:
+            continue
+        while True:
+            # Exchange principle: of all intervals that contain the first
+            # uncovered boundary, take the one reaching farthest right.
+            i = bisect_right(active, frontier + distance) - 1
+            if i < 0 or active[i] + distance < frontier or (
+                    active[i] + distance == frontier and frontier < hi):
+                # No interval can cover the point or advance into the component.
+                return active, None, frontier
+            x = active[i]
+            selected.append(x)
+            reach = x + distance
+            if reach >= hi:
+                break
+            frontier = reach
+    return active, selected, None
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -498,7 +546,13 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           explain_probe_neighborhood=False, quarantine_id=None,
           quarantine_set_ids=(), quarantine_set_count=None,
           quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None,
-          minimum_scenario_quarantine_fault_budget=False):
+          minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
+          probe_grid_sha256=None, probe_grid_max_distance=None):
+    grid_requested = any(x is not None for x in
+                         (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance))
+    if grid_requested and any(x is None for x in
+                              (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance)):
+        raise ValueError("probe grid planning requires a file, SHA-256 and maximum distance")
     if (quarantine_scenarios_raw is None) != (quarantine_scenarios_sha256 is None):
         raise ValueError("quarantine scenarios diagnostic requires a file and its SHA-256")
     if minimum_scenario_quarantine_fault_budget and (
@@ -669,6 +723,49 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
         if minimum_scenario_quarantine_fault_budget:
             report["scenario_quarantine_counterfactual"]["minimum_shared_center_fault_budget"] = (
                 minimum_scenario_fault_budget(domain, units, required_units, scenarios, radius, max_invalid))
+    if grid_requested:
+        grid = frozen_probe_grid(probe_grid_raw, probe_grid_sha256)
+        distance = exact_decimal(probe_grid_max_distance, "probe grid maximum distance")
+        if distance < 0:
+            raise ValueError("probe grid maximum distance must be nonnegative")
+        target = support
+        mode = "scalar"
+        if quarantine_scenarios_raw is not None:
+            for members in scenarios.values():
+                altered = dict(units)
+                for key in members:
+                    altered[key] = (domain[1], domain[0] - 1)
+                target = intersect_support(target, fixed_cohort_centers(
+                    domain, altered, max_invalid, 0, required_units))
+        if perturbation_radius is not None:
+            if fixed_perturbation_cohort:
+                mode = "fixed_cohort"
+                target = fixed_cohort_centers(domain, units, max_invalid, radius, required_units)
+                if quarantine_scenarios_raw is not None:
+                    for members in scenarios.values():
+                        altered = dict(units)
+                        for key in members:
+                            altered[key] = (domain[1], domain[0] - 1)
+                        target = intersect_support(target, fixed_cohort_centers(
+                            domain, altered, max_invalid, radius, required_units))
+            else:
+                mode = "pointwise"
+                target = _neighborhood_centers(target, radius)
+        active, selected, stopped = minimum_probe_cover(target, grid, distance)
+        report["probe_grid_plan"] = {
+            "mode": mode,
+            "includes_frozen_quarantine_scenarios": quarantine_scenarios_raw is not None,
+            "probe_grid_sha256": probe_grid_sha256,
+            "maximum_distance_exact": str(distance),
+            "target_support_exact": [list(map(str, pair)) for pair in target],
+            "candidate_count": len(grid),
+            "admissible_candidate_count": len(active),
+            "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                       "UNCOVERED_SUPPORT" if selected is None else "COVERED"),
+            "minimum_probe_count": None if not target or selected is None else len(selected),
+            "selected_offsets_exact": None if not target or selected is None else list(map(str, selected)),
+            "uncovered_frontier_exact": None if stopped is None else str(stopped),
+        }
     return report
 
 
@@ -723,6 +820,10 @@ def main(argv=None):
                         help="pin the exact scenario file before running the diagnostic")
     parser.add_argument("--minimum-scenario-quarantine-fault-budget", action="store_true",
                         help="find least worst-scenario budget at a shared center and the requested radius")
+    parser.add_argument("--probe-grid", type=Path, metavar="CSV",
+                        help="plan the smallest executable probe cover on exact admissible support")
+    parser.add_argument("--probe-grid-sha256", metavar="SHA256")
+    parser.add_argument("--probe-grid-max-distance", metavar="DECIMAL")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -739,7 +840,10 @@ def main(argv=None):
                        quarantine_scenarios_raw=(args.quarantine_scenarios.read_bytes()
                                                  if args.quarantine_scenarios else None),
                        quarantine_scenarios_sha256=args.quarantine_scenarios_sha256,
-                       minimum_scenario_quarantine_fault_budget=args.minimum_scenario_quarantine_fault_budget)
+                       minimum_scenario_quarantine_fault_budget=args.minimum_scenario_quarantine_fault_budget,
+                       probe_grid_raw=args.probe_grid.read_bytes() if args.probe_grid else None,
+                       probe_grid_sha256=args.probe_grid_sha256,
+                       probe_grid_max_distance=args.probe_grid_max_distance)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -247,3 +247,32 @@ but its optimal centers are in disjoint regions. Planning the center in
 advance needs allowance for two failures. This operational diagnostic
 does not alter the requested budget, exit gate, or qualification of the
 underlying physical scenarios.
+
+### Minimum executable probe cover
+
+With `--probe-grid GRID.csv --probe-grid-sha256 SHA --probe-grid-max-distance D`,
+plan the fewest executable offsets needed to put every offset in the reported
+target within absolute distance `D` of a selected probe. The pinned UTF-8
+grid has one `offset` header followed by exact decimal offsets; duplicate
+values, including aliases such as `1` and `1.00`, are errors. Only candidates
+inside the target support may be selected. The target is the nominal scalar
+support without a radius, or the requested pointwise/fixed-cohort center
+support with one. If pinned quarantine scenarios are also supplied, the
+target must survive each scenario at the original declared budget.
+
+For a disconnected target, no probes are required in the gaps. For example,
+target `[-4,-2] ∪ [2,4]`, executable grid `{-3,0,3}` and distance `1` select
+`-3` and `3`; zero is outside support and never selected. With `3` removed,
+the diagnostic returns `UNCOVERED_SUPPORT` with frontier `2`. A frontier
+may be a covered boundary when no interval extends coverage farther; it is
+not always itself an uncovered offset. If the target is empty it reports
+`EMPTY_TARGET_SUPPORT` instead of treating a zero-probe plan as success.
+Greedy chooses the rightmost candidate covering the first unprocessed
+boundary, extending coverage at least as far as any other candidate that
+could cover it, so exchanging a choice cannot increase the minimum count.
+
+This plan does not issue instrument commands, validate distance as an error
+model, prove discrimination between hypotheses, or change the original
+`--require-admissible` gate. The physical reach and executable values must
+be established before running the planner; the file hash establishes byte
+identity, not that provenance.
