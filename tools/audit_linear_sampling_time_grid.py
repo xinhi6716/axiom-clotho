@@ -42,16 +42,29 @@ def audit(receipt):
         termination = c["termination"]
         if (type(configured) is not int or type(acquired) is not int
                 or not 1 <= configured <= 100001 or not 1 <= acquired <= 100001
-                or termination not in ("SAMPLE_LIMIT", "EARLY_OR_UNKNOWN")):
+                or termination not in ("SAMPLE_LIMIT", "LINEAR_TIME_LIMIT", "EARLY_OR_UNKNOWN")):
             raise ValueError("invalid completion receipt")
-        completion = {**c, "visible_samples": len(points), "issues": []}
+        # Keysight's elapsed measurement-time cap applies strictly below 2 ms.
+        # It is not the exported timestamp of the last integration start.
+        short_interval = interval < Fraction(1, 500)
+        completion = {
+            **c,
+            "visible_samples": len(points),
+            "linear_time_limit_applicable": short_interval,
+            "linear_time_limit_s": str(interval * configured) if short_interval else None,
+            "issues": [],
+        }
         if acquired > configured:
             completion["issues"].append("ACQUIRED_EXCEEDS_CONFIGURED")
         if len(points) != acquired:
             completion["issues"].append("VISIBLE_COUNT_MISMATCH")
         if termination == "SAMPLE_LIMIT" and acquired != configured:
             completion["issues"].append("SAMPLE_LIMIT_COUNT_MISMATCH")
-        completion["status"] = ("COUNT_MISMATCH" if completion["issues"] else
+        count_mismatch = bool(completion["issues"])
+        if termination == "LINEAR_TIME_LIMIT" and not short_interval:
+            completion["issues"].append("LINEAR_TIME_LIMIT_NOT_APPLICABLE")
+        completion["status"] = ("COUNT_MISMATCH" if count_mismatch else
+                                "TERMINATION_INCOMPATIBLE" if completion["issues"] else
                                 "MATCHES_CONFIGURED_COUNT" if acquired == configured else
                                 "MATCHES_ATTESTED_SHORT_COUNT")
 

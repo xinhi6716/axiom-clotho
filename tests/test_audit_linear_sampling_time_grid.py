@@ -65,6 +65,39 @@ class SamplingAudit(unittest.TestCase):
         d["completion"]["attested_acquired_samples"] = True
         self.assertEqual(self.cli(d).returncode, 2)
 
+    def test_sub_two_ms_time_cap_is_not_last_timestamp(self):
+        for interval, termination, code, budget in [
+            ("0.0019", "LINEAR_TIME_LIMIT", 0, "19/1000"),
+            ("0.0019999999999999999", "LINEAR_TIME_LIMIT", 0, "19999999999999999/1000000000000000000"),
+            ("0.002", "LINEAR_TIME_LIMIT", 1, None),
+            ("0.0020000000000000001", "LINEAR_TIME_LIMIT", 1, None),
+            ("0.002", "EARLY_OR_UNKNOWN", 0, None),
+            ("0.0019", "SAMPLE_LIMIT", 1, "19/1000"),
+        ]:
+            with self.subTest(interval=interval, termination=termination):
+                # Time 0.9 s is valid with hold 0.9 s. Do not compare it
+                # to the configured measurement-time budget of 0.019 s.
+                d = receipt(["0.9"])
+                d.update(hold_s="0.9", interval_s=interval)
+                d["completion"] = dict(configured_samples=10, attested_acquired_samples=1,
+                                       termination=termination)
+                result = self.cli(d)
+                self.assertEqual(result.returncode, code, result.stderr)
+                output = json.loads(result.stdout)["completion"]
+                self.assertEqual(output["linear_time_limit_s"], budget)
+                self.assertEqual(output["linear_time_limit_applicable"], budget is not None)
+                not_applicable = termination == "LINEAR_TIME_LIMIT" and budget is None
+                self.assertEqual("LINEAR_TIME_LIMIT_NOT_APPLICABLE" in output["issues"], not_applicable)
+                if not_applicable:
+                    self.assertEqual(output["status"], "TERMINATION_INCOMPATIBLE")
+
+        d = receipt(["0.01"])
+        d["completion"] = dict(configured_samples=1, attested_acquired_samples=1,
+                               termination="LINEAR_TIME_LIMIT")
+        p = self.cli(d)
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(json.loads(p.stdout)["completion"]["status"], "TERMINATION_INCOMPATIBLE")
+
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):
             plausible = [[n for n in range(7) if 1 <= t - (10 + 5 * (i+n)) <= 6] for i,t in enumerate(ts)]
