@@ -139,3 +139,17 @@ sequence reversal or an identical-path sham can expose carryover, but
 agreement does not identify an intrinsic mechanism.
 See [Swanson and Schlamminger's drift-removal study](https://arxiv.org/abs/1009.1894)
 for regular-order filtering context.
+
+When both orders were predeclared, the optional executable
+`audit_reversed_path_blocks.py first.csv second.csv --voltage-error-bound-v e`
+uses two blocks on the same actual clock and requires strictly ordered,
+nonoverlapping acquisition, complementary orders, and the same achieved
+current across blocks. An optional drift curvature bound applies to each
+block separately. It reports the intersection of the canonical A-minus-B
+intervals, and the interval of their difference. Status 1 means no common
+constant contrast is compatible with the inputs and declared bounds, status
+0 means the closed intervals intersect, and status 2 means an input is
+unavailable/mismatched. It does not average incompatible blocks or replace a
+missing one. Agreement does not prove stationarity or rule out bias shared
+by both orders; the underlying prep, current, clock, settling and sense-plane
+evidence must still be verified independently.
