@@ -145,6 +145,18 @@ function example(kind){
   }
   return rows.join('\n')+'\n';
 }
+// Counts come from CSV parsing, before chart filtering and visual sampling.
+function fieldCounts(column){
+  const {count,values,decimalValues}=dataset.columns[column];
+  return {finiteDecimal:count,missing:dataset.data.length-values,
+    nonDecimal:values-decimalValues,outOfRange:decimalValues-count};
+}
+function updateColumnProfile(){
+  const {finiteDecimal,missing,nonDecimal,outOfRange}=fieldCounts(Number($('profileColumn').value));
+  const fmt=n=>n.toLocaleString('zh-TW');
+  $('profileCounts').textContent='全部 '+fmt(dataset.data.length)+' 筆：可繪數字 '+fmt(finiteDecimal)+
+    '、缺值 '+fmt(missing)+'、文字或其他格式 '+fmt(nonDecimal)+'、超出可繪範圍 '+fmt(outOfRange)+'。';
+}
 function display(s,name,kind,encoding='',byteIdentity=null){
   const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
@@ -152,6 +164,9 @@ function display(s,name,kind,encoding='',byteIdentity=null){
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
   settingsStatus(hasFingerprint?'設定只適用於內容完全相同的 CSV。':'匯入可計算 SHA-256 的 CSV，才能下載或套用設定。');
   const all=dataset.originalNames.map((header,i)=>[i,columnChoice(header,i)]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
+  options('profileColumn',all,0);
+  $('profileExport').disabled=false;
+  updateColumnProfile();
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
   IDs.forEach((id,i)=>{options(id,axis,init[i]);$(id).disabled=!numeric.length;});
@@ -563,6 +578,13 @@ $('pointExport').onclick=()=>{
     // Array by original column ordinal: duplicate and empty headers remain unambiguous.
     decodedFields:row.map((value,i)=>({column:i+1,header:dataset.originalNames[i],value}))};
   downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_record_'+manifest.record+'.json');
+};
+$('profileColumn').onchange=()=>{if(dataset)updateColumnProfile();};
+$('profileExport').onclick=()=>{
+  if(!dataset)return;
+  const profile={schema:'clotho.csv3d.column-profile.v1',scope:'all-parsed-records-before-chart',
+    records:dataset.data.length,columns:dataset.columns.map((_,i)=>({column:i+1,...fieldCounts(i)}))};
+  downloadText(JSON.stringify(profile,null,2)+'\n','application/json','Clotho_3D_column_profile.json');
 };
 $('exclusionAudit').onclick=()=>{
   if(!dataset||!graph)return;

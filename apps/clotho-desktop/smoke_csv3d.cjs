@@ -84,6 +84,46 @@ const demoDownload=async name=>{
   assert.deepEqual(demo.source.parsing,{delimiter:',',delimiterBasis:'header-ranked',directiveLine:null,
     headerSeparatorCounts:{',':4,';':0,'\t':0}});
   assert.deepEqual(demo.counts,{eligible:455,displayed:455,excludedAxes:0,ungrouped:0});
+  const columnProfile=async()=>{
+    assert.equal(t('profileExport').disabled,false);
+    t('profileExport').click();
+    assert.deepEqual(actions.at(-1),['download','Clotho_3D_column_profile.json','blob:test']);
+    const blob=blobs.get('blob:test');
+    assert.equal(blob.type,'application/json');
+    const parsed=JSON.parse(await blob.text());
+    assert.equal(timers.length,1);
+    timers.shift()();
+    assert.equal(blobs.size,0);
+    return parsed;
+  };
+  const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
+  for(const id of ['profileColumn','profileCounts','profileExport'])
+    assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+  assert.equal((await columnProfile()).records,455);
+  await t('file').onchange({target:{files:[csv('sensitive-report-name.csv',Buffer.from(
+    'hidden-header,hidden-header,\n1,private-label,1e999\n2," n/a ",1e-999\nNA,another-label,+0e999\n5,NaN,\n0x11,42,+1.5e0'))]}});
+  assert.equal(t('profileColumn').children.length,3);
+  assert.match(t('profileColumn').children[1].textContent,/第 2 欄.*hidden-header/);
+  assert.match(t('profileColumn').children[2].textContent,/第 3 欄.*無欄名/);
+  const axesBefore=['x','y','z'].map(id=>t(id).value);
+  assert.match(t('profileCounts').textContent,/全部 5 筆：可繪數字 3、缺值 1、文字或其他格式 1、超出可繪範圍 0/);
+  t('profileColumn').value=2;t('profileColumn').onchange();
+  assert.match(t('profileCounts').textContent,/全部 5 筆：可繪數字 2、缺值 1、文字或其他格式 0、超出可繪範圍 2/);
+  assert.deepEqual(['x','y','z'].map(id=>t(id).value),axesBefore);
+  const profile=await columnProfile();
+  assert.deepEqual(profile,{schema:'clotho.csv3d.column-profile.v1',scope:'all-parsed-records-before-chart',records:5,columns:[
+    {column:1,finiteDecimal:3,missing:1,nonDecimal:1,outOfRange:0},
+    {column:2,finiteDecimal:1,missing:2,nonDecimal:2,outOfRange:0},
+    {column:3,finiteDecimal:2,missing:1,nonDecimal:0,outOfRange:2}]});
+  t('x').value=-2;t('x').onchange();
+  assert.deepEqual(await columnProfile(),profile,'axis changes do not affect import-time counts');
+  await t('file').onchange({target:{files:[csv('malformed.csv',Buffer.from('x,y\n1'))]}});
+  assert.deepEqual(await columnProfile(),profile,'rejected imports leave the previous column profile intact');
+  await t('file').onchange({target:{files:[csv('text-only.csv',Buffer.from('text\nalpha\n"na"'))]}});
+  assert.equal(t('provenance').disabled,true);
+  assert.deepEqual((await columnProfile()).columns,[{column:1,finiteDecimal:0,missing:1,nonDecimal:1,outOfRange:0}]);
+  t('rings').click();
+  assert.equal(t('profileColumn').value,0);
   let before=render();assert.match(before,/arc/);assert.match(before,/sensor_x/);
   t('plot').events.pointerdown({button:0,clientX:20,clientY:20,pointerId:1});
   t('plot').events.pointermove({clientX:40,clientY:38,pointerId:1});assert.notEqual(render(),before);

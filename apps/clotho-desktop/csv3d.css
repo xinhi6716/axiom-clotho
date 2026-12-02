@@ -16,3 +16,8 @@ button,select{color:var(--ink);border:1px solid #33465e;border-radius:8px;backgr
 .previewFocus th,.previewFocus td{background:#20373f;color:#e6fff9}
 
 .viewSettings{margin-top:12px;border-top:1px solid #33465e;padding-top:10px}.viewSettings input{display:block;max-width:100%;font:inherit}.viewSettings input:focus-visible{outline:1px solid var(--hot)}#settingsStatus{font-size:.78rem;color:var(--dim);margin-bottom:0}#settingsStatus[data-error]{color:#ffc19f}
+
+.columnProfile{margin-top:.75rem}
+.columnProfile summary{cursor:pointer}
+.columnProfile p{font-size:.82rem}
+.columnProfile select{width:100%}
