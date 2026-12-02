@@ -342,6 +342,20 @@ const view=async()=>{
   assert.deepEqual(manifest.points[1].decodedAxisFields,['9007199254740993','2',null]);
   assert.equal(manifest.points[1].coordinates[0],9007199254740992);
   assert.equal(JSON.stringify(manifest).includes('omit-me'),false);
+  const badAxes=Buffer.from('x,y,z,secret\n1,2,3,omit-this\nNA,bad-Y,3,omit-this\n1e999,4,1e-999,omit-this\nunit-x,5,NaN,omit-this');
+  await t('file').onchange({target:{files:[csv('axis-audit.csv',badAxes)]}});
+  t('x').value=0;t('y').value=1;t('z').value=2;t('z').onchange();
+  const axisAudit=await view();
+  assert.equal(axisAudit.counts.excludedAxes,3);
+  assert.deepEqual(axisAudit.axisExclusions,[
+    {axis:'X',missing:1,nonDecimal:1,outOfRange:1},
+    {axis:'Y',missing:0,nonDecimal:1,outOfRange:0},
+    {axis:'Z',missing:1,nonDecimal:0,outOfRange:1}
+  ]);
+  assert.match(txt(t('legend')),/排除原因（可跨軸重疊）：X 軸：缺值 1、非數值 1、超出可繪範圍 1/);
+  assert.equal(JSON.stringify(axisAudit).includes('bad-Y'),false);
+  t('z').value=-2;t('z').onchange();
+  assert.deepEqual((await view()).axisExclusions[2],{axis:'Z',missing:0,nonDecimal:0,outOfRange:0});
   // Use actual WebCrypto and compare to Node's independent streaming hash.
   const sha=input=>createHash('sha256').update(input).digest('hex');
   const original=Buffer.from('\uFEFFx,y,z\r\n1,2,3\r\n');

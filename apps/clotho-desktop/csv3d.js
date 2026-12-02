@@ -229,11 +229,21 @@ function recalibrate(){
   let anonymousGroups=0;
   const colorCounts={solid:0,missing:0,unplottable:0,mapped:0,overflow:0};
   const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
+  const axisExclusions=axisLabels.map(axis=>({axis,missing:0,nonDecimal:0,outOfRange:0}));
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
       const unassigned=line&&gi>=0&&g.trim()==='';
-      if(!v.every(Number.isFinite)){skipped++;if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);continue;}
+      if(!v.every(Number.isFinite)){
+        skipped++;
+        for(let j=0;j<3;j++)if(!Number.isFinite(v[j])){
+          const field=r.row[xyz[j]];
+          const reason=missing(field)?'missing':decimal.test(field.trim())?'outOfRange':'nonDecimal';
+          axisExclusions[j][reason]++;
+        }
+        if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);
+        continue;
+      }
       if(unassigned)anonymousGroups++;
       for(let i=0;i<3;i++){
         ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);
@@ -278,7 +288,7 @@ function recalibrate(){
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,gi,colorScale,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
     precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
       {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
       {method:n>limit?"evenly-spaced":"none"}};
@@ -297,6 +307,12 @@ function recalibrate(){
     legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')+
       (anonymousGroups?'・'+anonymousGroups.toLocaleString('zh-TW')+' 筆有效資料缺少分組值，不連線':'')));
   }
+  const coverage=axisExclusions.flatMap(({axis,missing,nonDecimal,outOfRange})=>{
+    const details=[[missing,'缺值'],[nonDecimal,'非數值'],[outOfRange,'超出可繪範圍']]
+      .filter(([n])=>n).map(([n,name])=>name+' '+n.toLocaleString('zh-TW'));
+    return details.length?[axis+' 軸：'+details.join('、')]:[];
+  });
+  if(coverage.length)legend.append(el('span','排除原因（可跨軸重疊）：'+coverage.join('；')));
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
   hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';
   if(aliases.size){
@@ -402,7 +418,7 @@ $('provenance').onclick=()=>{
     columns:ds.names.length,parsing:ds.parsing,byteIdentity:ds.byteIdentity},
     axes,colorColumn:column(ci),colorScale:graph.colorScale,groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
-    sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
+    axisExclusions:graph.axisExclusions,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
   const a=document.createElement('a'),url=URL.createObjectURL(
     new Blob([JSON.stringify(manifest,null,2)+'\n'],{type:'application/json'}));
   a.href=url;a.download='Clotho_3D_view.json';
