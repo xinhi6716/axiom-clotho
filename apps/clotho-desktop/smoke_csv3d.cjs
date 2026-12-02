@@ -272,11 +272,14 @@ const demoDownload=async name=>{
   t('file').onchange({target:{files:[csv('anonymous.csv',anonymous)]}});await new Promise(setImmediate);
   t('mode').value='line';t('mode').onchange();
   const ungroupedLines=lineToCount();
+  assert.match(txt(t('legend')),/未選分組欄/);
+  assert.equal((await view()).groupCoverage,null);
   const markerCalls=()=>JSON.parse(render()).filter(([name])=>name==='arc');
   const ungroupedMarkers=markerCalls();
   t('group').value=3;t('group').onchange();
   assert.equal(ungroupedLines-lineToCount(),4,'only the two known device pairs may be joined');
   assert.match(txt(t('legend')),/7 點.*3 筆有效資料缺少分組值/);
+  assert.match(txt(t('legend')),/2 組（2 組有多筆，最大組 2 筆）。分組只用於畫線，不代表獨立樣本/);
   assert.deepEqual(markerCalls(),ungroupedMarkers,'grouping must keep all seven rows visible');
   // Quoted spaces are part of a textual key, but not of numeric interpretation.
   const quotedKeys=Buffer.from('x,y,z,device\n" 1 ",0,0,A\n2,1,1,"A "\n3,2,2,A\n4,3,3,"A "\n5,4,4,"  "');
@@ -397,6 +400,7 @@ const demoDownload=async name=>{
   assert.equal(manifest.axes[2].kind,'record-ordinal');
   assert.deepEqual(manifest.counts,{eligible:4,displayed:4,excludedAxes:1,ungrouped:1});
   assert.deepEqual(manifest.precisionAliasAxes,['X']);
+  assert.deepEqual(manifest.groupCoverage,{scope:'axis-eligible-before-sampling',namedGroups:1,repeatedGroups:1,largestGroupRows:3});
   assert.deepEqual(manifest.points.map(p=>[p.record,p.previousDisplayedRecord]),[[1,null],[2,1],[4,null],[5,null]]);
   assert.deepEqual(manifest.points[1].decodedAxisFields,['9007199254740993','2',null]);
   assert.equal(manifest.points[1].coordinates[0],9007199254740992);

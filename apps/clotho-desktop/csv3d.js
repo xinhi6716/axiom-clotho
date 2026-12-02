@@ -230,6 +230,7 @@ function recalibrate(){
   const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
   let skipped=0,cont=ci>=0&&ds.columns[ci].values>0&&ds.columns[ci].decimalValues===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
   let anonymousGroups=0;
+  const groupRows=line&&gi>=0?new Map():null;
   const colorCounts={solid:0,missing:0,unplottable:0,mapped:0,overflow:0};
   const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
   const axisExclusions=axisLabels.map(axis=>({axis,missing:0,nonDecimal:0,outOfRange:0}));
@@ -248,6 +249,7 @@ function recalibrate(){
         continue;
       }
       if(unassigned)anonymousGroups++;
+      else if(groupRows)groupRows.set(g,(groupRows.get(g)||0)+1);
       for(let i=0;i<3;i++){
         ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);
         const tokens=axisTokens[i];if(!tokens)continue;
@@ -274,6 +276,12 @@ function recalibrate(){
       raw.push({v,k,c,f,colorStatus,key:unassigned?k:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
+  const groupCoverage=groupRows?{scope:'axis-eligible-before-sampling',namedGroups:groupRows.size,
+    repeatedGroups:0,largestGroupRows:0}:null;
+  if(groupRows)for(const rows of groupRows.values()){
+    if(rows>1)groupCoverage.repeatedGroups++;
+    groupCoverage.largestGroupRows=Math.max(groupCoverage.largestGroupRows,rows);
+  }
   const n=raw.length;
   const sampled=line&&n>limit?sampleLines(raw):null;
   const color=p=>p.colorStatus==='solid'?defaultFill:p.colorStatus==='overflow'?overflowFill:
@@ -291,7 +299,7 @@ function recalibrate(){
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,groupCoverage,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
     precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
       {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
       {method:n>limit?"evenly-spaced":"none"}};
@@ -309,6 +317,14 @@ function recalibrate(){
       n>limit?'・等距抽樣（保留首尾；'+n.toLocaleString('zh-TW')+' 筆有效）':'';
     legend.append(el('span', points.length.toLocaleString('zh-TW')+' 點'+sampling+(skipped?'・略過 '+skipped+' 筆軸值缺漏或非數值':'')+
       (anonymousGroups?'・'+anonymousGroups.toLocaleString('zh-TW')+' 筆有效資料缺少分組值，不連線':'')));
+  }
+  if(n&&line){
+    if(groupCoverage){
+      const {namedGroups,repeatedGroups,largestGroupRows}=groupCoverage;
+      const fmt=n=>n.toLocaleString('zh-TW');
+      legend.append(el('span','抽樣前有效分組：'+fmt(namedGroups)+' 組（'+fmt(repeatedGroups)+
+        ' 組有多筆，最大組 '+fmt(largestGroupRows)+' 筆）。分組只用於畫線，不代表獨立樣本。'));
+    }else legend.append(el('span','未選分組欄：依原始列順序連線，可能串到不同量測。'));
   }
   const coverage=axisExclusions.flatMap(({axis,missing,nonDecimal,outOfRange})=>{
     const details=[[missing,'缺值'],[nonDecimal,'非數值'],[outOfRange,'超出可繪範圍']]
@@ -464,7 +480,7 @@ $('provenance').onclick=()=>{
     columns:ds.names.length,parsing:ds.parsing,byteIdentity:ds.byteIdentity},
     axes,colorColumn:column(ci),colorScale:graph.colorScale,groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
-    axisExclusions:graph.axisExclusions,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom,projection:projection()},points};
+    axisExclusions:graph.axisExclusions,groupCoverage:graph.groupCoverage,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom,projection:projection()},points};
   downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_view.json');
 };
 for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
