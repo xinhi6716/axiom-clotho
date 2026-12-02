@@ -7,6 +7,7 @@ class Node {
   replaceChildren(...x){this.children=x;}
   append(...x){this.children.push(...x);}
   toggleAttribute(a,on){this.attrs[a]=on;}
+  setAttribute(a,value){this.attrs[a]=String(value);}
   addEventListener(n,f){this.events[n]=f;}
   click(){this.onclick?.();}
   reset(){this.children=[];}
@@ -115,6 +116,33 @@ const demoDownload=async name=>{
   jump('2');
   assert.match(t('pointInfo').textContent,/X 軸非數值、Y 軸超出可繪範圍、Z 軸缺值/);
   assert.doesNotMatch(t('pointInfo').textContent,/private-token|1e999|NaN|抽樣/);
+  await t('file').onchange({target:{files:[csv('excluded-navigation.csv',Buffer.from(
+    'x,y,z\n1,2,3\n,,4\n1e999,typo,5\n5,6,7\n8,9,NA\n10,11,12'))]}});
+  const disabled=id=>t(id).attrs['aria-disabled']==='true';
+  const filterReason=v=>{t('excludedReason').value=v;t('excludedReason').onchange();};
+  assert.equal(disabled('excludedPrev'),true);
+  assert.equal(disabled('excludedNext'),false);
+  assert.equal(t('excludedCount').textContent,'符合原因的排除列：3');
+  t('excludedNext').click();assert.match(txt(previewFocus()),/2 · 來源第 3 行/);
+  assert.equal(t('pointRow').value,'2');
+  filterReason('missing');
+  assert.equal(t('excludedCount').textContent,'符合原因的排除列：2','two missing axes on row 2 must count once');
+  assert.match(txt(previewFocus()),/2 · 來源第 3 行/,'changing filter must not change focused row');
+  t('excludedNext').click();assert.match(txt(previewFocus()),/5 · 來源第 6 行/);
+  assert.equal(disabled('excludedNext'),true);
+  t('excludedNext').click();assert.match(txt(previewFocus()),/5 · 來源第 6 行/,'do not wrap');
+  assert.deepEqual((await recordDownload(5)).axisIssues,[{axis:'Z',column:3,reason:'missing'}]);
+  filterReason('outOfRange');
+  t('excludedPrev').click();assert.match(t('pointInfo').textContent,/資料列 3.*超出可繪範圍/);
+  assert.equal(disabled('excludedPrev'),true);
+  filterReason('nonDecimal');assert.equal(t('excludedCount').textContent,'符合原因的排除列：1');
+  jump('4');t('excludedPrev').click();assert.match(t('pointInfo').textContent,/資料列 3.*非數值/);
+  filterReason('all');
+  t('y').value=-2;t('y').onchange(); // Set the Y axis to the source ordinal.
+  assert.equal(previewFocus(),undefined);
+  filterReason('nonDecimal');assert.equal(t('excludedCount').textContent,'符合原因的排除列：0');
+  assert.equal(disabled('excludedPrev'),true);assert.equal(disabled('excludedNext'),true);
+  filterReason('all');
   const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
   await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
   assert.equal(t('sampleCsv').hidden,true);
@@ -416,6 +444,7 @@ const demoDownload=async name=>{
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
   jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
+  assert.equal(disabled('excludedNext'),true,'valid rows omitted by sampling are not axis exclusions');
   const sampledRecord=await recordDownload(omittedRecord);
   assert.equal(sampledRecord.plotStatus,'sampled-out');
   assert.equal(sampledRecord.record,omittedRecord);

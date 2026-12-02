@@ -231,6 +231,7 @@ function recalibrate(){
   const groupRows=line&&gi>=0?new Map():null;
   const colorCounts={solid:0,missing:0,unplottable:0,mapped:0,overflow:0};
   const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
+  const excludedRecords={all:[],missing:[],nonDecimal:[],outOfRange:[]};
   const axisExclusions=axisLabels.map(axis=>({axis,missing:0,nonDecimal:0,outOfRange:0}));
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
@@ -238,9 +239,11 @@ function recalibrate(){
       const unassigned=line&&gi>=0&&g.trim()==='';
       if(!v.every(Number.isFinite)){
         skipped++;
+        excludedRecords.all.push(k);
         for(let j=0;j<3;j++)if(!Number.isFinite(v[j])){
-          const field=r.row[xyz[j]];
-          axisExclusions[j][axisIssue(field)]++;
+          const reason=axisIssue(r.row[xyz[j]]), records=excludedRecords[reason];
+          axisExclusions[j][reason]++;
+          if(records.at(-1)!==k)records.push(k); // One match per record, even across several axes.
         }
         if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);
         continue;
@@ -296,7 +299,7 @@ function recalibrate(){
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,groupCoverage,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+  graph={points,ranges,xyz,line,ci,gi,colorScale,axisExclusions,excludedRecords,groupCoverage,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
     precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
       {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
       {method:n>limit?"evenly-spaced":"none"}};
@@ -433,6 +436,23 @@ function rowAxisIssues(row){
   return graph.xyz.flatMap((i,j)=>i!==rowAxis&&!Number.isFinite(num(row[i]))?
     [{axis:axisLabels[j],column:i+1,reason:axisIssue(row[i])}]:[]);
 }
+function lowerBound(rows,ordinal,read){
+  let lo=0,hi=rows.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(read(rows[mid])<ordinal)lo=mid+1;else hi=mid;}
+  return lo;
+}
+function excludedNavigation(){
+  const records=graph?.excludedRecords[$('excludedReason').value||'all']??[];
+  const i=lowerBound(records,sourceFocus,k=>k);
+  return {count:records.length,prev:records[i-1],next:records[i+(records[i]===sourceFocus?1:0)]};
+}
+function updateExcludedNavigation(){
+  const {count,prev,next}=excludedNavigation();
+  // Keep keyboard focus at the end of a sequence so opposite-direction navigation stays predictable.
+  $('excludedPrev').setAttribute('aria-disabled',String(prev===undefined));
+  $('excludedNext').setAttribute('aria-disabled',String(next===undefined));
+  $('excludedCount').textContent='符合原因的排除列：'+count.toLocaleString('zh-TW');
+}
 function updateInspector(){
   const points=graph?.points??[];
   $('pointJump').disabled=!dataset?.data.length;
@@ -442,6 +462,7 @@ function updateInspector(){
   $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
   $('pointExport').disabled=sourceFocus<0;
   previewRows(sourceFocus);
+  updateExcludedNavigation();
 }
 function stepInspector(delta){
   const next=inspected+delta;
@@ -450,6 +471,14 @@ function stepInspector(delta){
 }
 $('pointPrev').onclick=()=>stepInspector(-1);
 $('pointNext').onclick=()=>stepInspector(1);
+$('excludedReason').onchange=updateExcludedNavigation;
+function navigateExcluded(direction){
+  const k=excludedNavigation()[direction];
+  if(k===undefined)return;
+  $('pointRow').value=String(k+1);focusSourceRecord(k);
+}
+$('excludedPrev').onclick=()=>navigateExcluded('prev');
+$('excludedNext').onclick=()=>navigateExcluded('next');
 $('pointJumpForm').onsubmit=e=>{
   e.preventDefault();
   const raw=$('pointRow').value.trim(), n=Number(raw), size=dataset?.data.length??0;
@@ -457,21 +486,22 @@ $('pointJumpForm').onsubmit=e=>{
     inspected=sourceFocus=-1;updateInspector();
     $('pointInfo').textContent='請輸入 1 至 '+size+' 的資料列序號（不是檔案行號）。';schedule();return;
   }
+  focusSourceRecord(n-1);
+};
+function focusSourceRecord(k){
   // The plotted subset retains acquisition order; do not select a neighbor.
-  const points=graph?.points??[];
-  let lo=0,hi=points.length;
-  while(lo<hi){const mid=(lo+hi)>>>1;if(points[mid].k<n-1)lo=mid+1;else hi=mid;}
-  sourceFocus=n-1;
-  inspected=points[lo]?.k===sourceFocus?lo:-1;
+  const points=graph?.points??[], i=lowerBound(points,k,p=>p.k);
+  sourceFocus=k;
+  inspected=points[i]?.k===k?i:-1;
   updateInspector();
   if(inspected<0){
     const r=dataset.data[sourceFocus], issues=rowAxisIssues(r.row);
-    $('pointInfo').textContent='資料列 '+n+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
+    $('pointInfo').textContent='資料列 '+(k+1)+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
       (issues.length?issues.map(({axis,reason})=>axis+' 軸'+axisIssueLabel[reason]).join('、'):'軸值有效，但已抽樣略過')+
       '。可在原始資料預覽查看該列。';
   }
   schedule();
-};
+}
 
 function hover(e){
   const tip=$('tip');if(!shown.length)return;
