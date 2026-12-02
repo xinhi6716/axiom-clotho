@@ -57,3 +57,20 @@ its status do not change. With `--probe-offset`, the report shows
 whether the whole neighborhood fits as well as whether the point alone
 is admissible. This checks the stated deterministic budget, not the
 probability of calibration drift.
+
+### Mandatory reference anchors within the existing budget
+
+Use repeatable `--require-valid ID` when the design prespecifies some frozen
+references that must agree. In grouped mode name the **failure unit**, not a
+member reference; every certificate associated with that unit must agree.
+A nominated unit still participates in the original fault budget. Its
+intersection with the existing support is required as an additional constraint;
+disconnected pieces stay distinct, and incompatible nominations can leave empty
+support even with a permissive budget. Unknown or repeated nominations are input
+errors. The report includes sorted `required_valid_ids` and, for an optional
+probe, `failed_required_ids`. A within-budget probe can still be inadmissible
+when it fails a mandatory anchor. Any requested perturbation neighborhood is
+computed on the constrained support. Without this option the report is unchanged.
+
+The command does not establish that an anchor is physically privileged or
+justify selecting one after seeing which offset/model it favors.

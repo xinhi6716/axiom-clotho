@@ -123,7 +123,7 @@ def grouped_reference_support(domain, good_intervals, permanently_failed_count, 
 
 
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
-          probe_offset=None, perturbation_radius=None):
+          probe_offset=None, perturbation_radius=None, required_units=()):
     rows = _frozen_rows(raw, expected_sha256, grouped=grouped)
     domain = exact_decimal(offset_low, "offset lower"), exact_decimal(offset_high, "offset upper")
     if domain[0] > domain[1]:
@@ -141,6 +141,18 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
     else:
         support = reference_support(domain, tuple(units.values()), max_invalid)
         counting = {"required_reference_count": len(rows) - max_invalid}
+    if len(set(required_units)) != len(required_units):
+        raise ValueError("duplicate required reference or failure unit ID")
+    for unit in required_units:
+        if unit not in units:
+            raise ValueError(f"unknown required reference or failure unit ID: {unit}")
+    if required_units:
+        # Requiring a unit to agree is stronger than counting its failure.
+        # All units stay in the original budget; only the admissible set shrinks.
+        anchor_lo = max(units[unit][0] for unit in required_units)
+        anchor_hi = min(units[unit][1] for unit in required_units)
+        support = tuple((max(a, anchor_lo), min(b, anchor_hi))
+                        for a, b in support if max(a, anchor_lo) <= min(b, anchor_hi))
     report = {
         "schema_version": 1,
         "status": "FEASIBLE" if support else "EMPTY_REFERENCE_SUPPORT",
@@ -151,6 +163,8 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
         "hard_offset_domain_exact": list(map(str, domain)),
         "offset_support_exact": [list(map(str, piece)) for piece in support],
     }
+    if required_units:
+        report["required_valid_ids"] = sorted(required_units)
     if probe_offset is not None:
         x = exact_decimal(probe_offset, "probe offset")
         failed = sorted(unit for unit, (a, b) in units.items() if not a <= x <= b)
@@ -161,6 +175,10 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             "failed_ids": failed, "failure_count": len(failed),
             "admissible": in_domain and len(failed) <= max_invalid,
         }
+        if required_units:
+            failed_required = sorted(set(required_units).intersection(failed))
+            report["probe"]["failed_required_ids"] = failed_required
+            report["probe"]["admissible"] &= not failed_required
     if perturbation_radius is not None:
         radius = exact_decimal(perturbation_radius, "perturbation radius")
         if radius < 0:
@@ -190,11 +208,14 @@ def main(argv=None):
     parser.add_argument("--probe-offset", help="audit the specific offset and name its failed units")
     parser.add_argument("--perturbation-radius", metavar="DECIMAL",
                         help="report centers whose entire closed +/- radius lies in offset support")
+    parser.add_argument("--require-valid", metavar="ID", action="append", default=[],
+                        help="require the named frozen reference/failure unit, without changing the budget; repeatable")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
                        args.offset_low, args.offset_high, args.max_invalid, grouped=args.grouped_fault_units,
-                       probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius)
+                       probe_offset=args.probe_offset, perturbation_radius=args.perturbation_radius,
+                       required_units=tuple(args.require_valid))
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
