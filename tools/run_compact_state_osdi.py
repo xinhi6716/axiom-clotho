@@ -23,22 +23,23 @@ module e0 (p,n,x);
 inout p,n,x;
 electrical p,n,x;
 analog begin
-  I(x,n) <+ 1.0e-9*ddt(V(x,n)) + 1.0e-6*(V(x,n)-V(p,n));
+  I(x,n) <+ 1.0e-6*(V(x,n)-V(p,n));
+  I(x,n) <+ 1.0e-9*ddt(V(x,n));
   I(p,n) <+ V(p,n)*(0.001+0.001*V(x,n));
 end
 endmodule
 """
-DISCIPLINE = """nature Voltage;
+DISCIPLINE = """nature Voltage
   units = "V";
   access = V;
   abstol = 1e-10;
 endnature
-nature Current;
+nature Current
   units = "A";
   access = I;
   abstol = 1e-12;
 endnature
-discipline electrical;
+discipline electrical
   potential Voltage;
   flow Current;
 enddiscipline

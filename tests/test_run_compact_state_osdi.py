@@ -9,7 +9,7 @@ import unittest
 
 TOOL = Path(__file__).resolve().parents[1] / "tools/run_compact_state_osdi.py"
 sys.path.insert(0, str(TOOL.parent))
-from run_compact_state_osdi import deck, rows  # noqa: E402
+from run_compact_state_osdi import DISCIPLINE, MODEL, deck, rows  # noqa: E402
 
 
 class OSDIFixtureTest(unittest.TestCase):
@@ -20,6 +20,13 @@ class OSDIFixtureTest(unittest.TestCase):
         self.assertIn("Ne0 p 0 x e0m", positive)
         self.assertIn(".op", deck(dc=1))
         self.assertNotIn(" UIC", positive.upper())
+
+    def test_static_and_dynamic_stamps_are_separate(self):
+        state = [line.strip() for line in MODEL.splitlines() if "I(x,n) <+" in line]
+        self.assertEqual(len(state), 2)
+        self.assertEqual(sum("ddt(" in line for line in state), 1)
+        self.assertFalse(any(line.endswith(";") for line in DISCIPLINE.splitlines()
+                             if line.startswith(("nature ", "discipline "))))
 
     def test_raw_parser_rejects_swapped_names(self):
         with tempfile.TemporaryDirectory() as temp:

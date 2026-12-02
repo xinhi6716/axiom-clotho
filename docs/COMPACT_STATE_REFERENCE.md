@@ -60,6 +60,9 @@ No binary is installed or downloaded by the harness.
 python tools/run_compact_state_osdi.py --openvaf /path/to/openvaf --ngspice /path/to/ngspice
 ```
 
+The synthetic source declares static feedback and dynamic storage as separate
+Verilog-A contributions; combining them can hide the static stamp in a
+translator that assigns a contribution containing `ddt` to the dynamic term.
 Checks include compiler/library identity, the intentionally missing plugin
 load, two DC points and three configured adaptive runs against analytic truth.
 This validates this synthetic stamp and the declared toolchain, not Xyce,
