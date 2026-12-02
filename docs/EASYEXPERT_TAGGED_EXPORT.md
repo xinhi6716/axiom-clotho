@@ -281,3 +281,19 @@ This is a check of recorded sample products. It does not establish voltage/curre
 alignment, peak power between samples, average power over an aperture, total
 energy, heating or instrument compliance. The limit must be chosen independently
 of the capture being checked.
+
+### Bound recorded terminal voltage variation across the selected sweep
+
+Use `--max-terminal-total-variation-v LIMIT` with
+`--require-declared-extent` and `--require-complete-iv` to reject output when
+the sum of adjacent absolute voltage differences exceeds a frozen,
+nonnegative limit in volts. The check is exact and inclusive. At 0, 20,
+and 0 mV, the recorded total variation is 40 mV, not the zero first-to-last
+difference. This can flag excessive recorded backtracking even when the
+endpoint and pointwise voltage limits pass. A complete single-row selection
+has zero adjacent variation; auxiliary rows outside the selection are not counted.
+
+Choose the limit independently and account for intended reversals, sampling
+density and noise. This is an ordered-record statistic, not slew rate, a
+bound on excursions between samples, a clock check, or proof of the physical
+terminal trajectory. The normalized output has no new fields.
