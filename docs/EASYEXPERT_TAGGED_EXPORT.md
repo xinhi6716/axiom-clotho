@@ -83,3 +83,16 @@ not establish pointwise timing, signal role, or acquisition completeness.
 Without this option the backward-compatible extent rules still apply.
 
 [ee]: https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=165
+
+### Pointwise time continuity
+
+For a predeclared sampling continuity check, add
+`--time-channel Timer --max-pointwise-gap-s 0.001`. This requires complete,
+strictly increasing timestamps on all selected records and rejects any
+adjacent gap greater than the bound (in seconds; equality passes). A selected
+record with blank voltage/current still participates in the clock check.
+The gate compares exact decimal times after the unit conversion, including
+times that would coincide in a binary64 plot, and reports the physical
+record lines on failure without publishing a partial CSV. Padding outside
+the selected records is not part of the clock. This is not a check against
+a scheduled start/stop time or an inference about missing measurements.

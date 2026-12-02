@@ -4,6 +4,7 @@
 import argparse
 import csv
 from decimal import Decimal
+from fractions import Fraction
 from itertools import islice
 from pathlib import Path
 import tempfile
@@ -23,12 +24,20 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
             include_source_line_end=False, time_channel=None, commanded_voltage=None,
             terminal_minus_command=False, require_declared_extent=False,
-            require_complete_increasing_time=False):
+            require_complete_increasing_time=False, max_pointwise_gap_s=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
     if require_complete_increasing_time and time_channel is None:
         raise ValueError("--require-complete-increasing-time requires --time-channel")
+    gap_limit = None
+    if max_pointwise_gap_s is not None:
+        if time_channel is None:
+            raise ValueError("--max-pointwise-gap-s requires --time-channel")
+        bound = _in_si(max_pointwise_gap_s, 0, "--max-pointwise-gap-s")
+        if not bound or Decimal(bound) <= 0:
+            raise ValueError("--max-pointwise-gap-s must be strictly positive")
+        gap_limit = Fraction(Decimal(bound))
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
@@ -124,8 +133,9 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             return islice(report["samples"], selected_count)
 
         previous_time = None
+        previous_line = None
         for sample in selected_samples():
-            if require_complete_increasing_time:
+            if require_complete_increasing_time or gap_limit is not None:
                 line = sample["source_line_end"]
                 label = f"line {line}, {time_channel}"
                 time_value = _in_si(sample["values"][channels[time_channel][0]],
@@ -135,7 +145,15 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 exact_time = Decimal(time_value)
                 if previous_time is not None and exact_time <= previous_time:
                     raise ValueError(f"{label}: timestamp must be strictly increasing")
-                previous_time = exact_time
+                if gap_limit is not None and previous_time is not None:
+                    # Fraction avoids Decimal context rounding when absolute
+                    # source timestamps dwarf the last printed digits.
+                    start = Fraction(previous_time) if previous_time else Fraction(0)
+                    end = Fraction(exact_time) if exact_time else Fraction(0)
+                    if end - start > gap_limit:
+                        raise ValueError(f"{label}: gap from preceding line {previous_line} "
+                                         f"exceeds --max-pointwise-gap-s {bound}")
+                previous_time, previous_line = exact_time, line
             writer.writerow([sample["values"][i] for i in indices])
         table.seek(0)
         return normalize(table, output, voltage=voltage, current=current,
@@ -164,6 +182,8 @@ def main(argv=None):
                      help="require matching Dimension1 for all explicitly selected channels")
     cli.add_argument("--require-complete-increasing-time", action="store_true",
                      help="require a timestamp on every selected record, strictly increasing exactly")
+    cli.add_argument("--max-pointwise-gap-s",
+                     help="require a complete increasing clock and bound adjacent selected records in seconds")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -177,7 +197,8 @@ def main(argv=None):
                     commanded_voltage=args.commanded_voltage,
                     terminal_minus_command=args.terminal_minus_command,
                     require_declared_extent=args.require_declared_extent,
-                    require_complete_increasing_time=args.require_complete_increasing_time)
+                    require_complete_increasing_time=args.require_complete_increasing_time,
+                    max_pointwise_gap_s=args.max_pointwise_gap_s)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
