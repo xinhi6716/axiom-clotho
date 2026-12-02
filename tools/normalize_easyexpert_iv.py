@@ -25,7 +25,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             include_source_line_end=False, time_channel=None, commanded_voltage=None,
             terminal_minus_command=False, require_declared_extent=False,
             require_complete_increasing_time=False, max_pointwise_gap_s=None,
-            max_terminal_deviation_v=None, min_pointwise_span_s=None):
+            max_terminal_deviation_v=None, min_pointwise_span_s=None,
+            max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -47,7 +48,21 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         if not span_bound or Decimal(span_bound) <= 0:
             raise ValueError("--min-pointwise-span-s must be strictly positive")
         span_limit = Fraction(Decimal(span_bound))
-    strict_time = require_complete_increasing_time or gap_limit is not None or span_limit is not None
+    endpoint_limits = None
+    if max_endpoint_voltage_difference_v is not None or max_endpoint_current_difference_a is not None:
+        if time_channel is None or None in (max_endpoint_voltage_difference_v, max_endpoint_current_difference_a):
+            raise ValueError("endpoint comparison requires --time-channel and both endpoint limits")
+        limits = []
+        for raw, flag in ((max_endpoint_voltage_difference_v, "--max-endpoint-voltage-difference-v"),
+                          (max_endpoint_current_difference_a, "--max-endpoint-current-difference-a")):
+            bound = _in_si(raw, 0, flag)
+            if not bound or Decimal(bound) < 0:
+                raise ValueError(f"{flag} must be nonnegative")
+            value = Decimal(bound)
+            limits.append((Fraction(value) if value else Fraction(0), flag))
+        endpoint_limits = limits
+    strict_time = (require_complete_increasing_time or gap_limit is not None
+                   or span_limit is not None or endpoint_limits is not None)
     deviation_limit = None
     if max_terminal_deviation_v is not None:
         if time_channel is None or commanded_voltage is None:
@@ -114,6 +129,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     # A longer auxiliary vector can keep the tagged block going beyond both
     # selected vectors. Preserve interior blank records, not auxiliary tail rows.
     selected_count = voltage_size if voltage_size is not None else parsed
+    if endpoint_limits is not None and selected_count < 2:
+        raise ValueError("endpoint comparison requires at least two selected timed records")
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
     for name, unit, allowed in ((voltage, voltage_unit, VOLTAGE_UNITS),
                                 (current, current_unit, CURRENT_UNITS)):
@@ -154,7 +171,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         first_time = None
         previous_time = None
         previous_line = None
-        for sample in selected_samples():
+        first_endpoint = None
+        for ordinal, sample in enumerate(selected_samples()):
             if strict_time or deviation_limit is not None:
                 line = sample["source_line_end"]
                 label = f"line {line}, {time_channel}"
@@ -189,6 +207,23 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                 if abs(left - right) > deviation_limit:
                     raise ValueError(f"line {line}: absolute terminal/command difference "
                                      f"exceeds --max-terminal-deviation-v {deviation_bound}")
+            if endpoint_limits is not None and ordinal in (0, selected_count - 1):
+                endpoint = []
+                for name, power in ((voltage, VOLTAGE_UNITS[voltage_unit]),
+                                    (current, CURRENT_UNITS[current_unit])):
+                    label = f"line {line}, {name}"
+                    value = _in_si(sample["values"][channels[name][0]], power, label)
+                    if not value:
+                        raise ValueError(f"{label}: missing required endpoint measurement")
+                    number = Decimal(value)
+                    endpoint.append(Fraction(number) if number else Fraction(0))
+                if ordinal == 0:
+                    first_endpoint = endpoint
+                else:
+                    for start, end, (limit, flag) in zip(first_endpoint, endpoint, endpoint_limits):
+                        if abs(end - start) > limit:
+                            raise ValueError(f"lines {first_line}–{line}: signed endpoint measurements "
+                                             f"differ by more than {flag}")
             writer.writerow([sample["values"][i] for i in indices])
         if span_limit is not None:
             if selected_count < 2:
@@ -231,6 +266,10 @@ def main(argv=None):
                      help="require a complete increasing clock and a minimum first-to-last selected span in seconds")
     cli.add_argument("--max-terminal-deviation-v",
                      help="require paired timed voltages within this absolute difference in volts")
+    cli.add_argument("--max-endpoint-voltage-difference-v",
+                     help="maximum absolute difference of first/last signed measured voltage in volts")
+    cli.add_argument("--max-endpoint-current-difference-a",
+                     help="maximum absolute difference of first/last signed measured current in amps")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -247,7 +286,9 @@ def main(argv=None):
                     require_complete_increasing_time=args.require_complete_increasing_time,
                     max_pointwise_gap_s=args.max_pointwise_gap_s,
                     max_terminal_deviation_v=args.max_terminal_deviation_v,
-                    min_pointwise_span_s=args.min_pointwise_span_s)
+                    min_pointwise_span_s=args.min_pointwise_span_s,
+                    max_endpoint_voltage_difference_v=args.max_endpoint_voltage_difference_v,
+                    max_endpoint_current_difference_a=args.max_endpoint_current_difference_a)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

@@ -121,3 +121,18 @@ require monotone time or append new columns; choose the clock options and
 `--terminal-minus-command` independently if needed. A passing numerical
 comparison does not establish that the channel roles, origin, or hardware
 setup were correct, and does not identify compliance.
+
+### Optional first/last measured-read comparison
+
+Use `--max-endpoint-voltage-difference-v` and
+`--max-endpoint-current-difference-a` together with `--time-channel` only
+when the acquisition design placed the two comparable measured reads at
+the first and last selected I/V records. Both limits are nonnegative, in
+SI units, inclusive, and evaluated exactly on the signed readings, not
+their magnitudes. This requires at least two records, a complete strictly
+increasing selected clock, and measured voltage/current at both endpoints.
+Missing interior I/V stays missing; auxiliary tail rows are not selected.
+A mismatch or missing measurement prevents CSV publication. A pass shows
+that the recorded endpoints agree within the declared limits; it does not
+establish shared device state, absence of intervening drift, comparable
+sense configuration, or reliable readings at other times.
