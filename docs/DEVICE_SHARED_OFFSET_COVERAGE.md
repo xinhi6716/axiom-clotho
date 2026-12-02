@@ -182,3 +182,15 @@ the held results.
 Coverage is a discontinuous device count. Unlike a continuous paired loss,
 closed breakpoint evaluations are insufficient: the algorithm evaluates both
 points and open cells, retaining singleton support and excluding gaps.
+
+### Sensitivity across all reference budgets
+
+In scalar mode, use `--all-reference-budgets` instead of `--max-invalid`
+with the same frozen reference digest. It reports exact guaranteed and
+possible device counts and their attainable offset witnesses for every
+budget, plus the smallest feasible budget. Grouped mode counts an internally
+contradictory unit as one unavoidable failure. Empty rows have no coverage
+bounds. Closed knots and the open cells between them are checked separately:
+device coverage can drop strictly between two knots without changing their counts.
+Use a fixed budget with `--witness-devices` to audit the identities; the profile
+reports only the offset witnesses so its output grows linearly with budgets.

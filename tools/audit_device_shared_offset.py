@@ -78,46 +78,79 @@ def _residual_limits(predictions, residuals_bytes, residuals_digest):
 def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_high, *,
           residuals_bytes=None, residuals_digest=None, witness_devices=False,
           references_bytes=None, references_digest=None, max_invalid=None,
-          grouped_fault_units=False):
+          grouped_fault_units=False, all_reference_budgets=False):
     """Return sharp empirical bounds when target = reading + the same offset."""
     digest, predictions = _roster(roster_bytes, expected_digest)
     band_radius = _radius(radius)
     low, high = _domain(offset_low, offset_high)
     support = None
     annotation = {}
-    supplied = (references_bytes is not None, references_digest is not None, max_invalid is not None)
+    if all_reference_budgets and max_invalid is not None:
+        raise ValueError("choose max-invalid or all-reference-budgets, not both")
+    if all_reference_budgets and witness_devices:
+        raise ValueError("all-reference-budgets reports offset witnesses only; use a fixed budget for device IDs")
+    supplied = (references_bytes is not None, references_digest is not None,
+                max_invalid is not None or all_reference_budgets)
     if grouped_fault_units and not all(supplied):
-        raise ValueError("grouped-fault-units requires frozen reference certificates, SHA-256 and max-invalid")
+        raise ValueError("grouped-fault-units requires frozen reference certificates, SHA-256 and a budget mode")
     if any(supplied):
         if not all(supplied):
-            raise ValueError("references, SHA-256 and max-invalid must be provided together")
+            raise ValueError("references, SHA-256 and a budget mode must be provided together")
         if grouped_fault_units:
             refs, permanent = grouped_reference_intervals(references_bytes, references_digest)
-            support = grouped_reference_support((low, high), refs, permanent, max_invalid)
+            if not all_reference_budgets:
+                support = grouped_reference_support((low, high), refs, permanent, max_invalid)
             annotation = {
                 "fault_count_unit": "failure_unit",
-                "max_invalid_failure_units": max_invalid,
+                **({} if all_reference_budgets else {"max_invalid_failure_units": max_invalid}),
                 "failure_unit_count": len(refs) + permanent,
                 "internally_inconsistent_failure_unit_count": permanent,
             }
         else:
             refs = frozen_references(references_bytes, references_digest)
-            support = reference_support((low, high), refs, max_invalid)
-            annotation = {"max_invalid_references": max_invalid}
-        if not support:
+            permanent = 0
+            if not all_reference_budgets:
+                support = reference_support((low, high), refs, max_invalid)
+                annotation = {"max_invalid_references": max_invalid}
+            else:
+                annotation = {"fault_count_unit": "reference", "reference_count": len(refs)}
+        if not all_reference_budgets and not support:
             raise ValueError("reference certificates give empty offset support")
         annotation.update({
             "references_sha256": references_digest,
-            "offset_support_exact": [[str(a), str(b)] for a, b in support],
+            **({} if all_reference_budgets else {
+                "offset_support_exact": [[str(a), str(b)] for a, b in support],
+            }),
         })
     groups = dict.fromkeys(predictions, None)
     limits = _residual_limits(predictions, residuals_bytes, residuals_digest)
     guaranteed, possible = _device_intervals(
         predictions, readings, band_radius, groups, {None: (low, high)}, limits)
-    minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high, support)
     if limits is not None:
         annotation.update(_residual_annotation(residuals_digest))
     devices = len({device for device, _ in groups})
+    if all_reference_budgets:
+        profiles = []
+        for budget, minimum, maximum in _coverage_budget_profile(
+                guaranteed[None], possible[None], low, high, refs, permanent):
+            row = {"max_invalid": budget, "status": "FEASIBLE" if minimum else "EMPTY_REFERENCE_SUPPORT"}
+            if minimum:
+                row.update(
+                    covered_device_count_bounds=[minimum[0], maximum[0]],
+                    coverage_bounds_exact=[str(Fraction(pair[0], devices)) for pair in (minimum, maximum)],
+                    witness_offsets_exact=[str(pair[1]) for pair in (minimum, maximum)],
+                )
+            profiles.append(row)
+        annotation["minimum_feasible_max_invalid"] = next(
+            row["max_invalid"] for row in profiles if row["status"] == "FEASIBLE")
+        annotation["reference_budget_profile"] = profiles
+    else:
+        minimum, maximum = _coverage_extrema(guaranteed[None], possible[None], low, high, support)
+        annotation.update(
+            covered_device_count_bounds=[minimum[0], maximum[0]],
+            coverage_bounds_exact=[str(Fraction(pair[0], devices)) for pair in (minimum, maximum)],
+            witness_offsets_exact=[str(pair[1]) for pair in (minimum, maximum)],
+        )
     if witness_devices:
         annotation.update(_witness_devices(
             guaranteed, possible, (minimum[0], {None: minimum[1]}),
@@ -133,9 +166,6 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
         "offset_domain_exact": [str(low), str(high)],
         "slot_count": len(predictions),
         "device_count": devices,
-        "covered_device_count_bounds": [minimum[0], maximum[0]],
-        "coverage_bounds_exact": [str(Fraction(pair[0], devices)) for pair in (minimum, maximum)],
-        "witness_offsets_exact": [str(pair[1]) for pair in (minimum, maximum)],
     }
 
 
@@ -231,6 +261,48 @@ def _extrema(intervals, low, high, support=None):
             consider(count, (offset + knots[i + 1]) / 2)
 
     return min_pair, max_pair
+
+
+def _coverage_budget_profile(guaranteed, possible, low, high, references, permanent):
+    """Exact prefix extrema over attainable closed knots and open cells."""
+    events = defaultdict(lambda: [0] * 6)
+    events[low]
+    events[high]
+    for offset, spans in enumerate((guaranteed.values(), possible.values(), references)):
+        for a, b in spans:
+            a, b = max(a, low), min(b, high)
+            if a <= b:
+                events[a][2 * offset] += 1
+                events[b][2 * offset + 1] += 1
+    total = len(references) + permanent
+    minima, maxima = [None] * (total + 1), [None] * (total + 1)
+    counts = [0, 0, 0]
+
+    def consider(point):
+        k = total - counts[2]
+        minimum, maximum = (counts[0], point), (-counts[1], point)
+        if minima[k] is None or minimum < minima[k]:
+            minima[k] = minimum
+        if maxima[k] is None or maximum < maxima[k]:
+            maxima[k] = maximum
+
+    knots = sorted(events)
+    for i, knot in enumerate(knots):
+        changes = events[knot]
+        for j in range(3):
+            counts[j] += changes[2 * j]
+        consider(knot)
+        for j in range(3):
+            counts[j] -= changes[2 * j + 1]
+        if i + 1 < len(knots):
+            consider((knot + knots[i + 1]) / 2)
+
+    minimum = maximum = None
+    for k, (lo, hi) in enumerate(zip(minima, maxima)):
+        if lo is not None:
+            minimum = lo if minimum is None else min(minimum, lo)
+            maximum = hi if maximum is None else min(maximum, hi)
+        yield k, minimum, (-maximum[0], maximum[1]) if maximum is not None else None
 
 
 def _joint_boxes(intervals, domains):
@@ -498,7 +570,10 @@ def main(argv=None):
     parser.add_argument("--offset-high")
     parser.add_argument("--references", type=Path, help="frozen scalar reference certificates")
     parser.add_argument("--references-sha256")
-    parser.add_argument("--max-invalid", type=int, help="externally justified invalid certificate allowance")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--max-invalid", type=int, help="externally justified invalid certificate allowance")
+    budget.add_argument("--all-reference-budgets", action="store_true",
+                        help="report exact scalar coverage for every invalid-certificate allowance")
     parser.add_argument("--grouped-fault-units", action="store_true",
                         help="count a frozen group as one unit that passes only if all its rows pass")
     parser.add_argument("--epochs", type=Path, help="frozen epoch assignment and offset range CSV")
@@ -520,10 +595,10 @@ def main(argv=None):
     if (args.residuals is None) != (args.residuals_sha256 is None):
         parser.error("--residuals and --residuals-sha256 must be provided together")
     references_requested = (args.references is not None, args.references_sha256 is not None,
-                            args.max_invalid is not None)
+                            args.max_invalid is not None or args.all_reference_budgets)
     if (any(references_requested) or args.grouped_fault_units) and (
             not all(references_requested) or args.epochs is not None):
-        parser.error("--references, --references-sha256 and --max-invalid require scalar offsets and each other")
+        parser.error("--references, --references-sha256 and a budget mode require scalar offsets and each other")
     if args.epochs is not None:
         if args.epochs_sha256 is None or args.offset_low is not None or args.offset_high is not None:
             parser.error("--epochs requires --epochs-sha256 and replaces --offset-low/--offset-high")
@@ -542,6 +617,7 @@ def main(argv=None):
                                references_bytes=args.references.read_bytes() if args.references else None,
                                references_digest=args.references_sha256, max_invalid=args.max_invalid,
                                grouped_fault_units=args.grouped_fault_units,
+                               all_reference_budgets=args.all_reference_budgets,
                                **residuals)
             else:
                 report = audit_epochs(roster, args.roster_sha256, readings, args.radius,
