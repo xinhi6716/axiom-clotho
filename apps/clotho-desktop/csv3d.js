@@ -134,7 +134,8 @@ function example(kind){
   return rows.join('\n')+'\n';
 }
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity};
+  const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  $('sampleCsv').hidden=!kind;
   const all=dataset.names.map((n,i)=>[i,n]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
@@ -412,6 +413,16 @@ $('reset').onclick=()=>reset();
 $('download').onclick=()=>{
   render();const a=document.createElement('a');a.href=canvas.toDataURL('image/png');a.download='Clotho_3D.png';a.click();
 };
+function downloadText(text,mime,filename){
+  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:mime}));
+  a.href=url;a.download=filename;
+  try{a.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+$('sampleCsv').onclick=()=>{
+  if(!dataset?.sampleCsv)return;
+  const filename=dataset.kind==='sweep'?'3d_sweep_demo.csv':'3d_sensor_demo.csv';
+  downloadText(dataset.sampleCsv,'text/csv;charset=utf-8',filename);
+};
 $('provenance').onclick=()=>{
   if(!graph?.hasPoints)return;
   const ds=dataset, {xyz,ci,gi,line}=graph, prev=new Map();
@@ -432,10 +443,7 @@ $('provenance').onclick=()=>{
     axes,colorColumn:column(ci),colorScale:graph.colorScale,groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
     axisExclusions:graph.axisExclusions,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom,projection:projection()},points};
-  const a=document.createElement('a'),url=URL.createObjectURL(
-    new Blob([JSON.stringify(manifest,null,2)+'\n'],{type:'application/json'}));
-  a.href=url;a.download='Clotho_3D_view.json';
-  try{a.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_view.json');
 };
 for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
 async function rawIdentity(bytes){

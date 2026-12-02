@@ -2,7 +2,7 @@
 
 **[下載 Windows 免安裝 ZIP](downloads/Clotho_Interactive_Windows.zip)**。Windows 將 ZIP **完整解壓**後，雙擊 `START_Clotho.cmd`（使用 Windows 的 HTML 檔案關聯），或用 Edge / Chrome 開啟同資料夾的 `index.html`。macOS / Linux 也可直接開啟 `index.html`。不要只複製單一 HTML 檔，請保留相鄰檔案。
 
-三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。 手動選檔或拖曳匯入一律先顯示散點，不從檔名或表頭推定連線順序；需要連線時，請自行選擇曲線模式和分組欄。內建「掃描曲線範例」按鈕仍會套用已知範例的分組設定。
+三組可直接匯入工作台的合成範例在 `samples/`：`3d_sensor_demo.csv`（多群感測點）、`3d_sweep_demo.csv`（分組掃描曲線）、`Clotho_Practice_Synthetic.csv`（亦可在 Colab 練習匯入）。 點選工作台中的內建範例後，按「下載目前範例 CSV」可直接取得目前示範的完整合成資料；上傳自備檔案後不顯示此按鈕。手動選檔或拖曳匯入一律先顯示散點，不從檔名或表頭推定連線順序；需要連線時，請自行選擇曲線模式和分組欄。內建「掃描曲線範例」按鈕仍會套用已知範例的分組設定。
 
 連線模式超過 12,000 個有效點時採分段抽樣。顯示的每段都保留首尾點，分配點數足夠時也保留各軸最小值與最大值。圖例會標明顯示的分段數，並標出因點數不足而不能保證保留極值的分段數；短暫變化仍可能需要拆分檔案檢查。
 

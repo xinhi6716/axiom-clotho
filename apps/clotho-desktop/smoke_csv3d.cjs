@@ -36,7 +36,19 @@ const view=async()=>{
   assert.equal(blobs.size,0);
   return parsed;
 };
+const demoDownload=async name=>{
+  assert.equal(t('sampleCsv').hidden,false);
+  t('sampleCsv').click();
+  assert.deepEqual(actions.at(-1),['download',name,'blob:test']);
+  const blob=blobs.get('blob:test');
+  assert.equal(blob.type,'text/csv;charset=utf-8');
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()),fs.readFileSync(path.join(__dirname,'samples',name)));
+  assert.equal(timers.length,1);
+  timers.shift()();
+  assert.equal(blobs.size,0);
+};
 (async()=>{
+  await demoDownload('3d_sensor_demo.csv');
   assert.match(txt(t('legend')),/455 點/);
   const demo=await view();
   assert.equal(demo.schema,'clotho.csv3d.view.v1');
@@ -53,9 +65,15 @@ const view=async()=>{
   t('plot').events.pointerup({pointerId:1});
   t('reset').click();assert.equal(render(),before);
   t('sweep').click();assert.equal(t('mode').value,'line');assert.equal(t('group').value,4);assert.match(txt(t('legend')),/469 點/);
+  await demoDownload('3d_sweep_demo.csv');
   render();t('download').click();assert.deepEqual(actions.at(-1),['download','Clotho_3D.png','data:image/png;mock']);
   const projectionFixture=Buffer.from('x,y,z\n1,2,3\n1,2,7\n4,2,3\n1,6,3');
   await t('file').onchange({target:{files:[csv('orthographic.csv',projectionFixture)]}});
+  assert.equal(t('sampleCsv').hidden,true);
+  const actionsOnUpload=actions.length;
+  t('sampleCsv').click();
+  assert.equal(actions.length,actionsOnUpload);
+  assert.equal(blobs.size,0);
   const locate=()=>JSON.parse(render()).filter(([fn])=>fn==='arc').slice(-4).map(([,args])=>args.slice(0,3));
   const setProjection=value=>{t('projection').value=value;t('projection').onchange();};
   const original3d=render();
