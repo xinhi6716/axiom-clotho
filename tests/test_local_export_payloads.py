@@ -36,11 +36,13 @@ class PayloadTests(unittest.TestCase):
             self.data["exports"].append({"result_id": "r", "kind": kind, "file_name": name,
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
-    def run_tool(self, code, directory=None, raw=None, strict=False):
+    def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False):
         self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
         cmd = [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)]
         if strict:
             cmd.append("--strict-inventory")
+        if distinct:
+            cmd.append("--distinct-files")
         process = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=4,
@@ -163,3 +165,51 @@ class PayloadTests(unittest.TestCase):
         with patch.object(module, "INVENTORY_ENTRY_CAP", 1):
             with self.assertRaisesRegex(ValueError, "strict inventory exceeds"):
                 module.verify(self.data, self.payload, strict_inventory=True)
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_distinct_files_identifies_shared_inodes_not_matching_bytes(self):
+        csv = self.payload / "record.csv"
+        binary = self.payload / "record.bin"
+        binary.unlink()
+        os.link(csv, binary)
+        self.data["exports"][0]["sha256"] = self.data["exports"][1]["sha256"]
+
+        old = self.run_tool(0, strict=True)
+        self.assertNotIn("distinct_declared_files", old)
+        aliased = self.run_tool(1, strict=True, distinct=True)
+        self.assertTrue(aliased["strict_inventory"]["complete"])
+        self.assertTrue(aliased["all_declared_payloads_verified"])
+        self.assertEqual(aliased["distinct_declared_files"], {
+            "aliased_basenames": [["record.bin", "record.csv"]],
+            "unknown_identity_basenames": [],
+            "complete": False,
+        })
+
+        binary.unlink()
+        binary.write_bytes(csv.read_bytes())
+        copied = self.run_tool(0, strict=True, distinct=True)
+        self.assertTrue(copied["distinct_declared_files"]["complete"])
+        self.assertEqual(copied["distinct_declared_files"]["aliased_basenames"], [])
+
+    def test_distinct_files_reports_unknown_identity_on_missing_or_nonregular_entry(self):
+        csv = self.payload / "record.csv"
+        csv.unlink()
+        unknown = self.run_tool(1, distinct=True)
+        self.assertEqual(unknown["distinct_declared_files"]["unknown_identity_basenames"],
+                         ["record.csv"])
+        self.assertFalse(unknown["distinct_declared_files"]["complete"])
+
+        csv.symlink_to(self.payload / "record.bin")
+        unknown = self.run_tool(1, distinct=True)
+        self.assertEqual(unknown["distinct_declared_files"]["unknown_identity_basenames"],
+                         ["record.csv"])
+        self.assertEqual(unknown["distinct_declared_files"]["aliased_basenames"], [])
+
+    def test_distinct_files_checks_aliases_even_if_checksum_mismatches(self):
+        binary = self.payload / "record.bin"
+        binary.unlink()
+        os.link(self.payload / "record.csv", binary)
+        report = self.run_tool(1, distinct=True)
+        self.assertEqual(report["payloads"][0]["status"], "sha256_mismatch")
+        self.assertEqual(report["distinct_declared_files"]["aliased_basenames"],
+                         [["record.bin", "record.csv"]])

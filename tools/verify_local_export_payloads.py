@@ -20,7 +20,8 @@ def signature(status: os.stat_result) -> tuple[int, ...]:
             status.st_mtime_ns, status.st_ctime_ns)
 
 
-def verify_file(folder_fd: int, receipt: dict) -> dict:
+def verify_file(folder_fd: int, receipt: dict, *,
+                identities: dict[str, tuple[int, int]] | None = None) -> dict:
     name = receipt["file_name"]
     row = {**receipt, "actual_sha256": None, "size_bytes": None}
     try:
@@ -53,6 +54,8 @@ def verify_file(folder_fd: int, receipt: dict) -> dict:
                 return {**row, "status": "changed_during_read"}
             if signature(before) != signature(after) or signature(before) != signature(still_named):
                 return {**row, "status": "changed_during_read"}
+        if identities is not None and before.st_ino != 0:
+            identities[name] = (before.st_dev, before.st_ino)
         actual = digest.hexdigest()
         return {**row, "actual_sha256": actual, "size_bytes": before.st_size,
                 "status": "verified" if actual == receipt["sha256"] else "sha256_mismatch"}
@@ -96,7 +99,8 @@ def inspect_inventory(folder_fd: int, expected: set[str]) -> dict:
     }
 
 
-def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False) -> dict:
+def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
+           distinct_files: bool = False) -> dict:
     ledger = reconcile(manifest)
     # Dirfd-relative opens prevent a later replacement of the selected directory
     # pathname from directing checks to unrelated bytes. No insecure fallback.
@@ -108,12 +112,16 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False)
         raise ValueError("strict inventory requires directory-descriptor scanning")
     fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     inventory = None
+    identities: dict[str, tuple[int, int]] = {}
     try:
         if strict_inventory:
             before = signature(os.fstat(fd))
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
-        rows = [verify_file(fd, item) for item in manifest["exports"]]
+        if distinct_files:
+            rows = [verify_file(fd, item, identities=identities) for item in manifest["exports"]]
+        else:
+            rows = [verify_file(fd, item) for item in manifest["exports"]]
         if inventory is not None:
             inventory["changed_during_verification"] = before != signature(os.fstat(fd))
             inventory["complete"] = not any(value for key, value in inventory.items()
@@ -133,6 +141,19 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False)
     if inventory is not None:
         report["strict_inventory"] = inventory
         report["complete"] = report["complete"] and inventory["complete"]
+    if distinct_files:
+        by_identity: dict[tuple[int, int], list[str]] = {}
+        for name, identity in identities.items():
+            by_identity.setdefault(identity, []).append(name)
+        aliases = sorted(sorted(group) for group in by_identity.values() if len(group) > 1)
+        unverified = sorted(row["file_name"] for row in rows if row["file_name"] not in identities)
+        distinct = bool(rows) and not aliases and not unverified
+        report["distinct_declared_files"] = {
+            "aliased_basenames": aliases,
+            "unknown_identity_basenames": unverified,
+            "complete": distinct,
+        }
+        report["complete"] = report["complete"] and distinct
     return report
 
 
@@ -142,6 +163,8 @@ def main() -> int:
     parser.add_argument("payload_dir", type=Path)
     parser.add_argument("--strict-inventory", action="store_true",
                         help="require the whole flat directory to match the declared payloads")
+    parser.add_argument("--distinct-files", action="store_true",
+                        help="require distinct filesystem objects for declared payload names")
     args = parser.parse_args()
     try:
         with args.manifest.open("rb") as stream:
@@ -149,7 +172,8 @@ def main() -> int:
         if len(raw) > CAP:
             raise ValueError("receipt manifest exceeds 64 KiB")
         report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
-                        args.payload_dir, strict_inventory=args.strict_inventory)
+                        args.payload_dir, strict_inventory=args.strict_inventory,
+                        distinct_files=args.distinct_files)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")

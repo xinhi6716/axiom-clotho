@@ -30,8 +30,22 @@ manifest, notes, subdirectories, links, or other runs in that directory. It
 does not descend into or read undeclared entries. Success also requires no
 observed directory metadata change from before the census through hashing.
 An inventory over 4,096 entries is unavailable (exit 2), never a partial pass.
-This is not an atomic snapshot, portable filesystem collision model, hard-link
-provenance check, or substitute for a quiescent directory.
+This is not an atomic snapshot, portable filesystem collision model, or
+substitute for a quiescent directory.
+
+If every declared payload must be a separate staged file, add `--distinct-files`:
+
+```sh
+python tools/verify_local_export_payloads.py receipts.json /path/to/staged-payloads --strict-inventory --distinct-files
+```
+
+This additional check compares device and inode identities of the files actually
+opened and hashed. It rejects different declared names referring to the same
+filesystem object (for example, a native export hard-linked to its CSV name)
+and reports names whose identities could not be established. It works without
+the whole-directory census and does not inspect links outside the declared
+file set. Identical bytes in separately staged files are still allowed. Separate
+objects establish neither distinct export actions nor distinct measurements.
 Use a quiescent staging directory and compare against a trusted receipt manifest
 recorded at export. Matching bytes do not authenticate the receipt, establish
 that a native/CSV pair came from the same physical run, or validate timestamps,
