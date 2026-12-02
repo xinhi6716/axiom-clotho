@@ -9,7 +9,7 @@ import unittest
 
 TOOL = Path(__file__).resolve().parents[1] / "tools/run_compact_state_osdi.py"
 sys.path.insert(0, str(TOOL.parent))
-from run_compact_state_osdi import DISCIPLINE, MODEL, deck, rows  # noqa: E402
+from run_compact_state_osdi import AC_FREQS, DISCIPLINE, MODEL, deck, read_ac, rows  # noqa: E402
 
 
 class OSDIFixtureTest(unittest.TestCase):
@@ -40,6 +40,36 @@ class OSDIFixtureTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rows(p, transient=False)
 
+    def test_ac_parser_requires_exact_components_frequencies_and_phase(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp) / "result.txt"
+            header = "frequency v(p) v(p) v(x) v(x) idev idev"
+            def write(transform):
+                lines = []
+                for f, ratio in zip(AC_FREQS, (.1, 1, 10)):
+                    h = 1 / complex(1, ratio)
+                    y = .002 + .001 * h
+                    values = transform([f, 1, 0, h.real, h.imag, y.real, y.imag])
+                    lines.append(" ".join(map(str, values)))
+                p.write_text(header + "\n" + "\n".join(lines) + "\n")
+            write(lambda v: v)
+            self.assertTrue(all(x["passed"] for x in read_ac(p, 1)))
+            write(lambda v: v[:4] + [-v[4], v[5], -v[6]])
+            self.assertFalse(any(x["passed"] for x in read_ac(p, 1)))
+            write(lambda v: v[:6])  # missing quadrature, not a zero
+            with self.assertRaisesRegex(ValueError, "row shape"):
+                read_ac(p, 1)
+            write(lambda v: [2*v[0], *v[1:]])
+            with self.assertRaisesRegex(ValueError, "frequency"):
+                read_ac(p, 1)
+            write(lambda v: [*v[:6], float("nan")])
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                read_ac(p, 1)
+            write(lambda v: v)
+            p.write_text(p.read_text().replace("v(x) v(x)", "v(p) v(p)"))
+            with self.assertRaisesRegex(ValueError, "header"):
+                read_ac(p, 1)
+
     def test_unpinned_compiler_is_refused_before_invocation(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp) / "not-openvaf"
@@ -61,5 +91,12 @@ class OSDIFixtureTest(unittest.TestCase):
         self.assertEqual(out["osdi_abi"], [0, 3])
         self.assertEqual(out["missing_load_control"], "rejected")
         self.assertAlmostEqual(out["dc"][1]["current_a"], .002)
+        self.assertEqual([x["bias_v"] for x in out["ac"]], [0, 1])
+        y0 = out["ac"][0]["points"][1]["admittance_s"]
+        y1 = out["ac"][1]["points"][1]["admittance_s"]
+        self.assertAlmostEqual(y0[0], .001)
+        self.assertAlmostEqual(y0[1], 0)
+        self.assertAlmostEqual(y1[0], .0025)
+        self.assertAlmostEqual(y1[1], -.0005)
         self.assertEqual(len(out["cases"]), 3)
         self.assertTrue(all(x["passed"] for x in out["cases"]))

@@ -8,6 +8,7 @@ import csv
 from fractions import Fraction
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ from check_compact_state_reference import PWL, compare
 from run_compact_state_ngspice import STEPS
 
 
+CORNER_HZ = 1 / (2 * math.pi * 1e-3)
+AC_FREQS = (CORNER_HZ / 10, CORNER_HZ, CORNER_HZ * 10)
 COMPILER_SHA256 = "b53d76763c04e4af9f392c5503979cd526deb30c2dbd82fedbd54af54cd99074"
 MODEL = """`include "e0disc.vams"
 module e0 (p,n,x);
@@ -66,8 +69,12 @@ def validate_compiler(path: Path) -> None:
     require(sha.hexdigest() == COMPILER_SHA256, "OpenVAF-Reloaded executable digest mismatch")
 
 
-def deck(*, dc: int | None = None, step: float = .5e-6, load: bool = True) -> str:
-    if dc is None:
+def deck(*, dc: int | None = None, ac: int | None = None, step: float = .5e-6, load: bool = True) -> str:
+    require(dc is None or ac is None, "DC and AC cases are mutually exclusive")
+    if ac is not None:
+        source = f"Vdrive p 0 DC {ac} AC 1"
+        analysis = f".ac dec 1 {AC_FREQS[0]:.17g} {AC_FREQS[-1]:.17g}"
+    elif dc is None:
         waveform = " ".join(f"{t:.12g} {v:.12g}" for t, v in PWL)
         source = f"Vdrive p 0 DC 0 PWL({waveform})"
         analysis = f".tran 5u {PWL[-1][0]:.12g} 0 {step:.12g}"
@@ -104,6 +111,29 @@ def rows(source: Path, *, transient: bool) -> list[list[str]]:
         data = [line.split() for line in stream]
     require(bool(data) and all(len(item) == 4 for item in data), "OSDI result row shape mismatch")
     return data
+
+
+def read_ac(source: Path, bias: int) -> list[dict]:
+    expected_names = ("frequency", "v(p)", "v(p)", "v(x)", "v(x)", "idev", "idev")
+    with source.open(encoding="ascii") as stream:
+        require(tuple(stream.readline().split()) == expected_names, "OSDI complex AC header mismatch")
+        data = [line.split() for line in stream]
+    require(len(data) == len(AC_FREQS), "unexpected number of OSDI AC rows")
+    report = []
+    for target, row in zip(AC_FREQS, data):
+        require(len(row) == 7, "OSDI complex AC row shape mismatch")
+        frequency, xp, yp, xs, ys, xi, yi = map(float, row)
+        require(all(math.isfinite(x) for x in (frequency, xp, yp, xs, ys, xi, yi)),
+                "non-finite OSDI complex AC component")
+        require(math.isclose(frequency, target, rel_tol=1e-12, abs_tol=0), "unexpected OSDI AC frequency")
+        h = 1 / complex(1, 2 * math.pi * frequency * 1e-3)
+        admittance = .001 * (1 + bias) + bias * .001 * h
+        actual = (complex(xp, yp), complex(xs, ys), complex(xi, yi))
+        passed = all(abs(z - ref) <= tol for z, ref, tol in zip(actual, (1, h, admittance),
+                                                               (1e-9, 1e-6, 1e-9)))
+        report.append({"frequency_hz": frequency, "drive_v": [xp, yp], "state_v": [xs, ys],
+                       "admittance_s": [xi, yi], "passed": passed})
+    return report
 
 
 def run(compiler: str, simulator: str) -> dict:
@@ -149,6 +179,11 @@ def run(compiler: str, simulator: str) -> dict:
                          zip(got, (v, v, .002*v), (1e-5, 1e-5, 1e-8)))
             dc.append({"source_v": v, "drive_v": got[0], "state_v": got[1],
                        "current_a": got[2], "passed": passed})
+        ac = []
+        for bias in (0, 1):
+            result = solve(deck(ac=bias))
+            require(result.returncode == 0, f"ngspice AC exit {result.returncode}")
+            ac.append({"bias_v": bias, "points": read_ac(work / "result.txt", bias)})
         cases = []
         for step in STEPS:
             result = solve(deck(step=step))
@@ -163,7 +198,9 @@ def run(compiler: str, simulator: str) -> dict:
     return {"backend": "verilog-a-osdi-ngspice", "ngspice": version,
             "compiler": "OpenVAF-Reloaded f47d557", "osdi_abi": list(abi),
             "plugin_sha256": digest, "missing_load_control": "rejected",
-            "dc": dc, "cases": cases, "passed": all(x["passed"] for x in dc+cases)}
+            "dc": dc, "ac": ac, "cases": cases,
+            "passed": all(x["passed"] for x in dc+cases) and
+                      all(point["passed"] for a in ac for point in a["points"])}
 
 
 def main() -> int:

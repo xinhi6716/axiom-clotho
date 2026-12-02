@@ -64,6 +64,13 @@ The synthetic source declares static feedback and dynamic storage as separate
 Verilog-A contributions; combining them can hide the static stamp in a
 translator that assigns a contribution containing `ddt` to the dynamic term.
 Checks include compiler/library identity, the intentionally missing plugin
-load, two DC points and three configured adaptive runs against analytic truth.
+load, two DC points, six complex small-signal points and three adaptive
+runs against analytic truth. With unit AC drive, the state transfer is
+`H = 1/(1 + j 2*pi*f*tau)`, and the device admittance at bias `V0` is
+`g0 + g1*V0*(1 + H)`. The three frequencies bracket the 159.15 Hz pole
+by one decade in either direction. At the pole, the 1 V bias should give
+2.5 - j0.5 mS, while 0 V should give 1 + j0 mS even though its state lags.
+Real and imaginary components are both checked, not just magnitude, against
+the [ngspice small-signal convention](https://ngspice.sourceforge.io/docs/ngspice-manual.pdf#page=40).
 This validates this synthetic stamp and the declared toolchain, not Xyce,
 another solver, or real RRAM physics.
