@@ -69,3 +69,15 @@ Select a regular input file (a symlink to a regular file is allowed).
 Named pipes, directories and device nodes are not supported: the converter
 needs stable, seekable input for encoding detection and optional raw-byte
 verification. Save streaming instrument output to a file first.
+
+### Preserve an explicitly selected pointwise time vector
+
+Add `--time-channel NAME` using the exact `Data Name` in the same tagged
+block. The vector must declare a `Dimension1` equal to the selected I/V
+row count and a `Data Unit` of `s`, `ms`, `us`, `µs`, `μs` or `ns`.
+The appended fields are `time_raw` (original field), `time_unit`
+(original declaration) and `time_s` (normalized to seconds). Blank fields,
+repeated readings and resets stay in source order. Missing time is not
+inferred from filenames, preamble dates, row numbers or voltage steps.
+The projection does not certify the clock origin or continuity. Without
+the option the existing output columns are unchanged.

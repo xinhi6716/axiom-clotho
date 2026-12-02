@@ -8,11 +8,11 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .normalize_iv_csv import (CURRENT_UNITS, VOLTAGE_UNITS, normalize,
+    from .normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, normalize,
                                    open_measurement_text, publish_measurement_csv)
     from .read_easyexpert_tagged import read_export
 else:
-    from normalize_iv_csv import (CURRENT_UNITS, VOLTAGE_UNITS, normalize,
+    from normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, normalize,
                                   open_measurement_text, publish_measurement_csv)
     from read_easyexpert_tagged import read_export
 
@@ -20,14 +20,16 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
-            include_source_line_end=False):
+            include_source_line_end=False, time_channel=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
     selected = [voltage, current] + ([status] if status is not None else [])
+    if time_channel is not None:
+        selected.append(time_channel)
     if len(set(selected)) != len(selected):
-        raise ValueError("voltage, current and status must select different columns")
+        raise ValueError("selected channels must refer to different columns")
     for name in selected:
         if name not in channels:
             raise ValueError(f"Data Name does not contain {name!r}")
@@ -72,6 +74,16 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError(f"Data Unit for {name!r} is {unit!r}; expected "
                              f"one of {', '.join(allowed)}")
 
+    time_unit = None
+    if time_channel is not None:
+        _, time_unit, time_size = channels[time_channel]
+        if time_unit not in TIME_UNITS:
+            raise ValueError(f"Data Unit for {time_channel!r} is {time_unit!r}; expected "
+                             f"one of {', '.join(TIME_UNITS)}")
+        if time_size != selected_count:
+            raise ValueError(f"time channel {time_channel!r} must declare Dimension1 "
+                             f"{selected_count} matching the selected I/V rows; got {time_size!r}")
+
     # A CSV adapter feeds the same strict numeric conversion as plain I/V CSV.
     # Prefix/suffix metadata has already been stripped by the narrow reader.
     indices = [channels[name][0] for name in selected]
@@ -87,7 +99,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         return normalize(table, output, voltage=voltage, current=current,
                          voltage_unit=voltage_unit, current_unit=current_unit, status=status,
                          include_source_line_end=include_source_line_end,
-                         source_line_ends=(sample["source_line_end"] for sample in selected_samples()))
+                         source_line_ends=(sample["source_line_end"] for sample in selected_samples()),
+                         time_channel=time_channel, time_unit=time_unit)
 
 
 def main(argv=None):
@@ -98,6 +111,7 @@ def main(argv=None):
     cli.add_argument("--voltage", required=True, help="exact Data Name for voltage")
     cli.add_argument("--current", required=True, help="exact Data Name for current")
     cli.add_argument("--status", help="exact optional Data Name to preserve verbatim")
+    cli.add_argument("--time-channel", help="exact optional pointwise time Data Name (no inferred clock)")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -107,7 +121,7 @@ def main(argv=None):
                 tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter],
-                    include_source_line_end=args.source_line_end)
+                    include_source_line_end=args.source_line_end, time_channel=args.time_channel)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

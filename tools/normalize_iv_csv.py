@@ -19,6 +19,7 @@ import tempfile
 
 VOLTAGE_UNITS = {"V": 0, "mV": -3, "uV": -6, "µV": -6, "μV": -6}
 CURRENT_UNITS = {"A": 0, "mA": -3, "uA": -6, "µA": -6, "μA": -6, "nA": -9, "pA": -12, "fA": -15}
+TIME_UNITS = {"s": 0, "ms": -3, "us": -6, "µs": -6, "μs": -6, "ns": -9}
 DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
@@ -106,7 +107,8 @@ def _in_si(value, power, label):
 
 
 def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
-              status=None, delimiter=",", include_source_line_end=False, source_line_ends=None):
+              status=None, delimiter=",", include_source_line_end=False, source_line_ends=None,
+              time_channel=None, time_unit=None):
     """Preserve source record order, missing values and optional raw status."""
     reader = csv.reader(source, delimiter=delimiter, strict=True)
     writer = csv.writer(output, lineterminator="\r\n")
@@ -115,8 +117,12 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     if not header or any(not name.strip() for name in header) or len(set(header)) != len(header):
         raise ValueError("expected a single header with distinct, nonblank column names")
     selected = [voltage, current] + ([status] if status is not None else [])
+    if time_channel is not None:
+        if time_unit not in TIME_UNITS:
+            raise ValueError("a selected time channel requires a supported declared time unit")
+        selected.append(time_channel)
     if len(set(selected)) != len(selected):
-        raise ValueError("voltage, current and status must refer to different columns")
+        raise ValueError("selected channels must refer to different columns")
     for name in selected:
         if name not in header:
             raise ValueError(f"selected column not found: {name!r}")
@@ -124,6 +130,8 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
     extra_fields = ["status_raw"] if status is not None else []
     if include_source_line_end:
         extra_fields.append("source_line_end")
+    if time_channel is not None:
+        extra_fields.extend(("time_raw", "time_unit", "time_s"))
     writer.writerow(["index", "voltage_V", "current_A", *extra_fields])
     source_positions = iter(source_line_ends) if source_line_ends is not None else None
     count = 0
@@ -142,6 +150,10 @@ def normalize(source, output, *, voltage, current, voltage_unit, current_unit,
             result.append(row[columns[2]])
         if include_source_line_end:
             result.append(position)
+        if time_channel is not None:
+            time_raw = row[columns[-1]]
+            time_s = _in_si(time_raw, TIME_UNITS[time_unit], f"line {position}, {time_channel}")
+            result.extend((time_raw, time_unit, time_s))
         writer.writerow(result)
         count += 1
     if source_positions is not None and next(source_positions, None) is not None:
