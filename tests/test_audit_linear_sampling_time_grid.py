@@ -1,0 +1,59 @@
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.audit_linear_sampling_time_grid import audit
+
+
+def receipt(times, lag=("0", "0")):
+    return {"mode": "LINEAR", "hold_s": "0.01", "interval_s": "0.005",
+            "integration_delay_s": list(lag),
+            "points": [{"index": i, "time_s": t} for i, t in enumerate(times, 1)]}
+
+
+class SamplingAudit(unittest.TestCase):
+    def cli(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "capture.json"
+            path.write_text(json.dumps(data))
+            return subprocess.run([sys.executable, "tools/audit_linear_sampling_time_grid.py", str(path)],
+                                  capture_output=True, text=True, check=False)
+
+    def test_manual_examples_and_order_conflict(self):
+        for ts, lag, code, expected in [
+            (["0.01", "0.03"], ("0", "0"), 0, [[0, 0], [3, 3]]),
+            (["0.015", "0.025"], ("0", "0.005"), 0, [[0, 1], [1, 2]]),
+            (["0.015", "0.0151"], ("0", "0.001"), 1, 2),
+        ]:
+            p = self.cli(receipt(ts, lag))
+            self.assertEqual(p.returncode, code, p.stderr)
+            data = json.loads(p.stdout)
+            self.assertEqual(data.get("hidden_slot_ranges", data.get("first_incompatible_index")), expected)
+        p = self.cli(receipt(["0.01000000000000000000001"], ("0", "0")))
+        self.assertEqual(p.returncode, 1)
+
+    def test_refuse_malformed_or_other_time_basis(self):
+        d = receipt(["0.01"])
+        d["points"][0]["index"] = 2
+        self.assertEqual(self.cli(d).returncode, 2)
+        d = receipt(["0.01"])
+        d["mode"] = "LOG10"
+        self.assertEqual(self.cli(d).returncode, 2)
+        d = receipt(["0.01"], ("0", "-0.001"))
+        self.assertEqual(self.cli(d).returncode, 2)
+
+    def test_independent_small_grid_enumeration(self):
+        for ts in itertools.combinations(range(10, 40), 3):
+            plausible = [[n for n in range(7) if 1 <= t - (10 + 5 * (i+n)) <= 6] for i,t in enumerate(ts)]
+            paths = [p for p in itertools.product(*plausible) if p[0] <= p[1] <= p[2]]
+            actual = audit(receipt([f"0.{t:03d}" for t in ts], ("0.001", "0.006")))
+            if not paths:
+                self.assertEqual(actual["status"], "INCOMPATIBLE")
+            else:
+                expected = [[min(p), max(p)] for p in zip(*paths)]
+                self.assertEqual(actual["hidden_slot_ranges"], expected)
+                self.assertEqual(actual["unique_hidden_slot_path"], len(paths) == 1)
