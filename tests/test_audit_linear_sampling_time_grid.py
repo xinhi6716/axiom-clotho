@@ -46,6 +46,25 @@ class SamplingAudit(unittest.TestCase):
         d = receipt(["0.01"], ("0", "-0.001"))
         self.assertEqual(self.cli(d).returncode, 2)
 
+    def test_attested_completion_rejects_valid_truncated_prefix(self):
+        for times, cap, acquired, termination, code, status in [
+            (["0.01", "0.03"], 5, 2, "EARLY_OR_UNKNOWN", 0, "MATCHES_ATTESTED_SHORT_COUNT"),
+            (["0.01"], 5, 2, "EARLY_OR_UNKNOWN", 1, "COUNT_MISMATCH"),
+            (["0.01", "0.03"], 5, 2, "SAMPLE_LIMIT", 1, "COUNT_MISMATCH"),
+            (["0.01", "0.03"], 2, 2, "SAMPLE_LIMIT", 0, "MATCHES_CONFIGURED_COUNT"),
+            (["0.01", "0.03"], 1, 2, "EARLY_OR_UNKNOWN", 1, "COUNT_MISMATCH"),
+        ]:
+            d = receipt(times)
+            d["completion"] = dict(configured_samples=cap, attested_acquired_samples=acquired,
+                                   termination=termination)
+            result = self.cli(d)
+            self.assertEqual(result.returncode, code, result.stderr)
+            out = json.loads(result.stdout)
+            self.assertEqual(out["completion"]["status"], status)
+            self.assertEqual(out["hidden_slots_between_first_and_last"], [3, 3] if len(times) == 2 else [0, 0])
+        d["completion"]["attested_acquired_samples"] = True
+        self.assertEqual(self.cli(d).returncode, 2)
+
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):
             plausible = [[n for n in range(7) if 1 <= t - (10 + 5 * (i+n)) <= 6] for i,t in enumerate(ts)]
@@ -57,3 +76,5 @@ class SamplingAudit(unittest.TestCase):
                 expected = [[min(p), max(p)] for p in zip(*paths)]
                 self.assertEqual(actual["hidden_slot_ranges"], expected)
                 self.assertEqual(actual["unique_hidden_slot_path"], len(paths) == 1)
+                skipped = [p[-1] - p[0] for p in paths]
+                self.assertEqual(actual["hidden_slots_between_first_and_last"], [min(skipped), max(skipped)])

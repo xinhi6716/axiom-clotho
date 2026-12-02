@@ -16,7 +16,8 @@ def seconds(value):
 
 
 def audit(receipt):
-    if not isinstance(receipt, dict) or set(receipt) != {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}:
+    required = {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}
+    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion"}:
         raise ValueError("invalid receipt fields")
     if receipt["mode"] != "LINEAR":
         raise ValueError("only the LINEAR timestamp formula is supported")
@@ -32,6 +33,35 @@ def audit(receipt):
     points = receipt["points"]
     if not isinstance(points, list) or not 1 <= len(points) <= 100001:
         raise ValueError("invalid capture extent")
+    completion = None
+    if "completion" in receipt:
+        c = receipt["completion"]
+        if not isinstance(c, dict) or set(c) != {"configured_samples", "attested_acquired_samples", "termination"}:
+            raise ValueError("invalid completion fields")
+        configured, acquired = c["configured_samples"], c["attested_acquired_samples"]
+        termination = c["termination"]
+        if (type(configured) is not int or type(acquired) is not int
+                or not 1 <= configured <= 100001 or not 1 <= acquired <= 100001
+                or termination not in ("SAMPLE_LIMIT", "EARLY_OR_UNKNOWN")):
+            raise ValueError("invalid completion receipt")
+        completion = {**c, "visible_samples": len(points), "issues": []}
+        if acquired > configured:
+            completion["issues"].append("ACQUIRED_EXCEEDS_CONFIGURED")
+        if len(points) != acquired:
+            completion["issues"].append("VISIBLE_COUNT_MISMATCH")
+        if termination == "SAMPLE_LIMIT" and acquired != configured:
+            completion["issues"].append("SAMPLE_LIMIT_COUNT_MISMATCH")
+        completion["status"] = ("COUNT_MISMATCH" if completion["issues"] else
+                                "MATCHES_CONFIGURED_COUNT" if acquired == configured else
+                                "MATCHES_ATTESTED_SHORT_COUNT")
+
+    def result(status, **fields):
+        if completion is not None:
+            fields["completion"] = completion
+            if completion["issues"]:
+                status = "INCOMPATIBLE"
+        return {"status": status, **fields}
+
     gates = []
     previous_time = None
     for i, item in enumerate(points, 1):
@@ -52,16 +82,18 @@ def audit(receipt):
         low = max(low, lo)
         mins.append(low)
         if low > hi:
-            return {"status": "INCOMPATIBLE", "first_incompatible_index": len(mins),
-                    "required_min_slots": low, "allowed_max_slots": hi}
+            return result("INCOMPATIBLE", first_incompatible_index=len(mins),
+                          required_min_slots=low, allowed_max_slots=hi)
     high = gates[-1][1]
     for _, hi in reversed(gates):
         high = min(high, hi)
         maxes.append(high)
     maxes.reverse()
-    return {"status": "MODEL_COMPATIBLE", "points": len(gates),
-            "unique_hidden_slot_path": mins == maxes,
-            "hidden_slot_ranges": [[low, high] for low, high in zip(mins, maxes)]}
+    return result("MODEL_COMPATIBLE", points=len(gates),
+                  unique_hidden_slot_path=mins == maxes,
+                  hidden_slot_ranges=[[low, high] for low, high in zip(mins, maxes)],
+                  hidden_slots_between_first_and_last=[max(0, mins[-1] - maxes[0]),
+                                                       maxes[-1] - mins[0] if len(gates) > 1 else 0])
 
 
 def main():
