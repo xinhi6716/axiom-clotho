@@ -16,6 +16,22 @@ individually. Exit 0 requires a complete receipt ledger and at least one declare
 payload, all verified. Exit 1 means an incomplete ledger or payload check; exit
 2 means a malformed manifest or unavailable verification environment.
 
+If the expected result roster was frozen before acquisition, pass its
+independently stored canonical plan digest to this command as well as to the
+receipt-only check:
+
+```sh
+python tools/verify_local_export_payloads.py receipts.json /path/to/staged-payloads \
+  --expected-result-plan-sha256 "$EXPECTED_RESULT_PLAN_SHA256"
+```
+
+A missing explicit roster, malformed digest, or digest mismatch exits 2 before
+opening the payload directory, even when all files match a rewritten manifest.
+The report includes `result_plan_sha256` and `result_plan_hash_compared` when
+an explicit roster is present. With no supplied digest, a reported plan hash
+does not establish that the roster was independently frozen. Do not derive the
+expected digest from the manifest being verified.
+
 By default this checks only declared files. For a dedicated staging directory
 that must contain exactly the receipt's payloads, add `--strict-inventory`:
 

@@ -36,13 +36,15 @@ class PayloadTests(unittest.TestCase):
             self.data["exports"].append({"result_id": "r", "kind": kind, "file_name": name,
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
-    def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False):
+    def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None):
         self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
         cmd = [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)]
         if strict:
             cmd.append("--strict-inventory")
         if distinct:
             cmd.append("--distinct-files")
+        if plan_hash is not None:
+            cmd.extend(("--expected-result-plan-sha256", plan_hash))
         process = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=4,
@@ -57,6 +59,38 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue(result["receipt_ledger_complete"])
         self.assertTrue(result["all_declared_payloads_verified"])
         self.assertEqual(result["payloads"][0]["size_bytes"], 1600002)
+
+    def test_pin_checks_frozen_plan_before_touching_staged_payloads(self):
+        self.data["planned"][0]["expected_result_ids"] = ["r"]
+        frozen_plan = (b'[{"attempt_id":"a","expected_result_count":1,'
+                       b'"expected_result_ids":["r"],"mode":"classic"}]')
+        pinned = hashlib.sha256(frozen_plan).hexdigest()
+        unpinned = self.run_tool(0)
+        self.assertEqual(unpinned["result_plan_sha256"], pinned)
+        self.assertFalse(unpinned["result_plan_hash_compared"])
+        original = self.run_tool(0, distinct=True, plan_hash=pinned)
+        self.assertTrue(original["result_plan_hash_compared"])
+        self.assertEqual(original["result_plan_sha256"], pinned)
+        self.assertEqual(original["verified_payloads"], 2)
+        self.data["planned"][0]["expected_result_ids"] = ["substitute"]
+        self.data["results"][0]["result_id"] = "substitute"
+        for row in self.data["exports"]:
+            row["result_id"] = "substitute"
+        self.assertEqual(self.run_tool(0)["verified_payloads"], 2)
+        for directory in (self.payload, self.root / "missing-directory"):
+            self.assertIn("predeclared result plan SHA-256 does not match",
+                          self.run_tool(2, directory=directory, plan_hash=pinned))
+        with patch.object(module.os, "open", side_effect=AssertionError("opened payload directory")):
+            with self.assertRaisesRegex(ValueError, "predeclared result plan SHA-256 does not match"):
+                module.verify(self.data, self.payload, expected_plan_sha256=pinned)
+
+    def test_pin_requires_an_explicit_result_plan_and_a_valid_digest(self):
+        self.assertNotIn("result_plan_hash_compared", self.run_tool(0))
+        self.assertIn("predeclared result plan SHA-256 does not match",
+                      self.run_tool(2, plan_hash="0" * 64))
+        self.data["planned"][0]["expected_result_ids"] = ["r"]
+        self.assertIn("predeclared result plan SHA-256 does not match",
+                      self.run_tool(2, plan_hash="not-a-sha256"))
 
     def test_same_length_change_and_missing_payload(self):
         (self.payload / "record.csv").write_bytes(b"V,I\r\n0,2\r\n")

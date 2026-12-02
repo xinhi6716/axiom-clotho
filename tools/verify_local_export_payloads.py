@@ -100,8 +100,8 @@ def inspect_inventory(folder_fd: int, expected: set[str]) -> dict:
 
 
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
-           distinct_files: bool = False) -> dict:
-    ledger = reconcile(manifest)
+           distinct_files: bool = False, expected_plan_sha256: str | None = None) -> dict:
+    ledger = reconcile(manifest, expected_plan_sha256=expected_plan_sha256)
     # Dirfd-relative opens prevent a later replacement of the selected directory
     # pathname from directing checks to unrelated bytes. No insecure fallback.
     if (not all(hasattr(os, attr) for attr in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
@@ -138,6 +138,9 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         "complete": ledger["complete"] and all_verified,
         "payloads": rows,
     }
+    for field in ("result_plan_sha256", "result_plan_hash_compared"):
+        if field in ledger:
+            report[field] = ledger[field]
     if inventory is not None:
         report["strict_inventory"] = inventory
         report["complete"] = report["complete"] and inventory["complete"]
@@ -165,6 +168,8 @@ def main() -> int:
                         help="require the whole flat directory to match the declared payloads")
     parser.add_argument("--distinct-files", action="store_true",
                         help="require distinct filesystem objects for declared payload names")
+    parser.add_argument("--expected-result-plan-sha256",
+                        help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     args = parser.parse_args()
     try:
         with args.manifest.open("rb") as stream:
@@ -173,7 +178,8 @@ def main() -> int:
             raise ValueError("receipt manifest exceeds 64 KiB")
         report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
                         args.payload_dir, strict_inventory=args.strict_inventory,
-                        distinct_files=args.distinct_files)
+                        distinct_files=args.distinct_files,
+                        expected_plan_sha256=args.expected_result_plan_sha256)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")
