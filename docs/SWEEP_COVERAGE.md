@@ -190,3 +190,15 @@ of one while having no usable two-point run. This gate does not bridge
 gaps, guarantee elapsed-time continuity, or grant complete-sweep eligibility.
 A failed threshold gives status 1 and retains the JSON report; malformed
 thresholds give status 2.
+
+Use `--require-observed-current-band` with an independently declared
+`--observed-current-band=LOWER_A,UPPER_A` to require at least one qualified
+current in every sub-sweep and no observed excursion outside the inclusive
+signed band. It emits `observed_current_band_gate` with separate ordered
+lists for sub-sweeps with no qualified current and those with observed
+excursions; existing band counts give the first offending ordinals.
+Exit status 1 preserves the report on failure; no band declaration is a
+configuration error (status 2). Passing is about observed samples only:
+it neither proves acquired-but-unobserved points were in-band nor confirms
+instrument compliance, full coverage, or a completed sweep. Combine it with
+coverage or completion gates when both kinds of evidence are needed.

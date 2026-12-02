@@ -12,7 +12,7 @@ TOOL = Path(__file__).resolve().parents[1] / "tools/check_sweep_coverage.py"
 
 
 class CurrentBandTest(unittest.TestCase):
-    def check(self, rows, band=None, *, complete=False, adjacent=False, adjacent_coverage=False):
+    def check(self, rows, band=None, *, complete=False, adjacent=False, adjacent_coverage=False, require_band=False):
         with tempfile.TemporaryDirectory() as tmp:
             plan, samples = (Path(tmp) / name for name in ("plan.csv", "samples.csv"))
             plan.write_text("sub_sweep_id,expected_points,termination\ns,10,completed\nt,1,unknown\n")
@@ -25,6 +25,8 @@ class CurrentBandTest(unittest.TestCase):
                 args.append("--adjacent-band-transitions")
             if adjacent_coverage:
                 args.append("--adjacent-current-coverage")
+            if require_band:
+                args.append("--require-observed-current-band")
             if complete:
                 args.append("--require-complete")
             return subprocess.run(args, capture_output=True, text=True)
@@ -121,3 +123,29 @@ class CurrentBandTest(unittest.TestCase):
         report = self.check("", "-1,1")
         self.assertEqual(report.returncode, 0, report.stderr)
         self.assertNotIn("adjacent_band_transitions", json.loads(report.stdout)["sub_sweeps"][0])
+
+    def test_required_band_distinguishes_empty_and_outside_evidence(self):
+        result = self.check("s,10,observed,-1.00000000000000001\nt,1,invalid,10\n",
+                            "-1,1", require_band=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["observed_current_band_gate"], {
+            "met": False, "without_observed_current": ["t"], "with_outside_current": ["s"],
+        })
+        self.assertEqual(out["sub_sweeps"][0]["observed_current_band"]["lowest_below_ordinal"], 10)
+        plain = self.check("s,10,observed,-1.00000000000000001\nt,1,invalid,10\n", "-1,1")
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn("observed_current_band_gate", json.loads(plain.stdout))
+
+    def test_required_band_is_inclusive_not_complete_sweep_eligibility(self):
+        samples = "s,2,observed,-1\ns,9,unknown,15\nt,1,observed,1\n"
+        result = self.check(samples, "-1,1", require_band=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertTrue(out["observed_current_band_gate"]["met"])
+        self.assertFalse(out["all_sub_sweeps_eligible"])
+        self.assertEqual(self.check(samples, "-1,1", require_band=True, complete=True).returncode, 1)
+        missing = self.check(samples, require_band=True)
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stdout, "")
+        self.assertIn("requires --observed-current-band", missing.stderr)

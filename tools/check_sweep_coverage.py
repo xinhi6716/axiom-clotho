@@ -396,6 +396,8 @@ def main(argv=None):
                         help="require qualified current in every slot of each hash-pinned window")
     parser.add_argument("--observed-current-band", metavar="LOWER_A,UPPER_A",
                         help="count qualified currents against an inclusive signed band in amperes")
+    parser.add_argument("--require-observed-current-band", action="store_true",
+                        help="require at least one observation per sub-sweep and no band excursions")
     parser.add_argument("--adjacent-band-transitions", action="store_true",
                         help="count directed band changes only between qualified adjacent ordinals")
     parser.add_argument("--max-unqualified-current-run", metavar="POINTS",
@@ -407,6 +409,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.adjacent_band_transitions and args.observed_current_band is None:
         parser.error("--adjacent-band-transitions requires --observed-current-band")
+    if args.require_observed_current_band and args.observed_current_band is None:
+        parser.error("--require-observed-current-band requires --observed-current-band")
     if args.ordinal_windows_sha256 is not None and args.ordinal_windows is None:
         parser.error("--ordinal-windows-sha256 requires --ordinal-windows")
     if args.require_complete_ordinal_windows and (
@@ -457,6 +461,20 @@ def main(argv=None):
         if args.require_complete_ordinal_windows:
             result["all_ordinal_windows_current_complete"] = all(
                 window["current_coverage_complete"] for window in result["ordinal_windows"])
+        if args.require_observed_current_band:
+            empty = []
+            outside = []
+            for block in result["sub_sweeps"]:
+                band = block["observed_current_band"]
+                if not block["present_by_current_status"]["observed"]:
+                    empty.append(block["sub_sweep_id"])
+                if band["below_points"] or band["above_points"]:
+                    outside.append(block["sub_sweep_id"])
+            result["observed_current_band_gate"] = {
+                "met": not (empty or outside),
+                "without_observed_current": empty,
+                "with_outside_current": outside,
+            }
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
@@ -471,7 +489,8 @@ def main(argv=None):
                or not result.get("all_sub_sweeps_within_unqualified_run_limit", True)
                or not result.get("all_ordinal_windows_current_complete", True)
                or not result.get("all_sub_sweeps_meet_qualified_run_minimum", True)
-               or bool(result.get("below_minimum_qualified_current_fraction")))
+               or bool(result.get("below_minimum_qualified_current_fraction"))
+               or not result.get("observed_current_band_gate", {}).get("met", True))
 
 
 if __name__ == "__main__":
