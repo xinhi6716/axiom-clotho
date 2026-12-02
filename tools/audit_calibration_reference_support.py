@@ -462,15 +462,48 @@ def scenario_quarantine_counterfactual(domain, units, max_invalid, required_unit
     return result
 
 
+def minimum_scenario_fault_budget(domain, units, required_units, scenarios, radius, max_invalid):
+    """Minimax allowance at one center fixed before the scenario is known."""
+    # Empty intersections preserve the original roster and consume one fault each.
+    altered_rosters = [{key: ((domain[1], domain[0] - 1) if key in members else interval)
+                       for key, interval in units.items()}
+                       for members in scenarios.values()]
+    possible = {}
+    for mode in ("pointwise", "fixed_cohort"):
+        def centers(budget):
+            shared = (domain,)
+            for altered in altered_rosters:
+                if mode == "pointwise":
+                    scalar = fixed_cohort_centers(domain, altered, budget, 0, required_units)
+                    window_centers = _neighborhood_centers(scalar, radius)
+                else:
+                    window_centers = fixed_cohort_centers(domain, altered, budget, radius, required_units)
+                shared = intersect_support(shared, window_centers)
+                if not shared:
+                    break
+            return shared
+        minimum, optimal = _minimum_budget(len(units), centers)
+        possible[mode] = {
+            "minimum_invalid": minimum,
+            "additional_invalid_needed": None if minimum is None else max(0, minimum - max_invalid),
+            "center_support_exact": [list(map(str, bounds)) for bounds in optimal],
+        }
+    return possible
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
           minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False,
           explain_probe_neighborhood=False, quarantine_id=None,
           quarantine_set_ids=(), quarantine_set_count=None,
-          quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None):
+          quarantine_scenarios_raw=None, quarantine_scenarios_sha256=None,
+          minimum_scenario_quarantine_fault_budget=False):
     if (quarantine_scenarios_raw is None) != (quarantine_scenarios_sha256 is None):
         raise ValueError("quarantine scenarios diagnostic requires a file and its SHA-256")
+    if minimum_scenario_quarantine_fault_budget and (
+            quarantine_scenarios_raw is None or perturbation_radius is None):
+        raise ValueError("minimum scenario quarantine fault budget requires pinned scenarios and a perturbation radius")
     if bool(quarantine_set_ids) != (quarantine_set_count is not None):
         raise ValueError("quarantine set diagnostic requires candidate IDs and a count")
     if explain_probe_neighborhood and (probe_offset is None or perturbation_radius is None):
@@ -633,6 +666,9 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             domain, units, max_invalid, required_units, scenarios, quarantine_scenarios_sha256,
             radius=None if perturbation_radius is None else radius,
             probe=None if probe_offset is None else x)
+        if minimum_scenario_quarantine_fault_budget:
+            report["scenario_quarantine_counterfactual"]["minimum_shared_center_fault_budget"] = (
+                minimum_scenario_fault_budget(domain, units, required_units, scenarios, radius, max_invalid))
     return report
 
 
@@ -685,6 +721,8 @@ def main(argv=None):
                         help="diagnose support surviving each separately declared simultaneous fault block")
     parser.add_argument("--quarantine-scenarios-sha256", metavar="SHA256",
                         help="pin the exact scenario file before running the diagnostic")
+    parser.add_argument("--minimum-scenario-quarantine-fault-budget", action="store_true",
+                        help="find least worst-scenario budget at a shared center and the requested radius")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -700,7 +738,8 @@ def main(argv=None):
                        quarantine_set_ids=tuple(args.quarantine_set_id), quarantine_set_count=args.quarantine_set_count,
                        quarantine_scenarios_raw=(args.quarantine_scenarios.read_bytes()
                                                  if args.quarantine_scenarios else None),
-                       quarantine_scenarios_sha256=args.quarantine_scenarios_sha256)
+                       quarantine_scenarios_sha256=args.quarantine_scenarios_sha256,
+                       minimum_scenario_quarantine_fault_budget=args.minimum_scenario_quarantine_fault_budget)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

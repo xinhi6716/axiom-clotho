@@ -227,3 +227,23 @@ plus a third forcibly quarantined reference, can cover [-1, 1] pointwise
 with budget 2. A single unchanging cohort would instead need budget 3.
 The witness names the failing references in both interpretations without
 changing the underlying acceptance or assuming which scenario occurs.
+
+### Plan one center before learning the failed block
+
+With a hash-pinned scenario CSV and an explicit `--perturbation-radius`,
+`--minimum-scenario-quarantine-fault-budget` reports the exact minimum
+allowance and every optimal center in `minimum_shared_center_fault_budget`.
+It minimizes the worst fault count across the declared alternatives at
+**one shared center**. Fault counts retain all original units. A pointwise
+cohort can vary across offsets; a fixed cohort stays the same across the
+whole window **within** an alternative, but may differ between alternatives.
+The result is not a requirement for one cohort shared by all alternatives.
+Neither mode can waive the hard domain or a mandatory reference.
+
+For example, let L cover `[-2,-1]` and R cover `[1,2]`, with two alternative
+blocks losing L or R and radius 0.25. If you learn which block failed before
+choosing the center, each block separately needs only one fault allowance,
+but its optimal centers are in disjoint regions. Planning the center in
+advance needs allowance for two failures. This operational diagnostic
+does not alter the requested budget, exit gate, or qualification of the
+underlying physical scenarios.
