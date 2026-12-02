@@ -135,7 +135,8 @@ def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]
 
 
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
-           distinct_files: bool = False, expected_plan_sha256: str | None = None,
+           distinct_files: bool = False, distinct_content: bool = False,
+           expected_plan_sha256: str | None = None,
            max_hash_bytes: int | None = None) -> dict:
     if max_hash_bytes is not None and (type(max_hash_bytes) is not int or max_hash_bytes < 0):
         raise ValueError("maximum hashed byte budget must be a nonnegative integer")
@@ -208,6 +209,22 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
             "complete": distinct,
         }
         report["complete"] = report["complete"] and distinct
+    if distinct_content:
+        by_content: dict[tuple[str, str], list[str]] = {}
+        skipped = []
+        for row in rows:
+            if row["status"] != "verified":
+                skipped.append(row["file_name"])
+                continue
+            by_content.setdefault((row["kind"], row["actual_sha256"]), []).append(row["file_name"])
+        duplicates = sorted(sorted(group) for group in by_content.values() if len(group) > 1)
+        complete = bool(rows) and not duplicates and not skipped
+        report["distinct_payload_content"] = {
+            "same_kind_duplicate_basenames": duplicates,
+            "unverified_basenames": sorted(skipped),
+            "complete": complete,
+        }
+        report["complete"] = report["complete"] and complete
     return report
 
 
@@ -239,6 +256,8 @@ def main() -> int:
                         help="require the whole flat directory to match the declared payloads")
     parser.add_argument("--distinct-files", action="store_true",
                         help="require distinct filesystem objects for declared payload names")
+    parser.add_argument("--distinct-content", action="store_true",
+                        help="require different verified bytes across exports of the same kind")
     parser.add_argument("--expected-result-plan-sha256",
                         help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     parser.add_argument("--expected-manifest-sha256",
@@ -251,7 +270,8 @@ def main() -> int:
             raw = stream.read(CAP + 1)
         report = verify_manifest_bytes(
             raw, args.payload_dir, strict_inventory=args.strict_inventory,
-            distinct_files=args.distinct_files, expected_plan_sha256=args.expected_result_plan_sha256,
+            distinct_files=args.distinct_files, distinct_content=args.distinct_content,
+            expected_plan_sha256=args.expected_result_plan_sha256,
             expected_manifest_sha256=args.expected_manifest_sha256,
             max_hash_bytes=args.max_hash_bytes)
         print(json.dumps(report, indent=2))

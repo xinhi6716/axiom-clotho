@@ -102,3 +102,17 @@ first is hashed; for cap 40, only the second is hashed. The report lists the
 cap, reserved bytes, and skip count. This bounds payload bytes admitted to
 SHA-256, not metadata I/O, filesystem read-ahead, the end-of-file probe, or the
 standalone manifest read. Without the option there is no new payload-size cap.
+
+### Require byte-distinct exports of the same kind
+
+Use `--distinct-content` when separate results in your collection protocol
+should have different native exports and different CSV exports. Two independent
+files can be copies, so `--distinct-files` alone cannot enforce this check.
+The report groups equal verified SHA-256 digests only within the same export
+kind and reports unverified names separately. A duplicate group or unverified
+name makes this optional gate fail with exit 1; default verification is unchanged.
+
+Legitimate exports can be byte-identical, so enable this only where the protocol
+requires distinct bytes. Byte-distinct exports do not prove independent
+acquisition: headers, formatting, or other byte-level changes can differ even
+for the same recorded signal. This option does not compare decoded traces.

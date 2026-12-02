@@ -37,7 +37,7 @@ class PayloadTests(unittest.TestCase):
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
     def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None,
-                 manifest_hash=None, max_hash_bytes=None):
+                 manifest_hash=None, max_hash_bytes=None, distinct_content=False):
         if isinstance(raw, bytes):
             self.manifest.write_bytes(raw)
         else:
@@ -47,6 +47,8 @@ class PayloadTests(unittest.TestCase):
             cmd.append("--strict-inventory")
         if distinct:
             cmd.append("--distinct-files")
+        if distinct_content:
+            cmd.append("--distinct-content")
         if plan_hash is not None:
             cmd.extend(("--expected-result-plan-sha256", plan_hash))
         if manifest_hash is not None:
@@ -59,6 +61,39 @@ class PayloadTests(unittest.TestCase):
         )
         self.assertEqual(process.returncode, code, process.stderr)
         return json.loads(process.stdout) if process.stdout else process.stderr
+
+    def test_distinct_content_detects_same_kind_copies_across_results(self):
+        self.data["planned"].append(dict(attempt_id="b", mode="classic", expected_result_count=1))
+        self.data["observed"].append(dict(attempt_id="b", status="completed"))
+        self.data["results"].append({"attempt_id": "b", "result_id": "r2", "record_id": "w2"})
+        for export in self.data["exports"][:]:
+            name = "second-" + export["file_name"]
+            original = (self.payload / export["file_name"]).read_bytes()
+            binary = original if export["kind"] == "csv" else b"m" * len(original)
+            (self.payload / name).write_bytes(binary)
+            self.data["exports"].append(dict(export, result_id="r2", file_name=name,
+                                             sha256=hashlib.sha256(binary).hexdigest()))
+        normal = self.run_tool(0, strict=True, distinct=True)
+        self.assertNotIn("distinct_payload_content", normal)
+        out = self.run_tool(1, strict=True, distinct=True, distinct_content=True)
+        self.assertTrue(out["distinct_declared_files"]["complete"])
+        self.assertTrue(out["all_declared_payloads_verified"])
+        self.assertEqual(out["distinct_payload_content"],
+                         {"complete": False, "same_kind_duplicate_basenames": [["record.csv", "second-record.csv"]],
+                          "unverified_basenames": []})
+        updated = b"V,I\r\n0,2\r\n"
+        (self.payload / "second-record.csv").write_bytes(updated)
+        mismatched = self.run_tool(1, distinct_content=True)["distinct_payload_content"]
+        self.assertEqual(mismatched, {"complete": False, "same_kind_duplicate_basenames": [],
+                                     "unverified_basenames": ["second-record.csv"]})
+        self.data["exports"][-1]["sha256"] = hashlib.sha256(updated).hexdigest()
+        self.assertTrue(self.run_tool(0, distinct_content=True)["distinct_payload_content"]["complete"])
+
+    def test_distinct_content_compares_only_within_kind(self):
+        binary = (self.payload / "record.csv").read_bytes()
+        (self.payload / "record.bin").write_bytes(binary)
+        self.data["exports"][0]["sha256"] = hashlib.sha256(binary).hexdigest()
+        self.assertTrue(self.run_tool(0, distinct_content=True)["distinct_payload_content"]["complete"])
 
     def test_exact_streamed_bytes_and_scope(self):
         (self.payload / "ignored.txt").write_text("other")
