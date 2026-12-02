@@ -148,3 +148,30 @@ values within admitted rows are still preserved. No default vocabulary or
 instrument status-bit interpretation is assumed. This is an admission
 criterion supplied by the caller, not proof of absence of compliance or
 other instrument conditions.
+
+## Offline Quick Test receipt reconciliation (Auto Record scope)
+
+`python tools/audit_local_export_receipts.py bundle.json` checks a small
+declared evidence bundle with four arrays: `planned` (attempt_id, mode:
+classic/application, expected_result_count: positive integer), `observed` (attempt_id, status: completed/failed),
+`results` (result_id, attempt_id, record_id), and `exports` (result_id, kind:
+native/csv, file_name, sha256). Use original opaque IDs from a verified
+external attempt roster, not parsed basenames. The two projected formats are
+a user-declared obligation for this audit, not a promise of simultaneous
+vendor auto-export. Names are portable flat ASCII names with no accepted
+case-insensitive collisions. SHA-256 values are declarations (the tool
+does not open or hash the payloads).
+
+A completed Classic invocation needs one result and one record. A completed
+Application invocation may have several results in one workspace record.
+Freeze the expected count before collection; without it, omitting both a
+logical result and its paired exports would go undetected.
+An approved explicit manual export can supply a second representation of
+the same saved result. Unreported or failed planned attempts, missing
+receipts, and count discrepancies remain in the output and produce status
+1. Ambiguous identities and invalid manifests return 2. A complete ledger
+returns 0. These checks do not establish execution order, exact waveform,
+or callback-to-durable-file timing.
+In particular, a Quick Test conversion from a Tracer preset can drop source
+settings; verify the actual protocol independently.
+[Keysight EasyEXPERT guide, records and export](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=51).
