@@ -67,7 +67,32 @@ def missing_ranges(ordinals, expected):
     return gaps
 
 
-def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False):
+def ordinal_gap_context(gaps, points):
+    """Describe absent rows relative to retained ordinals, not clock or termination."""
+    if not points:
+        return {
+            "first_present_ordinal": None,
+            "last_present_ordinal": None,
+            "absent_before_first_present": None,
+            "absent_between_present_ranges": [],
+            "absent_after_last_present": None,
+            "absent_with_no_present_rows": gaps[0],
+        }
+    first, last = min(points), max(points)
+    return {
+        "first_present_ordinal": first,
+        "last_present_ordinal": last,
+        "absent_before_first_present": gaps[0] if gaps and gaps[0][1] < first else None,
+        "absent_between_present_ranges": [
+            [start, end] for start, end in gaps if first < start and end < last
+        ],
+        "absent_after_last_present": gaps[-1] if gaps and gaps[-1][0] > last else None,
+        "absent_with_no_present_rows": None,
+    }
+
+
+def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
+          gap_context=False):
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -105,13 +130,15 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
     for key, (expected, termination, points) in plan.items():
         counts = Counter(points.values())
         observed = counts["observed"]
+        gaps = missing_ranges(points, expected)
         blocks.append({
             "sub_sweep_id": key,
             "termination": termination,
             "expected_points": expected,
             "rows_present": len(points),
             "ordinals_absent": expected - len(points),
-            "absent_ordinal_ranges": missing_ranges(points, expected),
+            "absent_ordinal_ranges": gaps,
+            **({"ordinal_gap_context": ordinal_gap_context(gaps, points)} if gap_context else {}),
             "present_by_current_status": {status: counts[status] for status in CURRENT_STATES},
             "rows_complete": len(points) == expected,
             "current_coverage_complete": observed == expected,
@@ -164,12 +191,14 @@ def main(argv=None):
                         help="validate per-sweep ordinal order when file order is acquisition order")
     parser.add_argument("--sequential-plan-order", action="store_true",
                         help="reject interleaving or reversals when plan rows define sequential acquisition")
+    parser.add_argument("--ordinal-gap-context", action="store_true",
+                        help="classify absent ordinals relative to retained rows, not elapsed time")
     args = parser.parse_args(argv)
     try:
         with (audit_input(args.plan, args.plan_sha256, "plan") as plan,
               audit_input(args.samples, args.samples_sha256, "samples") as samples):
             result = audit(plan, samples, acquisition_order=args.acquisition_order,
-                           plan_order=args.sequential_plan_order)
+                           plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
