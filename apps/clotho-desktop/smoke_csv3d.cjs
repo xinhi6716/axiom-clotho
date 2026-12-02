@@ -285,6 +285,32 @@ const view=async()=>{
   assert.deepEqual(sampledView.counts,{eligible:12002,displayed:12000,excludedAxes:0,ungrouped:0});
   assert.deepEqual([sampledView.points[0].record,sampledView.points.at(-1).record],[1,12002]);
   assert.equal(sampledView.points.filter(p=>p.previousDisplayedRecord===p.record-1).length,6000);
+  const loadColor=async data=>{
+    t('file').onchange({target:{files:[csv('colors.csv',Buffer.from('x,y,z,condition\n'+data))]}});
+    await new Promise(setImmediate);
+    t('x').value=0;t('y').value=1;t('z').value=2;t('color').value=3;t('color').onchange();
+    return view();
+  };
+  const scalarColors=await loadColor('1,1,1,10\n2,2,2,20\n3,3,3,NA\n4,4,4,1e309\nNA,5,5,99');
+  assert.equal(scalarColors.colorScale.kind,'linear-rgb');
+  assert.deepEqual(scalarColors.colorScale.domain,[10,20],'axis-rejected rows must not affect the domain');
+  assert.deepEqual(scalarColors.colorScale.counts,{solid:0,missing:1,unplottable:1,mapped:2,overflow:0});
+  assert.deepEqual(scalarColors.points.map(p=>p.colorStatus),['mapped','mapped','missing','unplottable']);
+  assert.equal(scalarColors.points[2].fill,scalarColors.points[3].fill);
+  assert.match(txt(t('legend')),/缺值：灰藍.*顏色數值超出範圍/);
+  const categoryRows=Array.from({length:9},(_,i)=>[i,i,i,'SECRET_LAB_'+i].join(','));
+  const categoryColors=await loadColor([...categoryRows,'10,10,10,SECRET_LAB_8','11,11,11,null'].join('\n'));
+  assert.equal(categoryColors.colorScale.kind,'categorical');
+  assert.equal(categoryColors.colorScale.assignedSlots,8);
+  assert.deepEqual(categoryColors.colorScale.counts,{solid:0,missing:1,unplottable:0,mapped:8,overflow:2});
+  assert.deepEqual(categoryColors.points.slice(-3).map(p=>p.colorStatus),['overflow','overflow','missing']);
+  assert.match(txt(t('legend')),/其餘類別：灰色/);
+  assert.doesNotMatch(JSON.stringify(categoryColors),/SECRET_LAB_/);
+  t('color').value=-1;t('color').onchange();
+  const solidColors=await view();
+  assert.equal(solidColors.colorScale.kind,'solid');
+  assert.equal(solidColors.colorScale.counts.solid,11);
+  assert.ok(solidColors.points.every(p=>p.colorStatus==='solid'&&p.fill===solidColors.colorScale.fill));
   // These integers are distinct in the export but round to one Number. Only
   // warn on the selected axes, and do not warn for equal decimal spellings.
   const rounded=Buffer.from('elapsed,voltage,current\n9007199254740992,1,2\n9007199254740993,2,3\n9007199254740994,3,4');
@@ -350,5 +376,5 @@ const view=async()=>{
     await importFile('no-sha.csv',normalized);
     assert.deepEqual((await view()).source.byteIdentity,{length:normalized.length,sha256:null});
   }
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

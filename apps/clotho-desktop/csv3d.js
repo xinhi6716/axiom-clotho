@@ -1,7 +1,8 @@
 'use strict';
 (() => {
 const $=id=>document.getElementById(id), canvas=$('plot'), ctx=canvas.getContext('2d'), limit=12000, maxRows=200000, rowAxis=-2;
-const palette=['#7468ff','#39deed','#bff276','#ffd28e'], cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
+const rampStops=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]],
+  defaultFill='#66eee4',noValueFill='#8694aa',overflowFill='#a0acbf',cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
@@ -153,9 +154,8 @@ function display(s,name,kind,encoding='',byteIdentity=null){
 }
 function reset(update=true){yaw=-.59;pitch=.46;zoom=1;if(update)schedule();}
 function colorRamp(t){
-  const vals=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]];
   const x=Math.max(0,Math.min(1,t))*3,i=Math.min(2,Math.floor(x)),f=x-i;
-  return 'rgb('+vals[i].map((n,j)=>Math.round(n+(vals[i+1][j]-n)*f)).join(' ')+')';
+  return 'rgb('+rampStops[i].map((n,j)=>Math.round(n+(rampStops[i+1][j]-n)*f)).join(' ')+')';
 }
 function interval(lo,hi,v){return lo===hi?.5:Number.isFinite(hi-lo)?(v-lo)/(hi-lo):(v/2-lo/2)/(hi/2-lo/2);}
 function sampleLines(raw){
@@ -226,7 +226,8 @@ function recalibrate(){
   const hint=$('hint'),legend=$('legend');legend.replaceChildren();$('tip').hidden=true;
   const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
   let skipped=0,cont=ci>=0&&ds.columns[ci].values>0&&ds.columns[ci].decimalValues===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
-  let invalidColor=0, anonymousGroups=0;
+  let anonymousGroups=0;
+  const colorCounts={solid:0,missing:0,unplottable:0,mapped:0,overflow:0};
   const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
@@ -244,27 +245,40 @@ function recalibrate(){
         }
       }
       const c=ci<0?'':r.row[ci], f=cont?num(c):NaN;
-      if(ci>=0&&!missing(c)){
-        if(cont){
-          if(Number.isFinite(f)){colRange[0]=Math.min(colRange[0],f);colRange[1]=Math.max(colRange[1],f);}
-          else invalidColor++;
-        }else if(!seen.has(c)&&seen.size<=cats.length)seen.set(c,seen.size);
+      let colorStatus;
+      if(ci<0)colorStatus='solid';
+      else if(missing(c))colorStatus='missing';
+      else if(cont){
+        colorStatus=Number.isFinite(f)?'mapped':'unplottable';
+        if(colorStatus==='mapped'){colRange[0]=Math.min(colRange[0],f);colRange[1]=Math.max(colRange[1],f);}
+      }else{
+        if(!seen.has(c)&&seen.size<cats.length)seen.set(c,seen.size);
+        colorStatus=seen.has(c)?'mapped':'overflow';
       }
+      colorCounts[colorStatus]++;
       // Unknown group IDs never imply the same device. A numeric singleton
       // key cannot collide with the serialized keys of named segments.
-      raw.push({v,k,c,f,key:unassigned?k:JSON.stringify([g,breaks.get(g)||0])});
+      raw.push({v,k,c,f,colorStatus,key:unassigned?k:JSON.stringify([g,breaks.get(g)||0])});
     }
   }
   const n=raw.length;
   const sampled=line&&n>limit?sampleLines(raw):null;
-  const color=p=>ci<0?'#66eee4':missing(p.c)?'#8694aa':cont?(Number.isFinite(p.f)?colorRamp(interval(...colRange,p.f)):'#8694aa'):cats[seen.get(p.c)]||'#a0acbf';
+  const color=p=>p.colorStatus==='solid'?defaultFill:p.colorStatus==='overflow'?overflowFill:
+    p.colorStatus!=='mapped'?noValueFill:cont?colorRamp(interval(...colRange,p.f)):cats[seen.get(p.c)];
+  const colorScale={kind:ci<0?'solid':cont?'linear-rgb':'categorical',counts:colorCounts,
+    scope:'axis-eligible-before-sampling'};
+  if(ci<0)colorScale.fill=defaultFill;
+  else if(cont)Object.assign(colorScale,{domain:colorCounts.mapped?colRange:null,
+    stopsRGB:rampStops,constantPosition:.5,missingFill:noValueFill,unplottableFill:noValueFill});
+  else Object.assign(colorScale,{assignment:'first-eligible-occurrence',palette:cats,
+    assignedSlots:seen.size,missingFill:noValueFill,overflowFill});
   // Place a fixed-size scatter sample across the *entire* valid acquisition order.
   // A ceil(n/limit) stride abruptly halved the visible points just over the cap
   // and could omit the last valid row (even though its range was still used).
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,gi,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+  graph={points,ranges,xyz,line,ci,gi,colorScale,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
     precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
       {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
       {method:n>limit?"evenly-spaced":"none"}};
@@ -272,9 +286,9 @@ function recalibrate(){
     if(ci>=0){
       legend.append(el('b',label(ci)));
       if(cont&&colRange[0]!==Infinity){const sw=el('span','');sw.className='gradient';const [lo,hi]=labels(colRange);legend.append(el('span',lo),sw,el('span',hi));}
-      else if(!cont){let i=0;for(const [k] of seen){if(i>=cats.length){legend.append(el('span','其餘類別：灰色'));break;}const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}}
-      if(raw.some(p=>missing(p.c)))legend.append(el('span','缺值：灰藍'));
-      if(invalidColor)legend.append(el('span','顏色數值超出範圍：灰藍'));
+      else if(!cont){let i=0;for(const [k] of seen){const lab=el('span',''),sw=el('i','');sw.className='swatch';sw.style.background=cats[i++];lab.append(sw,document.createTextNode(k.length>28?k.slice(0,28)+'…':k));lab.title=k;legend.append(lab);}if(colorCounts.overflow)legend.append(el('span','其餘類別：灰色'));}
+      if(colorCounts.missing)legend.append(el('span','缺值：灰藍'));
+      if(colorCounts.unplottable)legend.append(el('span','顏色數值超出範圍：灰藍'));
     }
     const sampling=sampled?'・分段抽樣（保留所顯示分段的端點；'+
       (sampled.unprotected?sampled.unprotected.toLocaleString('zh-TW')+' 段點數不足，未保證各軸極值；':'保留所顯示分段的各軸極值；')+
@@ -380,13 +394,13 @@ $('provenance').onclick=()=>{
     const r=ds.data[p.k], record=p.k+1, previousDisplayedRecord=line?prev.get(p.key)??null:null;
     if(line)prev.set(p.key,record);
     return {record,sourceLines:span(r),coordinates:p.v,
-      decodedAxisFields:xyz.map(i=>i===rowAxis?null:r.row[i]),fill:p.fill,previousDisplayedRecord};
+      decodedAxisFields:xyz.map(i=>i===rowAxis?null:r.row[i]),fill:p.fill,colorStatus:p.colorStatus,previousDisplayedRecord};
   });
   // This is a snapshot of the chosen view, not a full-fidelity source-file export.
   const manifest={schema:"clotho.csv3d.view.v1",source:{kind:ds.kind?'synthetic-demo':'upload',
     name:ds.name,encoding:ds.encoding||null,headerLines:span(ds.header),records:ds.data.length,
     columns:ds.names.length,parsing:ds.parsing,byteIdentity:ds.byteIdentity},
-    axes,colorColumn:column(ci),groupColumn:line?column(gi):null,mode:line?'line':'scatter',
+    axes,colorColumn:column(ci),colorScale:graph.colorScale,groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
     sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
   const a=document.createElement('a'),url=URL.createObjectURL(
