@@ -88,6 +88,31 @@ const demoDownload=async name=>{
   t('plot').events.keydown({key:'ArrowLeft',preventDefault(){}});
   setProjection('perspective');
   assert.equal(render(),original3d,'the temporary projection and an attempted rotation must not alter the 3D view');
+  // A keyboard/touch-friendly inspector exposes coincident points separately.
+  setProjection('xy');
+  assert.equal(t('pointPrev').disabled,true);
+  t('pointNext').click();
+  assert.match(t('pointInfo').textContent,/顯示點 1 \/ 4.*資料列 1.*z: 3/s);
+  const highlight=()=>JSON.parse(render()).filter(([fn])=>fn==='strokeRect').at(-1);
+  const firstHighlight=highlight();
+  assert.equal(firstHighlight[1][2],16);
+  t('pointNext').click();
+  assert.match(t('pointInfo').textContent,/顯示點 2 \/ 4.*資料列 2.*z: 7/s);
+  assert.deepEqual(highlight(),firstHighlight,'two overlapping points remain independently inspectable');
+  setProjection('xz');
+  assert.notDeepEqual(highlight(),firstHighlight);
+  assert.match(t('pointInfo').textContent,/資料列 2/);
+  t('pointNext').click();
+  t('pointNext').click();
+  assert.equal(t('pointNext').disabled,true);
+  t('pointNext').click(); // The mock still dispatches a disabled button.
+  assert.match(t('pointInfo').textContent,/資料列 4/);
+  t('pointPrev').click();
+  assert.match(t('pointInfo').textContent,/資料列 3/);
+  t('x').onchange();
+  assert.equal(t('pointInfo').textContent,'');
+  assert.equal(highlight(),undefined);
+  setProjection('perspective');
   // An arbitrary upload must not choose line topology based on a filename.
   // Even the exact packaged sample uses presets only via its button above.
   const sweepUpload=fs.readFileSync(path.join(__dirname,'samples','3d_sweep_demo.csv'));

@@ -6,7 +6,7 @@ const rampStops=[[116,104,255],[57,222,237],[191,242,118],[255,210,142]],
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
 const planes={xy:[0,1],xz:[0,2],yz:[1,2]};
 const projection=()=>{const value=$('projection').value;return Object.hasOwn(planes,value)?value:'perspective';};
-let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
+let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0, inspected=-1;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
 function num(s){
   s=s.trim();const m=decimal.exec(s);if(!m)return NaN;
@@ -323,6 +323,7 @@ function recalibrate(){
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
+  inspected=-1;updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
@@ -389,14 +390,35 @@ function render(){
     if(shown.length<900&&!graph.line){ctx.strokeStyle='#e8fbff36';ctx.lineWidth=.7;ctx.stroke();}
   }
   ctx.globalAlpha=1;
+  if(inspected>=0){
+    const {x,y}=proj(graph.points[inspected].coords);
+    ctx.strokeStyle='#fff0ab';ctx.lineWidth=2;ctx.strokeRect(x-8,y-8,16,16);
+  }
 }
+function describePoint(point){
+  const {xyz,ci}=graph,r=dataset.data[point.k];
+  return ['資料列 '+(point.k+1),physicalLines(r.firstLine,r.lastLine),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?point.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(point.c||'缺值')]:[])].join('\n');
+}
+function updateInspector(){
+  const points=graph?.points??[];
+  $('pointPrev').disabled=inspected<=0;
+  $('pointNext').disabled=inspected>=points.length-1;
+  $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
+  $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
+}
+function stepInspector(delta){
+  const next=inspected+delta;
+  if(next<0||next>=(graph?.points.length??0))return;
+  inspected=next;updateInspector();schedule();
+}
+$('pointPrev').onclick=()=>stepInspector(-1);
+$('pointNext').onclick=()=>stepInspector(1);
 function hover(e){
   const tip=$('tip');if(!shown.length)return;
   const b=canvas.getBoundingClientRect(),x=e.clientX-b.left,y=e.clientY-b.top;
   let best=null,dmin=105;for(let i=shown.length-1;i>=0;i--){const p=shown[i],d=(x-p.x)**2+(y-p.y)**2;if(d<dmin){best=p;dmin=d;}}
   if(!best){tip.hidden=true;return;}
-  const {xyz,ci}=graph,r=dataset.data[best.k];
-  tip.textContent=['資料列 '+(best.k+1),physicalLines(r.firstLine,r.lastLine),...xyz.map((i,j)=>axisLabels[j]+' · '+label(i)+': '+(i===rowAxis?best.k+1:r.row[i])),...(ci>=0?['顏色 · '+label(ci)+': '+(best.c||'缺值')]:[])].join('\n');
+  tip.textContent=describePoint(best);
   tip.hidden=false;tip.style.left=Math.max(5,Math.min(x+13,b.width-tip.offsetWidth-5))+'px';tip.style.top=Math.max(5,Math.min(y+13,b.height-tip.offsetHeight-5))+'px';
 }
 function adjust(dx,dy){if(projection()!=='perspective')return;yaw+=dx;pitch=Math.max(-1.48,Math.min(1.48,pitch+dy));$('tip').hidden=true;schedule();}
