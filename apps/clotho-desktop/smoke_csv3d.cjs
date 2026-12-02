@@ -20,10 +20,27 @@ const newNode=id=>ids[id]??=(new Node(id));
 newNode('plot').getContext=()=>chart;
 const document={getElementById:newNode, createElement(tag){const n=new Node(tag);if(tag==='a')n.click=()=>actions.push(['download',n.download,n.href]);return n;}, createTextNode(s){return s;}};
 let raf;
-vm.runInNewContext(fs.readFileSync(path.join(__dirname,'csv3d.js'),'utf8'),{document, window:new Node('window'), TextDecoder, Uint8Array, requestAnimationFrame(f){raf=f;return 1;},ResizeObserver:class{constructor(fn){this.fn=fn;}observe(){this.fn();}}});
+const blobs=new Map(), timers=[], objectURLs={createObjectURL(blob){const url='blob:test'; assert.equal(blobs.has(url),false); blobs.set(url,blob); return url;},revokeObjectURL(url){assert.equal(blobs.delete(url),true);}};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname,'csv3d.js'),'utf8'),{document, window:new Node('window'), TextDecoder, Uint8Array, Blob, URL:objectURLs, setTimeout(fn){timers.push(fn);}, requestAnimationFrame(f){raf=f;return 1;},ResizeObserver:class{constructor(fn){this.fn=fn;}observe(){this.fn();}}});
 const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(actions);}, txt=n=>typeof n==='string'?n:[n.textContent,...n.children.map(txt)].join(' '), csv=(name,buf)=>({name,size:buf.length,arrayBuffer:async()=>buf});
+const view=async()=>{
+  t('provenance').click();
+  assert.deepEqual(actions.at(-1),['download','Clotho_3D_view.json','blob:test']);
+  const blob=blobs.get('blob:test');
+  assert.equal(blob.type,'application/json');
+  const parsed=JSON.parse(await blob.text());
+  assert.equal(timers.length,1);
+  timers.shift()();
+  assert.equal(blobs.size,0);
+  return parsed;
+};
 (async()=>{
   assert.match(txt(t('legend')),/455 點/);
+  const demo=await view();
+  assert.equal(demo.schema,'clotho.csv3d.view.v1');
+  assert.equal(demo.source.kind,'synthetic-demo');
+  assert.deepEqual(demo.source.headerLines,[1,1]);
+  assert.deepEqual(demo.counts,{eligible:455,displayed:455,excludedAxes:0,ungrouped:0});
   let before=render();assert.match(before,/arc/);assert.match(before,/sensor_x/);
   t('plot').events.pointerdown({button:0,clientX:20,clientY:20,pointerId:1});
   t('plot').events.pointermove({clientX:40,clientY:38,pointerId:1});assert.notEqual(render(),before);
@@ -124,6 +141,14 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   render();moveTo(lastPoint());
   assert.match(t('tip').textContent,/資料列 1\n來源第 4–7 行\n/);
   assert.equal(t('table').children[1].children[0].children[3].textContent,'alpha\r\nbeta\rgamma\ndelta');
+  const first=await view();
+  assert.equal(first.source.name,'physical.csv');
+  assert.equal(first.source.kind,'upload');
+  assert.deepEqual(first.source.headerLines,[3,3]);
+  assert.deepEqual(first.points[0].sourceLines,[4,7]);
+  assert.deepEqual(first.points[0].decodedAxisFields,['1','2','3']);
+  assert.equal(JSON.stringify(first).includes('alpha'),false,'non-axis data values must not leak');
+  assert.equal(first.points[0].previousDisplayedRecord,null);
   for(const [suffix,diagnostic] of [
     ['\r\n\r\n4;5',/來源第 9 行 有 2 欄/],
     ['\r\n4;"bad\r\nwidth"',/來源第 8–9 行 有 2 欄/],
@@ -240,6 +265,11 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
   assert.match(txt(t('legend')),/12,000 點.*6,000\/6,001 段.*12,002 筆有效/);
   assert.equal(lineToCount(),gridLines+6000,'none of the sampled two-point traces may be reduced to a single point');
+  const sampledView=await view();
+  assert.deepEqual(sampledView.sampling,{method:'segmented',retainedSegments:6000,eligibleSegments:6001,retainedSegmentsWithoutExtremaGuarantee:0});
+  assert.deepEqual(sampledView.counts,{eligible:12002,displayed:12000,excludedAxes:0,ungrouped:0});
+  assert.deepEqual([sampledView.points[0].record,sampledView.points.at(-1).record],[1,12002]);
+  assert.equal(sampledView.points.filter(p=>p.previousDisplayedRecord===p.record-1).length,6000);
   // These integers are distinct in the export but round to one Number. Only
   // warn on the selected axes, and do not warn for equal decimal spellings.
   const rounded=Buffer.from('elapsed,voltage,current\n9007199254740992,1,2\n9007199254740993,2,3\n9007199254740994,3,4');
@@ -254,5 +284,22 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   assert.match(t('hint').textContent,/數值精度警告：X · x/);
   t('file').onchange({target:{files:[csv('text.csv',Buffer.from('a,b,c\nx,y,z'))]}});await new Promise(setImmediate);
   assert.match(txt(t('hint')),/沒有可繪圖/);assert.equal(t('download').disabled,true);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
+  assert.equal(t('provenance').disabled,true);
+  assert.doesNotThrow(()=>t('provenance').click());
+  assert.equal(blobs.size,0);
+  const lineage=Buffer.from('x,x,z,grp,secret\n9007199254740992,1,2,A,omit-me\n9007199254740993,2,3,A,omit-me\nNA,3,4,A,omit-me\n6,4,5,A,omit-me\n7,5,6,,omit-me');
+  t('file').onchange({target:{files:[csv('lineage.csv',lineage)]}});await new Promise(setImmediate);
+  t('mode').value='line';t('group').value=3;t('mode').onchange();
+  t('x').value=0;t('y').value=1;t('z').value=-2;t('z').onchange();
+  // Click before a scheduled repaint: the record must follow current settings.
+  const manifest=await view();
+  assert.deepEqual(manifest.axes[1].column,{column:2,header:'x',displayName:'x (2)'});
+  assert.equal(manifest.axes[2].kind,'record-ordinal');
+  assert.deepEqual(manifest.counts,{eligible:4,displayed:4,excludedAxes:1,ungrouped:1});
+  assert.deepEqual(manifest.precisionAliasAxes,['X']);
+  assert.deepEqual(manifest.points.map(p=>[p.record,p.previousDisplayedRecord]),[[1,null],[2,1],[4,null],[5,null]]);
+  assert.deepEqual(manifest.points[1].decodedAxisFields,['9007199254740993','2',null]);
+  assert.equal(manifest.points[1].coordinates[0],9007199254740992);
+  assert.equal(JSON.stringify(manifest).includes('omit-me'),false);
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

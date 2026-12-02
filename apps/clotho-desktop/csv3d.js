@@ -65,7 +65,7 @@ function parse(raw){
     if(alternatives.length!==1)throw primary;
     [data]=alternatives;
   }
-  const names=data.shift().row, used=new Set();
+  const header=data.shift(), originalNames=header.row, names=[...originalNames], used=new Set();
   for(let i=0;i<names.length;i++){
     const base=names[i].trim()?names[i]:'未命名欄 '+(i+1); let name=base,n=1;
     while(used.has(name))name=base+' ('+(++n)+')';
@@ -80,7 +80,7 @@ function parse(raw){
     }
     return{count,values,decimalValues,min,max};
   });
-  return {names,data,columns};
+  return {names,originalNames,header,data,columns};
 }
 function parseRecords(s,start,line,sep){
   const data=[];
@@ -128,7 +128,7 @@ function example(kind){
   return rows.join('\n')+'\n';
 }
 function display(s,name,kind,encoding=''){
-  const fresh=parse(s); dataset={...fresh,name};
+  const fresh=parse(s); dataset={...fresh,name,kind,encoding};
   const all=dataset.names.map((n,i)=>[i,n]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
@@ -256,7 +256,10 @@ function recalibrate(){
   const displayPoints=sampled?sampled.sample:n>limit?
     Array.from({length:limit},(_,i)=>raw[Math.floor(i*(n-1)/(limit-1))]):raw;
   const points=displayPoints.map(p=>({...p,coords:p.v.map((v,j)=>2*interval(...ranges[j],v)-1),fill:color(p)}));
-  graph={points,ranges,xyz,line,ci,hasPoints:n>0};
+  graph={points,ranges,xyz,line,ci,gi,hasPoints:n>0,eligible:n,skipped,anonymousGroups,
+    precisionAliasAxes:[...aliases].sort().map(i=>axisLabels[i]),sampling:sampled?
+      {method:"segmented",retainedSegments:sampled.shown,eligibleSegments:sampled.total,retainedSegmentsWithoutExtremaGuarantee:sampled.unprotected}:
+      {method:n>limit?"evenly-spaced":"none"}};
   if(n>0){
     if(ci>=0){
       legend.append(el('b',label(ci)));
@@ -278,7 +281,7 @@ function recalibrate(){
     const axes=[...aliases].sort().map(i=>axisLabels[i]+' · '+label(xyz[i])).join('、');
     hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
   }
-  hint.hidden=!hint.textContent;$('download').disabled=!n;
+  hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
@@ -357,6 +360,30 @@ new ResizeObserver(schedule).observe(canvas);
 $('reset').onclick=()=>reset();
 $('download').onclick=()=>{
   render();const a=document.createElement('a');a.href=canvas.toDataURL('image/png');a.download='Clotho_3D.png';a.click();
+};
+$('provenance').onclick=()=>{
+  if(!graph?.hasPoints)return;
+  const ds=dataset, {xyz,ci,gi,line}=graph, prev=new Map();
+  const span=r=>[r.firstLine,r.lastLine];
+  const column=i=>i<0?null:{column:i+1,header:ds.originalNames[i],displayName:label(i)};
+  const axes=xyz.map((i,j)=>({axis:axisLabels[j],kind:i===rowAxis?'record-ordinal':'column',
+    column:column(i),range:graph.ranges[j]}));
+  const points=graph.points.map(p=>{
+    const r=ds.data[p.k], record=p.k+1, previousDisplayedRecord=line?prev.get(p.key)??null:null;
+    if(line)prev.set(p.key,record);
+    return {record,sourceLines:span(r),coordinates:p.v,
+      decodedAxisFields:xyz.map(i=>i===rowAxis?null:r.row[i]),fill:p.fill,previousDisplayedRecord};
+  });
+  // This is a snapshot of the chosen view, not a full-fidelity source-file export.
+  const manifest={schema:"clotho.csv3d.view.v1",source:{kind:ds.kind?'synthetic-demo':'upload',
+    name:ds.name,encoding:ds.encoding||null,headerLines:span(ds.header),records:ds.data.length},
+    axes,colorColumn:column(ci),groupColumn:line?column(gi):null,mode:line?'line':'scatter',
+    counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
+    sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};
+  const a=document.createElement('a'),url=URL.createObjectURL(
+    new Blob([JSON.stringify(manifest,null,2)+'\n'],{type:'application/json'}));
+  a.href=url;a.download='Clotho_3D_view.json';
+  try{a.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
 for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
 async function read(file){
