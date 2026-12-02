@@ -13,6 +13,7 @@ class Node {
   reset(){this.children=[];}
   contains(){return false;}
   setPointerCapture(){}
+  focus(){this.focused=true;}
   getBoundingClientRect(){return {left:0,top:0,width:970,height:490};}
   toDataURL(){return 'data:image/png;mock';}
 }
@@ -444,7 +445,7 @@ const demoDownload=async name=>{
     assert.match(txt(t('status')),diagnostic);
     assert.match(txt(t('status')),/下方保留上一份圖/);
   }
-  // Explicit single-record export keeps original column identities and fields beyond the preview.
+  // Explicit single-record export keeps original column identities and fields beyond one preview column page.
   const manyHeaders=['x','y','z','dup','dup','',...Array(15).fill('x'),'last'];
   const manyFields=['1','2','3','left','right','',...Array(15).fill('unused'),'"  two\nlines  "'];
   const many=Buffer.from(manyHeaders.join(',')+'\r\n'+manyFields.join(','));
@@ -458,9 +459,36 @@ const demoDownload=async name=>{
   assert.deepEqual(full.decodedFields.slice(3,6),[
     {column:4,header:'dup',value:'left'},{column:5,header:'dup',value:'right'},{column:6,header:'',value:''}]);
   assert.deepEqual(full.decodedFields.at(-1),{column:22,header:'last',value:'  two\nlines  '});
-  assert.equal(JSON.stringify(await view()).includes('two\\nlines'),false);
+  const wideView=await view();
+  assert.equal(JSON.stringify(wideView).includes('two\\nlines'),false);
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 1–20 / 22');
+  assert.equal(t('previewPrevColumns').attrs['aria-disabled'],'true');
+  assert.equal(t('previewNextColumns').attrs['aria-disabled'],'false');
+  assert.equal(t('table').children[0].children[0].children.length,21);
+  newNode('previewScroll').scrollLeft=400;
+  t('previewNextColumns').click();
+  assert.equal(t('previewScroll').scrollLeft,0);
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 21–22 / 22');
+  assert.equal(t('previewNextColumns').attrs['aria-disabled'],'true');
+  assert.match(t('table').children[0].children[0].children.at(-1).textContent,/^22 · last$/);
+  assert.equal(previewFocus().children.at(-1).textContent,'  two\nlines  ');
+  assert.match(txt(previewFocus()),/1 · 來源第 2–3 行/);
+  t('previewNextColumns').click();
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 21–22 / 22');
+  assert.deepEqual(await view(),wideView,'paging changes only the source preview, not the chart');
+  assert.deepEqual(await recordDownload(1),full);
+  t('previewPrevColumns').click();
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 1–20 / 22');
+  t('profileColumn').value='21';
+  t('profileReveal').click();
+  assert.equal(t('rawPreview').focused,true);
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 21–22 / 22');
+  const badWide=Buffer.from('a,b\n1,2,3');
+  await t('file').onchange({target:{files:[csv('bad-wide.csv',badWide)]}});
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 21–22 / 22','rejected file preserves previous page');
   const precision=Buffer.from('x,y,z,c\n1000000,0,0,1.7976931348623157e308\n1000001,1,1,1.7976931348623155e308');
   t('file').onchange({target:{files:[csv('precision.csv',precision)]}});await new Promise(setImmediate);
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 1–4 / 4','successful import resets old page');
   assert.match(txt(t('legend')),/1\.7976931348623155e\+308.*1\.7976931348623157e\+308/);
   assert.doesNotMatch(txt(t('legend')),/Infinity/);
   const ticks=JSON.parse(render()).filter(([name])=>name==='fillText').map(([,args])=>args[0]);
@@ -786,5 +814,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, pairwise valid-row audit and source navigation, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, pairwise valid-row audit and source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -179,8 +179,10 @@ function updateColumnProfile(){
   $('pairSummary').textContent='兩欄皆有可繪數字：'+fmt(counts.both)+' / '+fmt(records)+' 筆。';
   updatePairNavigation();
 }
+const previewPageSize=20;
+let previewColumnStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  const fresh=parse(s); previewColumnStart=0; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
   const hasFingerprint=!!byteIdentity?.sha256;
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
@@ -472,21 +474,46 @@ function describePoint(point){
 }
 function previewRows(focus=-1){
   const table=$('table'),thead=el('thead',''),tbody=el('tbody',''),head=el('tr','');
-  const rows=dataset?.data??[], columns=(dataset?.names??[]).slice(0,20);
+  const rows=dataset?.data??[], names=dataset?.names??[];
+  const columns=names.slice(previewColumnStart,previewColumnStart+previewPageSize);
+  const columnEnd=previewColumnStart+columns.length;
   const count=Math.min(rows.length,6), start=focus<0?0:Math.max(0,Math.min(rows.length-count,focus-2));
-  head.append(el('th','資料列／檔案行'),...columns.map(x=>el('th',x)));thead.append(head);
+  const heading=el('th','資料列／檔案行');heading.scope='col';
+  head.append(heading,...columns.map((name,j)=>{
+    const th=el('th',(previewColumnStart+j+1)+' · '+name);
+    th.scope='col';return th;
+  }));thead.append(head);
   for(let k=start;k<start+count;k++){
     const {row,firstLine,lastLine}=rows[k], t=el('tr','');
     if(k===focus)t.className='previewFocus';
     const ordinal=el('th',(k+1)+' · '+physicalLines(firstLine,lastLine)+(k===focus?'（檢視中）':''));
     ordinal.scope='row';
     t.append(ordinal);
-    for(const x of row.slice(0,columns.length)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}
+    for(const x of row.slice(previewColumnStart,columnEnd)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}
     tbody.append(t);
   }
   table.replaceChildren(thead,tbody);
   $('previewLabel').textContent=(focus<0?'前 '+count+' 列':'第 '+(start+1)+'–'+(start+count)+' 列')+' × '+columns.length+' 欄';
+  $('previewPrevColumns').setAttribute('aria-disabled',String(previewColumnStart===0));
+  $('previewNextColumns').setAttribute('aria-disabled',String(columnEnd>=names.length));
+  const range=names.length?'顯示欄位 '+(previewColumnStart+1)+'–'+columnEnd+' / '+names.length:'沒有欄位。';
+  if($('previewColumnRange').textContent!==range)$('previewColumnRange').textContent=range;
 }
+function showColumnPage(start){
+  if(!dataset||start<0||start>=dataset.names.length||start===previewColumnStart)return;
+  previewColumnStart=start;
+  $('previewScroll').scrollLeft=0;
+  previewRows(sourceFocus);
+}
+$('previewPrevColumns').onclick=()=>showColumnPage(previewColumnStart-previewPageSize);
+$('previewNextColumns').onclick=()=>showColumnPage(previewColumnStart+previewPageSize);
+$('profileReveal').onclick=()=>{
+  const column=Number($('profileColumn').value);
+  if(Number.isInteger(column)&&column>=0&&column<(dataset?.names.length??0)){
+    showColumnPage(Math.floor(column/previewPageSize)*previewPageSize);
+    $('rawPreview').focus();
+  }
+};
 function rowAxisIssues(row){
   return graph.xyz.flatMap((i,j)=>i!==rowAxis&&!Number.isFinite(num(row[i]))?
     [{axis:axisLabels[j],column:i+1,reason:axisIssue(row[i])}]:[]);
