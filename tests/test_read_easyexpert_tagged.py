@@ -1,5 +1,6 @@
 import codecs
 import csv
+import hashlib
 from io import StringIO
 import json
 from pathlib import Path
@@ -64,6 +65,43 @@ class EasyExpertTaggedTests(unittest.TestCase):
                                   capture_output=True)
             self.assertEqual(proc.returncode, 2)
             self.assertEqual(proc.stdout, b"")
+
+    def test_structure_cli_distinguishes_explicit_unknown_and_truncated_extents(self):
+        tool = Path(__file__).resolve().parents[1] / "tools/read_easyexpert_tagged.py"
+        fixture = ('Setup,"private preamble"\nDimension1,2,4,,3\nDimension2,1,1,1,1\n'
+                   'Data Name,V,I,clock,aux\nData Unit,V,A,s,\n'
+                   'Data Value,0,"unique actual value",0,"first\nsecond"\n'
+                   'Data Value,1,,1\nData Value,"  ",2,2\n')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.csv"
+            raw = fixture.encode("utf-16")
+            path.write_bytes(raw)
+            cli = [sys.executable, str(tool), str(path), "--delimiter", "comma"]
+            proc = subprocess.run(cli + ["--structure-only", "--source-sha256",
+                                           hashlib.sha256(raw).hexdigest()],
+                                  capture_output=True, check=True)
+            result = json.loads(proc.stdout)
+            self.assertEqual(result["schema"], "clotho/easyexpert-tagged-structure/v1")
+            self.assertEqual(result["data_value_rows"], 3)
+            self.assertEqual(result["preamble_rows"], 1)
+            self.assertEqual([(c["name"], c["unit"], c["populated_rows"], c["blank_rows"],
+                               c["declared_slots_without_rows"], c["rows_beyond_declared_extent"])
+                              for c in result["columns"]],
+                             [("V", "V", 2, 0, 0, 1), ("I", "A", 2, 1, 1, 0),
+                              ("clock", "s", 3, 0, None, None), ("aux", None, 1, 2, 0, 0)])
+            for key in ("samples", "preamble"):
+                self.assertNotIn(key, result)
+            for value in (b"unique actual value", b"private preamble", b"first"):
+                self.assertNotIn(value, proc.stdout)
+            plain = subprocess.run(cli, capture_output=True, check=True)
+            self.assertIn(b"unique actual value", plain.stdout)
+            self.assertIn(b"private preamble", plain.stdout)
+
+            for bad in (fixture.replace('"  "', 'outside'), fixture + 'Data Value,"unterminated'):
+                path.write_text(bad, encoding="utf-8")
+                proc = subprocess.run(cli + ["--structure-only"], capture_output=True)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, b"")
 
     def test_cli_same_encoding_and_corruption_contract_as_converter(self):
         tools = Path(__file__).resolve().parents[1] / "tools"

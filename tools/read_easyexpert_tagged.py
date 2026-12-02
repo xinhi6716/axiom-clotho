@@ -15,6 +15,7 @@ else:
 
 TAGS = ("Dimension1", "Dimension2", "Data Name", "Data Unit", "Data Value")
 SCHEMA = "clotho/easyexpert-tagged-row/v1"
+STRUCTURE_SCHEMA = "clotho/easyexpert-tagged-structure/v1"
 
 
 def read_export(file, delimiter=","):
@@ -84,18 +85,46 @@ def read_export(file, delimiter=","):
     }
 
 
+def describe_structure(archive):
+    """Summarize channel coverage without serializing any sample or preamble values."""
+    samples = archive["samples"]
+    columns = []
+    row_count = len(samples)
+    for index, column in enumerate(archive["columns"]):
+        declared = column["dimension1"]
+        in_scope = row_count if declared is None else min(declared, row_count)
+        populated = sum(bool(samples[row]["values"][index].strip())
+                        for row in range(in_scope))
+        columns.append({
+            **column,
+            "populated_rows": populated,
+            "blank_rows": in_scope - populated,
+            "declared_slots_without_rows": None if declared is None else max(0, declared - row_count),
+            "rows_beyond_declared_extent": None if declared is None else max(0, row_count - declared),
+        })
+    return {
+        "schema": STRUCTURE_SCHEMA,
+        "data_value_rows": row_count,
+        "preamble_rows": len(archive["preamble"]),
+        "columns": columns,
+    }
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("file", type=Path, help="UTF-8 or BOM-marked UTF-16 text export")
     cli.add_argument("--delimiter", choices=["comma", "tab"], required=True)
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
+    cli.add_argument("--structure-only", action="store_true",
+                     help="report declared metadata and presence counts without sample/preamble values")
     args = cli.parse_args(argv)
     try:
         with open_measurement_text(args.file, args.source_sha256) as file:
             archive = read_export(file, delimiter={"comma": ",", "tab": "\t"}[args.delimiter])
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
-    json.dump(archive, sys.stdout, ensure_ascii=True)
+    json.dump(describe_structure(archive) if args.structure_only else archive,
+              sys.stdout, ensure_ascii=True)
     print()
     return 0
 
