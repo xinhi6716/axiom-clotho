@@ -3,16 +3,17 @@
 
 import argparse
 import csv
+from decimal import Decimal
 from itertools import islice
 from pathlib import Path
 import tempfile
 
 if __package__:
-    from .normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, normalize,
+    from .normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, _in_si, normalize,
                                    open_measurement_text, publish_measurement_csv)
     from .read_easyexpert_tagged import read_export
 else:
-    from normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, normalize,
+    from normalize_iv_csv import (CURRENT_UNITS, TIME_UNITS, VOLTAGE_UNITS, _in_si, normalize,
                                   open_measurement_text, publish_measurement_csv)
     from read_easyexpert_tagged import read_export
 
@@ -21,10 +22,13 @@ DELIMITERS = {"comma": ",", "tab": "\t"}
 
 def convert(source, output, *, voltage, current, status=None, delimiter=",",
             include_source_line_end=False, time_channel=None, commanded_voltage=None,
-            terminal_minus_command=False, require_declared_extent=False):
+            terminal_minus_command=False, require_declared_extent=False,
+            require_complete_increasing_time=False):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
+    if require_complete_increasing_time and time_channel is None:
+        raise ValueError("--require-complete-increasing-time requires --time-channel")
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
@@ -119,7 +123,19 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         def selected_samples():
             return islice(report["samples"], selected_count)
 
+        previous_time = None
         for sample in selected_samples():
+            if require_complete_increasing_time:
+                line = sample["source_line_end"]
+                label = f"line {line}, {time_channel}"
+                time_value = _in_si(sample["values"][channels[time_channel][0]],
+                                    TIME_UNITS[time_unit], label)
+                if not time_value:
+                    raise ValueError(f"{label}: missing required pointwise timestamp")
+                exact_time = Decimal(time_value)
+                if previous_time is not None and exact_time <= previous_time:
+                    raise ValueError(f"{label}: timestamp must be strictly increasing")
+                previous_time = exact_time
             writer.writerow([sample["values"][i] for i in indices])
         table.seek(0)
         return normalize(table, output, voltage=voltage, current=current,
@@ -146,6 +162,8 @@ def main(argv=None):
                      help="append measured minus commanded voltage only on explicitly timed rows")
     cli.add_argument("--require-declared-extent", action="store_true",
                      help="require matching Dimension1 for all explicitly selected channels")
+    cli.add_argument("--require-complete-increasing-time", action="store_true",
+                     help="require a timestamp on every selected record, strictly increasing exactly")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -158,7 +176,8 @@ def main(argv=None):
                     include_source_line_end=args.source_line_end, time_channel=args.time_channel,
                     commanded_voltage=args.commanded_voltage,
                     terminal_minus_command=args.terminal_minus_command,
-                    require_declared_extent=args.require_declared_extent)
+                    require_declared_extent=args.require_declared_extent,
+                    require_complete_increasing_time=args.require_complete_increasing_time)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

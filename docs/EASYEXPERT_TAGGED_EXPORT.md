@@ -64,6 +64,15 @@ bases, or infer compliance. Repeated times remain in their original order.
 A difference the workbench cannot represent as a finite nonzero value
 fails conversion rather than publishing a partial export or a rounded zero.
 
+If analysis requires a complete, strictly increasing pointwise clock,
+add `--require-complete-increasing-time` with `--time-channel`. This
+checks every selected record, even one with blank voltage/current. It compares
+timestamps exactly as decimals before downstream plotting; ties, backward
+steps and blank times stop conversion without publishing a CSV. It accepts
+a signed pre-trigger timestamp and does not infer the clock's origin,
+resolution, or whether independently recorded clocks can be aligned. Omit
+this option when preserving a recorded timer reset or repeated timestamps.
+
 For a frozen import where the positional extent must be explicitly declared,
 add `--require-declared-extent`. Every selected channel (including an optional
 status vector) must declare the same Dimension1 as the selected voltage.

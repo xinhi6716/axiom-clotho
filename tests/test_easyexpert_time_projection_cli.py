@@ -37,6 +37,40 @@ class TaggedTimeProjectionTests(unittest.TestCase):
                              [("5", "001.00", "ms", "0.00100"), ("6", "", "ms", ""),
                               ("7", "0.1", "ms", "0.0001"), ("8", "0.1", "ms", "0.0001")])
 
+    def test_frozen_clock_is_complete_and_compared_exactly_in_record_order(self):
+        fixture = ("Dimension1,3,3,3,4\nData Name,V,I,Timer,Audit\nData Unit,V,A,ms,\n"
+                   'Data Value,0,1,-1.0,"setup\ncomment"\n'
+                   "Data Value,,,1.000000000000000000000000000001\n"
+                   "Data Value,0,2,{last}\nData Value,,,,auxiliary only\n")
+        strict = "--require-complete-increasing-time"
+        flags = ("--time-channel", "Timer", strict)
+        for last, expected in (
+            ("1.000000000000000000000000000002", None),
+            ("1.0000000000000000000000000000010", "strictly increasing"),
+            ("1.000000000000000000000000000000", "strictly increasing"),
+            ("  ", "missing required pointwise timestamp"),
+            ("1e-999", "outside the workbench numeric range"),
+        ):
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as folder:
+                run, out = self.run_converter(folder, fixture.format(last=last), *flags)
+                if expected is not None:
+                    self.assertEqual((run.returncode, run.stdout), (2, ""))
+                    self.assertIn("line 7, Timer", run.stderr)
+                    self.assertIn(expected, run.stderr)
+                    self.assertFalse(out.exists())
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    with out.open(newline="", encoding="utf-8") as f:
+                        rows = list(csv.DictReader(f))
+                    self.assertEqual([row["source_line_end"] for row in rows], ["5", "6", "7"])
+                    self.assertEqual((rows[1]["voltage_V"], rows[1]["current_A"]), ("", ""))
+                    self.assertEqual(float(rows[1]["time_s"]), float(rows[2]["time_s"]))
+        with tempfile.TemporaryDirectory() as folder:
+            run, out = self.run_converter(folder, fixture.format(last="2"), strict)
+            self.assertEqual((run.returncode, run.stdout), (2, ""))
+            self.assertIn("requires --time-channel", run.stderr)
+            self.assertFalse(out.exists())
+
     def test_bad_timing_never_publishes_partial_output(self):
         for extent, unit, value, channel, expected in [
             ("", "s", "2", "Timer", "matching the selected I/V rows"),
