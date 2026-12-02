@@ -15,6 +15,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 
 PLAN_COLUMNS = ("sub_sweep_id", "expected_points", "termination")
 SAMPLE_COLUMNS = ("sub_sweep_id", "ordinal", "current_status", "current_A")
@@ -61,6 +62,28 @@ def validate_current(status, token, context):
     if status == "observed" or token:
         return finite_decimal(token, f"{context}: supplied current_A")
     return None
+
+
+def bounded_step_current(value):
+    parts = value.as_tuple()
+    if len(parts.digits) > 80 or not -300 <= parts.exponent <= 300:
+        raise ValueError("adjacent current step requires at most 80 digits and a decimal exponent within ±300")
+    return Fraction(value)
+
+
+def adjacent_step_gate(values, limit):
+    count, peak, first, signed = 0, None, None, None
+    for ordinal in sorted(values):
+        if ordinal + 1 not in values:
+            continue
+        step = values[ordinal + 1] - values[ordinal]
+        count += 1
+        if peak is None or abs(step) > peak:
+            peak, first, signed = abs(step), ordinal, step
+    return {"qualified_pairs": count, "largest_absolute_step_A": None if peak is None else str(peak),
+            "largest_signed_step_A": None if signed is None else str(signed),
+            "earliest_peak_ordinals": None if first is None else [first, first + 1],
+            "met": peak is not None and peak <= limit}
 
 
 def current_band_record():
@@ -230,7 +253,7 @@ def window_current_coverage(window_stream, plan):
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
           gap_context=False, adjacent_current=False, window_stream=None, current_band=None,
           adjacent_band=False, max_unqualified_run=None, min_qualified_fraction=None,
-          min_qualified_run=None):
+          min_qualified_run=None, max_adjacent_step=None):
     if adjacent_band and current_band is None:
         raise ValueError("adjacent band transitions require an observed current band")
     plan = {}
@@ -244,6 +267,7 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
         raise ValueError("plan requires at least one sub-sweep")
     band_counts = {key: current_band_record() for key in plan} if current_band is not None else {}
     band_labels = {key: {} for key in plan} if adjacent_band else {}
+    step_currents = {key: {} for key in plan} if max_adjacent_step is not None else {}
     previous_by_sweep = {}
     sweep_order = {key: pos for pos, key in enumerate(plan)} if plan_order else {}
     previous_sweep = -1
@@ -272,6 +296,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             record_in_band(band_counts[key], label, ordinal)
             if adjacent_band:
                 band_labels[key][ordinal] = label
+        if max_adjacent_step is not None and status == "observed":
+            step_currents[key][ordinal] = bounded_step_current(value)
         points[ordinal] = status
     blocks = []
     for key, (expected, termination, points) in plan.items():
@@ -295,6 +321,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             }
         blocks.append({
             **run,
+            **({"adjacent_current_step_gate": adjacent_step_gate(step_currents[key], max_adjacent_step)}
+               if max_adjacent_step is not None else {}),
             "sub_sweep_id": key,
             "termination": termination,
             "expected_points": expected,
@@ -325,6 +353,10 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             "below_minimum_qualified_current_fraction": failures,
         }
     return {
+        **({"max_adjacent_current_step_A": str(max_adjacent_step),
+            "all_sub_sweeps_meet_adjacent_current_step_limit":
+                all(row["adjacent_current_step_gate"]["met"] for row in blocks)}
+           if max_adjacent_step is not None else {}),
         **minimum,
         "acquisition_order_checked": acquisition_order or plan_order,
         **({"sequential_plan_order_checked": True} if plan_order else {}),
@@ -406,6 +438,8 @@ def main(argv=None):
                         help="require at least P/Q qualified planned ordinals in each sub-sweep")
     parser.add_argument("--min-qualified-current-run", metavar="POINTS",
                         help="require a contiguous qualified current run of at least this length per sub-sweep")
+    parser.add_argument("--max-adjacent-current-step-a", metavar="AMPS",
+                        help="require an adjacent observed pair and cap its sub-sweep maximum absolute step")
     args = parser.parse_args(argv)
     if args.adjacent_band_transitions and args.observed_current_band is None:
         parser.error("--adjacent-band-transitions requires --observed-current-band")
@@ -422,6 +456,12 @@ def main(argv=None):
         if args.ordinal_windows is not None else nullcontext()
     )
     try:
+        max_adjacent_step = None
+        if args.max_adjacent_current_step_a is not None:
+            max_adjacent_step = bounded_step_current(finite_decimal(
+                args.max_adjacent_current_step_a, "maximum adjacent current step"))
+            if max_adjacent_step < 0:
+                raise ValueError("maximum adjacent current step cannot be negative")
         maximum_run = args.max_unqualified_current_run
         if maximum_run is not None:
             if not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", maximum_run):
@@ -457,7 +497,7 @@ def main(argv=None):
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
                            current_band=current_band, adjacent_band=args.adjacent_band_transitions,
                            max_unqualified_run=maximum_run, min_qualified_fraction=minimum_fraction,
-                           min_qualified_run=minimum_run)
+                           min_qualified_run=minimum_run, max_adjacent_step=max_adjacent_step)
         if args.require_complete_ordinal_windows:
             result["all_ordinal_windows_current_complete"] = all(
                 window["current_coverage_complete"] for window in result["ordinal_windows"])
@@ -489,6 +529,7 @@ def main(argv=None):
                or not result.get("all_sub_sweeps_within_unqualified_run_limit", True)
                or not result.get("all_ordinal_windows_current_complete", True)
                or not result.get("all_sub_sweeps_meet_qualified_run_minimum", True)
+               or not result.get("all_sub_sweeps_meet_adjacent_current_step_limit", True)
                or bool(result.get("below_minimum_qualified_current_fraction"))
                or not result.get("observed_current_band_gate", {}).get("met", True))
 

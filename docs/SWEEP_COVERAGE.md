@@ -202,3 +202,15 @@ configuration error (status 2). Passing is about observed samples only:
 it neither proves acquired-but-unobserved points were in-band nor confirms
 instrument compliance, full coverage, or a completed sweep. Combine it with
 coverage or completion gates when both kinds of evidence are needed.
+
+`--max-adjacent-current-step-a AMPS` independently tests whether each
+sub-sweep has at least one pair of consecutive ordinals with both currents
+observed, and their maximum absolute difference is at most the inclusive
+nonnegative limit. It reports the count and earliest maximum pair, with
+exact rational strings for the signed later-minus-earlier and absolute
+values. Uses only observed values, does not bridge invalid or missing
+points, and does not prove sweep completeness. Inputs used by this option
+are bounded to 80 decimal coefficient digits and effective exponent in
+±300. Missing pairs or excess steps return 1 alongside JSON; invalid
+configuration or unsupported numeric extent returns 2. An ordinal step
+does not measure elapsed time, rate, device switching, or compliance.
