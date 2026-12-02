@@ -11,6 +11,22 @@
 <p>不受座標軸或抽樣影響。文字可能是有效類別，不一定要清掉。</p>
 <label>檢查欄位<select id="profileColumn"></select></label>
 <p id="profileCounts" role="status"></p>
+<label>比較兩欄可用列<select id="profileCompare"></select></label>
+<div id="profilePair" hidden>
+<p id="pairSummary" role="status"></p>
+<table class="pairStats">
+<caption>兩欄可繪數字的聯合分布</caption>
+<thead><tr><td></td><th scope="col">比較欄可用</th><th scope="col">比較欄不可用</th></tr></thead>
+<tbody>
+<tr><th scope="row">檢查欄可用</th><td id="pairboth"></td><td id="pairfirstOnly"></td></tr>
+<tr><th scope="row">檢查欄不可用</th><td id="pairsecondOnly"></td><td id="pairneither"></td></tr>
+</tbody>
+</table>
+<label>瀏覽原始資料列<select id="pairMode"><option value="both">兩欄皆可用</option><option value="firstOnly">僅檢查欄可用</option><option value="secondOnly">僅比較欄可用</option><option value="neither">兩欄皆不可用</option></select></label>
+<div aria-label="依兩欄可用性瀏覽" role="group"><button id="pairPrev" type="button" aria-disabled="true">上一筆</button> <button id="pairNext" type="button" aria-disabled="true">下一筆</button></div>
+<p id="pairNavigationStatus" role="status"></p>
+<button id="profilePairExport" type="button" disabled title="僅含原欄序與彙總筆數">下載兩欄聯合統計 JSON</button>
+</div>
 <button id="profileExport" type="button" disabled title="僅含欄位序號及彙總筆數，不含檔名、欄名或欄值">下載全欄位統計 JSON</button>
 </details></section>
 <section class="box setup"><h2><span>02</span> 設定圖表</h2>

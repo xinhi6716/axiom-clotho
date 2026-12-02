@@ -96,8 +96,26 @@ const demoDownload=async name=>{
     assert.equal(blobs.size,0);
     return parsed;
   };
+  const pairDownload=async()=>{
+    assert.equal(t('profilePairExport').disabled,false);
+    t('profilePairExport').click();
+    assert.deepEqual(actions.at(-1),['download','Clotho_3D_numeric_pair.json','blob:test']);
+    const blob=blobs.get('blob:test');
+    assert.equal(blob.type,'application/json');
+    const parsed=JSON.parse(await blob.text());
+    assert.equal(timers.length,1);
+    timers.shift()();
+    assert.equal(blobs.size,0);
+    return parsed;
+  };
+  const compare=(a,b)=>{
+    t('profileColumn').value=a;t('profileCompare').value=b;t('profileCompare').onchange();
+  };
+  const pairMode=m=>{t('pairMode').value=m;t('pairMode').onchange();};
   const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
-  for(const id of ['profileColumn','profileCounts','profileExport'])
+  for(const id of ['profileColumn','profileCounts','profileExport','profileCompare','profilePair','pairSummary',
+    'pairboth','pairfirstOnly','pairsecondOnly','pairneither','pairMode','pairPrev','pairNext',
+    'pairNavigationStatus','profilePairExport'])
     assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
   assert.equal((await columnProfile()).records,455);
   await t('file').onchange({target:{files:[csv('sensitive-report-name.csv',Buffer.from(
@@ -115,15 +133,55 @@ const demoDownload=async name=>{
     {column:1,finiteDecimal:3,missing:1,nonDecimal:1,outOfRange:0},
     {column:2,finiteDecimal:1,missing:2,nonDecimal:2,outOfRange:0},
     {column:3,finiteDecimal:2,missing:1,nonDecimal:0,outOfRange:2}]});
+  assert.equal(t('profilePair').hidden,true);
+  compare(0,2);
+  assert.equal(t('profilePair').hidden,false);
+  assert.match(t('pairSummary').textContent,/0 \/ 5/,'strong marginals can have no common usable row');
+  assert.deepEqual(['both','firstOnly','secondOnly','neither'].map(key=>t('pair'+key).textContent),['0','3','2','0']);
+  const disjoint=await pairDownload();
+  assert.deepEqual(disjoint,{schema:'clotho.csv3d.numeric-pair-profile.v1',scope:'all-parsed-records-before-chart',
+    records:5,columns:[1,3],counts:{both:0,firstOnly:3,secondOnly:2,neither:0}});
+  assert.equal(t('pairNext').attrs['aria-disabled'],'true');
+  t('pairNext').click();
+  assert.equal(t('pointExport').disabled,true,'empty cell does not change source selection');
+  pairMode('secondOnly');
+  t('pairNext').click();
+  assert.equal(t('pointRow').value,'3','jump to original row with NA, not a plotted neighbor');
+  assert.match(t('pairNavigationStatus').textContent,/符合 2 筆，目前第 1 筆/);
+  assert.match(txt(t('table')),/3 · 來源第 4 行（檢視中）/);
+  assert.equal((await recordDownload(3)).decodedFields[2].value,'+0e999');
+  t('pairNext').click();
+  assert.equal(t('pointRow').value,'5');
+  assert.equal(t('pairNext').attrs['aria-disabled'],'true');
+  t('pairNext').click();
+  assert.equal(t('pointRow').value,'5');
+  t('pairPrev').click();
+  assert.equal(t('pointRow').value,'3');
+  compare(2,0);
+  assert.deepEqual((await pairDownload()).counts,{both:0,firstOnly:2,secondOnly:3,neither:0},'swap mirrors single-column cells');
+  compare(2,2);
+  assert.deepEqual((await pairDownload()).counts,{both:2,firstOnly:0,secondOnly:0,neither:3},'same column diagonal');
+  compare(0,2);
   t('x').value=-2;t('x').onchange();
   assert.deepEqual(await columnProfile(),profile,'axis changes do not affect import-time counts');
+  assert.deepEqual(await pairDownload(),disjoint,'axis choices do not change tabular coverage');
+
   await t('file').onchange({target:{files:[csv('malformed.csv',Buffer.from('x,y\n1'))]}});
   assert.deepEqual(await columnProfile(),profile,'rejected imports leave the previous column profile intact');
+  assert.deepEqual(await pairDownload(),disjoint,'rejected imports also preserve pair membership');
   await t('file').onchange({target:{files:[csv('text-only.csv',Buffer.from('text\nalpha\n"na"'))]}});
   assert.equal(t('provenance').disabled,true);
   assert.deepEqual((await columnProfile()).columns,[{column:1,finiteDecimal:0,missing:1,nonDecimal:1,outOfRange:0}]);
+  assert.equal(t('profilePair').hidden,true,'successful import clears earlier pair selection');
+  assert.equal(t('profilePairExport').disabled,true);
+  compare(0,0);
+  assert.deepEqual((await pairDownload()).counts,{both:0,firstOnly:0,secondOnly:0,neither:2});
+  pairMode('neither');t('pairNext').click();
+  assert.match(t('pointInfo').textContent,/沒有可繪的數值欄/);
+  assert.equal((await recordDownload(1)).plotStatus,'unassessed-no-numeric-axis');
   t('rings').click();
   assert.equal(t('profileColumn').value,0);
+  assert.equal(t('profilePair').hidden,true);
   let before=render();assert.match(before,/arc/);assert.match(before,/sensor_x/);
   t('plot').events.pointerdown({button:0,clientX:20,clientY:20,pointerId:1});
   t('plot').events.pointermove({clientX:40,clientY:38,pointerId:1});assert.notEqual(render(),before);
@@ -495,7 +553,11 @@ const demoDownload=async name=>{
   assert.deepEqual((await exclusionDownload()).records,{parsed:12002,assessed:12002,unassessed:0,eligible:12002,excludedAxes:0,displayed:12000,sampledOut:2});
   const displayedRecords=new Set(sampledView.points.map(p=>p.record));
   const omittedRecord=Array.from({length:12002},(_,i)=>i+1).find(n=>!displayedRecords.has(n));
-  jump(String(omittedRecord));assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
+  compare(0,1);
+  assert.equal((await pairDownload()).counts.both,12002,'pair summary includes rows omitted by plot sampling');
+  jump(String(omittedRecord-1));t('pairNext').click();
+  assert.equal(t('pointRow').value,String(omittedRecord),'pair navigation includes sampled-out source rows');
+  assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
   assert.equal(disabled('excludedNext'),true,'valid rows omitted by sampling are not axis exclusions');
   const sampledRecord=await recordDownload(omittedRecord);
@@ -701,5 +763,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, pairwise valid-row audit and source navigation, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -21,3 +21,8 @@ button,select{color:var(--ink);border:1px solid #33465e;border-radius:8px;backgr
 .columnProfile summary{cursor:pointer}
 .columnProfile p{font-size:.82rem}
 .columnProfile select{width:100%}
+
+#profilePair button[aria-disabled=true]{opacity:.5;cursor:default}
+.pairStats { width:100%; margin:8px 0; border-collapse:collapse; font-size:.82rem; }
+.pairStats caption { text-align:left; padding:0 0 5px; }
+.pairStats th,.pairStats td { padding:4px; text-align:center; white-space:normal; }

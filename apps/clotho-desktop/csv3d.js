@@ -151,11 +151,33 @@ function fieldCounts(column){
   return {finiteDecimal:count,missing:dataset.data.length-values,
     nonDecimal:values-decimalValues,outOfRange:decimalValues-count};
 }
+let pairProfile=null, pairRecords=null;
 function updateColumnProfile(){
-  const {finiteDecimal,missing,nonDecimal,outOfRange}=fieldCounts(Number($('profileColumn').value));
+  const a=Number($('profileColumn').value), b=Number($('profileCompare').value);
+  const {finiteDecimal,missing,nonDecimal,outOfRange}=fieldCounts(a);
   const fmt=n=>n.toLocaleString('zh-TW');
   $('profileCounts').textContent='全部 '+fmt(dataset.data.length)+' 筆：可繪數字 '+fmt(finiteDecimal)+
     '、缺值 '+fmt(missing)+'、文字或其他格式 '+fmt(nonDecimal)+'、超出可繪範圍 '+fmt(outOfRange)+'。';
+  $('profilePair').hidden=b<0;
+  $('profilePairExport').disabled=b<0;
+  pairProfile=pairRecords=null;
+  if(b<0){updatePairNavigation();return;}
+  // Marginal counts cannot identify the actual records behind a joint filter.
+  // Allocate lists only for the selected pair, not for every column combination.
+  const records=dataset.data.length;
+  pairRecords={both:[],firstOnly:[],secondOnly:[],neither:[]};
+  dataset.data.forEach(({row},k)=>{
+    const first=Number.isFinite(num(row[a])), second=a===b?first:Number.isFinite(num(row[b]));
+    pairRecords[first?(second?'both':'firstOnly'):(second?'secondOnly':'neither')].push(k);
+  });
+  const counts=Object.fromEntries(Object.entries(pairRecords).map(([key,rows])=>[key,rows.length]));
+  pairProfile={schema:'clotho.csv3d.numeric-pair-profile.v1',scope:'all-parsed-records-before-chart',
+    records,columns:[a+1,b+1],counts};
+  for(const [key,value] of Object.entries(counts)){
+    $('pair'+key).textContent=fmt(value);
+  }
+  $('pairSummary').textContent='兩欄皆有可繪數字：'+fmt(counts.both)+' / '+fmt(records)+' 筆。';
+  updatePairNavigation();
 }
 function display(s,name,kind,encoding='',byteIdentity=null){
   const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
@@ -165,6 +187,8 @@ function display(s,name,kind,encoding='',byteIdentity=null){
   settingsStatus(hasFingerprint?'設定只適用於內容完全相同的 CSV。':'匯入可計算 SHA-256 的 CSV，才能下載或套用設定。');
   const all=dataset.originalNames.map((header,i)=>[i,columnChoice(header,i)]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   options('profileColumn',all,0);
+  options('profileCompare',[[-1,'不比較'],...all],-1);
+  $('pairMode').value='both';
   $('profileExport').disabled=false;
   updateColumnProfile();
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
@@ -471,6 +495,25 @@ function lowerBound(rows,ordinal,read){
   while(lo<hi){const mid=(lo+hi)>>>1;if(read(rows[mid])<ordinal)lo=mid+1;else hi=mid;}
   return lo;
 }
+function pairNavigation(){
+  const mode=$('pairMode').value, records=pairRecords&&Object.hasOwn(pairRecords,mode)?pairRecords[mode]:[];
+  const i=lowerBound(records,sourceFocus,k=>k), matches=records[i]===sourceFocus;
+  return {count:records.length,match:matches?i+1:null,prev:records[i-1],next:records[i+Number(matches)]};
+}
+function updatePairNavigation(){
+  const {count,match,prev,next}=pairNavigation();
+  $('pairPrev').setAttribute('aria-disabled',String(prev===undefined));
+  $('pairNext').setAttribute('aria-disabled',String(next===undefined));
+  $('pairNavigationStatus').textContent='符合 '+count.toLocaleString('zh-TW')+' 筆'+(match===null?'':'，目前第 '+match.toLocaleString('zh-TW')+' 筆')+'。';
+}
+function navigatePair(direction){
+  const k=pairNavigation()[direction];
+  if(k===undefined)return;
+  $('pointRow').value=String(k+1);focusSourceRecord(k);
+}
+$('pairMode').onchange=updatePairNavigation;
+$('pairPrev').onclick=()=>navigatePair('prev');
+$('pairNext').onclick=()=>navigatePair('next');
 function excludedNavigation(){
   const records=graph?.excludedRecords[$('excludedReason').value||'all']??[];
   const i=lowerBound(records,sourceFocus,k=>k);
@@ -493,6 +536,7 @@ function updateInspector(){
   $('pointExport').disabled=sourceFocus<0;
   previewRows(sourceFocus);
   updateExcludedNavigation();
+  updatePairNavigation();
 }
 function stepInspector(delta){
   const next=inspected+delta;
@@ -527,7 +571,7 @@ function focusSourceRecord(k){
   if(inspected<0){
     const r=dataset.data[sourceFocus], issues=rowAxisIssues(r.row);
     $('pointInfo').textContent='資料列 '+(k+1)+' 未顯示（'+physicalLines(r.firstLine,r.lastLine)+'）：'+
-      (issues.length?issues.map(({axis,reason})=>axis+' 軸'+axisIssueLabel[reason]).join('、'):'軸值有效，但已抽樣略過')+
+      (issues.length?issues.map(({axis,reason})=>axis+' 軸'+axisIssueLabel[reason]).join('、'):graph.assessable?'軸值有效，但已抽樣略過':'檔案沒有可繪的數值欄')+
       '。可在原始資料預覽查看該列。';
   }
   schedule();
@@ -573,13 +617,17 @@ $('pointExport').onclick=()=>{
     name:dataset.name,encoding:dataset.encoding||null,byteIdentity:dataset.byteIdentity,
     headerLines:[dataset.header.firstLine,dataset.header.lastLine],delimiter:dataset.parsing.delimiter},
     record:sourceFocus+1,sourceLines:[firstLine,lastLine],
-    plotStatus:inspected>=0?'displayed':issues.length?'excluded-axes':'sampled-out',
+    plotStatus:inspected>=0?'displayed':issues.length?'excluded-axes':graph.assessable?'sampled-out':'unassessed-no-numeric-axis',
     axes:graph.xyz.map((i,j)=>({axis:axisLabels[j],column:i===rowAxis?null:i+1})),axisIssues:issues,
     // Array by original column ordinal: duplicate and empty headers remain unambiguous.
     decodedFields:row.map((value,i)=>({column:i+1,header:dataset.originalNames[i],value}))};
   downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_record_'+manifest.record+'.json');
 };
-$('profileColumn').onchange=()=>{if(dataset)updateColumnProfile();};
+$('profileColumn').onchange=$('profileCompare').onchange=()=>{if(dataset)updateColumnProfile();};
+$('profilePairExport').onclick=()=>{
+  if(!pairProfile)return;
+  downloadText(JSON.stringify(pairProfile,null,2)+'\n','application/json','Clotho_3D_numeric_pair.json');
+};
 $('profileExport').onclick=()=>{
   if(!dataset)return;
   const profile={schema:'clotho.csv3d.column-profile.v1',scope:'all-parsed-records-before-chart',
