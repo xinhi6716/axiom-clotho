@@ -90,6 +90,33 @@ class WindowCoverage(unittest.TestCase):
         self.assertTrue(report["ordinal_windows"][0]["current_coverage_complete"])
         self.assertFalse(report["sub_sweeps"][0]["eligible_for_complete_sweep_scoring"])
 
+    def test_complete_window_gate_is_independent_and_requires_pinned_roster(self):
+        self.write("w.csv", HEADER, [("z", 1, 2)])
+        digest = hashlib.sha256((self.root / "w.csv").read_bytes()).hexdigest()
+        gate = "--require-complete-ordinal-windows"
+        declaration = ("--ordinal-windows", "w.csv", "--ordinal-windows-sha256", digest)
+        for status in (*STATUSES, None):
+            with self.subTest(status=status):
+                data = {("z", 1): "observed", ("z", 8): "missing"}
+                if status is not None:
+                    data["z", 2] = status
+                self.samples(data)
+                result = self.cli(*declaration, gate)
+                self.assertEqual(result.returncode, 0 if status == "observed" else 1, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertIs(report.pop("all_ordinal_windows_current_complete"), status == "observed")
+                self.assertFalse(report["sub_sweeps"][0]["eligible_for_complete_sweep_scoring"])
+                self.assertEqual(report, json.loads(self.cli(*declaration).stdout))
+                self.assertEqual(self.cli(*declaration, gate, "--require-complete").returncode, 1)
+        for flags in ((gate,), (gate, "--ordinal-windows", "w.csv")):
+            result = self.cli(*flags)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
+            self.assertIn("requires --ordinal-windows and --ordinal-windows-sha256", result.stderr)
+        self.write("w.csv", HEADER, [("z", 1, 1)])
+        result = self.cli(*declaration, gate)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("windows SHA-256 mismatch", result.stderr)
+
     def test_bad_inputs_and_changed_window_hash(self):
         self.samples({})
         for records in ([], [("unknown", 1, 2)], [("z", 2, 1)], [("z", 0, 1)],

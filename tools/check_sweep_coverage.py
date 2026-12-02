@@ -353,6 +353,8 @@ def main(argv=None):
                         help="CSV of explicit ordinal intervals to audit separately")
     parser.add_argument("--ordinal-windows-sha256",
                         help="independently recorded SHA-256 of the interval CSV bytes")
+    parser.add_argument("--require-complete-ordinal-windows", action="store_true",
+                        help="require qualified current in every slot of each hash-pinned window")
     parser.add_argument("--observed-current-band", metavar="LOWER_A,UPPER_A",
                         help="count qualified currents against an inclusive signed band in amperes")
     parser.add_argument("--adjacent-band-transitions", action="store_true",
@@ -364,6 +366,10 @@ def main(argv=None):
         parser.error("--adjacent-band-transitions requires --observed-current-band")
     if args.ordinal_windows_sha256 is not None and args.ordinal_windows is None:
         parser.error("--ordinal-windows-sha256 requires --ordinal-windows")
+    if args.require_complete_ordinal_windows and (
+            args.ordinal_windows is None or args.ordinal_windows_sha256 is None):
+        parser.error("--require-complete-ordinal-windows requires "
+                     "--ordinal-windows and --ordinal-windows-sha256")
     window_input = (
         audit_input(args.ordinal_windows, args.ordinal_windows_sha256, "windows")
         if args.ordinal_windows is not None else nullcontext()
@@ -391,6 +397,9 @@ def main(argv=None):
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
                            current_band=current_band, adjacent_band=args.adjacent_band_transitions,
                            max_unqualified_run=maximum_run)
+        if args.require_complete_ordinal_windows:
+            result["all_ordinal_windows_current_complete"] = all(
+                window["current_coverage_complete"] for window in result["ordinal_windows"])
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
@@ -402,7 +411,8 @@ def main(argv=None):
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int((args.require_complete and not result["all_sub_sweeps_eligible"])
-               or not result.get("all_sub_sweeps_within_unqualified_run_limit", True))
+               or not result.get("all_sub_sweeps_within_unqualified_run_limit", True)
+               or not result.get("all_ordinal_windows_current_complete", True))
 
 
 if __name__ == "__main__":

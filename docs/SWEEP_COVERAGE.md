@@ -112,6 +112,16 @@ not make a truncated, unknown, or incomplete sub-sweep eligible for
 complete-sweep scoring. `--require-complete` still applies to the original
 full sweep roster. No window report fields appear by default.
 
+If a downstream analysis only needs those frozen intervals, add
+`--require-complete-ordinal-windows` with both the window path and its
+independently recorded SHA-256. This returns 1 with the report when any
+window lacks an observed current at any ordinal (including absent rows),
+and 2 without JSON on invalid input or a pin mismatch. Qualified zero
+current counts as observed. The check is purely window coverage: passing
+does not certify termination, observations outside the windows, or whole
+sweep eligibility. Combine it with `--require-complete` to require both.
+
+
 ### Audit a signed current band without changing eligibility
 
 Supply `--observed-current-band=LOWER_A,UPPER_A` to count how many qualified
