@@ -357,3 +357,24 @@ and possible surviving adjacent-probe bisectors. This does not choose
 replacement probes, change the original support gate, or establish
 physical failure probabilities. Loss of the source can be more costly
 than losing just one physical probe; the two reports are distinct.
+
+### Plan a minimum repair using one independent new source
+
+With the same pinned grid and source groups, add `--plan-independent-probe-source` to
+find a minimum set of optional offsets for **one new source independent of every
+existing source**. It plans against losing any one source, including the proposed
+new source. It does not establish physical independence, nominate hardware, change
+existing probes, or alter the existing admission gate.
+
+If the old probes cannot cover the nominal target, adding any number of probes
+on a single new source cannot repair the requirement: losing that source leaves
+the original gap. Otherwise, a frozen backup schedule needs to cover the union
+of the residual target over all old source-loss scenarios, not a different
+schedule chosen after seeing which source failed. Closed coverage intervals make
+it sufficient and necessary to cover the closure of that union. On the fixed
+admissible optional grid, choosing the eligible interval that reaches farthest
+right at each uncovered frontier yields a minimum-count schedule. Results
+distinguish an already redundant roster, a feasible minimum repair, nominal
+baseline gaps and no executable repair. An uncovered boundary may be the edge
+of a gap, not itself an uncovered point. This exact planning diagnostic neither
+uses a probabilistic failure model nor grants permission to place probes.

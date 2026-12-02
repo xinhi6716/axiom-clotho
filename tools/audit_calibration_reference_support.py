@@ -714,6 +714,27 @@ def worst_after_one_probe_source_loss(support, group_at):
     return worst
 
 
+def repair_with_independent_source(support, group_at, optional, distance):
+    """Minimum additions assigned to one genuinely independent new source."""
+    nominal_gap = residual_probe_support(support, group_at, distance)
+    if nominal_gap:
+        # A loss of the proposed source leaves precisely the old roster.
+        return "NOMINAL_BASELINE_UNCOVERED", None, nominal_gap[0][0]
+    deficits = []
+    for group in set(group_at.values()):
+        surviving = [x for x, g in group_at.items() if g != group]
+        deficits.extend(residual_probe_support(support, surviving, distance))
+    union = []
+    for lo, hi in sorted(deficits):
+        if union and union[-1][1] >= lo:
+            union[-1] = (union[-1][0], max(union[-1][1], hi))
+        else:
+            union.append((lo, hi))
+    added, frontier = _greedy_probe_cover(union, sorted(optional), distance)
+    return ("NO_GRID_REPAIR", None, frontier) if added is None else (
+        "REPAIR_AVAILABLE" if added else "ALREADY_REDUNDANT", added, None)
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -724,9 +745,11 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           minimum_scenario_quarantine_fault_budget=False, probe_grid_raw=None,
           probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
           probe_grid_audit_reservations=False, probe_source_groups_raw=None,
-          probe_source_groups_sha256=None):
+          probe_source_groups_sha256=None, plan_independent_probe_source=False):
     if (probe_source_groups_raw is None) != (probe_source_groups_sha256 is None):
         raise ValueError("probe source groups require a file and its SHA-256")
+    if plan_independent_probe_source and probe_source_groups_raw is None:
+        raise ValueError("independent probe source repair requires pinned source groups")
     grid_requested = probe_grid_audit_reservations or any(x is not None for x in
                          (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
                           probe_grid_max_total_probes, probe_source_groups_raw))
@@ -1028,6 +1051,20 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "lost_offsets_exact": [str(x) for x in mandatory if group_at[x] == failed],
                 "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
             }
+            if plan_independent_probe_source:
+                if not target:
+                    state, added, frontier = "EMPTY_TARGET_SUPPORT", None, None
+                elif invalid_reservations:
+                    state, added, frontier = "INADMISSIBLE_MANDATORY_PROBE", None, None
+                else:
+                    state, added, frontier = repair_with_independent_source(
+                        target, group_at, active_set - group_at.keys(), distance)
+                report["probe_grid_plan"]["independent_source_repair"] = {
+                    "status": state,
+                    "minimum_additional_probe_count": None if added is None else len(added),
+                    "additional_offsets_exact": None if added is None else list(map(str, added)),
+                    "uncovered_boundary_exact": None if frontier is None else str(frontier),
+                }
     return report
 
 
@@ -1093,6 +1130,8 @@ def main(argv=None):
     parser.add_argument("--probe-source-groups", type=Path, metavar="CSV",
                         help="audit loss of one source in a frozen mandatory-probe grouping")
     parser.add_argument("--probe-source-groups-sha256", metavar="SHA256")
+    parser.add_argument("--plan-independent-probe-source", action="store_true",
+                        help="find a minimum backup schedule for one independent new source")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1116,7 +1155,8 @@ def main(argv=None):
                        probe_grid_max_total_probes=args.probe_grid_max_total_probes,
                        probe_grid_audit_reservations=args.probe_grid_audit_reservations,
                        probe_source_groups_raw=args.probe_source_groups.read_bytes() if args.probe_source_groups else None,
-                       probe_source_groups_sha256=args.probe_source_groups_sha256)
+                       probe_source_groups_sha256=args.probe_source_groups_sha256,
+                       plan_independent_probe_source=args.plan_independent_probe_source)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
