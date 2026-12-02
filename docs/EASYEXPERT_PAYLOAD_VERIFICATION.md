@@ -68,7 +68,13 @@ and a final metadata recheck of each hashed name. The final pass can catch an
 earlier file edited in place while a later one was hashing, even when directory
 metadata is unchanged. A file with matching bytes when read can therefore
 still make the strict check fail via `changed_after_hashing` or
-`unreadable_after_hashing`.
+`unreadable_after_hashing`. Before accepting that check, the verifier also
+compares the original folder path with the opened directory object. If an
+ancestor is moved and the same path now identifies another folder, the bytes
+read from the original descriptor may all be correct, yet the strict result
+fails as `selected_path_rebound`. A final path lookup error also prevents
+acceptance; it is reported separately as `selected_path_stat_error`. This is an
+observed end-of-check comparison, not a guarantee about later path resolution.
 An inventory over 4,096 entries is unavailable (exit 2), never a partial pass.
 This is not an atomic snapshot, portable filesystem collision model, or
 substitute for a quiescent directory.

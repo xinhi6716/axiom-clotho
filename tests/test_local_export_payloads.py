@@ -280,6 +280,8 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(good["strict_inventory"]["listed_entries"], 2)
         self.assertEqual(good["strict_inventory"]["changed_after_hashing"], [])
         self.assertEqual(good["strict_inventory"]["unreadable_after_hashing"], [])
+        self.assertFalse(good["strict_inventory"]["selected_path_rebound"])
+        self.assertIsNone(good["strict_inventory"]["selected_path_stat_error"])
         (self.payload / "RECORD.CSV").write_bytes((self.payload / "record.csv").read_bytes())
         (self.payload / ".hidden").write_text("undeclared")
         (self.payload / "nested").mkdir()
@@ -347,6 +349,33 @@ class PayloadTests(unittest.TestCase):
         self.assertFalse(report["complete"])
 
     @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_rechecks_path_after_ancestor_move(self):
+        container = self.root / "selection"
+        container.mkdir()
+        requested = container / "payload"
+        self.payload.rename(requested)
+        saved = self.root / "relocated"
+        old_directory = requested.stat()
+        original = module.verify_file
+
+        def move_ancestor(fd, receipt, **options):
+            if not saved.exists():
+                container.rename(saved)
+                # Preserve the original opened stage, but put a different
+                # directory at the originally selected pathname.
+                requested.mkdir(parents=True)
+            return original(fd, receipt, **options)
+
+        with patch.object(module, "verify_file", side_effect=move_ancestor):
+            report = module.verify(self.data, requested, strict_inventory=True)
+
+        self.assertEqual(module.signature(old_directory), module.signature((saved / "payload").stat()))
+        self.assertTrue(report["all_declared_payloads_verified"])
+        self.assertFalse(report["complete"])
+        self.assertFalse(report["strict_inventory"]["changed_during_verification"])
+        self.assertEqual(report["strict_inventory"]["changed_after_hashing"], [])
+        self.assertTrue(report["strict_inventory"]["selected_path_rebound"])
+
     def test_strict_inventory_refuses_partial_census(self):
         with patch.object(module, "INVENTORY_ENTRY_CAP", 1):
             with self.assertRaisesRegex(ValueError, "strict inventory exceeds"):

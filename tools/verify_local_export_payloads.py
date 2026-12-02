@@ -166,6 +166,21 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
         if inventory is not None:
             inventory.update(recheck_fingerprints(fd, fingerprints))
+            # The retained directory descriptor is authoritative for the bytes,
+            # but strict acceptance also names a path for the next consumer.
+            # Moving an ancestor may not change the directory inode itself.
+            inventory["selected_path_rebound"] = False
+            inventory["selected_path_stat_error"] = None
+            try:
+                selected = os.stat(payload_dir, follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                inventory["selected_path_rebound"] = True
+            except OSError as exc:
+                inventory["selected_path_stat_error"] = exc.errno
+            else:
+                inventory["selected_path_rebound"] = (
+                    not stat.S_ISDIR(selected.st_mode)
+                    or (selected.st_dev, selected.st_ino) != before[:2])
             inventory["changed_during_verification"] = before != signature(os.fstat(fd))
             inventory["complete"] = not any(value for key, value in inventory.items()
                                             if key != "listed_entries")
