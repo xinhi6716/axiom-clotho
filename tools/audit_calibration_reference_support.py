@@ -222,6 +222,19 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
     return report
 
 
+def meets_requested_support(report):
+    """Require a feasible reported set and, when supplied, an admissible probe."""
+    neighborhood = report.get("perturbation_neighborhood")
+    if neighborhood is None:
+        probe = report.get("probe")
+        return bool(report["offset_support_exact"]) and (probe is None or probe["admissible"])
+    if "fixed_cohort_center_support_exact" in neighborhood:
+        return (bool(neighborhood["fixed_cohort_center_support_exact"]) and
+                neighborhood.get("probe_fixed_cohort_admissible", True))
+    return (bool(neighborhood["center_support_exact"]) and
+            neighborhood.get("probe_neighborhood_admissible", True))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--references", required=True, type=Path)
@@ -238,6 +251,8 @@ def main(argv=None):
                         help="also audit a single cohort valid over the entire neighborhood")
     parser.add_argument("--require-valid", metavar="ID", action="append", default=[],
                         help="require the named frozen reference/failure unit, without changing the budget; repeatable")
+    parser.add_argument("--require-admissible", action="store_true",
+                        help="emit JSON but exit 1 if the requested support or probe fails")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -248,7 +263,7 @@ def main(argv=None):
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    return 1 if args.require_admissible and not meets_requested_support(report) else 0
 
 
 if __name__ == "__main__":

@@ -95,6 +95,37 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
                 checks += 1
         self.assertEqual(checks, 36500)
 
+    def test_require_admissible_exit_codes_keep_exact_report(self):
+        raw = b"reference,offset_lower,offset_upper\nL,-1,0\nR,0,1\n"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "refs.csv"
+            path.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(path),
+                   "--references-sha256", sha256(raw).hexdigest(),
+                   "--offset-low", "-2", "--offset-high", "2"]
+            cases = [
+                (("--max-invalid", "0"), 0),
+                (("--max-invalid", "0", "--require-valid", "L", "--probe-offset", "1"), 1),
+                (("--max-invalid", "0", "--perturbation-radius", "0.1"), 1),
+                (("--max-invalid", "1", "--perturbation-radius", "1", "--probe-offset", "0"), 0),
+                (("--max-invalid", "1", "--perturbation-radius", "0.1", "--probe-offset", "1"), 1),
+                (("--max-invalid", "1", "--perturbation-radius", "1",
+                  "--fixed-perturbation-cohort"), 1),
+                (("--max-invalid", "2", "--perturbation-radius", "1",
+                  "--fixed-perturbation-cohort", "--probe-offset", "0"), 0),
+                (("--max-invalid", "2", "--require-valid", "unknown"), 2),
+            ]
+            for args, expected in cases:
+                with self.subTest(args=args):
+                    standard = subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+                    gated = subprocess.run([*cmd, *args, "--require-admissible"],
+                                           capture_output=True, timeout=10)
+                    self.assertEqual(gated.returncode, expected, gated.stderr)
+                    self.assertEqual(gated.stdout, standard.stdout)
+                    self.assertEqual(standard.returncode, 2 if expected == 2 else 0)
+                    if expected != 2:
+                        self.assertIn("offset_support_exact", json.loads(gated.stdout))
+
     def test_singletons_clipping_and_impossible_outside_references(self):
         refs = [(Q(0), Q(1)), (Q(1), Q(2)), (Q(3), Q(4))]
         self.assertEqual(reference_support((Q(0), Q(4)), refs, 1), ((Q(1), Q(1)),))

@@ -92,3 +92,13 @@ anywhere in the neighborhood, independently of whether the neighborhood
 fits the hard domain. `probe_fixed_cohort_admissible` applies both the hard
 domain and all reference constraints. This audit does not designate which
 references are physically faulty.
+
+### Use as a pipeline gate
+
+For a shell pipeline or test harness, pass `--require-admissible` to receive
+the same JSON on both pass and rejection, but exit with code 1 on a valid
+audit that has no admissible offset or rejects the requested probe. If a
+radius is specified, the gate applies to the neighborhood rather than to
+the unperturbed support. With fixed cohort requested it applies to that
+stricter result. Input errors, including a hash mismatch, still exit 2
+without a JSON result. Without the flag, ordinary audit results still exit 0.
