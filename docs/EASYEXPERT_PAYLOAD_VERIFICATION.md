@@ -16,7 +16,22 @@ individually. Exit 0 requires a complete receipt ledger and at least one declare
 payload, all verified. Exit 1 means an incomplete ledger or payload check; exit
 2 means a malformed manifest or unavailable verification environment.
 
-This checks only declared files, not an inventory of unlisted directory entries.
+By default this checks only declared files. For a dedicated staging directory
+that must contain exactly the receipt's payloads, add `--strict-inventory`:
+
+```sh
+python tools/verify_local_export_payloads.py receipts.json /path/to/staged-payloads --strict-inventory
+```
+
+The opt-in check reports missing exact basenames, undeclared entries (including
+hidden names), casefold aliases of observed or expected names, non-regular
+entries and entry stat errors. It checks a flat directory only: do not put the
+manifest, notes, subdirectories, links, or other runs in that directory. It
+does not descend into or read undeclared entries. Success also requires no
+observed directory metadata change from before the census through hashing.
+An inventory over 4,096 entries is unavailable (exit 2), never a partial pass.
+This is not an atomic snapshot, portable filesystem collision model, hard-link
+provenance check, or substitute for a quiescent directory.
 Use a quiescent staging directory and compare against a trusted receipt manifest
 recorded at export. Matching bytes do not authenticate the receipt, establish
 that a native/CSV pair came from the same physical run, or validate timestamps,

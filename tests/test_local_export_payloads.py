@@ -36,10 +36,13 @@ class PayloadTests(unittest.TestCase):
             self.data["exports"].append({"result_id": "r", "kind": kind, "file_name": name,
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
-    def run_tool(self, code, directory=None, raw=None):
+    def run_tool(self, code, directory=None, raw=None, strict=False):
         self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
+        cmd = [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)]
+        if strict:
+            cmd.append("--strict-inventory")
         process = subprocess.run(
-            [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)],
+            cmd,
             capture_output=True, text=True, timeout=4,
         )
         self.assertEqual(process.returncode, code, process.stderr)
@@ -109,3 +112,54 @@ class PayloadTests(unittest.TestCase):
             result = module.verify(self.data, self.payload)
         self.assertEqual(result["payloads"][0]["status"], "changed_during_read")
         self.assertFalse(result["complete"])
+
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_accepts_exact_flat_set_only(self):
+        good = self.run_tool(0, strict=True)
+        self.assertTrue(good["strict_inventory"]["complete"])
+        self.assertEqual(good["strict_inventory"]["listed_entries"], 2)
+        (self.payload / "RECORD.CSV").write_bytes((self.payload / "record.csv").read_bytes())
+        (self.payload / ".hidden").write_text("undeclared")
+        (self.payload / "nested").mkdir()
+        (self.payload / "dangling").symlink_to(self.root / "absent")
+        os.mkfifo(self.payload / "pipe")
+        self.assertNotIn("strict_inventory", self.run_tool(0))
+        bad = self.run_tool(1, strict=True)
+        self.assertTrue(bad["all_declared_payloads_verified"])
+        self.assertFalse(bad["strict_inventory"]["complete"])
+        self.assertEqual(bad["strict_inventory"]["casefold_collisions"],
+                         [["RECORD.CSV", "record.csv"]])
+        self.assertEqual(bad["strict_inventory"]["undeclared_entries"],
+                         [".hidden", "RECORD.CSV", "dangling", "nested", "pipe"])
+        self.assertEqual(bad["strict_inventory"]["non_regular_entries"],
+                         ["dangling", "nested", "pipe"])
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_does_not_use_case_alias_to_repair_missing(self):
+        (self.payload / "record.csv").rename(self.payload / "RECORD.CSV")
+        bad = self.run_tool(1, strict=True)
+        self.assertEqual(bad["strict_inventory"]["missing_declared_entries"], ["record.csv"])
+        self.assertEqual(bad["strict_inventory"]["casefold_collisions"],
+                         [["RECORD.CSV", "record.csv"]])
+        self.assertEqual(bad["payloads"][1]["status"], "missing_file")
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_detects_directory_change_while_hashing(self):
+        verify_file = module.verify_file
+
+        def add_extra(fd, receipt):
+            (self.payload / "new").write_text("extra")
+            return verify_file(fd, receipt)
+
+        with patch.object(module, "verify_file", side_effect=add_extra):
+            bad = module.verify(self.data, self.payload, strict_inventory=True)
+        self.assertTrue(bad["all_declared_payloads_verified"])
+        self.assertTrue(bad["strict_inventory"]["changed_during_verification"])
+        self.assertFalse(bad["complete"])
+
+    @unittest.skipUnless(os.scandir in os.supports_fd, "requires descriptor scanning")
+    def test_strict_inventory_refuses_partial_census(self):
+        with patch.object(module, "INVENTORY_ENTRY_CAP", 1):
+            with self.assertRaisesRegex(ValueError, "strict inventory exceeds"):
+                module.verify(self.data, self.payload, strict_inventory=True)

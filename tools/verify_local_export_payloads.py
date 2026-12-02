@@ -62,7 +62,41 @@ def verify_file(folder_fd: int, receipt: dict) -> dict:
         return {**row, "status": "unreadable_file", "errno": exc.errno}
 
 
-def verify(manifest: dict, payload_dir: Path) -> dict:
+INVENTORY_ENTRY_CAP = 4096
+
+
+def inspect_inventory(folder_fd: int, expected: set[str]) -> dict:
+    """Inspect flat directory names and entry types without following links."""
+    by_folded_name = {name.casefold(): {name} for name in expected}
+    seen: set[str] = set()
+    non_regular = []
+    unreadable = []
+    with os.scandir(folder_fd) as entries:
+        for entry in entries:
+            if len(seen) >= INVENTORY_ENTRY_CAP:
+                raise ValueError(f"strict inventory exceeds {INVENTORY_ENTRY_CAP} directory entries")
+            name = entry.name
+            seen.add(name)
+            by_folded_name.setdefault(name.casefold(), set()).add(name)
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError as exc:
+                unreadable.append({"file_name": name, "errno": exc.errno})
+            else:
+                if not stat.S_ISREG(mode):
+                    non_regular.append(name)
+    return {
+        "listed_entries": len(seen),
+        "missing_declared_entries": sorted(expected - seen),
+        "undeclared_entries": sorted(seen - expected),
+        "casefold_collisions": sorted(sorted(names) for names in by_folded_name.values()
+                                      if len(names) > 1),
+        "non_regular_entries": sorted(non_regular),
+        "unreadable_entries": sorted(unreadable, key=lambda row: row["file_name"]),
+    }
+
+
+def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False) -> dict:
     ledger = reconcile(manifest)
     # Dirfd-relative opens prevent a later replacement of the selected directory
     # pathname from directing checks to unrelated bytes. No insecure fallback.
@@ -70,14 +104,25 @@ def verify(manifest: dict, payload_dir: Path) -> dict:
             or not {os.open, os.stat} <= os.supports_dir_fd
             or os.stat not in os.supports_follow_symlinks):
         raise ValueError("requires POSIX directory-relative no-follow support")
+    if strict_inventory and os.scandir not in os.supports_fd:
+        raise ValueError("strict inventory requires directory-descriptor scanning")
     fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    inventory = None
     try:
+        if strict_inventory:
+            before = signature(os.fstat(fd))
+            expected = {item["file_name"] for item in manifest["exports"]}
+            inventory = inspect_inventory(fd, expected)
         rows = [verify_file(fd, item) for item in manifest["exports"]]
+        if inventory is not None:
+            inventory["changed_during_verification"] = before != signature(os.fstat(fd))
+            inventory["complete"] = not any(value for key, value in inventory.items()
+                                            if key != "listed_entries")
     finally:
         os.close(fd)
     verified = sum(row["status"] == "verified" for row in rows)
     all_verified = bool(rows) and verified == len(rows)
-    return {
+    report = {
         "receipt_ledger_complete": ledger["complete"],
         "declared_payloads": len(rows),
         "verified_payloads": verified,
@@ -85,12 +130,18 @@ def verify(manifest: dict, payload_dir: Path) -> dict:
         "complete": ledger["complete"] and all_verified,
         "payloads": rows,
     }
+    if inventory is not None:
+        report["strict_inventory"] = inventory
+        report["complete"] = report["complete"] and inventory["complete"]
+    return report
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("payload_dir", type=Path)
+    parser.add_argument("--strict-inventory", action="store_true",
+                        help="require the whole flat directory to match the declared payloads")
     args = parser.parse_args()
     try:
         with args.manifest.open("rb") as stream:
@@ -98,7 +149,7 @@ def main() -> int:
         if len(raw) > CAP:
             raise ValueError("receipt manifest exceeds 64 KiB")
         report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
-                        args.payload_dir)
+                        args.payload_dir, strict_inventory=args.strict_inventory)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")
