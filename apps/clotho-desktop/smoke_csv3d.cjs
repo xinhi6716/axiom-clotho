@@ -240,6 +240,18 @@ const t=id=>ids[id], render=()=>{actions.length=0;raf();return JSON.stringify(ac
   t('mode').value='line';t('mode').onchange();t('group').value=3;t('group').onchange();
   assert.match(txt(t('legend')),/12,000 點.*6,000\/6,001 段.*12,002 筆有效/);
   assert.equal(lineToCount(),gridLines+6000,'none of the sampled two-point traces may be reduced to a single point');
+  // These integers are distinct in the export but round to one Number. Only
+  // warn on the selected axes, and do not warn for equal decimal spellings.
+  const rounded=Buffer.from('elapsed,voltage,current\n9007199254740992,1,2\n9007199254740993,2,3\n9007199254740994,3,4');
+  t('file').onchange({target:{files:[csv('precision.csv',rounded)]}});await new Promise(setImmediate);
+  assert.match(t('hint').textContent,/數值精度警告：X · elapsed/);
+  t('x').value=-2;t('x').onchange();assert.doesNotMatch(t('hint').textContent,/數值精度警告/);
+  const equal=Buffer.from('x,y,z\n0001.00,0.1,3\n10e-1,0.100,4\n+1e0,+10e-2,5');
+  t('file').onchange({target:{files:[csv('equal-spellings.csv',equal)]}});await new Promise(setImmediate);
+  assert.doesNotMatch(t('hint').textContent,/數值精度警告/);
+  const near=Buffer.from('x,y,z\n1,2,3\n1.00000000000000001,3,4\n1.0000000000000002,4,5');
+  t('file').onchange({target:{files:[csv('rounded-fraction.csv',near)]}});await new Promise(setImmediate);
+  assert.match(t('hint').textContent,/數值精度警告：X · x/);
   t('file').onchange({target:{files:[csv('text.csv',Buffer.from('a,b,c\nx,y,z'))]}});await new Promise(setImmediate);
   assert.match(txt(t('hint')),/沒有可繪圖/);assert.equal(t('download').disabled,true);
   console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, download action, BOM + quoted CSV/multiline, missing values, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, explicit missing-row alignment/line gaps, text-only');

@@ -4,12 +4,22 @@ const $=id=>document.getElementById(id), canvas=$('plot'), ctx=canvas.getContext
 const palette=['#7468ff','#39deed','#bff276','#ffd28e'], cats=['#63dfeb','#ff9e8b','#a9ee7e','#bda8ff','#ffd37b','#65a8ff','#ff9bd8','#79e4b4'];
 const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=['x','y','z'];
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0;
-const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE][+-]?\d+)?$/;
+const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
 function num(s){
   s=s.trim();const m=decimal.exec(s);if(!m)return NaN;
   const n=Number(s);
   // Preserve a genuine zero, but do not plot a nonzero decimal rounded to zero.
   return Number.isFinite(n)&&(n!==0||!/[1-9]/.test(m[1]))?n:NaN;
+}
+// Identity of an already-validated, finite decimal, without binary rounding.
+function exactDecimalKey(text){
+  const [,coefficient,e]=decimal.exec(text.trim());
+  const negative=coefficient[0]==='-';
+  const [integer,fraction='']=coefficient.replace(/^[+-]/,'').split('.');
+  const digits=(integer+fraction).replace(/^0+/,'');
+  if(!digits)return '0';
+  const significant=digits.replace(/0+$/,'');
+  return (negative?'-':'')+significant+'e'+(Number(e||0)-fraction.length+digits.length-significant.length);
 }
 const missing=s=>/^(?:|na|n\/a|null|nan)$/i.test(s.trim());
 function labels(values){
@@ -209,13 +219,22 @@ function recalibrate(){
   const raw=[], ranges=xyz.map(()=>[Infinity,-Infinity]), seen=new Map(), groupKey=r=>gi<0?'':r.row[gi];
   let skipped=0,cont=ci>=0&&ds.columns[ci].values>0&&ds.columns[ci].decimalValues===ds.columns[ci].values, colRange=[Infinity,-Infinity], breaks=new Map();
   let invalidColor=0, anonymousGroups=0;
+  const axisTokens=xyz.map(i=>i===rowAxis?null:new Map()), aliases=new Set();
   if(ds.columns.some(c=>c.count)){
     for(let k=0;k<ds.data.length;k++){
       const r=ds.data[k],g=line?groupKey(r):'',v=xyz.map(i=>i===rowAxis?k+1:num(r.row[i]));
       const unassigned=line&&gi>=0&&g.trim()==='';
       if(!v.every(Number.isFinite)){skipped++;if(line&&!unassigned)breaks.set(g,(breaks.get(g)||0)+1);continue;}
       if(unassigned)anonymousGroups++;
-      for(let i=0;i<3;i++){ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);}
+      for(let i=0;i<3;i++){
+        ranges[i][0]=Math.min(ranges[i][0],v[i]);ranges[i][1]=Math.max(ranges[i][1],v[i]);
+        const tokens=axisTokens[i];if(!tokens)continue;
+        const spelling=r.row[xyz[i]], previous=tokens.get(v[i]);
+        if(previous===undefined)tokens.set(v[i],spelling);
+        else if(previous!==spelling&&exactDecimalKey(previous)!==exactDecimalKey(spelling)){
+          aliases.add(i);axisTokens[i]=null;
+        }
+      }
       const c=ci<0?'':r.row[ci], f=cont?num(c):NaN;
       if(ci>=0&&!missing(c)){
         if(cont){
@@ -255,6 +274,10 @@ function recalibrate(){
   }
   const flat=ranges.some(([a,b])=>a===b), repeat=new Set(xyz).size!==3;
   hint.textContent=!ds.columns.some(c=>c.count)?'沒有可繪圖的數值欄。請加入至少一欄數字（不要附單位）。':!n?'所選三軸沒有共同有效的資料列。請換欄，或確認缺值與數值格式。':repeat?'部分軸使用相同欄位；改選不同欄位可看出空間分布。':flat?'有軸的數值固定，資料會沿平面或直線分布。':'';
+  if(aliases.size){
+    const axes=[...aliases].sort().map(i=>axisLabels[i]+' · '+label(xyz[i])).join('、');
+    hint.textContent+=(hint.textContent?' ':'')+'數值精度警告：'+axes+' 有不同原始數值重疊；請先減去共同基準再匯入。';
+  }
   hint.hidden=!hint.textContent;$('download').disabled=!n;
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
