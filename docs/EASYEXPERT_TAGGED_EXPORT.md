@@ -136,3 +136,15 @@ A mismatch or missing measurement prevents CSV publication. A pass shows
 that the recorded endpoints agree within the declared limits; it does not
 establish shared device state, absence of intervening drift, comparable
 sense configuration, or reliable readings at other times.
+
+For a source whose pointwise status vocabulary and role were independently
+verified, combine `--status STATUS --require-declared-extent` with repeated
+`--allow-status-token TOKEN` to require an admitted value at every selected
+record before publishing CSV. The token comparison is exact: no case,
+whitespace, or numeric normalization. Blank and unlisted statuses reject the
+whole conversion, with the source line but not the rejected value in the
+error. Auxiliary-only tail rows are outside the selected extent; blank I/V
+values within admitted rows are still preserved. No default vocabulary or
+instrument status-bit interpretation is assumed. This is an admission
+criterion supplied by the caller, not proof of absence of compliance or
+other instrument conditions.

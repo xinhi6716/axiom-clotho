@@ -26,7 +26,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             terminal_minus_command=False, require_declared_extent=False,
             require_complete_increasing_time=False, max_pointwise_gap_s=None,
             max_terminal_deviation_v=None, min_pointwise_span_s=None,
-            max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None):
+            max_endpoint_voltage_difference_v=None, max_endpoint_current_difference_a=None,
+            allowed_status_tokens=None):
     """Convert using the declared units; never infer a channel's physical meaning."""
     if terminal_minus_command and (time_channel is None or commanded_voltage is None):
         raise ValueError("--terminal-minus-command requires --time-channel and --commanded-voltage")
@@ -72,6 +73,13 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             raise ValueError("--max-terminal-deviation-v must be nonnegative")
         exact_bound = Decimal(deviation_bound)
         deviation_limit = Fraction(exact_bound) if exact_bound else Fraction(0)
+    allowed_status = None
+    if allowed_status_tokens is not None:
+        if status is None or not require_declared_extent:
+            raise ValueError("--allow-status-token requires --status and --require-declared-extent")
+        allowed_status = set(allowed_status_tokens)
+        if not allowed_status or any(not token.strip() for token in allowed_status):
+            raise ValueError("--allow-status-token requires nonblank exact status tokens")
     report = read_export(source, delimiter=delimiter)
     channels = {column["name"]: (i, column["unit"], column["dimension1"])
                 for i, column in enumerate(report["columns"])}
@@ -173,6 +181,13 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         previous_line = None
         first_endpoint = None
         for ordinal, sample in enumerate(selected_samples()):
+            if allowed_status is not None:
+                token = sample["values"][channels[status][0]]
+                if token not in allowed_status:
+                    line = sample["source_line_end"]
+                    reason = "missing" if not token.strip() else "not approved"
+                    raise ValueError(f"line {line}: required status token {reason} "
+                                     "under --allow-status-token")
             if strict_time or deviation_limit is not None:
                 line = sample["source_line_end"]
                 label = f"line {line}, {time_channel}"
@@ -270,6 +285,8 @@ def main(argv=None):
                      help="maximum absolute difference of first/last signed measured voltage in volts")
     cli.add_argument("--max-endpoint-current-difference-a",
                      help="maximum absolute difference of first/last signed measured current in amps")
+    cli.add_argument("--allow-status-token", action="append",
+                     help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
                      help="append the original one-based physical ending line of each Data Value record")
     cli.add_argument("--source-sha256", help="require this independently recorded raw-byte SHA-256")
@@ -288,7 +305,8 @@ def main(argv=None):
                     max_terminal_deviation_v=args.max_terminal_deviation_v,
                     min_pointwise_span_s=args.min_pointwise_span_s,
                     max_endpoint_voltage_difference_v=args.max_endpoint_voltage_difference_v,
-                    max_endpoint_current_difference_a=args.max_endpoint_current_difference_a)
+                    max_endpoint_current_difference_a=args.max_endpoint_current_difference_a,
+                    allowed_status_tokens=args.allow_status_token)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")
