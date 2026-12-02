@@ -138,3 +138,58 @@ class SharedOffsetCliTests(unittest.TestCase):
                         self.assertEqual((failed.returncode, failed.stdout), (2, ""))
                         self.assertNotIn("Traceback", failed.stderr)
             self.assertEqual({path: path.read_bytes() for path in root.iterdir()}, before)
+
+
+class PinnedReleaseEvidenceTests(unittest.TestCase):
+    def test_both_cli_aliases_reject_replaced_roles_and_partial_pins(self):
+        from hashlib import sha256
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+        from groupbench import cli
+
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            schedule, roster = docs([["id", "g", 8, 1, 3]])
+            bounds = {"schema_version": 1, "time_unit": "ticks", "offset_bounds": [0, 0]}
+            roles = ("schedule", "roster", "bounds")
+            input_bytes = {role: (json.dumps(document) + "\r\n").encode("utf-8") for role, document
+                           in zip(roles, (schedule, roster, bounds))}
+            for role, raw in input_bytes.items():
+                (root / role).write_bytes(raw)
+            hashes = {role: sha256(raw).hexdigest() for role, raw in input_bytes.items()}
+            pins = [arg for role in roles for arg in ("--" + role + "-sha256", hashes[role])]
+            env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+            for module, prefix in (("groupbench", ()), ("mlworkflow", ("tabular",))):
+                def run(*opts):
+                    return subprocess.run([sys.executable, "-S", "-m", module, *prefix,
+                                           "compare-release-count-shared-offset", *roles, *opts],
+                                          cwd=root, env=env, text=True,
+                                          capture_output=True, timeout=15)
+
+                old = run()
+                pinned = run(*pins)
+                self.assertEqual((old.returncode, pinned.returncode), (0, 0), pinned.stderr)
+                report = json.loads(pinned.stdout)
+                self.assertEqual(report.pop("input_sha256"), hashes)
+                self.assertEqual(report, json.loads(old.stdout))
+                self.assertEqual((run(*pins[:2]).returncode, run(*pins[:2]).stdout), (2, ""))
+                for role in roles:
+                    with self.subTest(module=module, role=role):
+                        p = root / role
+                        raw = input_bytes[role]
+                        replacement = (raw.replace(b'8, 1, 3', b'8, 8, 3')
+                                       if role == "schedule" else raw.replace(b"\r\n", b"\n"))
+                        self.assertNotEqual(replacement, raw)
+                        p.write_bytes(replacement)
+                        unpinned = run()
+                        self.assertEqual(unpinned.returncode, 0)
+                        if role == "schedule":
+                            self.assertEqual(json.loads(unpinned.stdout)["concurrent_count_difference_bounds"], [0, 0])
+                        rejected = run(*pins)
+                        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+                        self.assertNotIn(str(root), rejected.stderr)
+                        p.write_bytes(raw)

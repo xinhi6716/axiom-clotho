@@ -7,8 +7,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import InvalidOperation
 from itertools import combinations, pairwise
+from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sys
 import unicodedata
 
@@ -490,12 +492,27 @@ def release_count_shared_offset_main(argv=None):
     parser.add_argument("schedule", type=Path, help="V1 JSON rows: ID, group, reference release, candidate release, forecast cutoff")
     parser.add_argument("roster", type=Path, help="Separate frozen v1 row-to-group association roster JSON")
     parser.add_argument("bounds", type=Path, help="V1 JSON with schema_version, time_unit, offset_bounds [lower, upper]")
+    for role in ("schedule", "roster", "bounds"):
+        parser.add_argument(f"--{role}-sha256", metavar="HEX",
+                            help=f"Independently recorded SHA-256 of the exact {role} bytes (supply all three)")
     parser.add_argument("--group-robustness", action="store_true",
                         help="Also count group-level direction categories without disclosing identifiers")
     args = parser.parse_args(argv)
     try:
-        schedule, roster, bounds = (load_document(_read_input(path))
-                                    for path in (args.schedule, args.roster, args.bounds))
+        roles = ("schedule", "roster", "bounds")
+        paths = [getattr(args, role) for role in roles]
+        pins = [getattr(args, role + "_sha256") for role in roles]
+        verified = {}
+        if any(pin is not None for pin in pins):
+            if any(pin is None or re.fullmatch(r"[0-9a-f]{64}", pin) is None for pin in pins):
+                raise ValueError("Provide all three lowercase SHA-256 pins")
+            retained = [_read_input(path, raw_bytes=True) for path in paths]
+            if [sha256(raw).hexdigest() for raw in retained] != pins:
+                raise ValueError("Release evidence digest mismatch")
+            verified = {"input_sha256": dict(zip(roles, pins))}
+            schedule, roster, bounds = (load_document(raw.decode("utf-8")) for raw in retained)
+        else:
+            schedule, roster, bounds = (load_document(_read_input(path)) for path in paths)
         if (type(bounds) is not dict or set(bounds) != {"schema_version", "time_unit", "offset_bounds"}
                 or type(bounds["schema_version"]) is not int or bounds["schema_version"] != 1
                 or type(schedule) is not dict or _label(bounds["time_unit"]) != schedule.get("time_unit")):
@@ -512,6 +529,7 @@ def release_count_shared_offset_main(argv=None):
             "release_rule": "strictly_before_cutoff",
             "bounds_order": ["minimum", "maximum"],
             **result,
+            **verified,
             "attaining_offsets_exact": [str(value) for value in witnesses],
         }
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))

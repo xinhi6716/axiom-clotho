@@ -218,6 +218,15 @@ mlcalc compare-release-count-shared-offset schedule.json associations.json offse
 clotho tabular compare-release-count-shared-offset schedule.json associations.json offsets.json --group-robustness
 ```
 
+For a reproducible comparison, first record trusted SHA-256 digests of the
+three original files (such as with `sha256sum`). Supply all of
+`--schedule-sha256`, `--roster-sha256`, and `--bounds-sha256` together.
+The command hashes exact bytes, including line endings, before parsing those
+same bytes; a mismatch or partial pin exits 2 without a report. A successful
+pinned run adds the three verified values under `input_sha256`. A pin binds
+a comparison to an externally recorded snapshot; it does not authenticate
+the source or prove when a timestamp was recorded.
+
 A schedule row lists `[row_id, group, reference_release, candidate_release, forecast_cutoff]`.
 Use the same independent association roster as above and specify, for example,
 `{"schema_version":1,"time_unit":"s","offset_bounds":[-0.1,0.1]}`. The common
