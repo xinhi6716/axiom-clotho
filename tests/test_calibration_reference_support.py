@@ -11,7 +11,7 @@ import unittest
 
 from tools.audit_calibration_reference_support import (
     fixed_cohort_centers, minimum_fixed_cohort_budget, minimum_pointwise_budget,
-    reference_support, widest_fixed_cohort_window, worst_point_witness,
+    reference_support, robust_quarantine_centers, widest_fixed_cohort_window, worst_point_witness,
 )
 
 CLI = Path(__file__).resolve().parents[1] / "tools/audit_calibration_reference_support.py"
@@ -48,6 +48,63 @@ class CalibrationReferenceSupportTests(unittest.TestCase):
             q = json.loads(required.stdout)["quarantine_counterfactual"]
             self.assertTrue(q["mandatory_anchor_quarantined"])
             self.assertEqual(q["offset_support_exact"], [])
+
+    def test_robust_quarantine_cli_retains_original_gate_and_denominator(self):
+        raw = (b"reference,failure_unit,offset_lower,offset_upper\n"
+               b"a1,A,-2,2\na2,A,-2,2\nb,B,-2,0\nc,C,0,2\n")
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "refs.csv"
+            p.write_bytes(raw)
+            cmd = [sys.executable, str(CLI), "--references", str(p), "--references-sha256",
+                   sha256(raw).hexdigest(), "--offset-low=-2", "--offset-high=2",
+                   "--grouped-fault-units", "--max-invalid", "1", "--require-admissible",
+                   "--probe-offset", "1", "--perturbation-radius", "0.5", "--fixed-perturbation-cohort"]
+
+            def run(*args):
+                return subprocess.run([*cmd, *args], capture_output=True, timeout=10)
+
+            candidates = ("--quarantine-set-id", "B", "--quarantine-set-id", "C")
+            original = run()
+            both = run(*candidates, "--quarantine-set-count", "1")
+            self.assertEqual((original.returncode, both.returncode), (0, 0))
+            report = json.loads(both.stdout)
+            alt = report.pop("robust_quarantine_counterfactual")
+            self.assertEqual(report, json.loads(original.stdout))
+            self.assertEqual(alt["candidate_ids"], ["B", "C"])
+            self.assertEqual(alt["offset_support_exact"], [["0", "0"]])
+            self.assertEqual(alt["fixed_cohort_center_support_exact"], [])
+            self.assertFalse(alt["probe_admissible"])
+            zero = run(*candidates, "--quarantine-set-count", "0")
+            self.assertEqual(json.loads(zero.stdout)["robust_quarantine_counterfactual"]["offset_support_exact"],
+                             report["offset_support_exact"])
+            anchors = run("--quarantine-set-id", "A", "--quarantine-set-count", "1", "--require-valid", "A")
+            self.assertEqual(json.loads(anchors.stdout)["robust_quarantine_counterfactual"]["offset_support_exact"], [])
+            for bad in [candidates, ("--quarantine-set-count", "1"),
+                        (*candidates, "--quarantine-set-count", "3"),
+                        (*candidates, "--quarantine-set-id", "C", "--quarantine-set-count", "1"),
+                        ("--quarantine-set-id", "a1", "--quarantine-set-count", "1")]:
+                self.assertEqual(run(*bad).returncode, 2)
+
+    def test_robust_quarantine_against_exhaustive_drop_sets(self):
+        rng = random.Random(4321)
+        grid = [Q(i, 2) for i in range(-4, 5)]
+        for _ in range(200):
+            units = {str(i): tuple(rng.choices(grid, k=2)) for i in range(rng.randrange(1, 7))}
+            keys = list(units)
+            candidates = set(rng.sample(keys, rng.randrange(len(keys)+1)))
+            anchors = set(rng.sample(keys, rng.randrange(3))) if len(keys) >= 2 else set()
+            k = rng.randrange(len(candidates)+1)
+            budget = rng.randrange(len(keys)+1)
+            domain = min(grid), max(grid)
+            radius = rng.choice([Q(0), Q(1,2), Q(1)])
+            actual = robust_quarantine_centers(domain, units, budget, anchors, candidates, k, radius)
+            scenarios = [set(g) for j in range(k+1) for g in combinations(candidates, j)]
+            for x in [Q(i,4) for i in range(-8,9)]:
+                lo, hi = x-radius, x+radius
+                agrees = {key for key, (a,b) in units.items() if a <= lo <= hi <= b}
+                expected = domain[0] <= lo <= hi <= domain[1] and all(
+                    anchors <= agrees-gone and len(keys)-len(agrees-gone) <= budget for gone in scenarios)
+                self.assertEqual(any(a <= x <= b for a,b in actual), expected)
 
     def test_neighborhood_witness_reports_open_gap_and_permanent_group_failure(self):
         raw = (b"reference,failure_unit,offset_lower,offset_upper\n"

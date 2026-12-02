@@ -280,11 +280,81 @@ def quarantine_counterfactual(domain, units, max_invalid, required_units, key, *
     return report
 
 
+def robust_quarantine_centers(domain, units, max_invalid, required_units, candidates, count, radius=0):
+    """Find centers admissible after every quarantine of at most count candidates."""
+    if count and set(required_units).intersection(candidates):
+        return ()
+    lo, hi = domain[0] + radius, domain[1] - radius
+    if required_units:
+        lo = max(lo, *(units[key][0] + radius for key in required_units))
+        hi = min(hi, *(units[key][1] - radius for key in required_units))
+    if lo > hi:
+        return ()
+    base, ordinary = [], []
+    for key, (a, b) in units.items():
+        if a + radius <= b - radius:
+            interval = (a + radius, b - radius)
+            base.append(interval)
+            if key not in candidates:
+                ordinary.append(interval)
+    required = len(units) - max_invalid
+
+    def covers(intervals, threshold):
+        return reference_support((lo, hi), intervals, len(intervals) - threshold) if threshold <= len(intervals) else ()
+
+    # If o ordinary and c candidate units cover the center, worst-case
+    # surviving coverage is o + max(0, c - count) = max(o, o+c-count).
+    # The original denominator and required coverage remain unchanged.
+    support = sorted((*covers(ordinary, required), *covers(base, required + count)))
+    out = []
+    for a, b in support:
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    return tuple(out)
+
+
+def robust_quarantine_counterfactual(domain, units, max_invalid, required_units, candidates, count,
+                                     *, radius=None, probe=None):
+    selected = frozenset(candidates)
+    if len(selected) != len(candidates):
+        raise ValueError("duplicate quarantine candidate ID")
+    if selected - units.keys():
+        raise ValueError(f"unknown quarantine candidate ID: {min(selected - units.keys())}")
+    if type(count) is not int or not 0 <= count <= len(selected):
+        raise ValueError("quarantine set count must be between zero and the candidate count")
+
+    def result(support):
+        return [list(map(str, piece)) for piece in support]
+
+    def contains(support):
+        return any(a <= probe <= b for a, b in support)
+
+    scalar = robust_quarantine_centers(domain, units, max_invalid, required_units, selected, count)
+    report = {"candidate_ids": sorted(selected), "max_quarantined": count,
+              "offset_support_exact": result(scalar)}
+    if probe is not None:
+        report["probe_admissible"] = contains(scalar)
+    if radius is not None:
+        pointwise = _neighborhood_centers(scalar, radius)
+        fixed = robust_quarantine_centers(domain, units, max_invalid, required_units, selected, count, radius)
+        report.update({"pointwise_center_support_exact": result(pointwise),
+                       "fixed_cohort_center_support_exact": result(fixed)})
+        if probe is not None:
+            report.update({"probe_pointwise_admissible": contains(pointwise),
+                           "probe_fixed_cohort_admissible": contains(fixed)})
+    return report
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
           minimum_fixed_cohort_fault_budget=False, minimum_pointwise_fault_budget=False,
-          explain_probe_neighborhood=False, quarantine_id=None):
+          explain_probe_neighborhood=False, quarantine_id=None,
+          quarantine_set_ids=(), quarantine_set_count=None):
+    if bool(quarantine_set_ids) != (quarantine_set_count is not None):
+        raise ValueError("quarantine set diagnostic requires candidate IDs and a count")
     if explain_probe_neighborhood and (probe_offset is None or perturbation_radius is None):
         raise ValueError("probe neighborhood witness requires a probe offset and perturbation radius")
     if fixed_perturbation_cohort and perturbation_radius is None:
@@ -434,6 +504,11 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
             domain, units, max_invalid, required_units, quarantine_id,
             radius=None if perturbation_radius is None else radius,
             probe=None if probe_offset is None else x)
+    if quarantine_set_count is not None:
+        report["robust_quarantine_counterfactual"] = robust_quarantine_counterfactual(
+            domain, units, max_invalid, required_units, quarantine_set_ids, quarantine_set_count,
+            radius=None if perturbation_radius is None else radius,
+            probe=None if probe_offset is None else x)
     return report
 
 
@@ -478,6 +553,10 @@ def main(argv=None):
                         help="emit JSON but exit 1 if the requested support or probe fails")
     parser.add_argument("--quarantine-id", metavar="ID",
                         help="diagnose forcing one frozen unit to fail, without changing the actual audit")
+    parser.add_argument("--quarantine-set-id", metavar="ID", action="append", default=[],
+                        help="name a candidate frozen unit for the robust diagnostic; repeatable")
+    parser.add_argument("--quarantine-set-count", metavar="K", type=int,
+                        help="diagnose support surviving every quarantine of up to K candidates")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -489,7 +568,8 @@ def main(argv=None):
                        minimum_fixed_cohort_fault_budget=args.minimum_fixed_cohort_fault_budget,
                        minimum_pointwise_fault_budget=args.minimum_pointwise_fault_budget,
                        explain_probe_neighborhood=args.explain_probe_neighborhood,
-                       quarantine_id=args.quarantine_id)
+                       quarantine_id=args.quarantine_id,
+                       quarantine_set_ids=tuple(args.quarantine_set_id), quarantine_set_count=args.quarantine_set_count)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

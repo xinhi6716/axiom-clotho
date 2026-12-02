@@ -171,3 +171,18 @@ scalar support, and with a radius includes pointwise and fixed-cohort center
 support. With a probe it also reports the counterfactual decisions. It never
 changes the original report's admissibility or CLI exit status; an unknown
 ID is an input error.
+
+### Robust support when the quarantined units are unknown
+
+Use repeatable `--quarantine-set-id ID` and `--quarantine-set-count K` together
+to report offsets surviving every quarantine of up to K named frozen units.
+A unit already failing does not incur a second failure. Units remain in the
+original denominator and a susceptible mandatory anchor makes support empty
+when K is positive. Given covering counts o and c for ordinary and susceptible
+units, worst-case remaining coverage is max(o, o+c−K); no fault subsets are
+enumerated in the tool. Probe and neighborhood outputs remain diagnostic only.
+Fixed-cohort robustness means for every permitted quarantine there exists a
+surviving cohort covering the entire window; the cohort may differ across
+quarantine scenarios. Pointwise robustness also allows rotation within a
+window. Neither diagnostic changes the actual acceptance gate or establishes
+a physical model of which units will fail.
