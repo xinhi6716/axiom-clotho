@@ -125,3 +125,14 @@ their separate coverage diagnostics remain available. This check deliberately
 does not infer the analyzer's compliance status, reject a sweep for
 out-of-band observations, or certify measurement uncertainty. Decide the
 band independently before inspecting observations for confirmatory use.
+
+Add `--adjacent-band-transitions` to distinguish a contiguous sequence of
+qualified below/inside/above readings from repeated boundary transitions.
+Within each sub-sweep it reports a directed 3×3 matrix (earlier ordinal as
+row, later ordinal as column), including same-band pairs, plus the number
+of unclassified planned pairs and the first ordinal pair whose band changes.
+A pair requires two qualified currents at consecutive planned ordinals. It
+never connects across missing, invalid, unknown or absent rows, or between
+sub-sweeps. A direct below-to-above transition locates two observed endpoints;
+it neither proves a continuous crossing nor estimates its timing. This is
+a diagnostic only and leaves complete-sweep eligibility unchanged.

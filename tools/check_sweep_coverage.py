@@ -68,14 +68,41 @@ def current_band_record():
             "lowest_below_ordinal": None, "lowest_above_ordinal": None}
 
 
-def record_in_band(record, band, value, ordinal):
+BAND_STATES = ("below", "inside", "above")
+
+
+def band_state(band, value):
     low, high = band
-    label = "below" if value < low else "above" if value > high else "inside"
+    return "below" if value < low else "above" if value > high else "inside"
+
+
+def record_in_band(record, label, ordinal):
     record[f"{label}_points"] += 1
     if label != "inside":
         key = f"lowest_{label}_ordinal"
         if record[key] is None or ordinal < record[key]:
             record[key] = ordinal
+
+
+
+def adjacent_band_transitions(expected, labels):
+    """Classify directed neighboring observations; never close a gap."""
+    counts = {start: dict.fromkeys(BAND_STATES, 0) for start in BAND_STATES}
+    first_change = None
+    pairs = 0
+    for ordinal, start in labels.items():
+        end = labels.get(ordinal + 1)
+        if end is None:
+            continue
+        pairs += 1
+        counts[start][end] += 1
+        if start != end and (first_change is None or ordinal < first_change[0]):
+            first_change = [ordinal, ordinal + 1]
+    return {
+        "transition_counts": counts,
+        "unclassified_pairs": expected - 1 - pairs,
+        "first_changed_pair": first_change,
+    }
 
 
 def missing_ranges(ordinals, expected):
@@ -180,7 +207,10 @@ def window_current_coverage(window_stream, plan):
 
 
 def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=False,
-          gap_context=False, adjacent_current=False, window_stream=None, current_band=None):
+          gap_context=False, adjacent_current=False, window_stream=None, current_band=None,
+          adjacent_band=False):
+    if adjacent_band and current_band is None:
+        raise ValueError("adjacent band transitions require an observed current band")
     plan = {}
     for context, (key, count, termination) in rows(plan_stream, PLAN_COLUMNS, "plan"):
         if not ID_PATTERN.fullmatch(key) or key in plan:
@@ -191,6 +221,7 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
     if not plan:
         raise ValueError("plan requires at least one sub-sweep")
     band_counts = {key: current_band_record() for key in plan} if current_band is not None else {}
+    band_labels = {key: {} for key in plan} if adjacent_band else {}
     previous_by_sweep = {}
     sweep_order = {key: pos for pos, key in enumerate(plan)} if plan_order else {}
     previous_sweep = -1
@@ -215,7 +246,10 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             previous_by_sweep[key] = ordinal
         value = validate_current(status, current, context)
         if current_band is not None and status == "observed":
-            record_in_band(band_counts[key], current_band, value, ordinal)
+            label = band_state(current_band, value)
+            record_in_band(band_counts[key], label, ordinal)
+            if adjacent_band:
+                band_labels[key][ordinal] = label
         points[ordinal] = status
     blocks = []
     for key, (expected, termination, points) in plan.items():
@@ -233,6 +267,8 @@ def audit(plan_stream, sample_stream, *, acquisition_order=False, plan_order=Fal
             **({"adjacent_current_coverage": adjacent_current_coverage(expected, points)}
                if adjacent_current else {}),
             **({"observed_current_band": band_counts[key]} if current_band is not None else {}),
+            **({"adjacent_band_transitions": adjacent_band_transitions(expected, band_labels[key])}
+               if adjacent_band else {}),
             "present_by_current_status": {status: counts[status] for status in CURRENT_STATES},
             "rows_complete": len(points) == expected,
             "current_coverage_complete": observed == expected,
@@ -299,7 +335,11 @@ def main(argv=None):
                         help="independently recorded SHA-256 of the interval CSV bytes")
     parser.add_argument("--observed-current-band", metavar="LOWER_A,UPPER_A",
                         help="count qualified currents against an inclusive signed band in amperes")
+    parser.add_argument("--adjacent-band-transitions", action="store_true",
+                        help="count directed band changes only between qualified adjacent ordinals")
     args = parser.parse_args(argv)
+    if args.adjacent_band_transitions and args.observed_current_band is None:
+        parser.error("--adjacent-band-transitions requires --observed-current-band")
     if args.ordinal_windows_sha256 is not None and args.ordinal_windows is None:
         parser.error("--ordinal-windows-sha256 requires --ordinal-windows")
     window_input = (
@@ -322,7 +362,7 @@ def main(argv=None):
             result = audit(plan, samples, acquisition_order=args.acquisition_order,
                            plan_order=args.sequential_plan_order, gap_context=args.ordinal_gap_context,
                            adjacent_current=args.adjacent_current_coverage, window_stream=windows,
-                           current_band=current_band)
+                           current_band=current_band, adjacent_band=args.adjacent_band_transitions)
         if args.plan_sha256 is not None:
             result["plan_sha256"] = args.plan_sha256
         if args.samples_sha256 is not None:
