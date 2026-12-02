@@ -7,6 +7,8 @@ const axisColors=['#ffa48c','#72e7bd','#9dbaff'], axisLabels=['X','Y','Z'], IDs=
 const planes={xy:[0,1],xz:[0,2],yz:[1,2]};
 const projection=()=>{const value=$('projection').value;return Object.hasOwn(planes,value)?value:'perspective';};
 let dataset, graph, yaw=-.59, pitch=.46, zoom=1, drag, frame=0, shown=[], request=0, inspected=-1, sourceFocus=-1;
+let configRequest=0;
+const configSchema='clotho.csv3d.settings.v1', configLimit=4096;
 const decimal=/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
 function num(s){
   s=s.trim();const m=decimal.exec(s);if(!m)return NaN;
@@ -146,6 +148,9 @@ function example(kind){
 function display(s,name,kind,encoding='',byteIdentity=null){
   const fresh=parse(s); dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
+  const hasFingerprint=!!byteIdentity?.sha256;
+  $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
+  settingsStatus(hasFingerprint?'設定只適用於內容完全相同的 CSV。':'匯入可計算 SHA-256 的 CSV，才能下載或套用設定。');
   const all=dataset.originalNames.map((header,i)=>[i,columnChoice(header,i)]), numeric=all.filter(([i])=>dataset.columns[i].count), varying=numeric.filter(([i])=>dataset.columns[i].min!==dataset.columns[i].max);
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
   const init=kind==='sweep'?[0,1,2]:ranked.length>=3?ranked.slice(0,3).map(([i])=>i):ranked.length===2?[ranked[0][0],rowAxis,ranked[1][0]]:ranked.length===1?[rowAxis,ranked[0][0],ranked[0][0]]:[rowAxis,rowAxis,rowAxis];
@@ -601,6 +606,57 @@ $('provenance').onclick=()=>{
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
     axisExclusions:graph.axisExclusions,groupCoverage:graph.groupCoverage,sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom,projection:projection()},points};
   downloadText(JSON.stringify(manifest,null,2)+'\n','application/json','Clotho_3D_view.json');
+};
+function settingsStatus(text,error=false){
+  $('settingsStatus').textContent=text;
+  $('settingsStatus').toggleAttribute('data-error',error);
+}
+function originalColumn(i){return i<0?null:i+1;}
+$('saveSettings').onclick=()=>{
+  if(!dataset?.byteIdentity?.sha256||!graph)return;
+  const {xyz,ci,gi,line}=graph;
+  const settings={schema:configSchema,source:{...dataset.byteIdentity},
+    axes:xyz.map(originalColumn),color:originalColumn(ci),group:originalColumn(gi),
+    mode:line?'line':'scatter',camera:{yaw:yaw%(2*Math.PI),pitch,zoom,projection:projection()}};
+  downloadText(JSON.stringify(settings,null,2)+'\n','application/json','Clotho_3D_settings.json');
+};
+async function applySettings(file){
+  if(!file)return;
+  const id=++configRequest, sourceRequest=request, ds=dataset;
+  const current=()=>id===configRequest&&sourceRequest===request&&dataset===ds;
+  try{
+    if(!ds?.byteIdentity?.sha256)throw Error('請先匯入可驗證 SHA-256 的 CSV。');
+    if(file.size>configLimit)throw Error('設定檔不能超過 4 KiB。');
+    const raw=await file.arrayBuffer();
+    if(!current())return;
+    if(raw.byteLength>configLimit)throw Error('設定檔不能超過 4 KiB。');
+    const cfg=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+    if(cfg?.schema!==configSchema)throw Error('不支援此設定格式。');
+    if(cfg.source?.sha256!==ds.byteIdentity.sha256||cfg.source?.length!==ds.byteIdentity.length)throw Error('CSV 位元組不符，請匯入原始檔。');
+    const decodeColumn=(value,fallback,numeric=false)=>{
+      if(value===null)return fallback;
+      if(!Number.isSafeInteger(value)||value<1||value>ds.columns.length||(numeric&&!ds.columns[value-1].count))
+        throw Error('設定包含無效或不可繪製的欄位。');
+      return value-1;
+    };
+    if(!Array.isArray(cfg.axes)||cfg.axes.length!==3)throw Error('設定必須包含三軸。');
+    const axes=cfg.axes.map(n=>decodeColumn(n,rowAxis,true)), color=decodeColumn(cfg.color,-1), group=decodeColumn(cfg.group,-1);
+    if(cfg.mode!=='line'&&cfg.mode!=='scatter')throw Error('不支援此繪圖模式。');
+    const c=cfg.camera, p=c?.projection;
+    if((p!=='perspective'&&!(typeof p==='string'&&Object.hasOwn(planes,p)))||
+      !Number.isFinite(c.yaw)||Math.abs(c.yaw)>2*Math.PI||!Number.isFinite(c.pitch)||Math.abs(c.pitch)>1.48||
+      !Number.isFinite(c.zoom)||c.zoom<.45||c.zoom>3.2)throw Error('設定包含無效視角。');
+    // Validate everything against the same snapshot before changing any controls.
+    const apply=(key,value)=>$(key).value=String(value);
+    IDs.forEach((key,i)=>apply(key,axes[i]));
+    apply('color',color);apply('group',group);apply('mode',cfg.mode);apply('projection',p);
+    ({yaw,pitch,zoom}=c);drag=null;recalibrate();
+    settingsStatus('已套用同一份 CSV 的圖表設定。');
+  }catch(e){if(current())settingsStatus('未套用設定：'+e.message,true);}
+}
+$('loadSettings').onchange=e=>{
+  const applying=applySettings(e.target.files[0]);
+  e.target.value='';return applying;
 };
 for(const id of [...IDs,'color','group','mode'])$(id).onchange=()=>recalibrate();
 async function rawIdentity(bytes){

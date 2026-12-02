@@ -75,3 +75,7 @@ split,recipe,device,step,voltage,pulse_1,pulse_2,current
 若有歧義或資料列不足，請加上正確的 `sep=` 指令，或重新匯出 CSV。
 
 若原始 CSV 中兩個不同數值轉成瀏覽器的數值格式後落在相同軸座標，圖下會標出受影響的軸。原始資料列仍保留；若要比較極接近的時間戳或大型整數，先在外部以精確算術減去共同基準，再匯入差值。
+
+### Reapply chart settings without exporting data
+
+Import the CSV, set the axes/color/group, mode and camera, then use **下載圖表設定** to download a small JSON. To restore, import the same CSV bytes (the name can differ), then select the JSON using **套用圖表設定**. Both operations run in the browser; no settings are transmitted or automatically persisted. The file includes original one-based column ordinals and an SHA-256 fingerprint/byte count, but no filename, header text, source rows, or plotted coordinates. A fingerprint can flag a match to a known file; do not publish it if that association is sensitive. Even differences in line endings reject a restore. If the browser does not expose SHA-256, basic CSV viewing works but these two settings controls remain disabled.
