@@ -175,3 +175,23 @@ or callback-to-durable-file timing.
 In particular, a Quick Test conversion from a Tracer preset can drop source
 settings; verify the actual protocol independently.
 [Keysight EasyEXPERT guide, records and export](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=51).
+
+### Freeze logical result identities as well as counts
+
+The offline receipt gate can require `expected_result_ids` on every planned
+attempt. List the operator-assigned, pre-acquisition logical result identifiers,
+not workspace-generated record IDs or filenames. Identifiers are case-sensitive,
+globally unique, and the list length must equal `expected_result_count`.
+Count-only manifests still work; mixing count-only and identity-bound attempts
+is rejected. A same-size substitution now reports both the missing planned ID
+and the unexpected observed ID, even if both export formats exist.
+
+For a separate pre-acquisition pin, hash the UTF-8 canonical JSON of the
+**planned array only**: sort rows by `attempt_id`, sort each
+`expected_result_ids` list, then serialize with Python
+`json.dumps(plan, sort_keys=True, separators=(",", ":"))` (no newline). Save that
+digest separately before collection and pass it to
+`tools/audit_local_export_receipts.py MANIFEST --expected-result-plan-sha256 SHA256`.
+The reported digest is useful for comparing or recording the exact plan but
+does not establish when it was created. Neither the roster nor the pin proves
+source data authenticity, export contents, or independent acquisitions.

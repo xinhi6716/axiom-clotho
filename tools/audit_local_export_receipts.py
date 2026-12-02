@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -34,18 +35,25 @@ def ident(value: str) -> str:
     return value
 
 
-def reconcile(data: dict) -> dict:
+def reconcile(data: dict, expected_plan_sha256: str | None = None) -> dict:
     if not isinstance(data, dict) or data.keys() != FIELDS.keys():
         raise ValueError("expected planned, observed, results and exports arrays")
     for name, fields in FIELDS.items():
         records = data[name]
+        allowed = (fields, fields | {"expected_result_ids"}) if name == "planned" else (fields,)
         if not isinstance(records, list) or any(
-            not isinstance(row, dict) or row.keys() != fields or
-            not all(type(v) is int if k == "expected_result_count" else isinstance(v, str)
+            not isinstance(row, dict) or row.keys() not in allowed or
+            not all((type(v) is int if k == "expected_result_count" else
+                     isinstance(v, list) and all(isinstance(x, str) for x in v)
+                     if k == "expected_result_ids" else isinstance(v, str))
                     for k, v in row.items()) for row in records
         ):
             raise ValueError(f"invalid {name} array entry")
     plan = {}
+    pinned = ["expected_result_ids" in r for r in data["planned"]]
+    if any(pinned) and not all(pinned):
+        raise ValueError("expected result rosters must be declared for all attempts or none")
+    frozen_ids = set()
     for r in data["planned"]:
         rid, mode = ident(r["attempt_id"]), r["mode"]
         if rid in plan or mode not in {"classic", "application"}:
@@ -53,9 +61,27 @@ def reconcile(data: dict) -> dict:
         count = r["expected_result_count"]
         if not 1 <= count <= 4096 or (mode == "classic" and count != 1):
             raise ValueError("invalid predeclared result count")
-        plan[rid] = mode, count
+        ids = None
+        if "expected_result_ids" in r:
+            declared = [ident(x) for x in r["expected_result_ids"]]
+            ids = set(declared)
+            if len(declared) != count or len(ids) != count or ids & frozen_ids:
+                raise ValueError("expected result roster has wrong count or duplicate identifiers")
+            frozen_ids.update(ids)
+        plan[rid] = mode, count, ids
     if not plan:
         raise ValueError("attempt plan must not be empty")
+    plan_digest = None
+    if frozen_ids:
+        # Sort only the plan; reconciliation must not hash observations into the prior.
+        ordered = [{"attempt_id": aid, "mode": mode, "expected_result_count": count,
+                    "expected_result_ids": sorted(ids)}
+                   for aid, (mode, count, ids) in sorted(plan.items())]
+        plan_digest = hashlib.sha256(json.dumps(ordered, sort_keys=True,
+                                                separators=(",", ":")).encode("ascii")).hexdigest()
+    if expected_plan_sha256 is not None and (
+            SHA.fullmatch(expected_plan_sha256) is None or plan_digest != expected_plan_sha256):
+        raise ValueError("predeclared result plan SHA-256 does not match")
     observed = {}
     for r in data["observed"]:
         rid, status = ident(r["attempt_id"]), r["status"]
@@ -89,7 +115,7 @@ def reconcile(data: dict) -> dict:
         files.add(name.casefold())
 
     attempts = []
-    for aid, (mode, expected_count) in plan.items():
+    for aid, (mode, expected_count, ids) in plan.items():
         children = by_attempt[aid]
         records = {results[rid] for rid in children}
         missing = [{"result_id": rid, "missing_formats": sorted({"native", "csv"} - formats[rid])}
@@ -103,27 +129,39 @@ def reconcile(data: dict) -> dict:
             problems.append("unexpected_workspace_result_cardinality")
         if missing:
             problems.append("export_format_missing")
+        roster = {}
+        if ids is not None:
+            roster = {"missing_expected_result_ids": sorted(ids - set(children)),
+                      "unexpected_result_ids": sorted(set(children) - ids)}
+            if any(roster.values()):
+                problems.append("unexpected_logical_result_roster")
         attempts.append({"attempt_id": aid, "mode": mode, "status": status,
                          "workspace_records": len(records), "logical_results": len(children),
                          "expected_logical_results": expected_count,
-                         "missing": missing, "problems": problems})
+                         "missing": missing, "problems": problems, **roster})
     return {"declared_receipts_only": True, "hash_bytes_verified": False,
             "planned_attempts": len(plan), "observed_attempts": len(observed),
             "workspace_records": len(workspace), "logical_results": len(results),
             "export_format_receipts": len(files), "attempt_ledger": attempts,
-            "complete": not any(item["problems"] for item in attempts)}
+            "complete": not any(item["problems"] for item in attempts),
+            **({"result_plan_sha256": plan_digest,
+                "result_plan_hash_compared": expected_plan_sha256 is not None}
+               if plan_digest is not None else {})}
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
+    p.add_argument("--expected-result-plan-sha256",
+                   help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     args = p.parse_args()
     try:
         with args.manifest.open("rb") as f:
             raw = f.read(CAP + 1)
         if len(raw) > CAP:
             raise ValueError("receipt manifest exceeds 64 KiB")
-        report = reconcile(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys))
+        report = reconcile(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
+                           args.expected_result_plan_sha256)
         print(json.dumps(report, indent=2))
     except (OSError, ValueError, RecursionError) as exc:
         p.exit(2, f"export receipt reconciliation unavailable: {exc}\n")

@@ -1,6 +1,7 @@
 """Test scoped Classic/Application record cardinality and fail-closed joins."""
 
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -21,11 +22,11 @@ BASE = {
 
 
 class ReceiptTest(unittest.TestCase):
-    def cli(self, value):
+    def cli(self, value, *args):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)/"receipt.json"
             p.write_text(value if isinstance(value, str) else json.dumps(value))
-            return subprocess.run([sys.executable, str(TOOL), str(p)], text=True, capture_output=True, timeout=15)
+            return subprocess.run([sys.executable, str(TOOL), str(p), *args], text=True, capture_output=True, timeout=15)
 
     def test_result_count_is_not_attempt_count(self):
         r = self.cli(BASE)
@@ -70,3 +71,66 @@ class ReceiptTest(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
             self.assertEqual(r.stdout, "")
         self.assertEqual(self.cli('{"planned": [], "planned": []}').returncode, 2)
+
+    @staticmethod
+    def roster():
+        d = deepcopy(BASE)
+        d["planned"][0]["expected_result_ids"] = ["r1"]
+        d["planned"][1]["expected_result_ids"] = ["r3", "r2"]
+        return d
+
+    def test_same_cardinality_substitution_cannot_pass_roster(self):
+        d = self.roster()
+        d["results"][-1]["result_id"] = "r4"
+        for r in d["exports"][-2:]:
+            r["result_id"] = "r4"
+        result = self.cli(d)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)["attempt_ledger"][1]
+        self.assertEqual(report["problems"], ["unexpected_logical_result_roster"])
+        self.assertEqual(report["missing_expected_result_ids"], ["r3"])
+        self.assertEqual(report["unexpected_result_ids"], ["r4"])
+        for r in d["planned"]:
+            del r["expected_result_ids"]
+        self.assertEqual(self.cli(d).returncode, 0)
+
+    def test_pin_is_independent_of_order_but_binds_attempt_assignment(self):
+        d = self.roster()
+        canonical = (
+            '[{"attempt_id":"a","expected_result_count":2,"expected_result_ids":["r2","r3"],'
+            '"mode":"application"},{"attempt_id":"c","expected_result_count":1,'
+            '"expected_result_ids":["r1"],"mode":"classic"}]'
+        )
+        sha = hashlib.sha256(canonical.encode()).hexdigest()
+        flag = "--expected-result-plan-sha256"
+        for _ in range(2):
+            result = self.cli(d, flag, sha)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["result_plan_sha256"], sha)
+            self.assertTrue(json.loads(result.stdout)["result_plan_hash_compared"])
+            d["planned"].reverse()
+            for r in d["planned"]:
+                r["expected_result_ids"].reverse()
+        d["planned"][0]["expected_result_ids"] = ["r2"]
+        d["planned"][1]["expected_result_ids"] = ["r1", "r3"]
+        swaps = {"r1": "r2", "r2": "r1", "r3": "r3"}
+        for row in d["results"] + d["exports"]:
+            row["result_id"] = swaps[row["result_id"]]
+        self.assertEqual(self.cli(d).returncode, 0)
+        self.assertEqual(self.cli(d, flag, sha).returncode, 2)
+        self.assertEqual(self.cli(BASE, flag, sha).returncode, 2)
+
+    def test_rosters_require_complete_unique_opaque_id_scope(self):
+        malformed = [
+            lambda d: d["planned"][0].pop("expected_result_ids"),
+            lambda d: d["planned"][1].update(expected_result_ids=["r2", "r2"]),
+            lambda d: d["planned"][1].update(expected_result_ids=["r1", "r3"]),
+            lambda d: d["planned"][1].update(expected_result_ids=["r2"]),
+            lambda d: d["planned"][1].update(expected_result_ids=["r2", False]),
+            lambda d: d["planned"][1].update(expected_result_ids=["r2", "../r3"]),
+            lambda d: d["planned"][1].update(expected_result_ids="r2,r3"),
+        ]
+        for change in malformed:
+            d = self.roster()
+            change(d)
+            self.assertEqual(self.cli(d).returncode, 2)
