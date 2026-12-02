@@ -21,3 +21,15 @@ Optionally add `"completion":{"configured_samples":5,"attested_acquired_samples"
 The audit rejects a valid-looking exported prefix if its row count differs from that separately attested acquired count. It rejects any acquired count above the configured count and rejects a short acquired count if termination is declared `SAMPLE_LIMIT`. A short but intact roster is reported as `MATCHES_ATTESTED_SHORT_COUNT`; this does not diagnose why sampling stopped. Do not derive the independent count from the export being checked, fill absent rows using scheduled slots, or treat a count match as proof of the capture's provenance or content. The tool does not verify the native attestation itself, and handles only nonempty captures.
 
 Use `LINEAR_TIME_LIMIT` only when independent acquisition evidence specifically identifies the sub-2 ms LINEAR measurement-time rule. The audit rejects that reason at exactly 2 ms or above (`TERMINATION_INCOMPATIBLE` if the counts agree). With a completion receipt, `linear_time_limit_applicable` and `linear_time_limit_s` describe the configured rule; the budget is an exact rational string in seconds (for example, `"19/1000"` for 1.9 ms × 10), or null when the rule does not apply. Neither the visible row count nor the last time reported for ADC integration start proves the termination reason or measures total acquisition duration.
+
+## Check a separately recorded Classic B1500 setup
+
+If the setup and active measurement-channel count were independently captured, optionally add:
+
+```json
+"classic_b1500_setup":{"measurement_channels":2,"configured_samples":50000,"all_high_speed_adc":true,"uses_spgu":false}
+```
+
+The [B1500 Classic rules in the EasyEXPERT guide, printed 4-16–4-17](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=310) are tested with exact decimals. A fast interval is strictly below 2 ms, on a 10 µs grid, at least 100 µs plus 20 µs per additional **measurement** channel, and requires high-speed ADCs without SPGU. Otherwise the supported grid is 2–65,535 ms at 1 ms steps. Each uses a per-channel sample cap of floor(100001 divided by the number of measurement channels). Nonnegative Hold is checked on 10 ms increments up to 655.35 s; negative Hold is permitted only in the fast regime, from −90 ms to −0.1 ms on 0.1 ms increments. Here a negative timestamp can be consistent with sampling before the Source transition.
+
+An incompatible declared setup returns exit 1 even if the model fits all timestamps; malformed or incomplete settings return exit 2. If a completion receipt is supplied, its configured count must agree. This is a documented-setting consistency check, not instrumentation, setup authentication, or a universal specification for B2900/other platforms. Omitting it leaves the capture-local timestamp audit unchanged. Unlike the separate research preflight for planning nominal standard-interval captures, this checks a declared setup against the actual receipt without inferring hardware settings or physical timing.

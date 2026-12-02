@@ -98,6 +98,48 @@ class SamplingAudit(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertEqual(json.loads(p.stdout)["completion"]["status"], "TERMINATION_INCOMPATIBLE")
 
+    def test_optional_settings_use_exact_regime_and_declared_active_channels(self):
+        cases = [
+            ("0.00012", "-0.01", True, False, 50000, []),
+            ("0.00011", "-0.01", True, False, 50000, ["FAST_INTERVAL_BELOW_CHANNEL_MINIMUM"]),
+            ("0.000125", "-0.01", True, False, 50000, ["FAST_INTERVAL_OFF_GRID"]),
+            ("0.00012", "-0.09", False, True, 50001,
+             ["FAST_REQUIRES_HIGH_SPEED_ADC", "FAST_DISALLOWS_SPGU", "CONFIGURED_COUNT_EXCEEDS_CHANNEL_CAP"]),
+            ("0.00199", "-0.0001", True, False, 10, []),
+            ("0.00199", "-0.00011", True, False, 10, ["NEGATIVE_HOLD_OUTSIDE_FAST_GRID"]),
+            ("0.002", "-0.01", False, False, 10, ["NEGATIVE_HOLD_OUTSIDE_FAST_GRID"]),
+            ("0.002", "0", False, False, 10, []),
+            ("0.00201", "0", False, False, 10, ["STANDARD_INTERVAL_OUTSIDE_GRID"]),
+            ("65.535", "655.35", False, False, 10, []),
+            ("65.536", "655.36", False, False, 10,
+             ["STANDARD_INTERVAL_OUTSIDE_GRID", "NONNEGATIVE_HOLD_OUTSIDE_GRID"]),
+        ]
+        for interval, hold, adc, spgu, count, issues in cases:
+            with self.subTest(interval=interval, hold=hold, count=count):
+                d = receipt([hold])
+                d.update(interval_s=interval, hold_s=hold)
+                plain = self.cli(d)
+                self.assertEqual(plain.returncode, 0, plain.stderr)
+                d["classic_b1500_setup"] = dict(measurement_channels=2, configured_samples=count,
+                                               all_high_speed_adc=adc, uses_spgu=spgu)
+                checked = self.cli(d)
+                self.assertEqual(checked.returncode, int(bool(issues)), checked.stderr)
+                setup = json.loads(checked.stdout)["classic_b1500_setup"]
+                self.assertEqual(setup["issues"], issues)
+                self.assertEqual(setup["max_samples_per_channel"], 50000)
+
+    def test_optional_settings_count_conflict_and_schema(self):
+        d = receipt(["0.01", "0.015"])
+        d["classic_b1500_setup"] = dict(measurement_channels=1, configured_samples=1,
+                                       all_high_speed_adc=True, uses_spgu=False)
+        d["completion"] = dict(configured_samples=2, attested_acquired_samples=2, termination="SAMPLE_LIMIT")
+        checked = self.cli(d)
+        self.assertEqual(checked.returncode, 1, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout)["classic_b1500_setup"]["issues"],
+                         ["VISIBLE_COUNT_EXCEEDS_CONFIGURED", "SETUP_AND_COMPLETION_COUNT_DISAGREE"])
+        d["classic_b1500_setup"]["all_high_speed_adc"] = 1
+        self.assertEqual(self.cli(d).returncode, 2)
+
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):
             plausible = [[n for n in range(7) if 1 <= t - (10 + 5 * (i+n)) <= 6] for i,t in enumerate(ts)]

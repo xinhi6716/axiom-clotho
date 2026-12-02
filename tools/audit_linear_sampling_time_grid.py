@@ -15,9 +15,50 @@ def seconds(value):
     return Fraction(value)
 
 
+def classic_b1500_setup(settings, hold, interval, visible, completion):
+    keys = {"measurement_channels", "configured_samples", "all_high_speed_adc", "uses_spgu"}
+    if not isinstance(settings, dict) or set(settings) != keys:
+        raise ValueError("invalid classic_b1500_setup fields")
+    channels, configured = settings["measurement_channels"], settings["configured_samples"]
+    adc, spgu = settings["all_high_speed_adc"], settings["uses_spgu"]
+    if (type(channels) is not int or not 1 <= channels <= 100001
+            or type(configured) is not int or not 1 <= configured <= 100001
+            or type(adc) is not bool or type(spgu) is not bool):
+        raise ValueError("invalid classic B1500 settings values")
+    fast = interval < Fraction(1, 500)
+    cap = 100001 // channels
+    issues = []
+    if fast:
+        min_interval = Fraction(100 + 20 * (channels - 1), 1_000_000)
+        if interval < min_interval:
+            issues.append("FAST_INTERVAL_BELOW_CHANNEL_MINIMUM")
+        if interval % Fraction(1, 100000):
+            issues.append("FAST_INTERVAL_OFF_GRID")
+        if not adc:
+            issues.append("FAST_REQUIRES_HIGH_SPEED_ADC")
+        if spgu:
+            issues.append("FAST_DISALLOWS_SPGU")
+    elif interval > Fraction("65.535") or interval % Fraction("0.001"):
+        issues.append("STANDARD_INTERVAL_OUTSIDE_GRID")
+    if hold < 0:
+        if (not fast or not Fraction("-0.09") <= hold <= Fraction("-0.0001")
+                or hold % Fraction("0.0001")):
+            issues.append("NEGATIVE_HOLD_OUTSIDE_FAST_GRID")
+    elif hold > Fraction("655.35") or hold % Fraction("0.01"):
+        issues.append("NONNEGATIVE_HOLD_OUTSIDE_GRID")
+    if configured > cap:
+        issues.append("CONFIGURED_COUNT_EXCEEDS_CHANNEL_CAP")
+    if visible > configured:
+        issues.append("VISIBLE_COUNT_EXCEEDS_CONFIGURED")
+    if completion is not None and configured != completion["configured_samples"]:
+        issues.append("SETUP_AND_COMPLETION_COUNT_DISAGREE")
+    return {"status": "SETUP_INCOMPATIBLE" if issues else "DECLARED_SETUP_COMPATIBLE",
+            "regime": "FAST" if fast else "STANDARD", "max_samples_per_channel": cap, "issues": issues}
+
+
 def audit(receipt):
     required = {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}
-    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion"}:
+    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup"}:
         raise ValueError("invalid receipt fields")
     if receipt["mode"] != "LINEAR":
         raise ValueError("only the LINEAR timestamp formula is supported")
@@ -68,7 +109,14 @@ def audit(receipt):
                                 "MATCHES_CONFIGURED_COUNT" if acquired == configured else
                                 "MATCHES_ATTESTED_SHORT_COUNT")
 
+    setup = (classic_b1500_setup(receipt["classic_b1500_setup"], hold, interval, len(points), completion)
+             if "classic_b1500_setup" in receipt else None)
+
     def result(status, **fields):
+        if setup is not None:
+            fields["classic_b1500_setup"] = setup
+            if setup["issues"]:
+                status = "INCOMPATIBLE"
         if completion is not None:
             fields["completion"] = completion
             if completion["issues"]:
