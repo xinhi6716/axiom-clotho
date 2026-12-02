@@ -45,3 +45,22 @@ without rewriting their timestamps. It starts from the default quiescent
 operating point (no UIC) and does not request interpolated output. Run-directory
 files are transient; output is a JSON comparison, not a physical measurement.
 This is a native control, not a Verilog-A compiler, OSDI plugin, or Xyce test.
+
+## Compiled OSDI 0.3 control
+
+On Linux x86-64 with ngspice's OSDI available, point the harness at the
+[OpenVAF-Reloaded f47d557 ABI 0.3 build](https://fides.fe.uni-lj.si/openvaf/download/openvaf-reloaded-osdi_0.3-31-gf47d557-linux_x64.tar.gz).
+The harness checks the exact compiler executable hash before running it; its
+version banner alone does not distinguish this build from original OpenVAF
+23.5.0. The archive SHA-256 observed for the selected build is
+`9bc343d52e00529ddba452b90358cdd14da14ec7437d75dec2dbd621eda54bc8`.
+No binary is installed or downloaded by the harness.
+
+```sh
+python tools/run_compact_state_osdi.py --openvaf /path/to/openvaf --ngspice /path/to/ngspice
+```
+
+Checks include compiler/library identity, the intentionally missing plugin
+load, two DC points and three configured adaptive runs against analytic truth.
+This validates this synthetic stamp and the declared toolchain, not Xyce,
+another solver, or real RRAM physics.
