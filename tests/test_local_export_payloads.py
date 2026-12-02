@@ -36,8 +36,12 @@ class PayloadTests(unittest.TestCase):
             self.data["exports"].append({"result_id": "r", "kind": kind, "file_name": name,
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
-    def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None):
-        self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
+    def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None,
+                 manifest_hash=None):
+        if isinstance(raw, bytes):
+            self.manifest.write_bytes(raw)
+        else:
+            self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
         cmd = [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)]
         if strict:
             cmd.append("--strict-inventory")
@@ -45,6 +49,8 @@ class PayloadTests(unittest.TestCase):
             cmd.append("--distinct-files")
         if plan_hash is not None:
             cmd.extend(("--expected-result-plan-sha256", plan_hash))
+        if manifest_hash is not None:
+            cmd.extend(("--expected-manifest-sha256", manifest_hash))
         process = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=4,
@@ -91,6 +97,38 @@ class PayloadTests(unittest.TestCase):
         self.data["planned"][0]["expected_result_ids"] = ["r"]
         self.assertIn("predeclared result plan SHA-256 does not match",
                       self.run_tool(2, plan_hash="not-a-sha256"))
+
+    def test_manifest_pin_binds_raw_bytes_before_parsing_or_directory_open(self):
+        raw = b"\xef\xbb\xbf" + json.dumps(self.data).encode("utf-8") + b"\r\n"
+        pinned = hashlib.sha256(raw).hexdigest()
+        result = self.run_tool(0, raw=raw, manifest_hash=pinned)
+        self.assertEqual(result["receipt_manifest_sha256"], pinned)
+        self.assertTrue(result["receipt_manifest_hash_compared"])
+        self.assertNotIn("receipt_manifest_hash_compared", self.run_tool(0, raw=raw))
+        self.assertEqual(self.run_tool(0, raw=raw[3:-2])["verified_payloads"], 2)
+        for candidate in (raw[3:-2], b"not JSON"):
+            self.assertIn("receipt manifest byte SHA-256 does not match",
+                          self.run_tool(2, raw=candidate, manifest_hash=pinned,
+                                        directory=self.root / "missing-directory"))
+        self.assertIn("64 lowercase hex digits",
+                      self.run_tool(2, raw=raw, manifest_hash="not-a-digest"))
+        invalid = b'{"planned":[],"planned":[]}'
+        self.assertIn("duplicate", self.run_tool(
+            2, raw=invalid, manifest_hash=hashlib.sha256(invalid).hexdigest()))
+
+    def test_manifest_pin_distinguishes_rewritten_payload_with_same_result_plan(self):
+        self.data["planned"][0]["expected_result_ids"] = ["r"]
+        raw = json.dumps(self.data).encode("utf-8")
+        plan = self.run_tool(0, raw=raw)["result_plan_sha256"]
+        pinned = hashlib.sha256(raw).hexdigest()
+        original = self.run_tool(0, raw=raw, plan_hash=plan, manifest_hash=pinned, strict=True)
+        self.assertTrue(original["result_plan_hash_compared"])
+        updated = b"V,I\r\n0,2\r\n"
+        (self.payload / "record.csv").write_bytes(updated)
+        self.data["exports"][1]["sha256"] = hashlib.sha256(updated).hexdigest()
+        self.assertEqual(self.run_tool(0, plan_hash=plan)["verified_payloads"], 2)
+        self.assertIn("receipt manifest byte SHA-256 does not match",
+                      self.run_tool(2, plan_hash=plan, manifest_hash=pinned))
 
     def test_same_length_change_and_missing_payload(self):
         (self.payload / "record.csv").write_bytes(b"V,I\r\n0,2\r\n")

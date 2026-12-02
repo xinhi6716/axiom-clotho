@@ -10,9 +10,9 @@ from pathlib import Path
 import stat
 
 if __package__:
-    from .audit_local_export_receipts import CAP, reconcile, unique_keys
+    from .audit_local_export_receipts import CAP, SHA, reconcile, unique_keys
 else:
-    from audit_local_export_receipts import CAP, reconcile, unique_keys
+    from audit_local_export_receipts import CAP, SHA, reconcile, unique_keys
 
 
 def signature(status: os.stat_result) -> tuple[int, ...]:
@@ -182,6 +182,26 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
     return report
 
 
+def verify_manifest_bytes(raw: bytes, payload_dir: Path, *,
+                          expected_manifest_sha256: str | None = None,
+                          **options) -> dict:
+    """Bind the exact bytes parsed below to an independently stored receipt digest."""
+    if len(raw) > CAP:
+        raise ValueError("receipt manifest exceeds 64 KiB")
+    if expected_manifest_sha256 is not None:
+        if SHA.fullmatch(expected_manifest_sha256) is None:
+            raise ValueError("expected receipt manifest SHA-256 must be 64 lowercase hex digits")
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != expected_manifest_sha256:
+            raise ValueError("receipt manifest byte SHA-256 does not match")
+    report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
+                    payload_dir, **options)
+    if expected_manifest_sha256 is not None:
+        report["receipt_manifest_sha256"] = digest
+        report["receipt_manifest_hash_compared"] = True
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
@@ -192,16 +212,16 @@ def main() -> int:
                         help="require distinct filesystem objects for declared payload names")
     parser.add_argument("--expected-result-plan-sha256",
                         help="independently stored SHA-256 of the canonical pre-acquisition result plan")
+    parser.add_argument("--expected-manifest-sha256",
+                        help="independently stored SHA-256 of the exact final receipt manifest bytes")
     args = parser.parse_args()
     try:
         with args.manifest.open("rb") as stream:
             raw = stream.read(CAP + 1)
-        if len(raw) > CAP:
-            raise ValueError("receipt manifest exceeds 64 KiB")
-        report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
-                        args.payload_dir, strict_inventory=args.strict_inventory,
-                        distinct_files=args.distinct_files,
-                        expected_plan_sha256=args.expected_result_plan_sha256)
+        report = verify_manifest_bytes(
+            raw, args.payload_dir, strict_inventory=args.strict_inventory,
+            distinct_files=args.distinct_files, expected_plan_sha256=args.expected_result_plan_sha256,
+            expected_manifest_sha256=args.expected_manifest_sha256)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")

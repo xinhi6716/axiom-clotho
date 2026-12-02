@@ -32,6 +32,25 @@ an explicit roster is present. With no supplied digest, a reported plan hash
 does not establish that the roster was independently frozen. Do not derive the
 expected digest from the manifest being verified.
 
+If you separately retained the final receipt manifest's exact byte digest at
+export, supply it with `--expected-manifest-sha256` (independent of the
+pre-acquisition roster pin):
+
+```sh
+python tools/verify_local_export_payloads.py receipts.json /path/to/staged-payloads \
+  --expected-result-plan-sha256 "$EXPECTED_RESULT_PLAN_SHA256" \
+  --expected-manifest-sha256 "$EXPECTED_MANIFEST_SHA256"
+```
+
+The manifest check compares the bytes that will actually be parsed, including a
+BOM, line endings and whitespace; mismatch or malformed digest exits 2 before
+JSON parsing or opening the payload directory. A successful comparison reports
+`receipt_manifest_sha256` and `receipt_manifest_hash_compared`. A plan pin
+protects the pre-acquisition roster, not the later export checksums. The final
+receipt pin can detect separately edited payload/checksum pairs even when the
+plan pin still matches. It is not a signature; retain the expected digest in
+an independent trusted record and do not derive it from the copy being checked.
+
 By default this checks only declared files. For a dedicated staging directory
 that must contain exactly the receipt's payloads, add `--strict-inventory`:
 
