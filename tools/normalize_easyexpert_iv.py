@@ -59,7 +59,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             shunt_high=None, shunt_low=None, shunt_resistance_ohm=None,
             max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None,
             command_plan=None, command_plan_sha256=None, max_command_plan_error_v=None,
-            shunt_resistance_lower_ohm=None, shunt_resistance_upper_ohm=None):
+            shunt_resistance_lower_ohm=None, shunt_resistance_upper_ohm=None,
+            max_sample_abs_power_w=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -217,6 +218,14 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         shunt = endpoints[0], endpoints[1], Fraction(Decimal(residual))
     if require_complete_iv and not require_declared_extent:
         raise ValueError("--require-complete-iv requires --require-declared-extent")
+    sample_power_limit = None
+    if max_sample_abs_power_w is not None:
+        if not require_complete_iv or not require_declared_extent:
+            raise ValueError("--max-sample-abs-power-w requires --require-complete-iv and --require-declared-extent")
+        limit = _in_si(max_sample_abs_power_w, 0, "--max-sample-abs-power-w")
+        if not limit or Decimal(limit) < 0:
+            raise ValueError("--max-sample-abs-power-w must be nonnegative")
+        sample_power_limit = Fraction(Decimal(limit))
     allowed_status = None
     if allowed_status_tokens is not None:
         if status is None or not require_declared_extent:
@@ -361,6 +370,14 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     if not sample["values"][channels[name][0]].strip():
                         line = sample["source_line_end"]
                         raise ValueError(f"line {line}: missing measured {role} under --require-complete-iv")
+            if sample_power_limit is not None:
+                line = sample["source_line_end"]
+                volts = _in_si(sample["values"][channels[voltage][0]],
+                               VOLTAGE_UNITS[voltage_unit], f"line {line}, {voltage}")
+                amperes = _in_si(sample["values"][channels[current][0]],
+                                 CURRENT_UNITS[current_unit], f"line {line}, {current}")
+                if abs(Fraction(Decimal(volts)) * Fraction(Decimal(amperes))) > sample_power_limit:
+                    raise ValueError(f"line {line}: measured sample |V*I| exceeds --max-sample-abs-power-w")
             if allowed_status is not None:
                 token = sample["values"][channels[status][0]]
                 if token not in allowed_status:
@@ -576,6 +593,8 @@ def main(argv=None):
     cli.add_argument("--max-shunt-residual-v",
                      help="max absolute residual between the shunt voltage drop and R times "
                           "measured current, in volts; the shunt columns are not exported")
+    cli.add_argument("--max-sample-abs-power-w",
+                     help="inclusive cap on measured same-row |V*I| in watts")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -615,7 +634,8 @@ def main(argv=None):
                     time_window_min_s=args.time_window_min_s,
                     time_window_max_s=args.time_window_max_s,
                     command_plan=args.command_plan, command_plan_sha256=args.command_plan_sha256,
-                    max_command_plan_error_v=args.max_command_plan_error_v)
+                    max_command_plan_error_v=args.max_command_plan_error_v,
+                    max_sample_abs_power_w=args.max_sample_abs_power_w)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

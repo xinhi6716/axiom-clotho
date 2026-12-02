@@ -265,3 +265,19 @@ fail even if each row in isolation fits a resistance in the predeclared range:
 the same value must fit every row. Exact boundary touches are accepted. This is
 an existential consistency check, not proof all resistances fit, a resistance
 estimate, or a calibration. It does not add fields to the normalized CSV.
+
+### Bound the observed same-row terminal power magnitude
+
+When the selected voltage and current are independently known to be the aligned
+measurements for the same terminals, use `--max-sample-abs-power-w LIMIT` with
+`--require-declared-extent` and `--require-complete-iv`. This fails rather than
+publishing a normalized CSV if any selected sample's exact SI product
+`abs(voltage_V * current_A)` is strictly above the inclusive nonnegative watt
+limit. For example −20 mV and +2 µA yield a magnitude of exactly 40 nW, regardless
+of the sign convention. A blank value is not zero. Auxiliary rows outside the
+declared selection are not counted.
+
+This is a check of recorded sample products. It does not establish voltage/current
+alignment, peak power between samples, average power over an aperture, total
+energy, heating or instrument compliance. The limit must be chosen independently
+of the capture being checked.
