@@ -1,0 +1,109 @@
+"""Check actual offline export bytes against a validated EasyEXPERT receipt manifest."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+
+if __package__:
+    from .audit_local_export_receipts import CAP, reconcile, unique_keys
+else:
+    from audit_local_export_receipts import CAP, reconcile, unique_keys
+
+
+def signature(status: os.stat_result) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_size,
+            status.st_mtime_ns, status.st_ctime_ns)
+
+
+def verify_file(folder_fd: int, receipt: dict) -> dict:
+    name = receipt["file_name"]
+    row = {**receipt, "actual_sha256": None, "size_bytes": None}
+    try:
+        # Reject links and non-regular entries before opening; repeat the file type
+        # check on the descriptor to catch replacement between stat and open.
+        named = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+        if not stat.S_ISREG(named.st_mode):
+            return {**row, "status": "not_regular_file"}
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                return {**row, "status": "not_regular_file"}
+            if signature(named) != signature(before):
+                return {**row, "status": "changed_during_read"}
+            remaining = before.st_size
+            digest = hashlib.sha256()
+            while remaining:
+                block = stream.read(min(remaining, 1024 * 1024))
+                if not block:
+                    return {**row, "status": "changed_during_read"}
+                digest.update(block)
+                remaining -= len(block)
+            if stream.read(1):
+                return {**row, "status": "changed_during_read"}
+            after = os.fstat(stream.fileno())
+            try:
+                still_named = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return {**row, "status": "changed_during_read"}
+            if signature(before) != signature(after) or signature(before) != signature(still_named):
+                return {**row, "status": "changed_during_read"}
+        actual = digest.hexdigest()
+        return {**row, "actual_sha256": actual, "size_bytes": before.st_size,
+                "status": "verified" if actual == receipt["sha256"] else "sha256_mismatch"}
+    except FileNotFoundError:
+        return {**row, "status": "missing_file"}
+    except OSError as exc:
+        return {**row, "status": "unreadable_file", "errno": exc.errno}
+
+
+def verify(manifest: dict, payload_dir: Path) -> dict:
+    ledger = reconcile(manifest)
+    # Dirfd-relative opens prevent a later replacement of the selected directory
+    # pathname from directing checks to unrelated bytes. No insecure fallback.
+    if (not all(hasattr(os, attr) for attr in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+            or not {os.open, os.stat} <= os.supports_dir_fd
+            or os.stat not in os.supports_follow_symlinks):
+        raise ValueError("requires POSIX directory-relative no-follow support")
+    fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        rows = [verify_file(fd, item) for item in manifest["exports"]]
+    finally:
+        os.close(fd)
+    verified = sum(row["status"] == "verified" for row in rows)
+    all_verified = bool(rows) and verified == len(rows)
+    return {
+        "receipt_ledger_complete": ledger["complete"],
+        "declared_payloads": len(rows),
+        "verified_payloads": verified,
+        "all_declared_payloads_verified": all_verified,
+        "complete": ledger["complete"] and all_verified,
+        "payloads": rows,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("payload_dir", type=Path)
+    args = parser.parse_args()
+    try:
+        with args.manifest.open("rb") as stream:
+            raw = stream.read(CAP + 1)
+        if len(raw) > CAP:
+            raise ValueError("receipt manifest exceeds 64 KiB")
+        report = verify(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
+                        args.payload_dir)
+        print(json.dumps(report, indent=2))
+    except (ValueError, OSError, RecursionError) as exc:
+        parser.exit(2, f"export payload verification unavailable: {exc}\n")
+    return 0 if report["complete"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

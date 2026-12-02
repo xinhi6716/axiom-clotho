@@ -1,0 +1,111 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools import verify_local_export_payloads as module
+
+
+TOOL = Path(__file__).resolve().parents[1] / "tools/verify_local_export_payloads.py"
+
+
+@unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and os.stat in os.supports_dir_fd,
+                     "directory-relative no-follow requires POSIX")
+class PayloadTests(unittest.TestCase):
+    def setUp(self):
+        db = tempfile.TemporaryDirectory()
+        self.addCleanup(db.cleanup)
+        self.root = Path(db.name)
+        self.payload = self.root / "payload"
+        self.payload.mkdir()
+        self.manifest = self.root / "report.json"
+        self.data = {
+            "planned": [{"attempt_id": "a", "mode": "classic", "expected_result_count": 1}],
+            "observed": [{"attempt_id": "a", "status": "completed"}],
+            "results": [{"attempt_id": "a", "result_id": "r", "record_id": "w"}],
+            "exports": [],
+        }
+        for kind, name, binary in (("native", "record.bin", b"N\0" * 800001),
+                                   ("csv", "record.csv", b"V,I\r\n0,1\r\n")):
+            (self.payload / name).write_bytes(binary)
+            self.data["exports"].append({"result_id": "r", "kind": kind, "file_name": name,
+                                         "sha256": hashlib.sha256(binary).hexdigest()})
+
+    def run_tool(self, code, directory=None, raw=None):
+        self.manifest.write_text(raw if raw is not None else json.dumps(self.data))
+        process = subprocess.run(
+            [sys.executable, str(TOOL), str(self.manifest), str(directory or self.payload)],
+            capture_output=True, text=True, timeout=4,
+        )
+        self.assertEqual(process.returncode, code, process.stderr)
+        return json.loads(process.stdout) if process.stdout else process.stderr
+
+    def test_exact_streamed_bytes_and_scope(self):
+        (self.payload / "ignored.txt").write_text("other")
+        result = self.run_tool(0)
+        self.assertEqual(result["verified_payloads"], 2)
+        self.assertTrue(result["receipt_ledger_complete"])
+        self.assertTrue(result["all_declared_payloads_verified"])
+        self.assertEqual(result["payloads"][0]["size_bytes"], 1600002)
+
+    def test_same_length_change_and_missing_payload(self):
+        (self.payload / "record.csv").write_bytes(b"V,I\r\n0,2\r\n")
+        (self.payload / "record.bin").unlink()
+        result = self.run_tool(1)
+        self.assertEqual(result["verified_payloads"], 0)
+        self.assertEqual([r["status"] for r in result["payloads"]],
+                         ["missing_file", "sha256_mismatch"])
+        self.assertIsNotNone(result["payloads"][1]["actual_sha256"])
+
+    def test_nonregular_payloads_never_follow_or_block(self):
+        (self.payload / "record.csv").rename(self.root / "original.csv")
+        (self.payload / "record.csv").symlink_to(self.root / "original.csv")
+        (self.payload / "record.bin").unlink()
+        os.mkfifo(self.payload / "record.bin")
+        self.assertEqual([r["status"] for r in self.run_tool(1)["payloads"]],
+                         ["not_regular_file", "not_regular_file"])
+
+    def test_ledger_incomplete_even_if_declared_bytes_match(self):
+        self.data["exports"].pop()
+        result = self.run_tool(1)
+        self.assertTrue(result["all_declared_payloads_verified"])
+        self.assertFalse(result["receipt_ledger_complete"])
+
+    def test_no_vacuous_success(self):
+        self.data["exports"] = []
+        self.assertFalse(self.run_tool(1)["all_declared_payloads_verified"])
+
+    def test_invalid_input_and_directory(self):
+        self.assertIn("duplicate JSON key", self.run_tool(2, raw='{"a":1,"a":2}'))
+        link = self.root / "dirlink"
+        link.symlink_to(self.payload, target_is_directory=True)
+        self.assertIn("unavailable", self.run_tool(2, directory=link))
+        self.data["exports"][0]["file_name"] = "../record.bin"
+        self.assertIn("unsafe or colliding", self.run_tool(2))
+
+    def test_filename_replacement_while_hashing_is_not_verified(self):
+        target = self.payload / "record.bin"
+        moved = self.root / "moved"
+        original = module.hashlib.sha256
+
+        class Swap:
+            def __init__(self):
+                self.hash = original()
+
+            def update(self, data):
+                if target.exists():
+                    target.rename(moved)
+                self.hash.update(data)
+
+            def hexdigest(self):
+                return self.hash.hexdigest()
+
+        with patch.object(module.hashlib, "sha256", side_effect=Swap):
+            result = module.verify(self.data, self.payload)
+        self.assertEqual(result["payloads"][0]["status"], "changed_during_read")
+        self.assertFalse(result["complete"])
