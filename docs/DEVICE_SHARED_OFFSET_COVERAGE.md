@@ -192,5 +192,11 @@ budget, plus the smallest feasible budget. Grouped mode counts an internally
 contradictory unit as one unavoidable failure. Empty rows have no coverage
 bounds. Closed knots and the open cells between them are checked separately:
 device coverage can drop strictly between two knots without changing their counts.
-Use a fixed budget with `--witness-devices` to audit the identities; the profile
-reports only the offset witnesses so its output grows linearly with budgets.
+The `witness_fault_counts` pair is in lower/upper bound order. Each offset
+witness minimizes rejected certificates (or physical failure units) among
+offsets attaining its bound, breaking remaining ties by the first swept
+representative. Its count is therefore also the smallest budget at which the
+same bound value is attainable, which can be lower than the row's allowance.
+The two witnesses need not be the same offset. Use a fixed budget with
+`--witness-devices` to audit device identities; the profile does not list
+identities and its output still grows linearly with budgets.

@@ -138,7 +138,8 @@ def audit(roster_bytes, expected_digest, readings, radius, offset_low, offset_hi
                 row.update(
                     covered_device_count_bounds=[minimum[0], maximum[0]],
                     coverage_bounds_exact=[str(Fraction(pair[0], devices)) for pair in (minimum, maximum)],
-                    witness_offsets_exact=[str(pair[1]) for pair in (minimum, maximum)],
+                    witness_offsets_exact=[str(bound[2]) for bound in (minimum, maximum)],
+                    witness_fault_counts=[minimum[1], maximum[1]],
                 )
             profiles.append(row)
         annotation["minimum_feasible_max_invalid"] = next(
@@ -280,7 +281,9 @@ def _coverage_budget_profile(guaranteed, possible, low, high, references, perman
 
     def consider(point):
         k = total - counts[2]
-        minimum, maximum = (counts[0], point), (-counts[1], point)
+        # For equal coverage, prefer an offset that violates fewer certificates
+        # or physical failure units; then retain the deterministic offset tie-break.
+        minimum, maximum = (counts[0], k, point), (-counts[1], k, point)
         if minima[k] is None or minimum < minima[k]:
             minima[k] = minimum
         if maxima[k] is None or maximum < maxima[k]:
@@ -302,7 +305,7 @@ def _coverage_budget_profile(guaranteed, possible, low, high, references, perman
         if lo is not None:
             minimum = lo if minimum is None else min(minimum, lo)
             maximum = hi if maximum is None else min(maximum, hi)
-        yield k, minimum, (-maximum[0], maximum[1]) if maximum is not None else None
+        yield k, minimum, (-maximum[0], maximum[1], maximum[2]) if maximum is not None else None
 
 
 def _joint_boxes(intervals, domains):
