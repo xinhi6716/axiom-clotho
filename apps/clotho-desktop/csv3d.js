@@ -40,6 +40,7 @@ function parse(raw){
   let start=blanks.length, line=1+(blanks.match(/\r\n|[\r\n]/g)||[]).length;
   // Some Excel CSVs start with an unquoted separator directive, not the header.
   const explicit=/^sep=([,\t;])(?:\r\n|[\r\n])/i.exec(s.slice(start));
+  const directiveLine=explicit?line:null;
   const count={',':0,'\t':0,';':0};
   if(!explicit){
     let quote=false;
@@ -50,8 +51,8 @@ function parse(raw){
   }
   if(explicit){start+=explicit[0].length;line++;}
   const ranked=Object.keys(count).sort((a,b)=>count[b]-count[a]);
-  let data;
-  try{data=parseRecords(s,start,line,explicit?.[1]??ranked[0]);}
+  let data, delimiter=explicit?.[1]??ranked[0], delimiterBasis=explicit?'explicit-directive':'header-ranked';
+  try{data=parseRecords(s,start,line,delimiter);}
   catch(primary){
     if(explicit)throw primary;
     const alternatives=[];
@@ -59,11 +60,12 @@ function parse(raw){
       if(!count[sep])continue; // No header evidence: cannot fall back to one column.
       try{
         const candidate=parseRecords(s,start,line,sep);
-        if(candidate.length>=3&&candidate[0].row.length>=2)alternatives.push(candidate);
+        if(candidate.length>=3&&candidate[0].row.length>=2)alternatives.push({data:candidate,delimiter:sep});
       }catch{} // The alternative must also satisfy strict quote and row-width rules.
     }
     if(alternatives.length!==1)throw primary;
-    [data]=alternatives;
+    ({data,delimiter}=alternatives[0]);
+    delimiterBasis='unique-rectangular-fallback';
   }
   const header=data.shift(), originalNames=header.row, names=[...originalNames], used=new Set();
   for(let i=0;i<names.length;i++){
@@ -80,7 +82,8 @@ function parse(raw){
     }
     return{count,values,decimalValues,min,max};
   });
-  return {names,originalNames,header,data,columns};
+  return {names,originalNames,header,data,columns,parsing:{delimiter,delimiterBasis,directiveLine,
+    headerSeparatorCounts:explicit?null:count}};
 }
 function parseRecords(s,start,line,sep){
   const data=[];
@@ -140,7 +143,12 @@ function display(s,name,kind,encoding=''){
   const visible=Math.min(20,dataset.names.length);for(const x of dataset.names.slice(0,visible))tr.append(el('th',x));thead.append(tr);
   for(const {row} of dataset.data.slice(0,6)){const t=el('tr','');for(const x of row.slice(0,visible)){const cell=el('td',x||'∅');cell.title=x;t.append(cell);}tbody.append(t);}
   table.replaceChildren(thead,tbody);$('previewLabel').textContent='前 '+Math.min(dataset.data.length,6)+' 列 × '+visible+' 欄';
-  status(name+' · '+dataset.data.length.toLocaleString('zh-TW')+' 筆 · '+dataset.names.length+' 欄'+(encoding?' · '+encoding:''));
+  const {delimiter,delimiterBasis}=dataset.parsing;
+  const format=delimiter===';'?'分號':delimiter==='\t'?'Tab':'逗號';
+  const basis=delimiterBasis==='explicit-directive'?'（sep= 指定）':
+    delimiterBasis==='unique-rectangular-fallback'?'（依資料欄數改判）':'';
+  status(name+' · '+dataset.data.length.toLocaleString('zh-TW')+' 筆 · '+dataset.names.length+' 欄'+
+    (encoding?' · '+encoding:'')+' · '+format+basis);
   reset(false); recalibrate();
 }
 function reset(update=true){yaw=-.59;pitch=.46;zoom=1;if(update)schedule();}
@@ -376,7 +384,8 @@ $('provenance').onclick=()=>{
   });
   // This is a snapshot of the chosen view, not a full-fidelity source-file export.
   const manifest={schema:"clotho.csv3d.view.v1",source:{kind:ds.kind?'synthetic-demo':'upload',
-    name:ds.name,encoding:ds.encoding||null,headerLines:span(ds.header),records:ds.data.length},
+    name:ds.name,encoding:ds.encoding||null,headerLines:span(ds.header),records:ds.data.length,
+    columns:ds.names.length,parsing:ds.parsing},
     axes,colorColumn:column(ci),groupColumn:line?column(gi):null,mode:line?'line':'scatter',
     counts:{eligible:graph.eligible,displayed:points.length,excludedAxes:graph.skipped,ungrouped:graph.anonymousGroups},
     sampling:graph.sampling,precisionAliasAxes:graph.precisionAliasAxes,camera:{yaw,pitch,zoom},points};

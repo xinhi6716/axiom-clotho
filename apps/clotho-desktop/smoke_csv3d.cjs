@@ -40,6 +40,9 @@ const view=async()=>{
   assert.equal(demo.schema,'clotho.csv3d.view.v1');
   assert.equal(demo.source.kind,'synthetic-demo');
   assert.deepEqual(demo.source.headerLines,[1,1]);
+  assert.equal(demo.source.columns,5);
+  assert.deepEqual(demo.source.parsing,{delimiter:',',delimiterBasis:'header-ranked',directiveLine:null,
+    headerSeparatorCounts:{',':4,';':0,'\t':0}});
   assert.deepEqual(demo.counts,{eligible:455,displayed:455,excludedAxes:0,ungrouped:0});
   let before=render();assert.match(before,/arc/);assert.match(before,/sensor_x/);
   t('plot').events.pointerdown({button:0,clientX:20,clientY:20,pointerId:1});
@@ -81,24 +84,30 @@ const view=async()=>{
   t('file').onchange({target:{files:[csv('bad.csv',Buffer.from('a,b,c\n1,2'))]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/無法匯入/);assert.match(txt(t('chartTitle')),/電壓/);
   t('drop').events.drop({preventDefault(){},dataTransfer:{files:[csv('semi.csv',Buffer.from('a;b;c\n1;2;3\n4;5;6'))]}});await new Promise(setImmediate);
-  assert.match(txt(t('status')),/semi.csv/);assert.match(txt(t('chartTitle')),/a × b × c/);
+  assert.match(txt(t('status')),/semi.csv.*分號$/);
+  assert.deepEqual((await view()).source.parsing,{delimiter:';',delimiterBasis:'header-ranked',directiveLine:null,
+    headerSeparatorCounts:{',':0,';':2,'\t':0}});
+  assert.match(txt(t('chartTitle')),/a × b × c/);
   const excel=Buffer.from('\uFEFFsep=;\r\nX, raw;Y, raw;Z, raw\r\n1;2;3\r\n4;5;6');
   t('file').onchange({target:{files:[csv('excel.csv',excel)]}});await new Promise(setImmediate);
-  assert.match(txt(t('status')),/excel\.csv.*2 筆.*3 欄/);
+  assert.match(txt(t('status')),/excel\.csv.*2 筆.*3 欄.*分號（sep= 指定）/);
   assert.equal(t('chartTitle').textContent,'X, raw × Y, raw × Z, raw');
   // An unquoted comma is literal data in semicolon/TSV exports. A comma-heavy
   // header alone must not defeat the consistently rectangular alternative.
   for(const sep of [';','\t']){
     const mix=Buffer.from('X, row, raw'+sep+'Y, raw'+sep+'Z, raw\n1'+sep+'2'+sep+'3\n4'+sep+'5'+sep+'6');
     t('file').onchange({target:{files:[csv('mixed-punctuation.csv',mix)]}});await new Promise(setImmediate);
-    assert.match(txt(t('status')),/mixed-punctuation\.csv.*2 筆.*3 欄/);
+    assert.match(txt(t('status')),/mixed-punctuation\.csv.*2 筆.*3 欄.*依資料欄數改判/);
     assert.equal(t('chartTitle').textContent,'X, row, raw × Y, raw × Z, raw');
+    assert.deepEqual((await view()).source.parsing,{delimiter:sep,delimiterBasis:'unique-rectangular-fallback',
+      directiveLine:null,headerSeparatorCounts:{',':4,';':sep===';'?2:0,'\t':sep==='\t'?2:0}});
   }
   // A rejected explicit format must not be reinterpreted as another delimiter.
   const badForced=Buffer.from('sep=,\nX, row, raw;Y, raw;Z, raw\n1;2;3\n4;5;6');
   t('file').onchange({target:{files:[csv('bad-forced.csv',badForced)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/無法匯入.*保留上一份圖/);
   assert.equal(t('chartTitle').textContent,'X, row, raw × Y, raw × Z, raw');
+  assert.equal((await view()).source.parsing.delimiter,'\t');
   // Both semicolon and tab fit this ambiguous input; require a directive.
   const ambiguous=Buffer.from('a, raw, more, details;b\tc\n1;2\t3\n4;5\t6');
   t('file').onchange({target:{files:[csv('ambiguous.csv',ambiguous)]}});await new Promise(setImmediate);
@@ -130,6 +139,7 @@ const view=async()=>{
   const literal=Buffer.from('"sep=;",Y,Z\n1,2,3\n4,5,6');
   t('file').onchange({target:{files:[csv('literal.csv',literal)]}});await new Promise(setImmediate);
   assert.equal(t('chartTitle').textContent,'sep=; × Y × Z');
+  assert.deepEqual((await view()).source.parsing.headerSeparatorCounts,{',':2,';':0,'\t':0});
   const badExcel=Buffer.from('sep=;\r\nX;Y;Z\r\n1;2\r\n');
   t('file').onchange({target:{files:[csv('bad-excel.csv',badExcel)]}});await new Promise(setImmediate);
   assert.match(txt(t('status')),/來源第 3 行 有 2 欄/);
@@ -145,6 +155,8 @@ const view=async()=>{
   assert.equal(first.source.name,'physical.csv');
   assert.equal(first.source.kind,'upload');
   assert.deepEqual(first.source.headerLines,[3,3]);
+  assert.deepEqual(first.source.parsing,{delimiter:';',delimiterBasis:'explicit-directive',directiveLine:2,
+    headerSeparatorCounts:null});
   assert.deepEqual(first.points[0].sourceLines,[4,7]);
   assert.deepEqual(first.points[0].decodedAxisFields,['1','2','3']);
   assert.equal(JSON.stringify(first).includes('alpha'),false,'non-axis data values must not leak');
