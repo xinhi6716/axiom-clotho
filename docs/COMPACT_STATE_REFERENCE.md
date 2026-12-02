@@ -116,3 +116,26 @@ returns 2. This is only a necessary condition: common nonlinear drops,
 drift, or state and measurement-plane changes are not ruled out.
 External admission must establish the stationary branch, sense roles,
 current support, and per-voltage error bound before using this contrast.
+
+### Irregular-clock A–B–B–A stationary-read block
+
+`python tools/audit_timed_path_block.py block.csv --voltage-error-bound-v 0.0001`
+reads four observed rows headed `time_s,path,current_a,voltage_v`. Use
+strictly increasing actual times on one clock and exactly matched measured
+current on a single qualified stationary read state. The tool requires
+ABBA or BAAB in original order and always reports A minus B. It interpolates
+the two outer voltages at the mean of the inner timestamps, then subtracts
+the mean of the inner voltages (with sign reversal for BAAB). This removes
+common affine drift without reordering samples or requiring equal spacing.
+
+The voltage contribution is 2e per block for pointwise error at most e.
+An optional independently justified
+`--drift-curvature-bound-v-per-s2 M` adds the interpolation error bound
+M[(t₂−t₁)(t₄−t₂)+(t₃−t₁)(t₄−t₃)]/4; without it the interval assumes affine
+drift. Rational values are JSON strings. Status 1 means the conditional
+interval excludes zero; 0 means it does not; 2 means unavailable. Verify
+upstream clock, actual current, compliance, settling and state invariance:
+sequence reversal or an identical-path sham can expose carryover, but
+agreement does not identify an intrinsic mechanism.
+See [Swanson and Schlamminger's drift-removal study](https://arxiv.org/abs/1009.1894)
+for regular-order filtering context.
