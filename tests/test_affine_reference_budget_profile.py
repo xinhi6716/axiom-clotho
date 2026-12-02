@@ -40,3 +40,33 @@ class ReferenceBudgetProfileTests(unittest.TestCase):
                 for k in ('bounds_exact','decision','witness_offsets_exact'):
                     self.assertEqual(row[k], expected[k if k.startswith('witness') else 'common_offset_'+k])
             self.assertEqual(run('--all-reference-budgets','--max-invalid','1').returncode,2)
+
+    def test_attaining_endpoints_across_disconnected_support_are_not_a_hull_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ("roster", "readings", "refs")]
+            for path, data in zip(paths, (
+                b"device,slot,prediction_a,prediction_b,offset_loading\n"
+                b"A,1,0,1,2\n",
+                b"device,slot,reading\nA,1,0\n",
+                b"reference,offset_lower,offset_upper\n"
+                b"left,-2,-2\nnear,-1,-1\nright,1,1\n",
+            )):
+                path.write_bytes(data)
+            roster, readings, refs = paths
+            cmd = [sys.executable, str(TOOL), str(roster), str(readings),
+                   '--roster-sha256', hashlib.sha256(roster.read_bytes()).hexdigest(),
+                   '--offset-low', '-2', '--offset-high', '1',
+                   '--references', str(refs),
+                   '--references-sha256', hashlib.sha256(refs.read_bytes()).hexdigest(),
+                   '--all-reference-budgets']
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=12)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(result.stdout)['reference_budget_profile']
+            key = 'bound_attaining_offset_endpoints_exact'
+            self.assertNotIn(key, rows[1])
+            self.assertEqual(rows[2]['bounds_exact'], ['-1', '1'])
+            # Both left offsets attain the lower bound, but their midpoint
+            # does not have any supporting reference at budget two.
+            self.assertEqual(rows[2][key], [['-2', '-1'], ['1', '1']])
+            self.assertEqual(rows[2]['witness_offsets_exact'], ['-2', '1'])
+            self.assertEqual(rows[3][key], [['-2', '0'], ['1/2', '1']])

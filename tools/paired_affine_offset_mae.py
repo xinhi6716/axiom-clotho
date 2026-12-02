@@ -106,7 +106,7 @@ def reference_extrema(lower, upper, support):
 
 
 def reference_budget_profile(lower, upper, refs, margin):
-    """Exact nested extrema for every certificate-row fault budget."""
+    """Exact nested extrema and their attaining offset endpoints by fault budget."""
     starts, ends = Counter(), Counter()
     for a, b in refs:
         a, b = max(a, lower.low), min(b, lower.high)
@@ -116,31 +116,41 @@ def reference_budget_profile(lower, upper, refs, margin):
     # On each open cell the fault count is constant and the losses are
     # affine. Closed endpoints have at least its depth, so they suffice
     # for these continuous extrema (unlike stepwise coverage objectives).
+    # If an interior point attains an extremum, either it is a knot or
+    # the loss is flat throughout its cell, and both endpoints also attain it.
     knots = {lower.low, lower.high, *starts, *ends, *lower.jumps, *upper.jumps}
     lv, uv = lower.at_points(knots), upper.at_points(knots)
     minimum, maximum = [None] * (len(refs) + 1), [None] * (len(refs) + 1)
+    def combine(previous, candidate):
+        if previous is None or candidate[0] < previous[0]:
+            return candidate
+        if candidate[0] == previous[0]:
+            return (previous[0], min(previous[1], candidate[1]), max(previous[2], candidate[2]))
+        return previous
+
     depth = 0
     for x in sorted(knots):
         depth += starts[x]
         k = len(refs) - depth
-        low, high = (lv[x], x), (-uv[x], x)
-        if minimum[k] is None or low < minimum[k]:
-            minimum[k] = low
-        if maximum[k] is None or high < maximum[k]:
-            maximum[k] = high
+        minimum[k] = combine(minimum[k], (lv[x], x, x))
+        maximum[k] = combine(maximum[k], (-uv[x], x, x))
         depth -= ends[x]
     best_lo = best_hi = None
     result = []
     for k, (low, high) in enumerate(zip(minimum, maximum)):
         row = {"max_invalid": k, "status": "EMPTY_REFERENCE_SUPPORT"}
         if low is not None:
-            best_lo = low if best_lo is None else min(best_lo, low)
-            best_hi = high if best_hi is None else min(best_hi, high)
+            best_lo = combine(best_lo, low)
+            best_hi = combine(best_hi, high)
         if best_lo is not None:
             lo, hi = best_lo[0], -best_hi[0]
             row.update(status="FEASIBLE", bounds_exact=[str(lo), str(hi)],
                        decision=classify(lo, hi, margin),
-                       witness_offsets_exact=[str(best_lo[1]), str(best_hi[1])])
+                       witness_offsets_exact=[str(best_lo[1]), str(best_hi[1])],
+                       bound_attaining_offset_endpoints_exact=[
+                           [str(x) for x in best_lo[1:]],
+                           [str(x) for x in best_hi[1:]],
+                       ])
         result.append(row)
     return result
 

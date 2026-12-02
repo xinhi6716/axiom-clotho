@@ -37,6 +37,11 @@ class AffineGroupedFailureTests(unittest.TestCase):
             point = out['reference_budget_profile'][2]
             self.assertEqual(point['bounds_exact'],['-2','2'])
             self.assertEqual(point['witness_offsets_exact'],['-1','1'])
+            endpoint_key = 'bound_attaining_offset_endpoints_exact'
+            self.assertNotIn(endpoint_key, out['reference_budget_profile'][1])
+            self.assertEqual(point[endpoint_key], [['-1', '-1'], ['1', '1']])
+            self.assertEqual(out['reference_budget_profile'][3][endpoint_key],
+                             [['-2', '-1'], ['1', '2']])
             fixed = json.loads(run('--grouped-fault-units','--max-invalid','2').stdout)
             self.assertEqual(fixed['offset_support_components_exact'],[['-1','-1'],['1','1']])
             self.assertEqual(fixed['common_offset_bounds_exact'],point['bounds_exact'])

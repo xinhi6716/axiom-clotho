@@ -134,3 +134,14 @@ loss changes linearly between knots, an admissible open cell's endpoints
 are also admissible: the reference intervals are closed. Prefix extrema
 then give every larger budget without solving it again. This argument
 does not extend to discontinuous device coverage.
+
+In the all-budget profile, each feasible row's
+`bound_attaining_offset_endpoints_exact` reports two pairs, in lower-bound
+then upper-bound order. Each pair gives the smallest and largest admissible
+offset attaining that bound, with residuals chosen in the corresponding
+direction when applicable. Equal endpoints mean the bound pins one offset;
+different endpoints show the bound alone does not identify the offset. Only
+the two endpoints are certified: offsets in between may be inadmissible or
+may not attain the bound. The existing `witness_offsets_exact` continues to
+report the smallest attaining offset for each bound. Infeasible rows have no
+attainment fields.
