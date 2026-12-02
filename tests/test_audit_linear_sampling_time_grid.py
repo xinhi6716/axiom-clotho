@@ -193,6 +193,71 @@ class SamplingAudit(unittest.TestCase):
                         self.assertEqual(aperture_class(Fraction(t), ((lower, upper), (e0, e1),
                                                                        (w0, w1))), expected)
 
+    def test_channel_aperture_one_row_is_not_shared_integration(self):
+        for interval in ("0.002", "0.0019"):
+            for lag, expected, code in [
+                (["0.006", "0.01"], "IMPOSSIBLE_FULL", 1),
+                (["0.002", "0.006"], "POSSIBLE_NOT_GUARANTEED", 1),
+                (["0.004", "0.004"], "GUARANTEED_FULL", 0),
+                (["-0.001", "0.004"], "GUARANTEED_FULL", 0),
+                (None, "MISSING_CHANNEL_EVIDENCE", 1),
+            ]:
+                with self.subTest(interval=interval, lag=lag):
+                    d = receipt(["0.999"])
+                    d.update(interval_s=interval, hold_s="0.999")
+                    A = dict(relative_start_s=["0", "0"], integration_width_s=["0.002", "0.002"])
+                    evidence = {"A": A}
+                    if lag is not None:
+                        evidence["B"] = dict(A, relative_start_s=lag)
+                    d["channel_aperture_gate"] = dict(
+                        time_basis="CAPTURE_NATIVE", window_s=["0", "1.005"],
+                        reference_channel="A", reference_start_error_s=["0", "0"],
+                        required_channels=["A", "B"], channel_evidence=evidence)
+                    p = self.cli(d)
+                    self.assertEqual(p.returncode, code, p.stderr)
+                    got = json.loads(p.stdout)["channel_aperture_gate"]["channels"]
+                    self.assertEqual(got["A"]["status"], "GUARANTEED_FULL")
+                    if lag is None:
+                        self.assertEqual(got["B"], {"status": "MISSING_CHANNEL_EVIDENCE"})
+                    else:
+                        self.assertEqual(got["B"]["counts"][expected], 1)
+                        self.assertEqual(got["B"]["first_not_guaranteed_index"], 1 if code else None)
+
+    def test_channel_aperture_reference_error_and_schema(self):
+        d = receipt(["0.999"])
+        d["hold_s"] = "0.999"
+        a = dict(relative_start_s=["0", "0"], integration_width_s=["0.002", "0.002"])
+        b = dict(a, relative_start_s=["0.004", "0.004"])
+        g = dict(time_basis="CAPTURE_NATIVE", window_s=["0", "1.005"], reference_channel="A",
+                 reference_start_error_s=["-0.001", "0.001"], required_channels=["A", "B"],
+                 channel_evidence={"A": a, "B": b})
+        d["channel_aperture_gate"] = g
+        p = self.cli(d)
+        self.assertEqual(p.returncode, 1)
+        channels = json.loads(p.stdout)["channel_aperture_gate"]["channels"]
+        self.assertEqual(channels["B"]["counts"]["POSSIBLE_NOT_GUARANTEED"], 1)
+        for bad in (dict(g, channel_evidence={"A": b, "B": b}),
+                    dict(g, channel_evidence={"A": a, "B": b, "unknown": a}),
+                    dict(g, required_channels=["A", "A"]), dict(g, reference_channel="C")):
+            d["channel_aperture_gate"] = bad
+            self.assertEqual(self.cli(d).returncode, 2)
+
+    def test_channel_aperture_roster_must_match_optional_setup_channel_count(self):
+        d = receipt(["0.99"])
+        d["hold_s"] = "0.99"
+        evidence = dict(relative_start_s=["0", "0"], integration_width_s=["0.002", "0.002"])
+        d["channel_aperture_gate"] = dict(time_basis="CAPTURE_NATIVE", window_s=["0", "1.005"],
+                                          reference_channel="A", reference_start_error_s=["0", "0"],
+                                          required_channels=["A", "B"], channel_evidence={"A": evidence, "B": evidence})
+        d["classic_b1500_setup"] = dict(measurement_channels=2, configured_samples=1,
+                                       all_high_speed_adc=True, uses_spgu=False)
+        self.assertEqual(self.cli(d).returncode, 0)
+        d["classic_b1500_setup"]["measurement_channels"] = 3
+        check = self.cli(d)
+        self.assertEqual(check.returncode, 1, check.stderr)
+        self.assertEqual(json.loads(check.stdout)["channel_aperture_gate"]["issues"],
+                         ["SETUP_AND_CHANNEL_ROSTER_COUNT_DISAGREE"])
+
     def test_independent_small_grid_enumeration(self):
         for ts in itertools.combinations(range(10, 40), 3):
             plausible = [[n for n in range(7) if 1 <= t - (10 + 5 * (i+n)) <= 6] for i,t in enumerate(ts)]

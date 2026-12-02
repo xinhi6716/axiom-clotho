@@ -56,21 +56,23 @@ def classic_b1500_setup(settings, hold, interval, visible, completion):
             "regime": "FAST" if fast else "STANDARD", "max_samples_per_channel": cap, "issues": issues}
 
 
+def aperture_bounds(spec, field):
+    pair = spec[field]
+    if not isinstance(pair, list) or len(pair) != 2:
+        raise ValueError(f"{field} requires two exact bounds")
+    lo, hi = map(seconds, pair)
+    if lo > hi:
+        raise ValueError(f"{field} bounds are reversed")
+    return lo, hi
+
+
 def aperture_spec(spec):
     keys = {"time_basis", "window_s", "start_error_s", "integration_width_s"}
     if not isinstance(spec, dict) or set(spec) != keys or spec["time_basis"] != "CAPTURE_NATIVE":
         raise ValueError("aperture_gate requires the capture-native time basis")
 
-    def bounds(field):
-        pair = spec[field]
-        if not isinstance(pair, list) or len(pair) != 2:
-            raise ValueError(f"{field} requires two exact bounds")
-        lo, hi = map(seconds, pair)
-        if lo > hi:
-            raise ValueError(f"{field} bounds are reversed")
-        return lo, hi
-
-    window, error, width = (bounds(k) for k in ("window_s", "start_error_s", "integration_width_s"))
+    window, error, width = (aperture_bounds(spec, k)
+                            for k in ("window_s", "start_error_s", "integration_width_s"))
     if width[0] <= 0:
         raise ValueError("integration_width_s must be positive")
     return window, error, width
@@ -86,9 +88,57 @@ def aperture_class(t, spec):
     return "IMPOSSIBLE_FULL"
 
 
+def new_aperture_counts():
+    return {"counts": dict.fromkeys(("GUARANTEED_FULL", "POSSIBLE_NOT_GUARANTEED", "IMPOSSIBLE_FULL"), 0),
+            "first_not_guaranteed_index": None}
+
+
+def record_aperture(report, t, i, spec):
+    label = aperture_class(t, spec)
+    report["counts"][label] += 1
+    if label != "GUARANTEED_FULL" and report["first_not_guaranteed_index"] is None:
+        report["first_not_guaranteed_index"] = i
+
+
+def channel_aperture_spec(spec, n_points):
+    keys = {"time_basis", "window_s", "reference_channel", "reference_start_error_s",
+            "required_channels", "channel_evidence"}
+    if not isinstance(spec, dict) or set(spec) != keys or spec["time_basis"] != "CAPTURE_NATIVE":
+        raise ValueError("channel_aperture_gate requires the capture-native time basis")
+    roster = spec["required_channels"]
+    ref = spec["reference_channel"]
+    if (not isinstance(roster, list) or not 1 <= len(roster) <= 64
+            or any(not isinstance(k, str) or not k.strip() or len(k) > 80 for k in roster)
+            or len(set(roster)) != len(roster) or ref not in roster):
+        raise ValueError("invalid required channel roster or reference channel")
+    if n_points * len(roster) > 1_000_000:
+        raise ValueError("channel aperture roster is too large")
+    evidence = spec["channel_evidence"]
+    if not isinstance(evidence, dict) or not evidence.keys() <= set(roster):
+        raise ValueError("channel evidence must name only required channels")
+    window = aperture_bounds(spec, "window_s")
+    a, b = aperture_bounds(spec, "reference_start_error_s")
+    by_channel = {}
+    summary = {}
+    for name in roster:
+        if name not in evidence:
+            summary[name] = {"status": "MISSING_CHANNEL_EVIDENCE"}
+            continue
+        row = evidence[name]
+        if not isinstance(row, dict) or set(row) != {"relative_start_s", "integration_width_s"}:
+            raise ValueError("invalid channel evidence fields")
+        lo, hi = aperture_bounds(row, "relative_start_s")
+        width = aperture_bounds(row, "integration_width_s")
+        if width[0] <= 0 or (name == ref and (lo or hi)):
+            raise ValueError("reference lag must be zero and channel integration widths positive")
+        by_channel[name] = (window, (a+lo, b+hi), width)
+        summary[name] = new_aperture_counts()
+    return ref, by_channel, summary
+
+
 def audit(receipt):
     required = {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}
-    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup", "aperture_gate"}:
+    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup", "aperture_gate", "channel_aperture_gate"}:
         raise ValueError("invalid receipt fields")
     if receipt["mode"] != "LINEAR":
         raise ValueError("only the LINEAR timestamp formula is supported")
@@ -142,15 +192,32 @@ def audit(receipt):
     setup = (classic_b1500_setup(receipt["classic_b1500_setup"], hold, interval, len(points), completion)
              if "classic_b1500_setup" in receipt else None)
 
+    if "aperture_gate" in receipt and "channel_aperture_gate" in receipt:
+        raise ValueError("select either single-reference or multi-channel aperture gate")
     spec = aperture_spec(receipt["aperture_gate"]) if "aperture_gate" in receipt else None
-    aperture = ({"time_basis": "CAPTURE_NATIVE",
-                 "counts": dict.fromkeys(("GUARANTEED_FULL", "POSSIBLE_NOT_GUARANTEED", "IMPOSSIBLE_FULL"), 0),
-                 "first_not_guaranteed_index": None} if spec is not None else None)
+    aperture = ({"time_basis": "CAPTURE_NATIVE", **new_aperture_counts()}
+                if spec is not None else None)
+    channel_specs = (channel_aperture_spec(receipt["channel_aperture_gate"], len(points))
+                     if "channel_aperture_gate" in receipt else None)
 
     def result(status, **fields):
         if aperture is not None:
             fields["aperture_gate"] = aperture
             if aperture["first_not_guaranteed_index"] is not None:
+                status = "INCOMPATIBLE"
+        if channel_specs is not None:
+            ref, _, summaries = channel_specs
+            for v in summaries.values():
+                if "status" not in v:
+                    v["status"] = ("GUARANTEED_FULL" if v["first_not_guaranteed_index"] is None
+                                   else "NOT_ALL_GUARANTEED")
+            mismatch = setup is not None and (
+                receipt["classic_b1500_setup"]["measurement_channels"] != len(summaries))
+            issues = ["SETUP_AND_CHANNEL_ROSTER_COUNT_DISAGREE"] if mismatch else []
+            fields["channel_aperture_gate"] = {"time_basis": "CAPTURE_NATIVE",
+                                               "reference_channel": ref, "channels": summaries,
+                                               "issues": issues}
+            if issues or any(v["status"] != "GUARANTEED_FULL" for v in summaries.values()):
                 status = "INCOMPATIBLE"
         if setup is not None:
             fields["classic_b1500_setup"] = setup
@@ -172,10 +239,11 @@ def audit(receipt):
             raise ValueError("returned timestamps must be strictly increasing")
         previous_time = t
         if spec is not None:
-            label = aperture_class(t, spec)
-            aperture["counts"][label] += 1
-            if label != "GUARANTEED_FULL" and aperture["first_not_guaranteed_index"] is None:
-                aperture["first_not_guaranteed_index"] = i
+            record_aperture(aperture, t, i, spec)
+        if channel_specs is not None:
+            _, specs, summaries = channel_specs
+            for name, rule in specs.items():
+                record_aperture(summaries[name], t, i, rule)
         excess = t - hold - interval * (i - 1)
         lower = max(0, ceil((excess - lag_high) / interval))
         upper = floor((excess - lag_low) / interval)

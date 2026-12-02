@@ -44,3 +44,18 @@ If both the allowed window and independently justified bounds are in the **same 
 ```
 
 The [EasyEXPERT guide, printed 4-18](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=312) relates the returned Time to the start of ADC integration. Under this optional gate the start lies at the reported timestamp plus any declared start error; it tests the entire interval from that start through the end after the declared positive integration width. The endpoints of the allowed window are inclusive. A start at 0.999 s under this example can fit for a 1 ms integration width, but not for 10 ms. A 10–20 ms width cannot fit at all. The output counts the guaranteed, possible-only and impossible rows without dropping any; only all-guaranteed passes. The per-point envelope is the full Cartesian product of the supplied bounds; possible-only does not establish a common clock/error witness across points. This extension does not measure integration width, infer absolute time, or align a separate strobe, device write, channel or capture. Do not substitute measurement interval or overhead time for integration width.
+
+## Require separate aperture evidence for every named measurement channel
+
+The [EasyEXPERT guide, printed 4-71](https://www.keysight.com/bw/en/assets/9018-05908/user-manuals/9018-05908.pdf#page=365) describes retaining time data for the first-starting measurement channel. Its fast LINEAR exception starts measurements simultaneously, but does not establish identical ADC integration starts or widths. A supplied reference channel must be independently known to match the reported timestamp across the receipt; do not infer it or the sign of integration lag from source-output or measurement ordering.
+
+Instead of the single-reference `aperture_gate`, use:
+
+```json
+"channel_aperture_gate":{"time_basis":"CAPTURE_NATIVE","window_s":["0","1.005"],
+ "reference_channel":"A","reference_start_error_s":["0","0"],"required_channels":["A","B"],
+ "channel_evidence":{"A":{"relative_start_s":["0","0"],"integration_width_s":["0.002","0.002"]},
+                     "B":{"relative_start_s":["0.006","0.010"],"integration_width_s":["0.002","0.002"]}}}
+```
+
+The start for each channel is the reported stamp plus the declared reference error and independently bounded relative start. A shared reference error is not an independently measured channel skew. At 0.999 s the reference aperture fits but B cannot fit the full interval. Missing evidence for a required channel is not compatible (exit 1); it is not imputed, including in fast mode. Every required channel and visible row must be guaranteed under the declared envelopes. The supplied roster and bounds are not authenticated by this check. If a Classic setup is also declared, its measurement-channel count must match the required roster. This is not a test for inter-channel overlap, synchronized sample times, clock alignment, or a reconstructed physical integration trajectory.
