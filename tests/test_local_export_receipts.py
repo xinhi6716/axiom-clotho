@@ -3,6 +3,7 @@
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -183,3 +184,30 @@ class ReceiptTest(unittest.TestCase):
         d["planned"][1]["expected_result_ids"] = ["r2", "different"]
         self.assertEqual(self.cli(d, *both_pins).returncode, 2)
         self.assertEqual(self.cli(d, *count_pin).returncode, 1)
+
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes unavailable on this platform")
+    def test_manifest_fifo_with_no_writer_fails_without_hanging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            os.mkfifo(path)
+            p = subprocess.run([sys.executable, str(TOOL), str(path)],
+                               text=True, capture_output=True, timeout=3)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("must be a regular file", p.stderr)
+            self.assertEqual(p.stdout, "")
+
+    def test_regular_manifest_at_budget_preserves_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            data = json.dumps(BASE).encode("utf-8-sig")
+            path.write_bytes(data.ljust(64 * 1024))
+            cmd = [sys.executable, str(TOOL), str(path)]
+            good = subprocess.run(cmd, text=True, capture_output=True, timeout=3)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertTrue(json.loads(good.stdout)["complete"])
+            path.write_bytes(data.ljust(64 * 1024 + 1))
+            bad = subprocess.run(cmd, text=True, capture_output=True, timeout=3)
+            self.assertEqual(bad.returncode, 2, bad.stderr)
+            self.assertIn("exceeds 64 KiB", bad.stderr)
+            self.assertEqual(bad.stdout, "")

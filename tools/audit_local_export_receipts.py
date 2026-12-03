@@ -6,8 +6,10 @@ import argparse
 from collections import defaultdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 
 
 CAP = 64 * 1024
@@ -172,6 +174,38 @@ def reconcile(data: dict, expected_plan_sha256: str | None = None, *,
                if plan_digest is not None else {})}
 
 
+def read_manifest(path: Path) -> bytes:
+    """Read a bounded regular-file snapshot, not a stream or special device."""
+    def fingerprint(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    selected = path.lstat()
+    if not stat.S_ISREG(selected.st_mode):
+        raise ValueError("receipt manifest must be a regular file, not a link or stream")
+    if selected.st_size > CAP:
+        raise ValueError("receipt manifest exceeds 64 KiB")
+    # O_NONBLOCK prevents a concurrent last-component swap to a FIFO from
+    # blocking before fstat; named links are rejected even when flags lack support.
+    flags = (os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) |
+             getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    fd = os.open(path, flags)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or fingerprint(selected) != fingerprint(opened):
+            raise ValueError("receipt manifest changed before it could be read")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(CAP + 1)
+        if len(raw) > CAP:
+            raise ValueError("receipt manifest exceeds 64 KiB")
+        if (len(raw) != opened.st_size or fingerprint(opened) != fingerprint(os.fstat(fd)) or
+                fingerprint(opened) != fingerprint(path.lstat())):
+            raise ValueError("receipt manifest changed while being read")
+        return raw
+    finally:
+        os.close(fd)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
@@ -183,10 +217,7 @@ def main() -> int:
                         "does not pin logical result identifiers")
     args = p.parse_args()
     try:
-        with args.manifest.open("rb") as f:
-            raw = f.read(CAP + 1)
-        if len(raw) > CAP:
-            raise ValueError("receipt manifest exceeds 64 KiB")
+        raw = read_manifest(args.manifest)
         report = reconcile(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
                            args.expected_result_plan_sha256,
                            expected_attempt_count_plan_sha256=args.expected_attempt_count_plan_sha256)
