@@ -682,7 +682,8 @@ function updateRowComparison(){
   $('comparePin').disabled=!current;
   $('compareClear').disabled=!anchor;
   const active=!!(anchor&&current);
-  $('compareChanged').disabled=$('compareEscaped').disabled=!active;
+  $('compareChanged').disabled=$('compareEscaped').disabled=$('compareExport').disabled=!active;
+  $('compareExportStatus').textContent='';
   $('comparisonTable').hidden=!active;
   if(!active){
     $('comparisonTable').replaceChildren();
@@ -837,6 +838,33 @@ function downloadText(text,mime,filename){
   a.href=url;a.download=filename;
   try{a.click();}finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
 }
+$('compareExport').onclick=()=>{
+  const pinned=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
+  if(!pinned||!current)return;
+  const maxColumns=10000, maxText=2*1024*1024, status=$('compareExportStatus');
+  status.textContent='';
+  const location=(row,index)=>({record:index+1,sourceLines:[row.firstLine,row.lastLine]});
+  const manifest={schema:'clotho.csv3d.record-comparison.v1',
+    source:{kind:dataset.kind?'synthetic-demo':'upload',name:dataset.name,encoding:dataset.encoding||null,
+      byteIdentity:dataset.byteIdentity,headerLines:[dataset.header.firstLine,dataset.header.lastLine],
+      delimiter:dataset.parsing.delimiter},
+    comparison:'exact-decoded-csv-field-text',pinned:location(pinned,compareAnchor),current:location(current,sourceFocus)};
+  const header=JSON.stringify(manifest).slice(0,-1)+',"columns":[';
+  const tooLarge=()=>{status.textContent='比較內容超過匯出容量上限，未下載任何部分。可改用單列紀錄 JSON。';};
+  if(dataset.originalNames.length>maxColumns||header.length+3>maxText){tooLarge();return;}
+  const member=value=>({present:value!==undefined,value:value??null,missingForAnalysis:value===undefined?null:missing(value)});
+  const parts=[header]; let size=header.length+3;
+  for(let i=0;i<dataset.originalNames.length;i++){
+    const name=dataset.originalNames[i], a=pinned.row[i], b=current.row[i];
+    if(size+name.length+(a?.length??0)+(b?.length??0)>maxText){tooLarge();return;}
+    const column=(i?',':'')+JSON.stringify({column:i+1,header:name,pinned:member(a),current:member(b),changed:a!==b});
+    size+=column.length;
+    if(size>maxText){tooLarge();return;}
+    parts.push(column);
+  }
+  parts.push(']}\n');
+  downloadText(parts.join(''),'application/json','Clotho_3D_compare_'+manifest.pinned.record+'_'+manifest.current.record+'.json');
+};
 $('sampleCsv').onclick=()=>{
   if(!dataset?.sampleCsv)return;
   const filename=dataset.kind==='sweep'?'3d_sweep_demo.csv':'3d_sensor_demo.csv';

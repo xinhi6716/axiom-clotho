@@ -80,6 +80,8 @@
 <label><input id="compareChanged" type="checkbox" checked disabled>只顯示不同欄位</label>
 <label><input id="compareEscaped" type="checkbox" aria-controls="comparisonTable" aria-describedby="compareEscapeHelp" disabled>顯示不可見字元</label>
 <small id="compareEscapeHelp">顯示 CSV 解析後的文字，不是檔案原始位元組。<code>""</code> 是空字串，<code>\u0020</code> 是空格，<code>\n</code> 是換行；未加引號的欄位會先修剪首尾空白。</small>
+<button id="compareExport" type="button" disabled title="匯出兩列的全部解析欄位，包含未顯示的欄位；分享前請檢查內容">匯出兩列比較 JSON</button>
+<p id="compareExportStatus" role="status"></p>
 <p id="compareStatus" role="status"></p>
 <button id="comparePrev" type="button" aria-controls="comparisonTable" disabled>上一組比較欄位</button>
 <button id="compareNext" type="button" aria-controls="comparisonTable" disabled>下一組比較欄位</button>
