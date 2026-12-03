@@ -69,6 +69,26 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(process.returncode, code, process.stderr)
         return json.loads(process.stdout) if process.stdout else process.stderr
 
+    def test_path_receipt_uses_same_bounded_snapshot_as_receipt_audit(self):
+        raw = b"\xef\xbb\xbf" + json.dumps(self.data).encode("utf-8")
+        raw += b" " * (module.CAP - len(raw))
+        self.assertTrue(self.run_tool(0, raw=raw, manifest_hash=hashlib.sha256(raw).hexdigest())["complete"])
+        self.assertIn("64 KiB", self.run_tool(2, raw=raw + b" "))
+
+    def test_manifest_path_special_files_reject_before_payload_open(self):
+        self.manifest.write_text(json.dumps(self.data))
+        link, fifo = self.root / "linked.json", self.root / "feed.json"
+        link.symlink_to(self.manifest)
+        os.mkfifo(fifo)
+        for path in (link, fifo, self.root):
+            with self.subTest(path=path):
+                out = subprocess.run(
+                    [sys.executable, str(TOOL), str(path), str(self.root / "absent")],
+                    capture_output=True, text=True, timeout=3,
+                )
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("regular file", out.stderr)
+
     def test_minimum_sizes_reject_hash_verified_empty_placeholder(self):
         path = self.payload / "record.bin"
         path.write_bytes(b"")

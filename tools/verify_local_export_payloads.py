@@ -10,9 +10,9 @@ from pathlib import Path
 import stat
 
 if __package__:
-    from .audit_local_export_receipts import CAP, SHA, reconcile, unique_keys
+    from .audit_local_export_receipts import CAP, SHA, read_manifest, reconcile, unique_keys
 else:
-    from audit_local_export_receipts import CAP, SHA, reconcile, unique_keys
+    from audit_local_export_receipts import CAP, SHA, read_manifest, reconcile, unique_keys
 
 
 def signature(status: os.stat_result) -> tuple[int, ...]:
@@ -348,8 +348,7 @@ def main() -> int:
     minimums = {kind: n for kind, n in (("native", args.minimum_native_bytes),
                                       ("csv", args.minimum_csv_bytes)) if n is not None}
     try:
-        with args.manifest.open("rb") as stream:
-            raw = stream.read(CAP + 1)
+        raw = read_manifest(args.manifest)
         report = verify_manifest_bytes(
             raw, args.payload_dir, strict_inventory=args.strict_inventory,
             distinct_files=args.distinct_files, distinct_content=args.distinct_content,
