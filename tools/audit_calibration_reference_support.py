@@ -667,6 +667,27 @@ def frozen_probe_sources(raw, digest, mandatory):
     return group_at
 
 
+def frozen_probe_source_costs(raw, digest, groups):
+    """Read one strictly positive additive loss cost per declared source."""
+    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError("probe source costs SHA-256 invalid or mismatched")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != ["source_id", "loss_cost"]:
+        raise ValueError("probe source costs: expected header source_id,loss_cost")
+    costs = {}
+    for row in reader:
+        if len(row) != 2 or row[0] not in groups or row[0] in costs:
+            raise ValueError(f"probe source costs line {reader.line_num}: unexpected or duplicate source")
+        cost = exact_decimal(row[1], "probe source loss cost")
+        if cost <= 0:
+            raise ValueError("probe source loss cost must be strictly positive")
+        costs[row[0]] = cost
+    if costs.keys() != groups:
+        raise ValueError("probe source costs must list every mandatory source")
+    return costs
+
+
 def worst_after_one_probe_source_loss(support, group_at):
     """Examine endpoints and possible surviving Voronoi boundaries exactly."""
     if not support or len(set(group_at.values())) < 2:
@@ -737,6 +758,22 @@ def repair_with_independent_source(support, group_at, optional, distance):
 
 def minimum_probe_source_coverage(support, group_at, distance):
     """Exact minimum number of distinct covering sources on closed target support."""
+    return _minimum_probe_source_cost(support, group_at, distance, None)
+
+
+def minimum_probe_source_failure_cost(support, group_at, distance, costs):
+    """Smallest additive source loss cost sufficient to break closed-distance coverage.
+
+    Coverage holds after every loss set with total declared cost strictly below
+    this threshold. Equality breaks it at the returned witness. This is a
+    deterministic fault model, not a probability or evidence of independence.
+    """
+    if costs.keys() != set(group_at.values()) or any(cost <= 0 for cost in costs.values()):
+        raise ValueError("strictly positive loss costs required for every declared source")
+    return _minimum_probe_source_cost(support, group_at, distance, costs)
+
+
+def _minimum_probe_source_cost(support, group_at, distance, costs):
     if not support:
         return None
     starts, ends = {}, {}
@@ -748,20 +785,24 @@ def minimum_probe_source_coverage(support, group_at, distance):
         enters[lo] += 1
         leaves[hi] += 1
     events = sorted(starts.keys() | ends.keys() | enters.keys() | leaves.keys())
-    counts, open_targets, best = Counter(), 0, None
+    counts, open_targets, best, cost = Counter(), 0, None, 0
 
     def check(x):
         nonlocal best
-        if open_targets and (best is None or len(counts) < best[0]):
-            best = len(counts), x
+        if open_targets and (best is None or cost < best[0]):
+            best = cost, x
 
     for i, x in enumerate(events):
         open_targets += enters[x]
-        counts.update(starts.get(x, ()))
+        for group in starts.get(x, ()):
+            if not counts[group]:
+                cost += 1 if costs is None else costs[group]
+            counts[group] += 1
         check(x)
         for group in ends.get(x, ()):
             counts[group] -= 1
             if not counts[group]:
+                cost -= 1 if costs is None else costs[group]
                 del counts[group]
         open_targets -= leaves[x]
         if open_targets and i+1 < len(events):
@@ -824,7 +865,12 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
           probe_grid_audit_reservations=False, probe_source_groups_raw=None,
           probe_source_groups_sha256=None, plan_independent_probe_source=False,
-          audit_probe_source_loss_budget=False, probe_source_loss_radius=None):
+          audit_probe_source_loss_budget=False, probe_source_loss_radius=None,
+          probe_source_costs_raw=None, probe_source_costs_sha256=None):
+    if (probe_source_costs_raw is None) != (probe_source_costs_sha256 is None):
+        raise ValueError("probe source costs require a file and its SHA-256")
+    if probe_source_costs_raw is not None and probe_source_groups_raw is None:
+        raise ValueError("probe source costs require pinned source groups")
     if (probe_source_groups_raw is None) != (probe_source_groups_sha256 is None):
         raise ValueError("probe source groups require a file and its SHA-256")
     if plan_independent_probe_source and probe_source_groups_raw is None:
@@ -1149,6 +1195,22 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                     "target_offset_witness_exact": None if target_witness is None else str(target_witness),
                     "losing_all_of_these_sources_breaks_coverage": covering,
                 }
+            if probe_source_costs_raw is not None:
+                costs = frozen_probe_source_costs(probe_source_costs_raw, probe_source_costs_sha256, groups)
+                cost_result = (None if invalid_reservations else
+                               minimum_probe_source_failure_cost(target, group_at, distance, costs))
+                amount, point, lost_ids = cost_result if cost_result is not None else (None, None, [])
+                report["probe_grid_plan"]["reserved_source_loss_cost_threshold"] = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "NOMINAL_GAP" if amount == 0 else "FINITE_UNDER_DECLARED_COST_MODEL"),
+                    "source_costs_sha256": probe_source_costs_sha256,
+                    "minimum_breaking_loss_cost_exact": None if amount is None else str(amount),
+                    "target_offset_witness_exact": None if point is None else str(point),
+                    "lost_source_witness_ids": lost_ids,
+                    "guarantee": (None if amount is None else
+                                  "coverage survives every loss set with additive cost below threshold"),
+                }
             if probe_source_loss_radius is not None:
                 k = probe_source_loss_radius
                 r = None if invalid_reservations else robust_radius_after_source_losses(target, group_at, k)
@@ -1250,6 +1312,9 @@ def main(argv=None):
                         help="audit the number of distinct source losses a fixed roster can tolerate")
     parser.add_argument("--probe-source-loss-radius", metavar="K", type=int,
                         help="find the exact worst radius of the fixed roster under up to K source losses")
+    parser.add_argument("--probe-source-costs", type=Path, metavar="CSV",
+                        help="find the least additive cost of coherent losses that break coverage")
+    parser.add_argument("--probe-source-costs-sha256", metavar="SHA256")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1276,7 +1341,10 @@ def main(argv=None):
                        probe_source_groups_sha256=args.probe_source_groups_sha256,
                        plan_independent_probe_source=args.plan_independent_probe_source,
                        audit_probe_source_loss_budget=args.audit_probe_source_loss_budget,
-                       probe_source_loss_radius=args.probe_source_loss_radius)
+                       probe_source_loss_radius=args.probe_source_loss_radius,
+                       probe_source_costs_raw=(args.probe_source_costs.read_bytes()
+                                               if args.probe_source_costs else None),
+                       probe_source_costs_sha256=args.probe_source_costs_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
