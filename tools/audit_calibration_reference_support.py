@@ -944,6 +944,51 @@ def single_source_exposure_ledger(support, group_at, distance):
     return total_width, entries.pop(nominal), entries
 
 
+def source_loss_exposure_envelope(support, group_at, distance, losses):
+    """Exact pointwise union of gaps under up to K declared source outages.
+
+    Return nominal gaps and newly vulnerable pieces separately. The loss set
+    making a point fail may differ across points; this is not one global outage.
+    Pieces carry explicit endpoint membership and can include singletons.
+    """
+    if distance < 0 or type(losses) is not int or losses < 0:
+        raise ValueError("nonnegative probe distance and integer source loss count required")
+    starts, ends = {}, {}
+    enters, leaves = Counter(), Counter()
+    for x, source in group_at.items():
+        starts.setdefault(x-distance, []).append(source)
+        ends.setdefault(x+distance, []).append(source)
+    for lo, hi in support:
+        enters[lo] += 1
+        leaves[hi] += 1
+    events = sorted(starts.keys() | ends.keys() | enters.keys() | leaves.keys())
+    nominal, vulnerable = [], []
+    counts, targets = Counter(), 0
+
+    def collect(lo, hi, closed):
+        if not targets or len(counts) > losses:
+            return
+        pieces = vulnerable if counts else nominal
+        if pieces and pieces[-1][1] == lo and (pieces[-1][3] or closed):
+            a, _, ac, _ = pieces[-1]
+            pieces[-1] = (a, hi, ac, closed)
+        else:
+            pieces.append((lo, hi, closed, closed))
+
+    for i, x in enumerate(events):
+        targets += enters[x]
+        counts.update(starts.get(x, ()))
+        collect(x, x, True)
+        for source in ends.get(x, ()):
+            counts[source] -= 1
+            if not counts[source]:
+                del counts[source]
+        targets -= leaves[x]
+        if i+1 < len(events):
+            collect(x, events[i+1], False)
+    return nominal, vulnerable
+
+
 def robust_radius_after_source_losses(support, group_at, losses):
     """Return exact worst nearest-survivor radius and a coherent failure witness."""
     groups = set(group_at.values())
@@ -1001,7 +1046,11 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_source_costs_raw=None, probe_source_costs_sha256=None,
           probe_source_outage_raw=None, probe_source_outage_sha256=None,
           probe_source_restoration_costs_raw=None, probe_source_restoration_costs_sha256=None,
-          audit_single_source_exposure=False):
+          audit_single_source_exposure=False, probe_source_exposure_losses=None):
+    if probe_source_exposure_losses is not None and (
+            type(probe_source_exposure_losses) is not int or probe_source_exposure_losses < 0
+            or probe_source_groups_raw is None):
+        raise ValueError("source exposure envelope requires a nonnegative count and pinned source groups")
     if audit_single_source_exposure and probe_source_groups_raw is None:
         raise ValueError("single-source exposure requires pinned probe source groups")
     if (probe_source_restoration_costs_raw is None) != (probe_source_restoration_costs_sha256 is None):
@@ -1353,6 +1402,30 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                         ],
                     )
                 report["probe_grid_plan"]["reserved_single_source_exposure"] = exposure
+            if probe_source_exposure_losses is not None:
+                k = probe_source_exposure_losses
+                envelope = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "EXACT_POINTWISE_OUTAGE_UNION"),
+                    "source_groups_sha256": probe_source_groups_sha256,
+                    "requested_max_source_losses": k,
+                    "max_distance_exact": str(distance),
+                }
+                if target and not invalid_reservations:
+                    nominal, vulnerable = source_loss_exposure_envelope(target, group_at, distance, k)
+
+                    def exposure_pieces(pieces):
+                        return {
+                            "offset_width_exact": str(sum(hi-lo for lo, hi, _, _ in pieces)),
+                            "intervals": [{"lower_exact": str(lo), "upper_exact": str(hi),
+                                           "lower_closed": lc, "upper_closed": hc}
+                                          for lo, hi, lc, hc in pieces],
+                        }
+
+                    envelope.update(nominal_gaps=exposure_pieces(nominal),
+                                    newly_vulnerable=exposure_pieces(vulnerable))
+                report["probe_grid_plan"]["reserved_source_loss_exposure_envelope"] = envelope
             if probe_source_outage_raw is not None:
                 failed_groups = frozen_probe_source_outage(
                     probe_source_outage_raw, probe_source_outage_sha256, groups)
@@ -1525,6 +1598,8 @@ def main(argv=None):
                         help="audit the number of distinct source losses a fixed roster can tolerate")
     parser.add_argument("--audit-single-source-exposure", action="store_true",
                         help="audit new gaps contributed by each coherent single-source outage")
+    parser.add_argument("--probe-source-exposure-losses", metavar="K", type=int,
+                        help="map the exact pointwise union of offsets that fail under up to K source losses")
     parser.add_argument("--probe-source-loss-radius", metavar="K", type=int,
                         help="find the exact worst radius of the fixed roster under up to K source losses")
     parser.add_argument("--probe-source-costs", type=Path, metavar="CSV",
@@ -1572,7 +1647,8 @@ def main(argv=None):
                        probe_source_restoration_costs_raw=(args.probe_source_restoration_costs.read_bytes()
                                                            if args.probe_source_restoration_costs else None),
                        probe_source_restoration_costs_sha256=args.probe_source_restoration_costs_sha256,
-                       audit_single_source_exposure=args.audit_single_source_exposure)
+                       audit_single_source_exposure=args.audit_single_source_exposure,
+                       probe_source_exposure_losses=args.probe_source_exposure_losses)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
