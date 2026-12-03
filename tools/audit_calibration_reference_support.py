@@ -667,21 +667,21 @@ def frozen_probe_sources(raw, digest, mandatory):
     return group_at
 
 
-def frozen_probe_source_costs(raw, digest, groups):
+def frozen_probe_source_costs(raw, digest, groups, *, cost_column="loss_cost"):
     """Read one strictly positive additive loss cost per declared source."""
     if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
             or hashlib.sha256(raw).hexdigest() != digest):
         raise ValueError("probe source costs SHA-256 invalid or mismatched")
     reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    if next(reader, None) != ["source_id", "loss_cost"]:
-        raise ValueError("probe source costs: expected header source_id,loss_cost")
+    if next(reader, None) != ["source_id", cost_column]:
+        raise ValueError(f"probe source costs: expected header source_id,{cost_column}")
     costs = {}
     for row in reader:
         if len(row) != 2 or row[0] not in groups or row[0] in costs:
             raise ValueError(f"probe source costs line {reader.line_num}: unexpected or duplicate source")
-        cost = exact_decimal(row[1], "probe source loss cost")
+        cost = exact_decimal(row[1], f"probe source {cost_column}")
         if cost <= 0:
-            raise ValueError("probe source loss cost must be strictly positive")
+            raise ValueError(f"probe source {cost_column} must be strictly positive")
         costs[row[0]] = cost
     if costs.keys() != groups:
         raise ValueError("probe source costs must list every mandatory source")
@@ -731,6 +731,35 @@ def uncovered_after_named_probe_source_loss(support, group_at, distance, failed)
         if cursor < hi or (cursor == hi and left_closed):
             uncovered.append((cursor, hi, left_closed, True))
     return uncovered
+
+
+def minimum_named_probe_source_restoration(support, group_at, distance, failed, costs):
+    """Cheapest whole-source restoration under declared additive case costs.
+
+    Evaluate only fixed-roster closed-radius coverage. The search is bounded and
+    exact; ties use the lexicographically first sorted roster of restored IDs.
+    """
+    groups = set(group_at.values())
+    if not failed <= groups or costs.keys() != groups or any(v <= 0 for v in costs.values()):
+        raise ValueError("restoration requires known failed sources and complete positive costs")
+    if len(failed) > 12 or len(group_at) > 256 or len(support) > 256:
+        raise ValueError("exact restoration limited to 12 failed sources, 256 probes and 256 target pieces")
+    nominal_gap = uncovered_after_named_probe_source_loss(support, group_at, distance, set())
+    if nominal_gap:
+        lo, hi, closed, _ = nominal_gap[0]
+        return None, (), lo if closed else (lo + hi) / 2
+    ordered = sorted(failed)
+    best = (sum(costs[g] for g in ordered), tuple(ordered))
+    for bits in range(1 << len(ordered)):
+        chosen = tuple(g for i, g in enumerate(ordered) if bits & (1 << i))
+        candidate = (sum((costs[g] for g in chosen), Fraction(0)), chosen)
+        if candidate >= best:
+            continue
+        if not uncovered_after_named_probe_source_loss(support, group_at, distance, failed - set(chosen)):
+            best = candidate
+            if not chosen:
+                break   # All declared costs strictly positive.
+    return best[0], best[1], None
 
 
 def worst_after_one_probe_source_loss(support, group_at):
@@ -912,7 +941,12 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_source_groups_sha256=None, plan_independent_probe_source=False,
           audit_probe_source_loss_budget=False, probe_source_loss_radius=None,
           probe_source_costs_raw=None, probe_source_costs_sha256=None,
-          probe_source_outage_raw=None, probe_source_outage_sha256=None):
+          probe_source_outage_raw=None, probe_source_outage_sha256=None,
+          probe_source_restoration_costs_raw=None, probe_source_restoration_costs_sha256=None):
+    if (probe_source_restoration_costs_raw is None) != (probe_source_restoration_costs_sha256 is None):
+        raise ValueError("source restoration costs require a file and its SHA-256")
+    if probe_source_restoration_costs_raw is not None and probe_source_outage_raw is None:
+        raise ValueError("source restoration costs require a pinned source outage")
     if (probe_source_outage_raw is None) != (probe_source_outage_sha256 is None):
         raise ValueError("probe source outage requires a file and its SHA-256")
     if probe_source_outage_raw is not None and probe_source_groups_raw is None:
@@ -1255,6 +1289,25 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                     ],
                     "first_uncovered_witness_exact": None if witness is None else str(witness),
                 }
+                if probe_source_restoration_costs_raw is not None:
+                    restoration_costs = frozen_probe_source_costs(
+                        probe_source_restoration_costs_raw, probe_source_restoration_costs_sha256,
+                        groups, cost_column="restore_cost")
+                    amount, restored, residual = ((None, (), None) if invalid_reservations or not target else
+                        minimum_named_probe_source_restoration(
+                            target, group_at, distance, failed_groups, restoration_costs))
+                    report["probe_grid_plan"]["reserved_outage_restoration"] = {
+                        "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                                   "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                                   "IMPOSSIBLE_NOMINAL_GAP" if amount is None else
+                                   "EXACT_RESTORATION"),
+                        "outage_sha256": probe_source_outage_sha256,
+                        "restoration_costs_sha256": probe_source_restoration_costs_sha256,
+                        "minimum_restore_cost_exact": None if amount is None else str(amount),
+                        "restored_source_ids": list(restored),
+                        "uncovered_even_with_all_sources_witness_exact": (
+                            None if residual is None else str(residual)),
+                    }
             if audit_probe_source_loss_budget:
                 coverage = (None if invalid_reservations else
                             minimum_probe_source_coverage(target, group_at, distance))
@@ -1391,6 +1444,9 @@ def main(argv=None):
     parser.add_argument("--probe-source-outage", type=Path, metavar="CSV",
                         help="replay an explicit frozen set of failed mandatory probe sources")
     parser.add_argument("--probe-source-outage-sha256", metavar="SHA256")
+    parser.add_argument("--probe-source-restoration-costs", type=Path, metavar="CSV",
+                        help="optimize exact whole-source restoration for a pinned outage (source_id,restore_cost)")
+    parser.add_argument("--probe-source-restoration-costs-sha256", metavar="SHA256")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1423,7 +1479,10 @@ def main(argv=None):
                        probe_source_costs_sha256=args.probe_source_costs_sha256,
                        probe_source_outage_raw=(args.probe_source_outage.read_bytes()
                                                 if args.probe_source_outage else None),
-                       probe_source_outage_sha256=args.probe_source_outage_sha256)
+                       probe_source_outage_sha256=args.probe_source_outage_sha256,
+                       probe_source_restoration_costs_raw=(args.probe_source_restoration_costs.read_bytes()
+                                                           if args.probe_source_restoration_costs else None),
+                       probe_source_restoration_costs_sha256=args.probe_source_restoration_costs_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
