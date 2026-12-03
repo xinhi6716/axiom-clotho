@@ -1,0 +1,128 @@
+import hashlib
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools import audit_trace_split_provenance as provenance
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def raw(header, rows):
+    return (header + "\n" + "".join(",".join(row) + "\n" for row in rows)).encode()
+
+
+def manifests(rows, reverse=False):
+    dr = raw("split,trace_id,trace_sha256", [row[:3] for row in rows])
+    dd = [(s, t, n, d) for s, t, _, n, d in rows]
+    dv = raw("split,trace_id,device_namespace,device_id", dd[::-1] if reverse else dd)
+    return dr, digest(dr), dv, digest(dv)
+
+
+class ProvenanceAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.h1 = digest(b"a")
+        self.h2 = digest(b"b")
+        self.base = [("train", "a.csv", self.h1, "lot1", "device1"),
+                     ("test", "b.csv", self.h2, "lot2", "device1")]
+
+    def test_match_is_by_trace_and_split_not_row_order(self):
+        answer = provenance.audit(*manifests(self.base, reverse=True))
+        self.assertTrue(answer["no_declared_conflicts"])
+        self.assertEqual(answer["matched_trace_rows_by_split"], {"test": 1, "train": 1})
+        self.assertIn("NOT_VERIFIED", answer["scope"])
+
+    def test_roster_and_each_independent_hash_must_match(self):
+        dr, hd, dv, hv = manifests(self.base)
+        for args in [(dr, "0"*64, dv, hv), (dr, hd, dv, "0"*64)]:
+            with self.assertRaisesRegex(ValueError, "external pin"):
+                provenance.audit(*args)
+        for changed in [dv.replace(b"b.csv", b"c.csv"),
+                        dv.replace(b"test,b.csv", b"validation,b.csv")]:
+            with self.assertRaisesRegex(ValueError, "1 digest-only and 1 device-only"):
+                provenance.audit(dr, hd, changed, digest(changed))
+
+    def test_rejects_conflicting_attributes_for_same_logical_trace(self):
+        row = ("validation", "a.csv", self.h1, "lot2", "device1")
+        with self.assertRaisesRegex(ValueError, "different device keys"):
+            provenance.audit(*manifests(self.base + [row]))
+        row = ("validation", "a.csv", self.h2, "lot1", "device1")
+        with self.assertRaisesRegex(ValueError, "different trace digests"):
+            provenance.audit(*manifests(self.base + [row]))
+
+    def test_reports_same_digest_under_different_devices_within_one_split(self):
+        rows = self.base + [("train", "copy.csv", self.h1, "lot2", "device2")]
+        response = provenance.audit(*manifests(rows))
+        self.assertFalse(response["no_declared_conflicts"])
+        self.assertEqual(response["cross_split_digest_group_count"], 0)
+        self.assertEqual(response["cross_split_device_key_count"], 0)
+        self.assertEqual(response["digest_groups_with_multiple_declared_device_keys"], [{
+            "trace_sha256": self.h1, "different_device_keys_cross_splits": False,
+            "declared_devices": [
+                {"device_namespace": "lot1", "device_id": "device1",
+                 "trace_ids_by_split": {"train": ["a.csv"]}},
+                {"device_namespace": "lot2", "device_id": "device2",
+                 "trace_ids_by_split": {"train": ["copy.csv"]}},
+            ],
+        }])
+
+    def test_pairwise_oracle_on_all_small_assignments(self):
+        splits = ["train", "train", "test", "test"]
+        hashes = [self.h1, self.h2]
+        devices = [("lot1", "d"), ("lot2", "d"), ("lot2", "e")]
+        assignments = list(itertools.product(hashes, devices))
+        for chosen in itertools.product(assignments, repeat=len(splits)):
+            rows = [(s, f"trace{i}", h, *key) for i, (s, (h, key))
+                    in enumerate(zip(splits, chosen))]
+            groups, cross_digest, cross_device, mixed_cross = set(), set(), set(), set()
+            for a, b in itertools.combinations(rows, 2):
+                if a[2] == b[2] and a[3:] != b[3:]:
+                    groups.add(a[2])
+                    if a[0] != b[0]:
+                        mixed_cross.add(a[2])
+                if a[0] != b[0]:
+                    if a[2] == b[2]:
+                        cross_digest.add(a[2])
+                    if a[3:] == b[3:]:
+                        cross_device.add(a[3:])
+            out = provenance.audit(*manifests(rows, reverse=True))
+            self.assertEqual(out["cross_split_digest_group_count"], len(cross_digest))
+            self.assertEqual(out["cross_split_device_key_count"], len(cross_device))
+            self.assertEqual(out["cross_split_digest_groups_with_different_device_keys"],
+                             len(mixed_cross))
+            self.assertEqual({g["trace_sha256"] for g in
+                              out["digest_groups_with_multiple_declared_device_keys"]}, groups)
+            self.assertEqual(out["no_declared_conflicts"],
+                             not (groups or cross_digest or cross_device))
+
+    def test_script_status_and_machine_readable_report(self):
+        script = Path(provenance.__file__).resolve()
+        with tempfile.TemporaryDirectory() as d:
+            dr_path, dv_path = Path(d) / "dig.csv", Path(d) / "dev.csv"
+            for rows, pin_bad, status in [(self.base, False, 0),
+                                          (self.base + [("train", "c.csv", self.h2, "lot1", "d")],
+                                           False, 1),
+                                          (self.base, True, 2)]:
+                dr, hd, dv, hv = manifests(rows, reverse=True)
+                dr_path.write_bytes(dr)
+                dv_path.write_bytes(dv)
+                got = subprocess.run([sys.executable, str(script),
+                                      "--digests", str(dr_path), "--digests-sha256", hd,
+                                      "--devices", str(dv_path), "--devices-sha256",
+                                      "0"*64 if pin_bad else hv], capture_output=True, text=True)
+                self.assertEqual(got.returncode, status, got.stderr)
+                if status == 2:
+                    self.assertIn("external pin", got.stderr)
+                    self.assertEqual(got.stdout, "")
+                else:
+                    self.assertEqual(json.loads(got.stdout)["no_declared_conflicts"], status == 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
