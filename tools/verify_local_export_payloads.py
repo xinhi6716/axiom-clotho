@@ -336,6 +336,28 @@ def verify_manifest_bytes(raw: bytes, payload_dir: Path, *,
     return report
 
 
+def verify_manifest_path(manifest_path: Path, payload_dir: Path, *,
+                         recheck_manifest_path: bool = False, **options) -> dict:
+    """Optionally compare the current manifest bytes to the verified snapshot."""
+    raw = read_manifest(manifest_path)
+    report = verify_manifest_bytes(raw, payload_dir, **options)
+    if recheck_manifest_path:
+        try:
+            current = read_manifest(manifest_path)
+        except (OSError, ValueError):
+            status = "unavailable_at_recheck"
+        else:
+            status = "unchanged_bytes" if current == raw else "changed_bytes"
+        matched = status == "unchanged_bytes"
+        report["receipt_manifest_path_recheck"] = {
+            "scope": "NAMED_MANIFEST_BYTES_NOT_ATOMIC_CUSTODY",
+            "status": status,
+            "complete": matched,
+        }
+        report["complete"] = report["complete"] and matched
+    return report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
@@ -352,6 +374,8 @@ def main() -> int:
                         help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     parser.add_argument("--expected-manifest-sha256",
                         help="independently stored SHA-256 of the exact final receipt manifest bytes")
+    parser.add_argument("--recheck-manifest-path", action="store_true",
+                        help="re-read the named bounded manifest after checking all payloads")
     parser.add_argument("--max-hash-bytes", type=int,
                         help="limit cumulative declared payload bytes admitted for hashing")
     parser.add_argument("--minimum-native-bytes", type=int,
@@ -362,9 +386,9 @@ def main() -> int:
     minimums = {kind: n for kind, n in (("native", args.minimum_native_bytes),
                                       ("csv", args.minimum_csv_bytes)) if n is not None}
     try:
-        raw = read_manifest(args.manifest)
-        report = verify_manifest_bytes(
-            raw, args.payload_dir, strict_inventory=args.strict_inventory,
+        report = verify_manifest_path(
+            args.manifest, args.payload_dir, recheck_manifest_path=args.recheck_manifest_path,
+            strict_inventory=args.strict_inventory,
             distinct_files=args.distinct_files, distinct_content=args.distinct_content,
             different_paired_formats=args.different_paired_formats,
             expected_plan_sha256=args.expected_result_plan_sha256,

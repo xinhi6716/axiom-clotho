@@ -89,6 +89,45 @@ class PayloadTests(unittest.TestCase):
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("regular file", out.stderr)
 
+    def test_manifest_path_recheck_does_not_reuse_initial_digest(self):
+        original = module.verify
+        raw = json.dumps(self.data).encode()
+        expected = hashlib.sha256(raw).hexdigest()
+        for action, state in [
+            ("same", "unchanged_bytes"),
+            ("changed", "changed_bytes"),
+            ("missing", "unavailable_at_recheck"),
+        ]:
+            with self.subTest(action=action):
+                self.manifest.write_bytes(raw)
+
+                def verify_then_replace(*args, **options):
+                    report = original(*args, **options)
+                    if action == "missing":
+                        self.manifest.unlink()
+                    else:
+                        replacement = self.root / "next.json"
+                        replacement.write_bytes(raw + (b" " if action == "changed" else b""))
+                        replacement.replace(self.manifest)
+                    return report
+
+                with patch.object(module, "verify", side_effect=verify_then_replace):
+                    report = module.verify_manifest_path(
+                        self.manifest, self.payload, recheck_manifest_path=True,
+                        expected_manifest_sha256=expected,
+                    )
+                self.assertTrue(report["receipt_manifest_hash_compared"])
+                self.assertTrue(report["all_declared_payloads_verified"])
+                self.assertEqual(report["receipt_manifest_path_recheck"]["status"], state)
+                self.assertEqual(report["complete"], action == "same")
+
+    def test_manifest_path_recheck_cli(self):
+        self.manifest.write_text(json.dumps(self.data))
+        proc = subprocess.run([sys.executable, str(TOOL), str(self.manifest), str(self.payload),
+                               "--recheck-manifest-path"], capture_output=True, text=True, timeout=4)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["receipt_manifest_path_recheck"]["complete"])
+
     def test_minimum_sizes_reject_hash_verified_empty_placeholder(self):
         path = self.payload / "record.bin"
         path.write_bytes(b"")
