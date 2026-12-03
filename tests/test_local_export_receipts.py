@@ -134,3 +134,52 @@ class ReceiptTest(unittest.TestCase):
             d = self.roster()
             change(d)
             self.assertEqual(self.cli(d).returncode, 2)
+
+    def test_count_only_pin_is_order_independent_and_does_not_bind_result_identity(self):
+        canonical = ('[{"attempt_id":"a","expected_result_count":2,"mode":"application"},'
+                     '{"attempt_id":"c","expected_result_count":1,"mode":"classic"}]')
+        digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+        flag = "--expected-attempt-count-plan-sha256"
+        d = deepcopy(BASE)
+        d["planned"].reverse()
+        d["results"][-1]["result_id"] = "generated-after-acquisition"
+        for row in d["exports"][-2:]:
+            row["result_id"] = "generated-after-acquisition"
+        r = self.cli(d, flag, digest)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        self.assertEqual(report["attempt_count_plan_sha256"], digest)
+        self.assertEqual(report["attempt_count_plan_scope"],
+                         "ATTEMPT_ID_MODE_AND_COUNT_NOT_LOGICAL_RESULT_IDENTITY")
+        self.assertNotIn("result_plan_sha256", report)
+        self.assertNotIn("attempt_count_plan_sha256", json.loads(self.cli(d).stdout))
+
+        # A self-consistent smaller manifest can pass reconciliation, but not the frozen plan.
+        d["planned"][0]["expected_result_count"] = 1
+        d["results"].pop()
+        del d["exports"][-2:]
+        self.assertEqual(self.cli(d).returncode, 0)
+        result = self.cli(d, flag, digest)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("count plan SHA-256", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.cli(BASE, flag, "x"*64).returncode, 2)
+
+    def test_count_only_pin_does_not_weaken_identity_pin_or_skip_failed_attempts(self):
+        canonical = ('[{"attempt_id":"a","expected_result_count":2,"mode":"application"},'
+                     '{"attempt_id":"c","expected_result_count":1,"mode":"classic"}]')
+        digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+        count_pin = ("--expected-attempt-count-plan-sha256", digest)
+        d = self.roster()
+        ids_sha = json.loads(self.cli(d).stdout)["result_plan_sha256"]
+        both_pins = (*count_pin, "--expected-result-plan-sha256", ids_sha)
+        self.assertEqual(self.cli(d, *both_pins).returncode, 0)
+        d["observed"][0]["status"] = "failed"
+        result = self.cli(d, *both_pins)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["attempt_count_plan_sha256"], digest)
+        self.assertIn("failed_attempt", report["attempt_ledger"][0]["problems"])
+        d["planned"][1]["expected_result_ids"] = ["r2", "different"]
+        self.assertEqual(self.cli(d, *both_pins).returncode, 2)
+        self.assertEqual(self.cli(d, *count_pin).returncode, 1)

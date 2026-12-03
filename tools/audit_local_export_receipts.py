@@ -35,7 +35,19 @@ def ident(value: str) -> str:
     return value
 
 
-def reconcile(data: dict, expected_plan_sha256: str | None = None) -> dict:
+def canonical_attempt_count_plan(plan: dict) -> bytes:
+    """Compact ASCII JSON of attempt ID/mode/count objects sorted by attempt ID.
+
+    This pre-acquisition policy intentionally cannot bind opaque result IDs
+    allocated by the instrument later, or any observation or export.
+    """
+    ordered = [{"attempt_id": aid, "mode": mode, "expected_result_count": count}
+               for aid, (mode, count, _) in sorted(plan.items())]
+    return json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def reconcile(data: dict, expected_plan_sha256: str | None = None, *,
+              expected_attempt_count_plan_sha256: str | None = None) -> dict:
     if not isinstance(data, dict) or data.keys() != FIELDS.keys():
         raise ValueError("expected planned, observed, results and exports arrays")
     for name, fields in FIELDS.items():
@@ -71,6 +83,16 @@ def reconcile(data: dict, expected_plan_sha256: str | None = None) -> dict:
         plan[rid] = mode, count, ids
     if not plan:
         raise ValueError("attempt plan must not be empty")
+    count_plan_fields = {}
+    if expected_attempt_count_plan_sha256 is not None:
+        count_plan_digest = hashlib.sha256(canonical_attempt_count_plan(plan)).hexdigest()
+        if (SHA.fullmatch(expected_attempt_count_plan_sha256) is None or
+                count_plan_digest != expected_attempt_count_plan_sha256):
+            raise ValueError("predeclared attempt count plan SHA-256 does not match")
+        count_plan_fields = {
+            "attempt_count_plan_sha256": count_plan_digest,
+            "attempt_count_plan_scope": "ATTEMPT_ID_MODE_AND_COUNT_NOT_LOGICAL_RESULT_IDENTITY",
+        }
     plan_digest = None
     if frozen_ids:
         # Sort only the plan; reconciliation must not hash observations into the prior.
@@ -144,6 +166,7 @@ def reconcile(data: dict, expected_plan_sha256: str | None = None) -> dict:
             "workspace_records": len(workspace), "logical_results": len(results),
             "export_format_receipts": len(files), "attempt_ledger": attempts,
             "complete": not any(item["problems"] for item in attempts),
+            **count_plan_fields,
             **({"result_plan_sha256": plan_digest,
                 "result_plan_hash_compared": expected_plan_sha256 is not None}
                if plan_digest is not None else {})}
@@ -154,6 +177,10 @@ def main() -> int:
     p.add_argument("manifest", type=Path)
     p.add_argument("--expected-result-plan-sha256",
                    help="independently stored SHA-256 of the canonical pre-acquisition result plan")
+    p.add_argument("--expected-attempt-count-plan-sha256",
+                   help="independently stored SHA-256 of compact sorted-key ASCII JSON: "
+                        "list of attempt_id/mode/expected_result_count objects sorted by attempt ID; "
+                        "does not pin logical result identifiers")
     args = p.parse_args()
     try:
         with args.manifest.open("rb") as f:
@@ -161,7 +188,8 @@ def main() -> int:
         if len(raw) > CAP:
             raise ValueError("receipt manifest exceeds 64 KiB")
         report = reconcile(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_keys),
-                           args.expected_result_plan_sha256)
+                           args.expected_result_plan_sha256,
+                           expected_attempt_count_plan_sha256=args.expected_attempt_count_plan_sha256)
         print(json.dumps(report, indent=2))
     except (OSError, ValueError, RecursionError) as exc:
         p.exit(2, f"export receipt reconciliation unavailable: {exc}\n")
