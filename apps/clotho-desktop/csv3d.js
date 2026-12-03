@@ -212,7 +212,7 @@ function updateColumnProfile(){
 const previewPageSize=20;
 let previewColumnStart=0, compareAnchor=-1, compareStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=$('compareNfc').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
   const hasFingerprint=!!byteIdentity?.sha256;
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
@@ -677,12 +677,19 @@ function escapedComparisonValue(value){
   return JSON.stringify(value).replace(/[\p{C}\p{M}\p{Z}\p{Default_Ignorable_Code_Point}]/gu,c=>
     c.split('').map(unit=>'\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
 }
+// Diagnostic only; keep strict equality, source values and export unchanged.
+function compareFieldLabel(a,b,inspectNfc){
+  if(a===b)return '相同';
+  if(!inspectNfc||a===undefined||b===undefined)return '不同';
+  if(a.length>4096||b.length>4096)return '不同（欄位過長，未檢查 NFC）';
+  return a.normalize('NFC')===b.normalize('NFC')?'不同（NFC 等價）':'不同';
+}
 function updateRowComparison(){
   const anchor=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
   $('comparePin').disabled=!current;
   $('compareClear').disabled=!anchor;
   const active=!!(anchor&&current);
-  $('compareChanged').disabled=$('compareEscaped').disabled=$('compareExport').disabled=!active;
+  $('compareChanged').disabled=$('compareEscaped').disabled=$('compareNfc').disabled=$('compareExport').disabled=!active;
   $('compareExportStatus').textContent='';
   $('comparisonTable').hidden=!active;
   if(!active){
@@ -692,7 +699,7 @@ function updateRowComparison(){
     $('comparePrev').disabled=$('compareNext').disabled=true;
     return;
   }
-  const columns=[], changedOnly=$('compareChanged').checked, escaped=$('compareEscaped').checked;
+  const columns=[], changedOnly=$('compareChanged').checked, escaped=$('compareEscaped').checked, inspectNfc=$('compareNfc').checked;
   let difference=0;
   for(let i=0;i<dataset.originalNames.length;i++){
     const changed=anchor.row[i]!==current.row[i];
@@ -721,7 +728,7 @@ function updateRowComparison(){
       cell.style.overflowWrap='anywhere';
       row.append(cell);
     }
-    row.append(el('td',anchor.row[i]===current.row[i]?'相同':'不同')); body.append(row);
+    row.append(el('td',compareFieldLabel(anchor.row[i],current.row[i],inspectNfc))); body.append(row);
   }
   table.replaceChildren(thead,body);
   $('compareStatus').textContent='固定列 '+(compareAnchor+1)+' · '+physicalLines(anchor.firstLine,anchor.lastLine)+
@@ -734,6 +741,7 @@ function updateRowComparison(){
 $('comparePin').onclick=()=>{if(dataset?.data[sourceFocus]){compareAnchor=sourceFocus;compareStart=0;updateRowComparison();}};
 $('compareClear').onclick=()=>{compareAnchor=-1;compareStart=0;updateRowComparison();};
 $('compareEscaped').onchange=updateRowComparison;
+$('compareNfc').onchange=updateRowComparison;
 $('compareChanged').onchange=()=>{compareStart=0;updateRowComparison();};
 $('comparePrev').onclick=()=>{if(!$('comparePrev').disabled){compareStart-=previewPageSize;updateRowComparison();}};
 $('compareNext').onclick=()=>{if(!$('compareNext').disabled){compareStart+=previewPageSize;updateRowComparison();}};

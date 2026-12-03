@@ -1050,10 +1050,29 @@ const demoDownload=async name=>{
   assert.deepEqual(rendered[6],['""','"\\u0020"']);
   assert.deepEqual(rendered[9],['"🙂\\udb40\\udd00"','"🙂"']);
   assert.deepEqual((await recordDownload(2)).decodedFields,beforeEscaping);
+  const comparisonLabels=()=>t('comparisonTable').children[1].children.map(row=>row.children[3].textContent);
+  assert.deepEqual(comparisonLabels(),Array(13).fill('不同'));
+  assert.equal(t('compareNfc').disabled,false);
+  t('compareNfc').checked=true;t('compareNfc').onchange();
+  assert.deepEqual(comparisonLabels().filter(x=>x!=='不同'),['不同（NFC 等價）']);
+  assert.equal(comparisonLabels()[7],'不同（NFC 等價）');
+  assert.match(t('compareStatus').textContent,/不同欄位 13 \/ 13/);
+  const normalizedPair=(await diffDownload(1,2)).columns[7];
+  assert.equal(normalizedPair.changed,true);
+  assert.deepEqual((await recordDownload(2)).decodedFields,beforeEscaping);
+  await importSource('canonical-only.csv',Buffer.from([
+    'x,y,z,a,b,c,d', '1,2,3,Ａ,é,e,', '1,2,3,A,É,é," "',
+  ].join('\n')));
+  jump('1');t('comparePin').click();jump('2');
+  assert.equal(t('compareNfc').checked,false);
+  t('compareNfc').checked=true;t('compareNfc').onchange();
+  assert.deepEqual(comparisonLabels(),Array(4).fill('不同')); // compatibility, case, accents, blank versus space
   const short=' '.repeat(4096), long=short+' ';
   await importSource('oversize-diff.csv',Buffer.from('x,y,z,note\n1,2,3,'+quote(short)+'\n1,2,3,'+quote(long)));
   jump('1');t('comparePin').click();jump('2');
   t('compareEscaped').checked=true;t('compareEscaped').onchange();
+  t('compareNfc').checked=true;t('compareNfc').onchange();
+  assert.deepEqual(comparisonLabels(),['不同（欄位過長，未檢查 NFC）']);
   const [,decodedShort,decodedLong]=t('comparisonTable').children[1].children[0].children;
   assert.equal(JSON.parse(decodedShort.children[0].textContent),short);
   assert.match(decodedLong.children[0].textContent,/文字過長.*下載此列 JSON/);
@@ -1070,6 +1089,8 @@ const demoDownload=async name=>{
   await importSource('fresh.csv',exact);
   assert.equal(t('compareEscaped').disabled,true);
   assert.equal(t('compareEscaped').checked,false);
+  assert.equal(t('compareNfc').checked,false);
+  assert.equal(t('compareNfc').disabled,true);
   assert.equal(t('compareExport').disabled,true);
   assert.equal(t('compareExportStatus').textContent,'');
   assert.equal(t('compareClear').disabled,true);
