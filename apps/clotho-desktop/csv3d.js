@@ -395,7 +395,7 @@ function recalibrate(){
   }
   hint.hidden=!hint.textContent;$('download').disabled=$('provenance').disabled=!n;
   $('exclusionAudit').disabled=$('cohortExport').disabled=false;
-  inspected=sourceFocus=-1;$('pointRow').value='';updateInspector();
+  inspected=sourceFocus=-1;$('pointRow').value=$('sourceLine').value='';updateInspector();
   $('chartTitle').textContent=n?xyz.map(label).join(' × '):'3D 資料圖';
   schedule();
 }
@@ -556,7 +556,7 @@ function updateExcludedNavigation(){
 }
 function updateInspector(){
   const points=graph?.points??[];
-  $('pointJump').disabled=!dataset?.data.length;
+  $('pointJump').disabled=$('sourceLineJump').disabled=!dataset?.data.length;
   $('pointPrev').disabled=inspected<=0;
   $('pointNext').disabled=inspected>=points.length-1;
   $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
@@ -589,6 +589,23 @@ $('pointJumpForm').onsubmit=e=>{
     $('pointInfo').textContent='請輸入 1 至 '+size+' 的資料列序號（不是檔案行號）。';schedule();return;
   }
   focusSourceRecord(n-1);
+};
+$('sourceLineJumpForm').onsubmit=e=>{
+  e.preventDefault();
+  const raw=$('sourceLine').value.trim(), line=Number(raw);
+  const records=dataset?.data??[];
+  let message='請輸入從 1 開始的原始檔案行號（不是資料列序號）。';
+  if(/^[0-9]{1,9}$/.test(raw)&&line>=1&&dataset){
+    const k=lowerBound(records,line,r=>r.lastLine);
+    if(records[k]?.firstLine<=line){
+      $('pointRow').value=String(k+1);focusSourceRecord(k);return;
+    }
+    const {firstLine,lastLine}=dataset.header;
+    message=physicalLines(line)+'：'+(firstLine<=line&&line<=lastLine?'欄名，不是資料列。':
+      line===dataset.parsing.directiveLine?'分隔符設定，不是資料列。':'不在任何已解析的資料列範圍內。');
+  }
+  inspected=sourceFocus=-1;$('pointRow').value='';updateInspector();
+  $('pointInfo').textContent=message;schedule();
 };
 function focusSourceRecord(k){
   // The plotted subset retains acquisition order; do not select a neighbor.

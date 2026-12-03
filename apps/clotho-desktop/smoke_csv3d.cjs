@@ -457,6 +457,41 @@ const demoDownload=async name=>{
     assert.match(txt(t('status')),diagnostic);
     assert.match(txt(t('status')),/下方保留上一份圖/);
   }
+  // Physical line lookup must select the whole parsed multiline record,
+  // including quoted continuation lines, but never a skipped physical gap.
+  const physicalJump=value=>{
+    t('sourceLine').value=value;
+    t('sourceLineJumpForm').onsubmit({preventDefault(){}});
+  };
+  const physicalWithGap=Buffer.concat([physical,Buffer.from('\r\n\r\n5;;7;not-drawn')]);
+  await t('file').onchange({target:{files:[csv('physical-with-gap.csv',physicalWithGap)]}});
+  assert.equal(t('sourceLineJump').disabled,false);
+  for(const line of ['4','5','6','7']){
+    physicalJump(line);
+    assert.equal(t('pointRow').value,'1');
+    assert.match(t('pointInfo').textContent,/資料列 1\n來源第 4–7 行/);
+    assert.deepEqual((await recordDownload(1)).sourceLines,[4,7]);
+  }
+  const chartBeforeLineJump=await view();
+  physicalJump('9');
+  assert.equal(t('pointRow').value,'2');
+  assert.match(t('pointInfo').textContent,/資料列 2 未顯示.*來源第 9 行/);
+  assert.equal((await recordDownload(2)).plotStatus,'excluded-axes');
+  for(const [line,why] of [['1',/不在任何/],['2',/分隔符設定/],['3',/欄名/],
+    ['8',/不在任何/],['10',/不在任何/],['0',/從 1 開始/],['9e0',/從 1 開始/]]){
+    physicalJump('9');
+    physicalJump(line);
+    assert.match(t('pointInfo').textContent,why);
+    assert.equal(t('pointRow').value,'');
+    assert.equal(previewFocus(),undefined);
+    noRecord();
+  }
+  assert.deepEqual(await view(),chartBeforeLineJump,'physical navigation does not edit the chart');
+  await t('file').onchange({target:{files:[csv('multiline-header.csv',
+    Buffer.from('"x\naxis",y,z\n1,2,3'))]}});
+  assert.equal(t('sourceLine').value,'','new imports do not retain the physical coordinate');
+  physicalJump('2');assert.match(t('pointInfo').textContent,/欄名/);noRecord();
+  physicalJump('3');assert.equal(t('pointRow').value,'1');
   // Explicit single-record export keeps original column identities and fields beyond one preview column page.
   const manyHeaders=['x','y','z','dup','dup','',...Array(15).fill('x'),'last'];
   const manyFields=['1','2','3','left','right','',...Array(15).fill('unused'),'"  two\nlines  "'];
