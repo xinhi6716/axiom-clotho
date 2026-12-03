@@ -148,10 +148,11 @@ const demoDownload=async name=>{
     t('profileColumn').value=a;t('profileCompare').value=b;t('profileCompare').onchange();
   };
   const pairMode=m=>{t('pairMode').value=m;t('pairMode').onchange();};
+  const profileMode=m=>{t('profileMode').value=m;t('profileMode').onchange();};
   const html=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   for(const id of ['profileColumn','profileCounts','profileExport','profileCompare','profilePair','pairSummary',
     'pairboth','pairfirstOnly','pairsecondOnly','pairneither','pairMode','pairPrev','pairNext',
-    'pairNavigationStatus','profilePairExport'])
+    'pairNavigationStatus','profilePairExport','profileMode','profilePrev','profileNext','profileNavigationStatus'])
     assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
   assert.equal((await columnProfile()).records,455);
   await t('file').onchange({target:{files:[csv('sensitive-report-name.csv',Buffer.from(
@@ -201,6 +202,36 @@ const demoDownload=async name=>{
   t('x').value=-2;t('x').onchange();
   assert.deepEqual(await columnProfile(),profile,'axis changes do not affect import-time counts');
   assert.deepEqual(await pairDownload(),disjoint,'axis choices do not change tabular coverage');
+  const sameChart=await view();
+  t('profileColumn').value=2;t('profileColumn').onchange();
+  profileMode('outOfRange');
+  assert.match(t('profileNavigationStatus').textContent,/此欄符合 2 筆/);
+  assert.equal(t('profilePrev').attrs['aria-disabled'],'true');
+  t('profilePrev').click();
+  assert.equal(t('pointExport').disabled,true,'past the raw profile beginning is a no-op');
+  t('profileNext').click();
+  assert.equal(t('pointRow').value,'1');
+  assert.equal((await recordDownload(1)).decodedFields[2].value,'1e999');
+  t('profileNext').click();
+  assert.equal(t('pointRow').value,'2');
+  assert.match(t('profileNavigationStatus').textContent,/目前第 2 筆/);
+  assert.equal((await recordDownload(2)).decodedFields[2].value,'1e-999');
+  assert.equal(t('profileNext').attrs['aria-disabled'],'true');
+  t('profileNext').click();
+  assert.equal(t('pointRow').value,'2','out-of-range roster never wraps');
+  t('profilePrev').click();assert.equal(t('pointRow').value,'1');
+  profileMode('missing');t('profileNext').click();
+  assert.equal(t('pointRow').value,'4');
+  assert.equal((await recordDownload(4)).decodedFields[2].value,'');
+  profileMode('nonDecimal');t('profileNext').click();
+  assert.match(t('profileNavigationStatus').textContent,/此欄符合 0 筆/);
+  assert.equal(t('pointRow').value,'4','empty classification leaves source selection unchanged');
+  t('profileColumn').value=1;t('profileColumn').onchange();
+  assert.match(t('profileNavigationStatus').textContent,/此欄符合 2 筆/);
+  t('profilePrev').click();
+  assert.equal((await recordDownload(3)).decodedFields[1].value,'another-label');
+  assert.deepEqual(await view(),sameChart,'single raw profile does not change plotted cohort or settings');
+  compare(0,2);
 
   await t('file').onchange({target:{files:[csv('malformed.csv',Buffer.from('x,y\n1'))]}});
   assert.deepEqual(await columnProfile(),profile,'rejected imports leave the previous column profile intact');
@@ -210,6 +241,11 @@ const demoDownload=async name=>{
   assert.deepEqual((await columnProfile()).columns,[{column:1,finiteDecimal:0,missing:1,nonDecimal:1,outOfRange:0}]);
   assert.equal(t('profilePair').hidden,true,'successful import clears earlier pair selection');
   assert.equal(t('profilePairExport').disabled,true);
+  assert.equal(t('profileMode').value,'finiteDecimal','a successful import resets the class');
+  assert.equal(t('profileNext').attrs['aria-disabled'],'true','prior source indices cannot leak into a new file');
+  profileMode('nonDecimal');t('profileNext').click();
+  assert.equal((await recordDownload(1)).decodedFields[0].value,'alpha');
+  t('pointRow').value='0';t('pointJumpForm').onsubmit({preventDefault(){}});
   compare(0,0);
   assert.deepEqual((await pairDownload()).counts,{both:0,firstOnly:0,secondOnly:0,neither:2});
   pairMode('neither');t('pairNext').click();
@@ -526,6 +562,16 @@ const demoDownload=async name=>{
   assert.deepEqual(await recordDownload(1),full);
   t('previewPrevColumns').click();
   assert.equal(t('previewColumnRange').textContent,'顯示欄位 1–20 / 22');
+  t('profileColumn').value='21';t('profileColumn').onchange();
+  profileMode('nonDecimal');
+  assert.equal(t('profilePrev').attrs['aria-disabled'],'true');
+  t('pointRow').value='0';t('pointJumpForm').onsubmit({preventDefault(){}});
+  t('profileNext').click();
+  assert.equal(t('pointRow').value,'1');
+  assert.equal(t('previewColumnRange').textContent,'顯示欄位 21–22 / 22','selected raw field is visible even beyond the first page');
+  assert.equal(previewFocus().children.at(-1).textContent,'  two\nlines  ');
+  assert.deepEqual((await recordDownload(1)).sourceLines,[2,3]);
+  t('previewPrevColumns').click();
   t('profileColumn').value='21';
   t('profileReveal').click();
   assert.equal(t('rawPreview').focused,true);
@@ -663,6 +709,10 @@ const demoDownload=async name=>{
 
   compare(0,1);
   assert.equal((await pairDownload()).counts.both,12002,'pair summary includes rows omitted by plot sampling');
+  profileMode('finiteDecimal');
+  jump(String(omittedRecord-1));t('profileNext').click();
+  assert.equal(t('pointRow').value,String(omittedRecord),'single-column navigation includes sampled-out source rows');
+  assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   jump(String(omittedRecord-1));t('pairNext').click();
   assert.equal(t('pointRow').value,String(omittedRecord),'pair navigation includes sampled-out source rows');
   assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
@@ -876,5 +926,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, pairwise valid-row audit and source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column and pairwise source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

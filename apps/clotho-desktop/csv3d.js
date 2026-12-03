@@ -152,12 +152,24 @@ function fieldCounts(column){
     nonDecimal:values-decimalValues,outOfRange:decimalValues-count};
 }
 let pairProfile=null, pairRecords=null;
+let profileIndex=null;
+function indexProfileRecords(column){
+  if(profileIndex?.source===dataset&&profileIndex.column===column)return;
+  const records={finiteDecimal:[],missing:[],nonDecimal:[],outOfRange:[]};
+  dataset.data.forEach(({row},k)=>{
+    const field=row[column];
+    records[Number.isFinite(num(field))?'finiteDecimal':axisIssue(field)].push(k);
+  });
+  profileIndex={source:dataset,column,records};
+}
 function updateColumnProfile(){
   const a=Number($('profileColumn').value), b=Number($('profileCompare').value);
   const {finiteDecimal,missing,nonDecimal,outOfRange}=fieldCounts(a);
   const fmt=n=>n.toLocaleString('zh-TW');
   $('profileCounts').textContent='全部 '+fmt(dataset.data.length)+' 筆：可繪數字 '+fmt(finiteDecimal)+
     '、缺值 '+fmt(missing)+'、文字或其他格式 '+fmt(nonDecimal)+'、超出可繪範圍 '+fmt(outOfRange)+'。';
+  indexProfileRecords(a);
+  updateSingleNavigation();
   $('profilePair').hidden=b<0;
   $('profilePairExport').disabled=b<0;
   pairProfile=pairRecords=null;
@@ -191,6 +203,7 @@ function display(s,name,kind,encoding='',byteIdentity=null){
   options('profileColumn',all,0);
   options('profileCompare',[[-1,'不比較'],...all],-1);
   $('pairMode').value='both';
+  $('profileMode').value='finiteDecimal';
   $('profileExport').disabled=false;
   updateColumnProfile();
   const ranked=[...varying,...numeric.filter(x=>!varying.includes(x))], axis=[[rowAxis,'資料列序號'],...numeric];
@@ -523,11 +536,28 @@ function lowerBound(rows,ordinal,read){
   while(lo<hi){const mid=(lo+hi)>>>1;if(read(rows[mid])<ordinal)lo=mid+1;else hi=mid;}
   return lo;
 }
-function pairNavigation(){
-  const mode=$('pairMode').value, records=pairRecords&&Object.hasOwn(pairRecords,mode)?pairRecords[mode]:[];
+function matchingNavigation(groups,mode){
+  const records=groups&&Object.hasOwn(groups,mode)?groups[mode]:[];
   const i=lowerBound(records,sourceFocus,k=>k), matches=records[i]===sourceFocus;
   return {count:records.length,match:matches?i+1:null,prev:records[i-1],next:records[i+Number(matches)]};
 }
+function singleNavigation(){return matchingNavigation(profileIndex?.records,$('profileMode').value);}
+function updateSingleNavigation(){
+  const {count,match,prev,next}=singleNavigation();
+  $('profilePrev').setAttribute('aria-disabled',String(prev===undefined));
+  $('profileNext').setAttribute('aria-disabled',String(next===undefined));
+  $('profileNavigationStatus').textContent='此欄符合 '+count.toLocaleString('zh-TW')+' 筆'+(match===null?'':'，目前第 '+match.toLocaleString('zh-TW')+' 筆')+'。';
+}
+function navigateSingle(direction){
+  const k=singleNavigation()[direction];
+  if(k===undefined)return;
+  showColumnPage(Math.floor(profileIndex.column/previewPageSize)*previewPageSize);
+  $('pointRow').value=String(k+1);focusSourceRecord(k);
+}
+$('profileMode').onchange=updateSingleNavigation;
+$('profilePrev').onclick=()=>navigateSingle('prev');
+$('profileNext').onclick=()=>navigateSingle('next');
+function pairNavigation(){return matchingNavigation(pairRecords,$('pairMode').value);}
 function updatePairNavigation(){
   const {count,match,prev,next}=pairNavigation();
   $('pairPrev').setAttribute('aria-disabled',String(prev===undefined));
@@ -564,6 +594,7 @@ function updateInspector(){
   $('pointExport').disabled=sourceFocus<0;
   previewRows(sourceFocus);
   updateExcludedNavigation();
+  updateSingleNavigation();
   updatePairNavigation();
 }
 function stepInspector(delta){

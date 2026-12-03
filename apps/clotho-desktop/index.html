@@ -12,6 +12,11 @@
 <label>檢查欄位<select id="profileColumn"></select></label>
 <button id="profileReveal" type="button" aria-controls="rawPreview">在原始預覽顯示此欄</button>
 <p id="profileCounts" role="status"></p>
+<div role="group" aria-label="依單欄資料類型瀏覽" aria-describedby="profileNavigationStatus">
+<label for="profileMode">瀏覽此欄的原始資料列</label><select id="profileMode"><option value="finiteDecimal">可繪數字</option><option value="missing">缺值</option><option value="nonDecimal">文字或其他格式</option><option value="outOfRange">超出可繪範圍</option></select>
+<button id="profilePrev" type="button" aria-disabled="true" aria-controls="table">上一筆</button> <button id="profileNext" type="button" aria-disabled="true" aria-controls="table">下一筆</button>
+<p id="profileNavigationStatus" role="status"></p>
+</div>
 <label>比較兩欄可用列<select id="profileCompare"></select></label>
 <div id="profilePair" hidden>
 <p id="pairSummary" role="status"></p>
