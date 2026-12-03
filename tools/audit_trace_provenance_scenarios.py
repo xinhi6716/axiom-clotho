@@ -82,7 +82,8 @@ def scenario_reachability(scored, training, held, scenarios):
     return by_scenario, result, forest
 
 
-def audit(split_raw, split_pin, scenario_raw, scenario_pin, training_split, held_split):
+def load_scenarios(split_raw, split_pin, scenario_raw, scenario_pin, training_split, held_split):
+    """Validate all declarations once, then expose the pinned hypergraphs."""
     anc, prov = fused.ancestry, fused.provenance
     if (type(scenario_raw) is not bytes or len(scenario_raw) > MAX_BYTES
             or sha256(scenario_raw).hexdigest() != scenario_pin):
@@ -132,6 +133,12 @@ def audit(split_raw, split_pin, scenario_raw, scenario_pin, training_split, held
             add(t, key)
         manifest_pins[sid] = pins
         scenarios[sid] = groups
+    return scored, training, held, scenarios, manifest_pins
+
+
+def audit(split_raw, split_pin, scenario_raw, scenario_pin, training_split, held_split):
+    scored, training, held, scenarios, manifest_pins = load_scenarios(
+        split_raw, split_pin, scenario_raw, scenario_pin, training_split, held_split)
     by_scenario, traces, forest = scenario_reachability(scored, training, held, scenarios)
     return {
         "scope": "ALTERNATIVE_DECLARED_PROVENANCE_NOT_PHYSICAL_IDENTITY_OR_ACCESS_HISTORY",
