@@ -60,7 +60,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
             max_shunt_residual_v=None, time_window_min_s=None, time_window_max_s=None,
             command_plan=None, command_plan_sha256=None, max_command_plan_error_v=None,
             shunt_resistance_lower_ohm=None, shunt_resistance_upper_ohm=None,
-            max_sample_abs_power_w=None, max_terminal_total_variation_v=None):
+            max_sample_abs_power_w=None, max_terminal_total_variation_v=None,
+            max_terminal_secant_v_per_s=None):
     """Convert with declared units; never infer a channel's physical meaning.
 
     A paired-current gate assumes independently acquired, already aligned
@@ -139,8 +140,18 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         if bounds[0] > bounds[1]:
             raise ValueError("--time-window-min-s cannot exceed --time-window-max-s")
         time_window = bounds
+    secant_limit = None
+    if max_terminal_secant_v_per_s is not None:
+        flag = "--max-terminal-secant-v-per-s"
+        if time_channel is None or not require_complete_iv or not require_declared_extent:
+            raise ValueError(f"{flag} requires --time-channel, --require-complete-iv "
+                             "and --require-declared-extent")
+        bound = _in_si(max_terminal_secant_v_per_s, 0, flag)
+        if not bound or Decimal(bound) < 0:
+            raise ValueError(f"{flag} must be nonnegative")
+        secant_limit = Fraction(Decimal(bound))
     strict_time = (time_window is not None or require_complete_increasing_time or gap_limit is not None
-                   or span_limit is not None or endpoint_limits is not None)
+                   or span_limit is not None or endpoint_limits is not None or secant_limit is not None)
     deviation_limit = None
     if max_terminal_deviation_v is not None:
         if time_channel is None or commanded_voltage is None:
@@ -305,6 +316,8 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     # A longer auxiliary vector can keep the tagged block going beyond both
     # selected vectors. Preserve interior blank records, not auxiliary tail rows.
     selected_count = voltage_size if voltage_size is not None else parsed
+    if secant_limit is not None and selected_count < 2:
+        raise ValueError("--max-terminal-secant-v-per-s requires at least two selected timed records")
     if endpoint_limits is not None and selected_count < 2:
         raise ValueError("endpoint comparison requires at least two selected timed records")
     voltage_unit, current_unit = channels[voltage][1], channels[current][1]
@@ -362,6 +375,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
         previous_line = None
         first_endpoint = None
         previous_terminal = None
+        previous_secant_terminal = None
         terminal_variation = Fraction(0)
         if shunt is not None:
             r_low, r_high, shunt_limit = shunt
@@ -381,7 +395,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     if not sample["values"][channels[name][0]].strip():
                         line = sample["source_line_end"]
                         raise ValueError(f"line {line}: missing measured {role} under --require-complete-iv")
-            if sample_power_limit is not None or variation_limit is not None:
+            if sample_power_limit is not None or variation_limit is not None or secant_limit is not None:
                 line = sample["source_line_end"]
                 volts = _in_si(sample["values"][channels[voltage][0]],
                                VOLTAGE_UNITS[voltage_unit], f"line {line}, {voltage}")
@@ -425,6 +439,13 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
                     if end - start > gap_limit:
                         raise ValueError(f"{label}: gap from preceding line {previous_line} "
                                          f"exceeds --max-pointwise-gap-s {gap_bound}")
+                if secant_limit is not None:
+                    if previous_secant_terminal is not None:
+                        delta = Fraction(exact_time) - Fraction(previous_time)
+                        if abs(exact_volts - previous_secant_terminal) > secant_limit * delta:
+                            raise ValueError(f"{label}: recorded terminal secant from line {previous_line} "
+                                             "exceeds --max-terminal-secant-v-per-s")
+                    previous_secant_terminal = exact_volts
                 if first_time is None:
                     first_time, first_line = exact_time, line
                 previous_time, previous_line = exact_time, line
@@ -617,6 +638,8 @@ def main(argv=None):
                      help="inclusive cap on measured same-row |V*I| in watts")
     cli.add_argument("--max-terminal-total-variation-v",
                      help="inclusive cap on the sum of adjacent absolute recorded voltage changes")
+    cli.add_argument("--max-terminal-secant-v-per-s",
+                     help="inclusive cap on adjacent recorded |dV|/dt in V/s")
     cli.add_argument("--allow-status-token", action="append",
                      help="exact admitted status token at every selected record (repeatable)")
     cli.add_argument("--source-line-end", action="store_true",
@@ -658,7 +681,8 @@ def main(argv=None):
                     command_plan=args.command_plan, command_plan_sha256=args.command_plan_sha256,
                     max_command_plan_error_v=args.max_command_plan_error_v,
                     max_sample_abs_power_w=args.max_sample_abs_power_w,
-                    max_terminal_total_variation_v=args.max_terminal_total_variation_v)
+                    max_terminal_total_variation_v=args.max_terminal_total_variation_v,
+                    max_terminal_secant_v_per_s=args.max_terminal_secant_v_per_s)
             publish_measurement_csv(result, args.output)
     except (OSError, ValueError, csv.Error) as exc:
         cli.exit(2, f"error: {exc}\n")

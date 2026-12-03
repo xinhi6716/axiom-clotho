@@ -297,3 +297,19 @@ Choose the limit independently and account for intended reversals, sampling
 density and noise. This is an ordered-record statistic, not slew rate, a
 bound on excursions between samples, a clock check, or proof of the physical
 terminal trajectory. The normalized output has no new fields.
+
+### Bound adjacent recorded voltage change per unit time
+
+With a declared same-capture time channel and a complete selected I/V roster, add
+`--max-terminal-secant-v-per-s 10` together with `--time-channel`,
+`--require-declared-extent` and `--require-complete-iv`. This rejects any adjacent
+record pair whose absolute recorded voltage difference exceeds 10 V/s times its
+positive timestamp difference. It uses exact declared SI conversions, allows
+equality, requires at least two rows and rejects missing or non-increasing
+timestamps without sorting or filling. The gate does not alter output columns.
+
+For the same recorded sequence 0 → 20 → 0 mV, samples at 0, 2, and 4 ms pass this
+bound; at 0, 1, and 4 ms they fail even though the cumulative voltage change is
+unchanged. This is a sampled secant check, not an upper bound on instantaneous
+slew, an inferred intersample waveform, a hardware-limit check, or a link between
+distinct timebases.
