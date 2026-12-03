@@ -26,6 +26,16 @@ function exactDecimalKey(text){
   const significant=digits.replace(/0+$/,'');
   return (negative?'-':'')+significant+'e'+(Number(e||0)-fraction.length+digits.length-significant.length);
 }
+function compareDecimalKeys(a,b){
+  if(a===b)return 0;
+  const sign=x=>x==='0'?0:x.startsWith('-')?-1:1;
+  const sa=sign(a),sb=sign(b);
+  if(sa!==sb)return sa-sb;
+  const [x,ex]=a.replace(/^-/,'').split('e'),[y,ey]=b.replace(/^-/,'').split('e');
+  const magnitude=(x.length+Number(ex))-(y.length+Number(ey));
+  // Normalized coefficients have no trailing zero; a shorter equal prefix is smaller.
+  return sa*(magnitude||(x<y?-1:1));
+}
 const missing=s=>/^(?:|na|n\/a|null|nan)$/i.test(s.trim());
 const axisIssue=s=>missing(s)?'missing':decimal.test(s.trim())?'outOfRange':'nonDecimal';
 const axisIssueLabel={missing:'缺值',nonDecimal:'非數值',outOfRange:'超出可繪範圍'};
@@ -152,7 +162,7 @@ function fieldCounts(column){
     nonDecimal:values-decimalValues,outOfRange:decimalValues-count};
 }
 let pairProfile=null, pairRecords=null;
-let profileIndex=null, exactMatch=null;
+let profileIndex=null, exactMatch=null, rangeMatch=null, rangeContext=null;
 function indexProfileRecords(column){
   if(profileIndex?.source===dataset&&profileIndex.column===column)return;
   const records={finiteDecimal:[],missing:[],nonDecimal:[],outOfRange:[]};
@@ -171,6 +181,12 @@ function updateColumnProfile(){
   indexProfileRecords(a);
   if(exactMatch&&(exactMatch.source!==dataset||exactMatch.column!==a))exactMatch=null;
   updateExactNavigation();
+  if(rangeContext?.source!==dataset||rangeContext?.column!==a){
+    rangeContext={source:dataset,column:a};
+    $('rangeLow').value=$('rangeHigh').value='';
+    rangeMatch=null;
+  }
+  updateRangeNavigation();
   updateSingleNavigation();
   $('profilePair').hidden=b<0;
   $('profilePairExport').disabled=b<0;
@@ -592,6 +608,42 @@ function navigateExact(direction){
 }
 $('exactPrev').onclick=()=>navigateExact('prev');
 $('exactNext').onclick=()=>navigateExact('next');
+function rangeNavigation(){return recordNavigation(rangeMatch?.records??[]);}
+function updateRangeNavigation(error){
+  const {count,match,prev,next}=rangeNavigation(), fmt=n=>n.toLocaleString('zh-TW');
+  $('rangePrev').setAttribute('aria-disabled',String(prev===undefined));
+  $('rangeNext').setAttribute('aria-disabled',String(next===undefined));
+  $('rangeStatus').textContent=error??(rangeMatch?
+    '第 '+fmt(rangeContext.column+1)+' 欄在區間內：符合 '+fmt(count)+' 筆'+
+      (match===null?'':'，目前第 '+fmt(match)+' 筆')+'。':
+    '輸入兩個可繪的十進位數值（含端點），不改變目前圖表。');
+}
+$('rangeLow').oninput=$('rangeHigh').oninput=()=>{rangeMatch=null;updateRangeNavigation();};
+$('rangeForm').onsubmit=event=>{
+  event.preventDefault();
+  const low=$('rangeLow').value, high=$('rangeHigh').value;
+  rangeMatch=null;
+  if(!rangeContext||!Number.isFinite(num(low))||!Number.isFinite(num(high))){
+    updateRangeNavigation('請輸入兩個可繪的十進位數值。');return;
+  }
+  const l=exactDecimalKey(low),h=exactDecimalKey(high);
+  if(compareDecimalKeys(l,h)>0){updateRangeNavigation('下限不能大於上限。');return;}
+  const {column}=rangeContext,records=[];
+  for(const k of profileIndex.records.finiteDecimal){
+    const key=exactDecimalKey(dataset.data[k].row[column]);
+    if(compareDecimalKeys(l,key)<=0&&compareDecimalKeys(key,h)<=0)records.push(k);
+  }
+  rangeMatch={records};
+  updateRangeNavigation();
+};
+function navigateRange(direction){
+  const k=rangeNavigation()[direction];
+  if(k===undefined)return;
+  showColumnPage(Math.floor(rangeContext.column/previewPageSize)*previewPageSize);
+  $('pointRow').value=String(k+1);focusSourceRecord(k);
+}
+$('rangePrev').onclick=()=>navigateRange('prev');
+$('rangeNext').onclick=()=>navigateRange('next');
 function pairNavigation(){return matchingNavigation(pairRecords,$('pairMode').value);}
 function updatePairNavigation(){
   const {count,match,prev,next}=pairNavigation();
@@ -630,6 +682,7 @@ function updateInspector(){
   previewRows(sourceFocus);
   updateExcludedNavigation();
   updateExactNavigation();
+  updateRangeNavigation();
   updateSingleNavigation();
   updatePairNavigation();
 }

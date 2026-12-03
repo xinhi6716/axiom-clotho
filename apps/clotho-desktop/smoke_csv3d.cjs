@@ -153,7 +153,8 @@ const demoDownload=async name=>{
   for(const id of ['profileColumn','profileCounts','profileExport','profileCompare','profilePair','pairSummary',
     'pairboth','pairfirstOnly','pairsecondOnly','pairneither','pairMode','pairPrev','pairNext',
     'pairNavigationStatus','profilePairExport','profileMode','profilePrev','profileNext','profileNavigationStatus',
-    'exactSeed','exactClear','exactPrev','exactNext','exactStatus'])
+    'exactSeed','exactClear','exactPrev','exactNext','exactStatus',
+    'rangeForm','rangeLow','rangeHigh','rangePrev','rangeNext','rangeStatus'])
     assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
   assert.equal((await columnProfile()).records,455);
   await t('file').onchange({target:{files:[csv('sensitive-report-name.csv',Buffer.from(
@@ -622,10 +623,40 @@ const demoDownload=async name=>{
   assert.equal(t('exactClear').disabled,true,'changing column clears the exact seed');
   assert.deepEqual(await view(),exactView,'exact match does not change the chart');
   t('exactSeed').click();
+  const findRange=(a,b)=>{
+    t('rangeLow').value=a;t('rangeHigh').value=b;
+    t('rangeForm').onsubmit({preventDefault(){}});
+  };
+  await t('file').onchange({target:{files:[csv('range.csv',Buffer.from(
+    'x,y,z,reading\n0,1,1,9007199254740992\nNaN,2,2,9007199254740993\n3,3,3,9.007199254740993e15\n4,4,4,1e999\n5,5,5,-2.71\n6,6,6,-2.7\n7,7,7,-2.69\n8,8,8,+0e999\n9,9,9,1e-999'))]}});
+  t('x').value='0';t('x').onchange();
+  t('profileColumn').value='3';t('profileColumn').onchange();
+  const rangeView=await view();
+  jump('1');findRange('9007199254740993','9007199254740993');
+  assert.match(t('rangeStatus').textContent,/符合 2 筆/,'rounded binary neighbors remain distinct');
+  t('rangeNext').click();
+  assert.equal(t('pointRow').value,'2','range still finds axis-excluded rows');
+  assert.match(t('rangeStatus').textContent,/目前第 1 筆/);
+  t('rangeNext').click();assert.equal(t('pointRow').value,'3');
+  assert.equal(t('rangeNext').attrs['aria-disabled'],'true');
+  findRange('-2.70','-2.69');
+  assert.match(t('rangeStatus').textContent,/符合 2 筆/,'signed endpoints and trailing-zero equality');
+  findRange('-0','+0e999');
+  assert.match(t('rangeStatus').textContent,/符合 1 筆/,'zero does not include nonzero underflow');
+  findRange('9007199254740993','9007199254740992');
+  assert.match(t('rangeStatus').textContent,/下限不能大於上限/);
+  assert.equal(t('rangeNext').attrs['aria-disabled'],'true','error invalidates previous range');
+  assert.deepEqual(await view(),rangeView,'range search does not change the chart');
+  findRange('-3','0'); t('rangeLow').oninput();
+  assert.equal(t('rangeNext').attrs['aria-disabled'],'true','edits invalidate previous range');
+  findRange('-3','0');t('profileColumn').value='0';t('profileColumn').onchange();
+  assert.equal(t('rangeLow').value,'','changing column clears range');
+  findRange('0','9');
   const precision=Buffer.from('x,y,z,c\n1000000,0,0,1.7976931348623157e308\n1000001,1,1,1.7976931348623155e308');
   t('file').onchange({target:{files:[csv('precision.csv',precision)]}});await new Promise(setImmediate);
   assert.equal(t('previewColumnRange').textContent,'顯示欄位 1–4 / 4','successful import resets old page');
   assert.equal(t('exactClear').disabled,true,'new import clears exact matches');
+  assert.equal(t('rangeLow').value,'','new import clears range');
   assert.match(txt(t('legend')),/1\.7976931348623155e\+308.*1\.7976931348623157e\+308/);
   assert.doesNotMatch(txt(t('legend')),/Infinity/);
   const ticks=JSON.parse(render()).filter(([name])=>name==='fillText').map(([,args])=>args[0]);
@@ -756,6 +787,10 @@ const demoDownload=async name=>{
   profileMode('finiteDecimal');
   jump(String(omittedRecord-1));t('profileNext').click();
   assert.equal(t('pointRow').value,String(omittedRecord),'single-column navigation includes sampled-out source rows');
+  assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
+  jump(String(omittedRecord-1));
+  findRange(String(omittedRecord-1),String(omittedRecord-1));t('rangeNext').click();
+  assert.equal(t('pointRow').value,String(omittedRecord),'numeric range includes sampled-out source rows');
   assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   compare(3,1);t('exactSeed').click();
   assert.match(t('exactStatus').textContent,/符合 2 筆，目前第 1 筆/);
@@ -976,5 +1011,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value and pairwise source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value, numeric range and pairwise source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

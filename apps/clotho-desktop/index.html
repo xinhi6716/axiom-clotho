@@ -24,6 +24,14 @@
 <button id="exactNext" type="button" aria-disabled="true" aria-controls="table">下一個同值</button>
 <p id="exactStatus" role="status"></p>
 </div>
+<form id="rangeForm" aria-label="依數值區間瀏覽原始資料列" aria-describedby="rangeStatus">
+<label for="rangeLow">數值下限</label> <input id="rangeLow" type="text" size="14" maxlength="64">
+<label for="rangeHigh">數值上限</label> <input id="rangeHigh" type="text" size="14" maxlength="64">
+<button type="submit">搜尋數值區間</button>
+<button id="rangePrev" type="button" aria-disabled="true" aria-controls="table">上一區間內列</button>
+<button id="rangeNext" type="button" aria-disabled="true" aria-controls="table">下一區間內列</button>
+<p id="rangeStatus" role="status"></p>
+</form>
 <label>比較兩欄可用列<select id="profileCompare"></select></label>
 <div id="profilePair" hidden>
 <p id="pairSummary" role="status"></p>
