@@ -73,5 +73,14 @@
 <div class="visualbottom"><div id="legend" class="legend"></div><small>3D 可拖曳旋轉 · 滾輪縮放 · 指向資料點查看原值</small></div></section></div>
 <section class="box preview" id="rawPreview" tabindex="-1" aria-labelledby="rawPreviewTitle"><h2 id="rawPreviewTitle"><span>03</span> 原始資料預覽 <small id="previewLabel"></small></h2>
 <div class="preview-columns" role="group" aria-label="原始資料欄位分頁"><button id="previewPrevColumns" type="button" aria-disabled="true" aria-controls="table">上一組欄位</button><button id="previewNextColumns" type="button" aria-disabled="true" aria-controls="table">下一組欄位</button><span id="previewColumnRange" role="status"></span></div>
-<div class="scroll" id="previewScroll"><table id="table"></table></div></section>
+<div class="scroll" id="previewScroll"><table id="table"></table></div>
+<div role="group" aria-label="原始資料兩列比較"><h3>原始資料兩列比較</h3>
+<button id="comparePin" type="button" disabled>固定目前列</button>
+<button id="compareClear" type="button" disabled>清除固定列</button>
+<label><input id="compareChanged" type="checkbox" checked disabled>只顯示不同欄位</label>
+<p id="compareStatus" role="status"></p>
+<button id="comparePrev" type="button" aria-controls="comparisonTable" disabled>上一組比較欄位</button>
+<button id="compareNext" type="button" aria-controls="comparisonTable" disabled>下一組比較欄位</button>
+<span id="comparePage" role="status"></span>
+<div class="scroll"><table id="comparisonTable" hidden></table></div></div></section>
 </main><footer>AXIOM CLOTHO / CSV 3D · 此頁呈現資料，不會自動訓練模型。</footer></body></html>

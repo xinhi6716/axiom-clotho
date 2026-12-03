@@ -210,9 +210,9 @@ function updateColumnProfile(){
   updatePairNavigation();
 }
 const previewPageSize=20;
-let previewColumnStart=0;
+let previewColumnStart=0, compareAnchor=-1, compareStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); previewColumnStart=0; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
   const hasFingerprint=!!byteIdentity?.sha256;
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
@@ -671,6 +671,57 @@ function updateExcludedNavigation(){
   $('excludedNext').setAttribute('aria-disabled',String(next===undefined));
   $('excludedCount').textContent='符合原因的排除列：'+count.toLocaleString('zh-TW');
 }
+function updateRowComparison(){
+  const anchor=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
+  $('comparePin').disabled=!current;
+  $('compareClear').disabled=!anchor;
+  const active=!!(anchor&&current);
+  $('compareChanged').disabled=!active;
+  $('comparisonTable').hidden=!active;
+  if(!active){
+    $('comparisonTable').replaceChildren();
+    $('compareStatus').textContent=anchor?'已固定資料列 '+(compareAnchor+1)+'；請選擇另一列。':'可固定目前資料列，再跳到另一列比較。';
+    $('comparePage').textContent='';
+    $('comparePrev').disabled=$('compareNext').disabled=true;
+    return;
+  }
+  const columns=[], changedOnly=$('compareChanged').checked;
+  let difference=0;
+  for(let i=0;i<dataset.originalNames.length;i++){
+    const changed=anchor.row[i]!==current.row[i];
+    if(changed)difference++;
+    if(changed||!changedOnly)columns.push(i);
+  }
+  compareStart=Math.min(compareStart,Math.floor(Math.max(0,columns.length-1)/previewPageSize)*previewPageSize);
+  const end=Math.min(compareStart+previewPageSize,columns.length);
+  const table=$('comparisonTable'), head=el('tr',''), thead=el('thead',''), body=el('tbody','');
+  for(const label of ['欄位序號與欄名','固定列原值','目前列原值','比較']){
+    const th=el('th',label); th.scope='col'; head.append(th);
+  }
+  thead.append(head);
+  for(const i of columns.slice(compareStart,end)){
+    const row=el('tr',''), th=el('th',columnChoice(dataset.originalNames[i],i));
+    th.scope='row'; row.append(th);
+    for(const x of [anchor.row[i],current.row[i]]){
+      const cell=el('td',x===undefined?'（無欄位）':x===''?'（空白）':x);
+      cell.style.whiteSpace='pre-wrap';
+      row.append(cell);
+    }
+    row.append(el('td',anchor.row[i]===current.row[i]?'相同':'不同')); body.append(row);
+  }
+  table.replaceChildren(thead,body);
+  $('compareStatus').textContent='固定列 '+(compareAnchor+1)+' · '+physicalLines(anchor.firstLine,anchor.lastLine)+
+    '；目前列 '+(sourceFocus+1)+' · '+physicalLines(current.firstLine,current.lastLine)+
+    '；不同欄位 '+difference.toLocaleString('zh-TW')+' / '+dataset.originalNames.length.toLocaleString('zh-TW')+'。';
+  $('comparePage').textContent=columns.length?'顯示 '+(compareStart+1)+'–'+end+' / '+columns.length+' 欄。':'沒有符合的欄位。';
+  $('comparePrev').disabled=compareStart===0;
+  $('compareNext').disabled=end>=columns.length;
+}
+$('comparePin').onclick=()=>{if(dataset?.data[sourceFocus]){compareAnchor=sourceFocus;compareStart=0;updateRowComparison();}};
+$('compareClear').onclick=()=>{compareAnchor=-1;compareStart=0;updateRowComparison();};
+$('compareChanged').onchange=()=>{compareStart=0;updateRowComparison();};
+$('comparePrev').onclick=()=>{if(!$('comparePrev').disabled){compareStart-=previewPageSize;updateRowComparison();}};
+$('compareNext').onclick=()=>{if(!$('compareNext').disabled){compareStart+=previewPageSize;updateRowComparison();}};
 function updateInspector(){
   const points=graph?.points??[];
   $('pointJump').disabled=$('sourceLineJump').disabled=!dataset?.data.length;
@@ -679,6 +730,7 @@ function updateInspector(){
   $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
   $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
   $('pointExport').disabled=sourceFocus<0;
+  updateRowComparison();
   previewRows(sourceFocus);
   updateExcludedNavigation();
   updateExactNavigation();

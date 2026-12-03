@@ -803,6 +803,13 @@ const demoDownload=async name=>{
   assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
   assert.match(txt(previewFocus()),new RegExp('^ '+omittedRecord+' ·'));
   assert.equal(disabled('excludedNext'),true,'valid rows omitted by sampling are not axis exclusions');
+  t('comparePin').click();
+  jump('1');
+  assert.match(t('compareStatus').textContent,new RegExp('固定列 '+omittedRecord+' .*目前列 1'));
+  assert.ok(!t('comparisonTable').hidden);
+  t('compareClear').click();
+  jump(String(omittedRecord));
+  assert.equal(t('comparisonTable').hidden,true);
   const sampledRecord=await recordDownload(omittedRecord);
   assert.equal(sampledRecord.plotStatus,'sampled-out');
   assert.equal(sampledRecord.record,omittedRecord);
@@ -959,6 +966,36 @@ const demoDownload=async name=>{
   const exact=Buffer.from('k,k,,group\n1,2,3,A\n4,5,6,B\n');
   const importSource=(name,bytes)=>t('file').onchange({target:{files:[csv(name,bytes)]}});
   const applyView=buffer=>t('loadSettings').onchange({target:{files:[csv('settings.json',buffer)]}});
+  const compareWide=Buffer.from([
+    ['x','y','z',...Array(19).fill('重複'),'備註'].join(','),
+    ['1','2','3',...Array(19).fill(''),'"同一列\n第二行"'].join(','),
+    ['1.0','4','5',...Array(19).fill('NA'),'"不同的\n換行"'].join(',')
+  ].join('\n'));
+  await importSource('wide-comparison.csv',compareWide);
+  const beforeCompare=await view();
+  assert.equal(t('comparePin').disabled,true);
+  jump('1');t('comparePin').click();
+  assert.match(t('compareStatus').textContent,/不同欄位 0 \/ 23/);
+  assert.equal(t('comparisonTable').children[1].children.length,0);
+  jump('2');
+  assert.match(t('compareStatus').textContent,/固定列 1 · .*2.*3.*目前列 2 · .*4.*5.*不同欄位 23 \/ 23/);
+  assert.match(txt(t('comparisonTable')),/第 4 欄：重複 （空白） NA 不同/);
+  assert.doesNotMatch(txt(t('comparisonTable')),/第 23 欄/);
+  t('compareNext').click();
+  assert.match(txt(t('comparisonTable')),/第 23 欄：備註 同一列\n第二行 不同的\n換行 不同/);
+  assert.equal(t('compareNext').disabled,true);
+  t('compareChanged').checked=false;t('compareChanged').onchange();
+  assert.equal(t('comparisonTable').children[1].children.length,20);
+  assert.match(txt(t('comparisonTable')),/第 1 欄：x 1 1\.0 不同/);
+  assert.deepEqual((await view()).points,beforeCompare.points);
+  jump('0');
+  assert.equal(t('comparisonTable').hidden,true);
+  assert.match(t('compareStatus').textContent,/已固定資料列 1/);
+  jump('2');t('comparePin').click();
+  assert.match(t('compareStatus').textContent,/固定列 2/);
+  await importSource('fresh.csv',exact);
+  assert.equal(t('compareClear').disabled,true);
+  assert.equal(t('comparisonTable').hidden,true);
   await importSource('private.csv',exact);
   t('x').value='1';t('y').value='-2';t('z').value='2';t('color').value='1';t('group').value='3';
   t('mode').value='line';t('mode').onchange();
@@ -1011,5 +1048,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value, numeric range and pairwise source navigation, wide-column preview, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value, numeric range and pairwise source navigation, wide-column preview, pinned raw row comparison, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});
