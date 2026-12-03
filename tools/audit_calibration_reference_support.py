@@ -2,7 +2,7 @@
 """Audit exact scalar calibration support under a frozen reference fault budget."""
 
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 import csv
 from fractions import Fraction
@@ -688,6 +688,51 @@ def frozen_probe_source_costs(raw, digest, groups):
     return costs
 
 
+def frozen_probe_source_outage(raw, digest, groups):
+    """Read the exact declared outage; header alone explicitly replaying no loss."""
+    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest)
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError("probe source outage SHA-256 invalid or mismatched")
+    reader = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if next(reader, None) != ["source_id"]:
+        raise ValueError("probe source outage: expected header source_id")
+    failed = set()
+    for row in reader:
+        if len(row) != 1 or row[0] not in groups or row[0] in failed:
+            raise ValueError(f"probe source outage line {reader.line_num}: unexpected or duplicate source")
+        failed.add(row[0])
+    return failed
+
+
+def uncovered_after_named_probe_source_loss(support, group_at, distance, failed):
+    """Subtract closed surviving probe neighborhoods from closed target pieces."""
+    coverage = []
+    for center in sorted(p for p, source in group_at.items() if source not in failed):
+        lo, hi = center-distance, center+distance
+        if coverage and lo <= coverage[-1][1]:
+            coverage[-1] = coverage[-1][0], hi
+        else:
+            coverage.append((lo, hi))
+    highs = [hi for _, hi in coverage]
+    uncovered = []
+    for lo, hi in support:
+        cursor, left_closed = lo, True
+        i = bisect_left(highs, lo)
+        while i < len(coverage):
+            a, b = coverage[i]
+            if a > hi:
+                break
+            if a > cursor:
+                uncovered.append((cursor, a, left_closed, False))
+            cursor, left_closed = b, False
+            if cursor >= hi:
+                break
+            i += 1
+        if cursor < hi or (cursor == hi and left_closed):
+            uncovered.append((cursor, hi, left_closed, True))
+    return uncovered
+
+
 def worst_after_one_probe_source_loss(support, group_at):
     """Examine endpoints and possible surviving Voronoi boundaries exactly."""
     if not support or len(set(group_at.values())) < 2:
@@ -866,7 +911,12 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_grid_audit_reservations=False, probe_source_groups_raw=None,
           probe_source_groups_sha256=None, plan_independent_probe_source=False,
           audit_probe_source_loss_budget=False, probe_source_loss_radius=None,
-          probe_source_costs_raw=None, probe_source_costs_sha256=None):
+          probe_source_costs_raw=None, probe_source_costs_sha256=None,
+          probe_source_outage_raw=None, probe_source_outage_sha256=None):
+    if (probe_source_outage_raw is None) != (probe_source_outage_sha256 is None):
+        raise ValueError("probe source outage requires a file and its SHA-256")
+    if probe_source_outage_raw is not None and probe_source_groups_raw is None:
+        raise ValueError("probe source outage requires pinned source groups")
     if (probe_source_costs_raw is None) != (probe_source_costs_sha256 is None):
         raise ValueError("probe source costs require a file and its SHA-256")
     if probe_source_costs_raw is not None and probe_source_groups_raw is None:
@@ -1182,6 +1232,29 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                 "lost_offsets_exact": [str(x) for x in mandatory if group_at[x] == failed],
                 "nearest_surviving_probe_exact": None if witness is None else str(witness[3]),
             }
+            if probe_source_outage_raw is not None:
+                failed_groups = frozen_probe_source_outage(
+                    probe_source_outage_raw, probe_source_outage_sha256, groups)
+                uncovered = ([] if invalid_reservations else uncovered_after_named_probe_source_loss(
+                    target, group_at, distance, failed_groups))
+                witness = None
+                if uncovered:
+                    lower, upper, closed, _ = uncovered[0]
+                    witness = lower if closed else (lower + upper) / 2
+                report["probe_grid_plan"]["reserved_named_source_outage"] = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "UNCOVERED_UNDER_DECLARED_OUTAGE" if uncovered else
+                               "COVERED_UNDER_DECLARED_OUTAGE"),
+                    "outage_sha256": probe_source_outage_sha256,
+                    "failed_source_ids": sorted(failed_groups),
+                    "surviving_probe_count": sum(g not in failed_groups for g in group_at.values()),
+                    "uncovered_target_intervals": None if invalid_reservations else [
+                        {"lower_exact": str(a), "upper_exact": str(b), "lower_closed": ac, "upper_closed": bc}
+                        for a, b, ac, bc in uncovered
+                    ],
+                    "first_uncovered_witness_exact": None if witness is None else str(witness),
+                }
             if audit_probe_source_loss_budget:
                 coverage = (None if invalid_reservations else
                             minimum_probe_source_coverage(target, group_at, distance))
@@ -1315,6 +1388,9 @@ def main(argv=None):
     parser.add_argument("--probe-source-costs", type=Path, metavar="CSV",
                         help="find the least additive cost of coherent losses that break coverage")
     parser.add_argument("--probe-source-costs-sha256", metavar="SHA256")
+    parser.add_argument("--probe-source-outage", type=Path, metavar="CSV",
+                        help="replay an explicit frozen set of failed mandatory probe sources")
+    parser.add_argument("--probe-source-outage-sha256", metavar="SHA256")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1344,7 +1420,10 @@ def main(argv=None):
                        probe_source_loss_radius=args.probe_source_loss_radius,
                        probe_source_costs_raw=(args.probe_source_costs.read_bytes()
                                                if args.probe_source_costs else None),
-                       probe_source_costs_sha256=args.probe_source_costs_sha256)
+                       probe_source_costs_sha256=args.probe_source_costs_sha256,
+                       probe_source_outage_raw=(args.probe_source_outage.read_bytes()
+                                                if args.probe_source_outage else None),
+                       probe_source_outage_sha256=args.probe_source_outage_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
