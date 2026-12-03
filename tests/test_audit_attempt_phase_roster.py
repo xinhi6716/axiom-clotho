@@ -1,5 +1,6 @@
 import contextlib
 from fractions import Fraction
+import hashlib
 import io
 import json
 from unittest import TestCase
@@ -72,6 +73,46 @@ class AttemptPhaseRosterTests(TestCase):
         with patch.object(module, "MAX_RECORDS", 0), self.assertRaisesRegex(ValueError, "too many"):
             module.audit({"initiated_attempt_ids": ["a"], "receipts": {
                 "a": receipt(0, 1, "aborted", [("read", 0, 1)])}})
+
+    def test_external_pin_is_exact_case_sensitive_and_order_invariant(self):
+        pin = hashlib.sha256(b'clotho-phase-attempt-id-set-v1\n["A","a","att:2"]')
+        roster = {"initiated_attempt_ids": ["att:2", "a", "A"], "receipts": {}}
+        expected = pin.hexdigest()
+        self.assertEqual(module.initiated_roster_sha256(roster["initiated_attempt_ids"]), expected)
+        for ordering in (["att:2", "a", "A"], ["A", "att:2", "a"]):
+            roster["initiated_attempt_ids"] = ordering
+            report = module.audit(roster, expected_initiated_ids_sha256=expected)
+            self.assertEqual(report["initiated_id_set_pin"], {
+                "scheme": "clotho-phase-attempt-id-set-v1", "sha256": expected,
+                "scope": "INITIATED_IDS_ONLY_NOT_RECEIPT_CONTENT"})
+            self.assertFalse(report["complete_for_declared_roster"])
+        self.assertNotIn("initiated_id_set_pin", module.audit(roster))
+
+    def test_shortened_self_consistent_roster_rejected_before_receipts(self):
+        pin = module.initiated_roster_sha256(["success", "timeout"])
+        shortened = {"initiated_attempt_ids": ["success"],
+                     "receipts": {"success": receipt(0, 1, "success")}}
+        self.assertTrue(module.audit(shortened)["complete_for_declared_roster"])
+        with patch.object(module, "audit_attempt") as inspect_receipt:
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                module.audit(shortened, expected_initiated_ids_sha256=pin)
+            inspect_receipt.assert_not_called()
+        for invalid in (pin.upper(), "", pin + "0", 123):
+            with self.subTest(pin=invalid), self.assertRaisesRegex(ValueError, "lowercase"):
+                module.audit(shortened, expected_initiated_ids_sha256=invalid)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            module.initiated_roster_sha256(["success", "success"])
+
+    def test_cli_pinned_mismatch_is_exit_two_no_report(self):
+        shortened = {"initiated_attempt_ids": ["a"], "receipts": {"a": receipt(0, 1, "failed")}}
+        for roster_ids, code in ((["a"], 0), (["a", "b"], 2)):
+            with patch.object(module.Path, "open", return_value=io.BytesIO(json.dumps(shortened).encode())), \
+                 contextlib.redirect_stdout(io.StringIO()) as out, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                pin = module.initiated_roster_sha256(roster_ids)
+                self.assertEqual(module.main(["roster.json", "--expected-initiated-ids-sha256", pin]), code)
+                self.assertEqual(bool(out.getvalue()), code == 0)
+                self.assertEqual(bool(err.getvalue()), code == 2)
 
     def test_exact_integer_cell_oracle_across_roster(self):
         import random
