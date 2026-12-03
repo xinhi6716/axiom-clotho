@@ -37,7 +37,8 @@ class PayloadTests(unittest.TestCase):
                                          "sha256": hashlib.sha256(binary).hexdigest()})
 
     def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None,
-                 manifest_hash=None, max_hash_bytes=None, distinct_content=False):
+                 manifest_hash=None, max_hash_bytes=None, distinct_content=False,
+                 minimum_native=None, minimum_csv=None):
         if isinstance(raw, bytes):
             self.manifest.write_bytes(raw)
         else:
@@ -55,12 +56,42 @@ class PayloadTests(unittest.TestCase):
             cmd.extend(("--expected-manifest-sha256", manifest_hash))
         if max_hash_bytes is not None:
             cmd.extend(("--max-hash-bytes", str(max_hash_bytes)))
+        if minimum_native is not None:
+            cmd.extend(("--minimum-native-bytes", str(minimum_native)))
+        if minimum_csv is not None:
+            cmd.extend(("--minimum-csv-bytes", str(minimum_csv)))
         process = subprocess.run(
             cmd,
             capture_output=True, text=True, timeout=4,
         )
         self.assertEqual(process.returncode, code, process.stderr)
         return json.loads(process.stdout) if process.stdout else process.stderr
+
+    def test_minimum_sizes_reject_hash_verified_empty_placeholder(self):
+        path = self.payload / "record.bin"
+        path.write_bytes(b"")
+        self.data["exports"][0]["sha256"] = hashlib.sha256(b"").hexdigest()
+        default = self.run_tool(0, strict=True)
+        self.assertNotIn("minimum_payload_sizes", default)
+        report = self.run_tool(1, strict=True, minimum_native=1, minimum_csv=10)
+        self.assertTrue(report["all_declared_payloads_verified"])
+        self.assertEqual(report["minimum_payload_sizes"],
+                         {"requirement_bytes_by_kind": {"native": 1, "csv": 10},
+                          "below_minimum": [{"file_name": "record.bin", "kind": "native", "actual_bytes": 0}],
+                          "unverified_basenames": [], "complete": False})
+        path.write_bytes(b"x")
+        self.data["exports"][0]["sha256"] = hashlib.sha256(b"x").hexdigest()
+        self.assertTrue(self.run_tool(0, minimum_native=1, minimum_csv=10)["minimum_payload_sizes"]["complete"])
+        self.assertIn("positive", self.run_tool(2, minimum_csv=0))
+
+    def test_minimum_sizes_do_not_credit_unverified_size(self):
+        (self.payload / "record.csv").write_bytes(b"x" * 11)
+        out = self.run_tool(1, minimum_csv=1)["minimum_payload_sizes"]
+        self.assertEqual(out["unverified_basenames"], ["record.csv"])
+        self.assertEqual(out["below_minimum"], [])
+        self.assertFalse(out["complete"])
+        out = self.run_tool(1, minimum_csv=1, max_hash_bytes=0)["minimum_payload_sizes"]
+        self.assertEqual(out["unverified_basenames"], ["record.csv"])
 
     def test_distinct_content_detects_same_kind_copies_across_results(self):
         self.data["planned"].append(dict(attempt_id="b", mode="classic", expected_result_count=1))

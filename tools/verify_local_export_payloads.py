@@ -137,9 +137,14 @@ def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
            distinct_files: bool = False, distinct_content: bool = False,
            expected_plan_sha256: str | None = None,
-           max_hash_bytes: int | None = None) -> dict:
+           max_hash_bytes: int | None = None,
+           minimum_payload_bytes: dict[str, int] | None = None) -> dict:
     if max_hash_bytes is not None and (type(max_hash_bytes) is not int or max_hash_bytes < 0):
         raise ValueError("maximum hashed byte budget must be a nonnegative integer")
+    minimums = {} if minimum_payload_bytes is None else minimum_payload_bytes
+    if (not isinstance(minimums, dict) or minimums.keys() - {"native", "csv"}
+            or any(type(n) is not int or n < 1 for n in minimums.values())):
+        raise ValueError("minimum payload byte floors must be positive integers for native or csv")
     budget = HashBudget(max_hash_bytes) if max_hash_bytes is not None else None
     ledger = reconcile(manifest, expected_plan_sha256=expected_plan_sha256)
     # Dirfd-relative opens prevent a later replacement of the selected directory
@@ -224,6 +229,25 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
             "complete": distinct,
         }
         report["complete"] = report["complete"] and distinct
+    if minimums:
+        below = []
+        unknown = []
+        for row in rows:
+            if row["kind"] not in minimums:
+                continue
+            if row["status"] != "verified":
+                unknown.append(row["file_name"])
+            elif row["size_bytes"] < minimums[row["kind"]]:
+                below.append({"file_name": row["file_name"], "kind": row["kind"],
+                              "actual_bytes": row["size_bytes"]})
+        size_complete = bool(rows) and not below and not unknown
+        report["minimum_payload_sizes"] = {
+            "requirement_bytes_by_kind": dict(sorted(minimums.items())),
+            "below_minimum": sorted(below, key=lambda row: row["file_name"]),
+            "unverified_basenames": sorted(unknown),
+            "complete": size_complete,
+        }
+        report["complete"] = report["complete"] and size_complete
     if distinct_content:
         by_content: dict[tuple[str, str], list[str]] = {}
         skipped = []
@@ -279,7 +303,13 @@ def main() -> int:
                         help="independently stored SHA-256 of the exact final receipt manifest bytes")
     parser.add_argument("--max-hash-bytes", type=int,
                         help="limit cumulative declared payload bytes admitted for hashing")
+    parser.add_argument("--minimum-native-bytes", type=int,
+                        help="require verified native files to have at least this many bytes")
+    parser.add_argument("--minimum-csv-bytes", type=int,
+                        help="require verified CSV files to have at least this many bytes")
     args = parser.parse_args()
+    minimums = {kind: n for kind, n in (("native", args.minimum_native_bytes),
+                                      ("csv", args.minimum_csv_bytes)) if n is not None}
     try:
         with args.manifest.open("rb") as stream:
             raw = stream.read(CAP + 1)
@@ -288,7 +318,7 @@ def main() -> int:
             distinct_files=args.distinct_files, distinct_content=args.distinct_content,
             expected_plan_sha256=args.expected_result_plan_sha256,
             expected_manifest_sha256=args.expected_manifest_sha256,
-            max_hash_bytes=args.max_hash_bytes)
+            max_hash_bytes=args.max_hash_bytes, minimum_payload_bytes=minimums)
         print(json.dumps(report, indent=2))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(2, f"export payload verification unavailable: {exc}\n")

@@ -122,3 +122,14 @@ Legitimate exports can be byte-identical, so enable this only where the protocol
 requires distinct bytes. Byte-distinct exports do not prove independent
 acquisition: headers, formatting, or other byte-level changes can differ even
 for the same recorded signal. This option does not compare decoded traces.
+
+### Minimum verified payload size
+
+A hash match alone can accept an empty placeholder if the receipt records the
+SHA-256 of an empty file. When the export contract independently specifies a
+minimum size, use `--minimum-native-bytes N`, `--minimum-csv-bytes N`, or
+both. A floor of 1 refuses empty exports; the floor is inclusive. The report
+distinguishes verified payloads below the floor from payloads whose bytes
+were not verified, and either is a non-pass for the selected kind (exit 1).
+The options do not alter the default byte-verification behavior and do not
+certify a file's format, record count, or acquisition validity.
