@@ -810,6 +810,12 @@ const demoDownload=async name=>{
   t('compareClear').click();
   jump(String(omittedRecord));
   assert.equal(t('comparisonTable').hidden,true);
+  t('compareAnchorRow').value='1';
+  t('compareCurrentRow').value=String(omittedRecord);
+  t('comparePairForm').onsubmit({preventDefault(){}});
+  assert.match(t('compareStatus').textContent,new RegExp('固定列 1 .*目前列 '+omittedRecord));
+  assert.match(t('pointInfo').textContent,/軸值有效，但已抽樣略過/);
+  t('compareClear').click();
   const sampledRecord=await recordDownload(omittedRecord);
   assert.equal(sampledRecord.plotStatus,'sampled-out');
   assert.equal(sampledRecord.record,omittedRecord);
@@ -976,6 +982,24 @@ const demoDownload=async name=>{
   assert.equal(t('comparePin').disabled,true);
   assert.equal(t('compareEscaped').disabled,true);
   assert.equal(t('compareExport').disabled,true);
+  const comparePair=(a,b)=>{
+    t('compareAnchorRow').value=a;t('compareCurrentRow').value=b;
+    t('comparePairForm').onsubmit({preventDefault(){}});
+  };
+  assert.equal(t('comparePairApply').disabled,false);
+  comparePair('002','1');
+  assert.equal(t('compareAnchorRow').value,'2');
+  assert.match(t('compareStatus').textContent,/固定列 2 .*目前列 1/);
+  assert.equal(t('pointRow').value,'1');
+  comparePair('1','1e0');
+  assert.match(t('comparePairStatus').textContent,/比較列序號.*未變更/);
+  assert.match(t('compareStatus').textContent,/固定列 2 .*目前列 1/);
+  comparePair('3','2');
+  assert.match(t('comparePairStatus').textContent,/固定列序號.*未變更/);
+  assert.equal(t('pointRow').value,'1');
+  comparePair('1','2');
+  assert.equal(t('comparePairStatus').textContent,'');
+  assert.match(t('compareStatus').textContent,/固定列 1 .*目前列 2/);
   jump('1');t('comparePin').click();
   assert.match(t('compareStatus').textContent,/不同欄位 0 \/ 23/);
   assert.equal(t('comparisonTable').children[1].children.length,0);
@@ -1094,6 +1118,9 @@ const demoDownload=async name=>{
   assert.equal(t('compareExport').disabled,true);
   assert.equal(t('compareExportStatus').textContent,'');
   assert.equal(t('compareClear').disabled,true);
+  assert.equal(t('compareAnchorRow').value,'');
+  assert.equal(t('compareCurrentRow').value,'');
+  assert.equal(t('comparePairStatus').textContent,'');
   assert.equal(t('comparisonTable').hidden,true);
   await importSource('private.csv',exact);
   t('x').value='1';t('y').value='-2';t('z').value='2';t('color').value='1';t('group').value='3';

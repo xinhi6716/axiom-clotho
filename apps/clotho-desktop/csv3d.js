@@ -213,6 +213,8 @@ const previewPageSize=20;
 let previewColumnStart=0, compareAnchor=-1, compareStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
   const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=$('compareNfc').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  $('compareAnchorRow').value=$('compareCurrentRow').value='';
+  $('comparePairStatus').textContent='';
   $('sampleCsv').hidden=!kind;
   const hasFingerprint=!!byteIdentity?.sha256;
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
@@ -686,6 +688,7 @@ function compareFieldLabel(a,b,inspectNfc){
 }
 function updateRowComparison(){
   const anchor=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
+  $('compareAnchorRow').disabled=$('compareCurrentRow').disabled=$('comparePairApply').disabled=!dataset?.data.length;
   $('comparePin').disabled=!current;
   $('compareClear').disabled=!anchor;
   const active=!!(anchor&&current);
@@ -738,6 +741,23 @@ function updateRowComparison(){
   $('comparePrev').disabled=compareStart===0;
   $('compareNext').disabled=end>=columns.length;
 }
+// Resolve both source ordinals before changing either side of the comparison.
+$('comparePairForm').onsubmit=e=>{
+  e.preventDefault();
+  const size=dataset?.data.length??0, fields=[$('compareAnchorRow'),$('compareCurrentRow')];
+  const values=fields.map(field=>field.value.trim());
+  const bad=values.findIndex(raw=>!/^[0-9]{1,9}$/.test(raw)||Number(raw)<1||Number(raw)>size);
+  const status=$('comparePairStatus');
+  if(bad!==-1){
+    status.textContent=size?'請輸入 1 至 '+size+' 的'+(bad===0?'固定':'比較')+'列序號（不是檔案行號）；上次比較未變更。':'沒有可比較的資料列。';
+    if(size)fields[bad].focus();
+    return;
+  }
+  const [a,b]=values.map(Number);
+  fields[0].value=String(a); fields[1].value=String(b);
+  compareAnchor=a-1; compareStart=0; status.textContent='';
+  $('pointRow').value=String(b); focusSourceRecord(b-1);
+};
 $('comparePin').onclick=()=>{if(dataset?.data[sourceFocus]){compareAnchor=sourceFocus;compareStart=0;updateRowComparison();}};
 $('compareClear').onclick=()=>{compareAnchor=-1;compareStart=0;updateRowComparison();};
 $('compareEscaped').onchange=updateRowComparison;

@@ -77,6 +77,12 @@
 <div role="group" aria-label="原始資料兩列比較"><h3>原始資料兩列比較</h3>
 <button id="comparePin" type="button" disabled>固定目前列</button>
 <button id="compareClear" type="button" disabled>清除固定列</button>
+<form id="comparePairForm">
+<label for="compareAnchorRow">固定列序號</label> <input id="compareAnchorRow" type="text" inputmode="numeric" size="6" maxlength="9" aria-describedby="comparePairStatus" disabled>
+<label for="compareCurrentRow">比較列序號</label> <input id="compareCurrentRow" type="text" inputmode="numeric" size="6" maxlength="9" aria-describedby="comparePairStatus" disabled>
+<button id="comparePairApply" type="submit" aria-controls="comparisonTable" disabled>比較指定兩列</button>
+</form>
+<p id="comparePairStatus" role="status"></p>
 <label><input id="compareChanged" type="checkbox" checked disabled>只顯示不同欄位</label>
 <label><input id="compareEscaped" type="checkbox" aria-controls="comparisonTable" aria-describedby="compareEscapeHelp" disabled>顯示不可見字元</label>
 <small id="compareEscapeHelp">顯示 CSV 解析後的文字，不是檔案原始位元組。<code>""</code> 是空字串，<code>\u0020</code> 是空格，<code>\n</code> 是換行；未加引號的欄位會先修剪首尾空白。</small>
