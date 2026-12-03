@@ -160,18 +160,20 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
     inventory = None
     final_fingerprints = {}
     fingerprints: dict[str, tuple[int, ...]] = {}
+    recheck = (strict_inventory or distinct_files or different_paired_formats
+               or distinct_content or bool(minimums))
     try:
         if strict_inventory:
             before = signature(os.fstat(fd))
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
         options = {}
-        if strict_inventory or distinct_files or different_paired_formats:
+        if recheck:
             options["fingerprints"] = fingerprints
         if budget is not None:
             options["hash_budget"] = budget
         rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
-        if strict_inventory or distinct_files or different_paired_formats:
+        if recheck:
             final_fingerprints = recheck_fingerprints(fd, fingerprints)
         if inventory is not None:
             inventory.update(final_fingerprints)
@@ -205,6 +207,11 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         "complete": ledger["complete"] and all_verified,
         "payloads": rows,
     }
+    changed = set(final_fingerprints.get("changed_after_hashing", ())) | {
+        row["file_name"] for row in final_fingerprints.get("unreadable_after_hashing", ())
+    }
+    if (distinct_content or minimums) and not (strict_inventory or distinct_files or different_paired_formats):
+        report["payload_post_hash_binding"] = final_fingerprints
     if budget is not None:
         report["hash_byte_budget"] = {
             "limit_bytes": budget.limit,
@@ -241,7 +248,7 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         for row in rows:
             if row["kind"] not in minimums:
                 continue
-            if row["status"] != "verified":
+            if row["status"] != "verified" or row["file_name"] in changed:
                 unknown.append(row["file_name"])
             elif row["size_bytes"] < minimums[row["kind"]]:
                 below.append({"file_name": row["file_name"], "kind": row["kind"],
@@ -258,7 +265,7 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         by_content: dict[tuple[str, str], list[str]] = {}
         skipped = []
         for row in rows:
-            if row["status"] != "verified":
+            if row["status"] != "verified" or row["file_name"] in changed:
                 skipped.append(row["file_name"])
                 continue
             by_content.setdefault((row["kind"], row["actual_sha256"]), []).append(row["file_name"])
@@ -274,9 +281,6 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         pairs: dict[str, dict[str, dict]] = {item["result_id"]: {} for item in manifest["results"]}
         for row in rows:
             pairs[row["result_id"]][row["kind"]] = row
-        changed = set(final_fingerprints["changed_after_hashing"]) | {
-            row["file_name"] for row in final_fingerprints["unreadable_after_hashing"]
-        }
         copied = []
         unavailable = []
         for result_id, pair in sorted(pairs.items()):

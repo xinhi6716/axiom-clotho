@@ -115,6 +115,34 @@ class PayloadTests(unittest.TestCase):
         out = self.run_tool(1, minimum_csv=1, max_hash_bytes=0)["minimum_payload_sizes"]
         self.assertEqual(out["unverified_basenames"], ["record.csv"])
 
+    def test_size_and_content_options_recheck_a_name_after_later_hash(self):
+        original_verify = module.verify_file
+
+        def replace_after_later_hash(fd, receipt, **options):
+            result = original_verify(fd, receipt, **options)
+            if receipt["kind"] == "csv":
+                temp = self.payload / "temporary.bin"
+                temp.write_bytes(b"")
+                temp.replace(self.payload / "record.bin")
+            return result
+
+        for option, section in [
+            ({"distinct_content": True}, "distinct_payload_content"),
+            ({"minimum_payload_bytes": {"native": 1}}, "minimum_payload_sizes"),
+        ]:
+            with self.subTest(section=section):
+                content = b"N\0" * 800001
+                (self.payload / "record.bin").write_bytes(content)
+                control = module.verify(self.data, self.payload, **option)
+                self.assertTrue(control["complete"])
+                self.assertEqual(control["payload_post_hash_binding"]["changed_after_hashing"], [])
+                with patch.object(module, "verify_file", side_effect=replace_after_later_hash):
+                    report = module.verify(self.data, self.payload, **option)
+                self.assertTrue(report["all_declared_payloads_verified"])  # historical hash results
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["payload_post_hash_binding"]["changed_after_hashing"], ["record.bin"])
+                self.assertEqual(report[section]["unverified_basenames"], ["record.bin"])
+
     def test_distinct_content_detects_same_kind_copies_across_results(self):
         self.data["planned"].append(dict(attempt_id="b", mode="classic", expected_result_count=1))
         self.data["observed"].append(dict(attempt_id="b", status="completed"))
