@@ -152,7 +152,7 @@ function fieldCounts(column){
     nonDecimal:values-decimalValues,outOfRange:decimalValues-count};
 }
 let pairProfile=null, pairRecords=null;
-let profileIndex=null;
+let profileIndex=null, exactMatch=null;
 function indexProfileRecords(column){
   if(profileIndex?.source===dataset&&profileIndex.column===column)return;
   const records={finiteDecimal:[],missing:[],nonDecimal:[],outOfRange:[]};
@@ -169,6 +169,8 @@ function updateColumnProfile(){
   $('profileCounts').textContent='全部 '+fmt(dataset.data.length)+' 筆：可繪數字 '+fmt(finiteDecimal)+
     '、缺值 '+fmt(missing)+'、文字或其他格式 '+fmt(nonDecimal)+'、超出可繪範圍 '+fmt(outOfRange)+'。';
   indexProfileRecords(a);
+  if(exactMatch&&(exactMatch.source!==dataset||exactMatch.column!==a))exactMatch=null;
+  updateExactNavigation();
   updateSingleNavigation();
   $('profilePair').hidden=b<0;
   $('profilePairExport').disabled=b<0;
@@ -538,6 +540,9 @@ function lowerBound(rows,ordinal,read){
 }
 function matchingNavigation(groups,mode){
   const records=groups&&Object.hasOwn(groups,mode)?groups[mode]:[];
+  return recordNavigation(records);
+}
+function recordNavigation(records){
   const i=lowerBound(records,sourceFocus,k=>k), matches=records[i]===sourceFocus;
   return {count:records.length,match:matches?i+1:null,prev:records[i-1],next:records[i+Number(matches)]};
 }
@@ -557,6 +562,36 @@ function navigateSingle(direction){
 $('profileMode').onchange=updateSingleNavigation;
 $('profilePrev').onclick=()=>navigateSingle('prev');
 $('profileNext').onclick=()=>navigateSingle('next');
+function exactNavigation(){return recordNavigation(exactMatch?.records??[]);}
+function updateExactNavigation(){
+  const {count,match,prev,next}=exactNavigation(), fmt=n=>n.toLocaleString('zh-TW');
+  $('exactSeed').disabled=!dataset?.data[sourceFocus];
+  $('exactClear').disabled=!exactMatch;
+  $('exactPrev').setAttribute('aria-disabled',String(prev===undefined));
+  $('exactNext').setAttribute('aria-disabled',String(next===undefined));
+  $('exactStatus').textContent=exactMatch?
+    '以資料列 '+fmt(exactMatch.seed+1)+' 的第 '+fmt(exactMatch.column+1)+' 欄為準：符合 '+fmt(count)+' 筆'+
+      (match===null?'':'，目前第 '+fmt(match)+' 筆')+'。':
+    '先定位一筆資料，再用該列的檢查欄值尋找完全相同的值。';
+}
+$('exactSeed').onclick=()=>{
+  const column=Number($('profileColumn').value), seed=sourceFocus, row=dataset?.data[seed]?.row;
+  if(!row||!Number.isInteger(column)||column<0||column>=row.length)return;
+  const value=row[column], records=[];
+  dataset.data.forEach(({row},k)=>{if(row[column]===value)records.push(k);});
+  exactMatch={source:dataset,column,seed,records};
+  showColumnPage(Math.floor(column/previewPageSize)*previewPageSize);
+  updateExactNavigation();
+};
+$('exactClear').onclick=()=>{exactMatch=null;updateExactNavigation();};
+function navigateExact(direction){
+  const k=exactNavigation()[direction];
+  if(k===undefined)return;
+  showColumnPage(Math.floor(exactMatch.column/previewPageSize)*previewPageSize);
+  $('pointRow').value=String(k+1);focusSourceRecord(k);
+}
+$('exactPrev').onclick=()=>navigateExact('prev');
+$('exactNext').onclick=()=>navigateExact('next');
 function pairNavigation(){return matchingNavigation(pairRecords,$('pairMode').value);}
 function updatePairNavigation(){
   const {count,match,prev,next}=pairNavigation();
@@ -594,6 +629,7 @@ function updateInspector(){
   $('pointExport').disabled=sourceFocus<0;
   previewRows(sourceFocus);
   updateExcludedNavigation();
+  updateExactNavigation();
   updateSingleNavigation();
   updatePairNavigation();
 }

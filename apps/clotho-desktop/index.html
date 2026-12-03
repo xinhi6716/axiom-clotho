@@ -17,6 +17,13 @@
 <button id="profilePrev" type="button" aria-disabled="true" aria-controls="table">上一筆</button> <button id="profileNext" type="button" aria-disabled="true" aria-controls="table">下一筆</button>
 <p id="profileNavigationStatus" role="status"></p>
 </div>
+<div role="group" aria-label="依完全相同欄值瀏覽" aria-describedby="exactStatus">
+<button id="exactSeed" type="button" disabled title="比較 CSV 解析後的文字，保留大小寫與數字格式">尋找同值資料列</button>
+<button id="exactClear" type="button" disabled>清除同值搜尋</button>
+<button id="exactPrev" type="button" aria-disabled="true" aria-controls="table">上一個同值</button>
+<button id="exactNext" type="button" aria-disabled="true" aria-controls="table">下一個同值</button>
+<p id="exactStatus" role="status"></p>
+</div>
 <label>比較兩欄可用列<select id="profileCompare"></select></label>
 <div id="profilePair" hidden>
 <p id="pairSummary" role="status"></p>
