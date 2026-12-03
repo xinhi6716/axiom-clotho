@@ -88,6 +88,8 @@
 <small id="compareEscapeHelp">顯示 CSV 解析後的文字，不是檔案原始位元組。<code>""</code> 是空字串，<code>\u0020</code> 是空格，<code>\n</code> 是換行；未加引號的欄位會先修剪首尾空白。</small>
 <label><input id="compareNfc" type="checkbox" aria-controls="comparisonTable" aria-describedby="compareNfcHelp" disabled>標記 Unicode NFC 等價</label>
 <small id="compareNfcHelp">只檢查本頁，標記不同編碼但正規化後相同的文字，例如 é 與 e 加組合重音。仍算不同欄位，不修改原值或匯出內容。</small>
+<label><input id="compareDelta" type="checkbox" aria-controls="comparisonTable" aria-describedby="compareDeltaHelp" disabled>顯示數值差</label>
+<small id="compareDeltaHelp">目前值減固定值，採精確十進位計算。只接受最多 96 字元、指數介於 −128 至 128 的十進位文字。不轉換單位，不改原值、欄位差異判定或匯出。</small>
 <button id="compareExport" type="button" disabled title="匯出兩列的全部解析欄位，包含未顯示的欄位；分享前請檢查內容">匯出兩列比較 JSON</button>
 <p id="compareExportStatus" role="status"></p>
 <p id="compareStatus" role="status"></p>

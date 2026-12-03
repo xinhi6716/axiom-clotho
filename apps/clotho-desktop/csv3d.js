@@ -212,7 +212,7 @@ function updateColumnProfile(){
 const previewPageSize=20;
 let previewColumnStart=0, compareAnchor=-1, compareStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=$('compareNfc').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=$('compareNfc').checked=$('compareDelta').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('compareAnchorRow').value=$('compareCurrentRow').value='';
   $('comparePairStatus').textContent='';
   $('sampleCsv').hidden=!kind;
@@ -686,13 +686,37 @@ function compareFieldLabel(a,b,inspectNfc){
   if(a.length>4096||b.length>4096)return '不同（欄位過長，未檢查 NFC）';
   return a.normalize('NFC')===b.normalize('NFC')?'不同（NFC 等價）':'不同';
 }
+// Bounded exact base-10 arithmetic; do not coerce blank, hex or arbitrary text.
+function comparisonDecimal(s){
+  if(s===undefined||s.length>96)return null;
+  const m=/^([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]{1,3}))?$/.exec(s);
+  if(!m||m[0]!==s)return null;
+  const fraction=m[3]??m[4]??'';
+  const exponent=Number(m[5]??0);
+  if(Math.abs(exponent)>128)return null;
+  return {n:BigInt(m[1]+(m[2]??'0')+fraction),power:exponent-fraction.length};
+}
+function comparisonDelta(a,b){
+  if(a===undefined||b===undefined)return '不計算（缺欄）';
+  if(a===''||b==='')return '不計算（空值）';
+  const x=comparisonDecimal(a), y=comparisonDecimal(b);
+  if(!x||!y)return '不計算（非支援十進位格式）';
+  const p=Math.min(0,x.power,y.power);
+  const delta=y.n*10n**BigInt(y.power-p)-x.n*10n**BigInt(x.power-p);
+  if(delta===0n)return '0';
+  const sign=delta<0n?'−':'+';
+  const digits=String(delta<0n?-delta:delta).padStart(1-p,'0');
+  if(p===0)return sign+digits;
+  const fraction=digits.slice(p).replace(/0+$/,'');
+  return sign+digits.slice(0,p)+(fraction?'.'+fraction:'');
+}
 function updateRowComparison(){
   const anchor=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
   $('compareAnchorRow').disabled=$('compareCurrentRow').disabled=$('comparePairApply').disabled=!dataset?.data.length;
   $('comparePin').disabled=!current;
   $('compareClear').disabled=!anchor;
   const active=!!(anchor&&current);
-  $('compareChanged').disabled=$('compareEscaped').disabled=$('compareNfc').disabled=$('compareExport').disabled=!active;
+  $('compareChanged').disabled=$('compareEscaped').disabled=$('compareNfc').disabled=$('compareDelta').disabled=$('compareExport').disabled=!active;
   $('compareExportStatus').textContent='';
   $('comparisonTable').hidden=!active;
   if(!active){
@@ -712,7 +736,10 @@ function updateRowComparison(){
   compareStart=Math.min(compareStart,Math.floor(Math.max(0,columns.length-1)/previewPageSize)*previewPageSize);
   const end=Math.min(compareStart+previewPageSize,columns.length);
   const table=$('comparisonTable'), head=el('tr',''), thead=el('thead',''), body=el('tbody','');
-  for(const label of ['欄位序號與欄名','固定列原值','目前列原值','比較']){
+  const delta=$('compareDelta').checked;
+  const headers=['欄位序號與欄名','固定列原值','目前列原值','比較'];
+  if(delta)headers.push('數值差（目前 − 固定）');
+  for(const label of headers){
     const th=el('th',label); th.scope='col'; head.append(th);
   }
   thead.append(head);
@@ -731,7 +758,12 @@ function updateRowComparison(){
       cell.style.overflowWrap='anywhere';
       row.append(cell);
     }
-    row.append(el('td',compareFieldLabel(anchor.row[i],current.row[i],inspectNfc))); body.append(row);
+    row.append(el('td',compareFieldLabel(anchor.row[i],current.row[i],inspectNfc)));
+    if(delta){
+      const cell=el('td',comparisonDelta(anchor.row[i],current.row[i]));
+      cell.style.overflowWrap='anywhere'; row.append(cell);
+    }
+    body.append(row);
   }
   table.replaceChildren(thead,body);
   $('compareStatus').textContent='固定列 '+(compareAnchor+1)+' · '+physicalLines(anchor.firstLine,anchor.lastLine)+
@@ -762,6 +794,7 @@ $('comparePin').onclick=()=>{if(dataset?.data[sourceFocus]){compareAnchor=source
 $('compareClear').onclick=()=>{compareAnchor=-1;compareStart=0;updateRowComparison();};
 $('compareEscaped').onchange=updateRowComparison;
 $('compareNfc').onchange=updateRowComparison;
+$('compareDelta').onchange=updateRowComparison;
 $('compareChanged').onchange=()=>{compareStart=0;updateRowComparison();};
 $('comparePrev').onclick=()=>{if(!$('comparePrev').disabled){compareStart-=previewPageSize;updateRowComparison();}};
 $('compareNext').onclick=()=>{if(!$('compareNext').disabled){compareStart+=previewPageSize;updateRowComparison();}};

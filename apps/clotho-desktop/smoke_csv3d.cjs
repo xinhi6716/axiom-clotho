@@ -977,7 +977,16 @@ const demoDownload=async name=>{
     ['1','2','3',...Array(19).fill(''),'"同一列\n第二行"'].join(','),
     ['1.0','4','5',...Array(19).fill('NA'),'"不同的\n換行"'].join(',')
   ].join('\n'));
+  await importSource('exact-delta.csv',Buffer.from(
+    'x,y,z,decimal,text,large,unsupported,quoted,missing\n1,2,3,0.2,0x1,9007199254740992,1e129," 5 ",5\n4,5,6,+3e-1,1,9007199254740993,1,6,'
+  ));
+  t('compareAnchorRow').value='1';t('compareCurrentRow').value='2';
+  t('comparePairForm').onsubmit({preventDefault(){}});
+  t('compareDelta').checked=true;t('compareDelta').onchange();
+  assert.deepEqual(t('comparisonTable').children[1].children.slice(3).map(row=>row.children[4].textContent),
+    ['+0.1','不計算（非支援十進位格式）','+1','不計算（非支援十進位格式）','不計算（非支援十進位格式）','不計算（空值）']);
   await importSource('wide-comparison.csv',compareWide);
+  assert.equal(t('compareDelta').checked,false);
   const beforeCompare=await view();
   assert.equal(t('comparePin').disabled,true);
   assert.equal(t('compareEscaped').disabled,true);
@@ -1000,6 +1009,14 @@ const demoDownload=async name=>{
   comparePair('1','2');
   assert.equal(t('comparePairStatus').textContent,'');
   assert.match(t('compareStatus').textContent,/固定列 1 .*目前列 2/);
+  const delta=t('compareDelta'), cells=()=>t('comparisonTable').children[1].children;
+  assert.equal(delta.disabled,false);
+  delta.checked=true; delta.onchange();
+  assert.deepEqual(cells().slice(0,4).map(row=>row.children[4].textContent),['0','+2','+2','不計算（空值）']);
+  comparePair('2','1');
+  assert.deepEqual(cells().slice(0,3).map(row=>row.children[4].textContent),['0','−2','−2']);
+  delta.checked=false; delta.onchange();
+  comparePair('1','2');
   jump('1');t('comparePin').click();
   assert.match(t('compareStatus').textContent,/不同欄位 0 \/ 23/);
   assert.equal(t('comparisonTable').children[1].children.length,0);
