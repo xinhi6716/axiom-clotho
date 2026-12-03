@@ -374,7 +374,8 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(target.stat().st_size, original_size)
         self.assertEqual(module.signature(before), module.signature(self.payload.stat()))
         self.assertTrue(report["all_declared_payloads_verified"])
-        self.assertTrue(report["distinct_declared_files"]["complete"])
+        self.assertFalse(report["distinct_declared_files"]["complete"])
+        self.assertEqual(report["distinct_declared_files"]["changed_after_hashing"], ["record.bin"])
         self.assertFalse(report["strict_inventory"]["changed_during_verification"])
         self.assertEqual(report["strict_inventory"]["changed_after_hashing"], ["record.bin"])
         self.assertFalse(report["complete"])
@@ -428,6 +429,8 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(aliased["distinct_declared_files"], {
             "aliased_basenames": [["record.bin", "record.csv"]],
             "unknown_identity_basenames": [],
+            "changed_after_hashing": [],
+            "unreadable_after_hashing": [],
             "complete": False,
         })
 
@@ -436,6 +439,35 @@ class PayloadTests(unittest.TestCase):
         copied = self.run_tool(0, strict=True, distinct=True)
         self.assertTrue(copied["distinct_declared_files"]["complete"])
         self.assertEqual(copied["distinct_declared_files"]["aliased_basenames"], [])
+
+    def test_distinct_only_rechecks_an_earlier_name_after_hashing_later_file(self):
+        binary = self.payload / "record.bin"
+        csv = self.payload / "record.csv"
+        original = module.verify_file
+        # Use byte-identical but initially distinct files, so content alone
+        # cannot decide either the earlier or the final identity relation.
+        binary.write_bytes(csv.read_bytes())
+        self.data["exports"][0]["sha256"] = self.data["exports"][1]["sha256"]
+        control = self.run_tool(0, distinct=True)
+        self.assertTrue(control["distinct_declared_files"]["complete"])
+        self.assertEqual(control["distinct_declared_files"]["changed_after_hashing"], [])
+
+        def replace_after_hashing(fd, receipt, **options):
+            row = original(fd, receipt, **options)
+            if receipt["file_name"] == "record.csv":
+                binary.unlink()
+                os.link(csv, binary)
+            return row
+
+        with patch.object(module, "verify_file", side_effect=replace_after_hashing):
+            report = module.verify(self.data, self.payload, distinct_files=True)
+        self.assertNotIn("strict_inventory", report)
+        self.assertTrue(report["all_declared_payloads_verified"])
+        self.assertEqual(binary.stat().st_ino, csv.stat().st_ino)
+        self.assertEqual(report["distinct_declared_files"]["aliased_basenames"], [])
+        self.assertIn("record.bin", report["distinct_declared_files"]["changed_after_hashing"])
+        self.assertFalse(report["distinct_declared_files"]["complete"])
+        self.assertFalse(report["complete"])
 
     def test_distinct_files_reports_unknown_identity_on_missing_or_nonregular_entry(self):
         csv = self.payload / "record.csv"

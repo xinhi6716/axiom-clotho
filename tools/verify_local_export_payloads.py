@@ -157,6 +157,7 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         raise ValueError("strict inventory requires directory-descriptor scanning")
     fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     inventory = None
+    final_fingerprints = {}
     fingerprints: dict[str, tuple[int, ...]] = {}
     try:
         if strict_inventory:
@@ -169,8 +170,10 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         if budget is not None:
             options["hash_budget"] = budget
         rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
+        if strict_inventory or distinct_files:
+            final_fingerprints = recheck_fingerprints(fd, fingerprints)
         if inventory is not None:
-            inventory.update(recheck_fingerprints(fd, fingerprints))
+            inventory.update(final_fingerprints)
             # The retained directory descriptor is authoritative for the bytes,
             # but strict acceptance also names a path for the next consumer.
             # Moving an ancestor may not change the directory inode itself.
@@ -222,10 +225,12 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         aliases = sorted(sorted(group) for group in by_identity.values() if len(group) > 1)
         identified = {name for group in by_identity.values() for name in group}
         unverified = sorted(row["file_name"] for row in rows if row["file_name"] not in identified)
-        distinct = bool(rows) and not aliases and not unverified
+        distinct = (bool(rows) and not aliases and not unverified
+                    and not any(final_fingerprints.values()))
         report["distinct_declared_files"] = {
             "aliased_basenames": aliases,
             "unknown_identity_basenames": unverified,
+            **final_fingerprints,
             "complete": distinct,
         }
         report["complete"] = report["complete"] and distinct
@@ -294,7 +299,7 @@ def main() -> int:
     parser.add_argument("--strict-inventory", action="store_true",
                         help="require the whole flat directory to match the declared payloads")
     parser.add_argument("--distinct-files", action="store_true",
-                        help="require distinct filesystem objects for declared payload names")
+                        help="require distinct filesystem objects with each name rechecked after hashing")
     parser.add_argument("--distinct-content", action="store_true",
                         help="require different verified bytes across exports of the same kind")
     parser.add_argument("--expected-result-plan-sha256",
