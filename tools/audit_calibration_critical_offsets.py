@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit the worst count of predeclared critical offsets lost in one coherent outage.
+"""Audit worst loss counts or minimum coherent outages for predefined critical offsets.
 
 The two role-specific CSV files are pinned by externally supplied byte hashes.
 Probe radius and lost-source budget are deterministic assumptions, not probabilities.
@@ -50,11 +50,19 @@ def pinned_rows(raw, digest, header, cap):
     return rows
 
 
-def audit(critical_raw, critical_sha256, probes_raw, probes_sha256, radius, losses):
+def audit(critical_raw, critical_sha256, probes_raw, probes_sha256, radius,
+          losses=None, *, target_newly_lost=None):
     """Score a common lost-source subset, always retaining nominal gaps separately."""
     radius = offset(radius)
-    if radius < 0 or type(losses) is not int or not 0 <= losses <= SOURCE_CAP:
-        raise ValueError("require nonnegative radius and source-loss count at most 12")
+    if radius < 0:
+        raise ValueError("require nonnegative radius")
+    if (losses is None) == (target_newly_lost is None):
+        raise ValueError("provide one of source-loss budget or newly lost target")
+    if losses is not None and (type(losses) is not int or not 0 <= losses <= SOURCE_CAP):
+        raise ValueError("require source-loss count at most 12 and nonnegative")
+    if target_newly_lost is not None and (type(target_newly_lost) is not int or
+                                          not 1 <= target_newly_lost <= CRITICAL_CAP):
+        raise ValueError("require a positive newly lost target within the critical roster cap")
     critical = [offset(row[0]) for row in pinned_rows(
         critical_raw, critical_sha256, ["critical_offset"], CRITICAL_CAP)]
     if len(critical) != len(set(critical)):
@@ -91,22 +99,36 @@ def audit(critical_raw, critical_sha256, probes_raw, probes_sha256, radius, loss
     def names(mask):
         return tuple(source for source, bit in source_bits.items() if mask & bit)
 
-    witness = min((m for m in range(len(counts)) if m.bit_count() <= losses),
-                  key=lambda m: (-counts[m], m.bit_count(), names(m)))
-    return {
+    report = {
         "scope": "PINNED_CRITICAL_OFFSETS_ONE_COHERENT_OUTAGE_NOT_PROBABILITY",
         "critical_offsets_sha256": critical_sha256,
         "probe_sources_sha256": probes_sha256,
         "radius_exact": str(radius),
-        "max_lost_sources": losses,
         "critical_offset_count": len(critical),
         "nominal_gap_count": nominal,
         "nominal_gap_offsets_exact": [str(x) for x, m in coverage.items() if not m],
-        "maximum_newly_lost_count": counts[witness],
-        "witness_lost_sources": list(names(witness)),
-        "witness_newly_lost_offsets_exact": [
-            str(x) for x, m in coverage.items() if m and not (m & ~witness)],
     }
+    if losses is not None:
+        witness = min((m for m in range(len(counts)) if m.bit_count() <= losses),
+                      key=lambda m: (-counts[m], m.bit_count(), names(m)))
+        report.update(max_lost_sources=losses, maximum_newly_lost_count=counts[witness])
+    else:
+        witness = min((m for m in range(len(counts)) if counts[m] >= target_newly_lost),
+                      key=lambda m: (m.bit_count(), names(m)), default=None)
+        report.update(
+            target_newly_lost_count=target_newly_lost,
+            maximum_possible_newly_lost_count=counts[-1],
+            target_reachable=witness is not None,
+            minimum_lost_source_count=witness.bit_count() if witness is not None else None,
+            witness_newly_lost_count=counts[witness] if witness is not None else None,
+        )
+    report.update(
+        witness_lost_sources=list(names(witness)) if witness is not None else None,
+        witness_newly_lost_offsets_exact=[
+            str(x) for x, m in coverage.items() if m and not (m & ~witness)
+        ] if witness is not None else None,
+    )
+    return report
 
 
 def read_capped(path):
@@ -139,11 +161,16 @@ def main(argv=None):
     parser.add_argument("--probes", type=Path, required=True)
     parser.add_argument("--probe-sha256", required=True)
     parser.add_argument("--radius", required=True)
-    parser.add_argument("--losses", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--losses", type=int, help="maximize loss under this source-loss cap")
+    mode.add_argument("--target-newly-lost", type=int,
+                      help="find the fewest lost sources needed to newly lose at least this many offsets;"
+                           " ties use lexicographic source IDs, not the size of target overshoot")
     args = parser.parse_args(argv)
     try:
         result = audit(read_capped(args.critical_offsets), args.critical_sha256,
-                       read_capped(args.probes), args.probe_sha256, args.radius, args.losses)
+                       read_capped(args.probes), args.probe_sha256, args.radius, args.losses,
+                       target_newly_lost=args.target_newly_lost)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"critical-offset audit unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True))
