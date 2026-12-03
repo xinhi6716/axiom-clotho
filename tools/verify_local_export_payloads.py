@@ -134,6 +134,21 @@ def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]
             "unreadable_after_hashing": sorted(unreadable, key=lambda row: row["file_name"])}
 
 
+def recheck_selected_path(path: Path, expected: tuple[int, int]) -> dict:
+    """Check whether the named directory still leads to the opened object."""
+    try:
+        selected = os.stat(path, follow_symlinks=False)
+    except (FileNotFoundError, NotADirectoryError):
+        return {"selected_path_rebound": True, "selected_path_stat_error": None}
+    except OSError as exc:
+        return {"selected_path_rebound": False, "selected_path_stat_error": exc.errno}
+    return {
+        "selected_path_rebound": (not stat.S_ISDIR(selected.st_mode)
+                                  or (selected.st_dev, selected.st_ino) != expected),
+        "selected_path_stat_error": None,
+    }
+
+
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
            distinct_files: bool = False, distinct_content: bool = False,
            different_paired_formats: bool = False,
@@ -159,12 +174,14 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
     fd = os.open(payload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     inventory = None
     final_fingerprints = {}
+    selection = {}
     fingerprints: dict[str, tuple[int, ...]] = {}
     recheck = (strict_inventory or distinct_files or different_paired_formats
                or distinct_content or bool(minimums))
     try:
-        if strict_inventory:
+        if recheck:
             before = signature(os.fstat(fd))
+        if strict_inventory:
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
         options = {}
@@ -175,23 +192,12 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
         rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
         if recheck:
             final_fingerprints = recheck_fingerprints(fd, fingerprints)
+            # A retained descriptor still points to the original object even
+            # when an ancestor moved and the named target now opens other bytes.
+            selection = recheck_selected_path(payload_dir, before[:2])
         if inventory is not None:
             inventory.update(final_fingerprints)
-            # The retained directory descriptor is authoritative for the bytes,
-            # but strict acceptance also names a path for the next consumer.
-            # Moving an ancestor may not change the directory inode itself.
-            inventory["selected_path_rebound"] = False
-            inventory["selected_path_stat_error"] = None
-            try:
-                selected = os.stat(payload_dir, follow_symlinks=False)
-            except (FileNotFoundError, NotADirectoryError):
-                inventory["selected_path_rebound"] = True
-            except OSError as exc:
-                inventory["selected_path_stat_error"] = exc.errno
-            else:
-                inventory["selected_path_rebound"] = (
-                    not stat.S_ISDIR(selected.st_mode)
-                    or (selected.st_dev, selected.st_ino) != before[:2])
+            inventory.update(selection)
             inventory["changed_during_verification"] = before != signature(os.fstat(fd))
             inventory["complete"] = not any(value for key, value in inventory.items()
                                             if key != "listed_entries")
@@ -212,6 +218,10 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
     }
     if (distinct_content or minimums) and not (strict_inventory or distinct_files or different_paired_formats):
         report["payload_post_hash_binding"] = final_fingerprints
+    if recheck and not strict_inventory:
+        still_selected = not any(selection.values())
+        report["payload_directory_binding"] = {**selection, "complete": still_selected}
+        report["complete"] = report["complete"] and still_selected
     if budget is not None:
         report["hash_byte_budget"] = {
             "limit_bytes": budget.limit,

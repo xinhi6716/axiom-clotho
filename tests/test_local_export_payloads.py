@@ -503,6 +503,42 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(report["strict_inventory"]["changed_after_hashing"], [])
         self.assertTrue(report["strict_inventory"]["selected_path_rebound"])
 
+    def test_payload_rules_cannot_attest_to_an_ancestor_replacement(self):
+        original = module.verify_file
+        options_list = [
+            {"distinct_files": True},
+            {"different_paired_formats": True},
+            {"distinct_content": True},
+            {"minimum_payload_bytes": {"native": 1}},
+        ]
+        for n, opts in enumerate(options_list):
+            with self.subTest(options=opts):
+                container = self.root / f"selected-{n}"
+                requested = container / "payload"
+                requested.mkdir(parents=True)
+                for row in self.data["exports"]:
+                    name = row["file_name"]
+                    (requested / name).write_bytes((self.payload / name).read_bytes())
+                original_status = requested.stat()
+                self.assertTrue(module.verify(self.data, requested, **opts)["complete"])
+                relocated = self.root / f"relocated-{n}"
+
+                def move_ancestor(fd, receipt, **options):
+                    if not relocated.exists():
+                        container.rename(relocated)
+                        requested.mkdir(parents=True)
+                    return original(fd, receipt, **options)
+
+                with patch.object(module, "verify_file", side_effect=move_ancestor):
+                    report = module.verify(self.data, requested, **opts)
+                self.assertTrue(report["all_declared_payloads_verified"])
+                self.assertEqual(module.signature(original_status),
+                                 module.signature((relocated / "payload").stat()))
+                self.assertEqual(report["payload_directory_binding"], {
+                    "selected_path_rebound": True, "selected_path_stat_error": None, "complete": False,
+                })
+                self.assertFalse(report["complete"])
+
     def test_strict_inventory_refuses_partial_census(self):
         with patch.object(module, "INVENTORY_ENTRY_CAP", 1):
             with self.assertRaisesRegex(ValueError, "strict inventory exceeds"):
