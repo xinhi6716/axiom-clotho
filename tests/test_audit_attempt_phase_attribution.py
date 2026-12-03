@@ -1,4 +1,5 @@
 from collections import Counter
+from fractions import Fraction
 from itertools import combinations_with_replacement, product
 import json
 import subprocess
@@ -46,9 +47,43 @@ class TestAttemptPhaseAttribution(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(p)
 
+    def test_exact_subwindow_clipping_preserves_source_outcome_and_is_disjoint_additive(self):
+        p=payload([("write",0,3),("write",1,2),("read",2,4),("transfer",4,5)])
+        selected=audit(p,window=("1.5","3.5"))
+        self.assertEqual(selected["analysis_window_s"],["3/2","7/2"])
+        self.assertEqual(selected["source_attempt_window_s"],["0","5"])
+        self.assertEqual(selected["terminal_outcome"],"timeout")
+        self.assertEqual(selected["terminal_outcome_scope"],"SOURCE_ATTEMPT_NOT_SUBWINDOW")
+        self.assertEqual(selected["record_count_by_phase"],{"write":2,"read":1})
+        self.assertEqual(selected["wall_union_by_phase_s"],{"write":"3/2","read":"3/2"})
+        self.assertEqual(selected["raw_sum_of_phase_record_durations_s"],"7/2")
+        self.assertEqual(selected["multiple_phase_records_s"],"3/2")
+        self.assertEqual(selected["multiple_phase_kinds_s"],"1")
+        pieces=[audit(p,window=w) for w in [("0","1.5"),("1.5","3.5"),("3.5","5")]]
+        for k in ("raw_sum_of_phase_record_durations_s","unclassified_s",
+                  "multiple_phase_records_s","multiple_phase_kinds_s","any_recorded_phase_s"):
+            self.assertEqual(sum(Fraction(x[k]) for x in pieces),Fraction(audit(p)[k]))
+
+    def test_subwindow_does_not_hide_invalid_rows_or_count_endpoint_contacts(self):
+        p=payload([("write",0,1),("read",2,5)])
+        out=audit(p,window=("1","2"))
+        self.assertEqual(out["record_count_by_phase"],{})
+        self.assertEqual(out["unclassified_s"],"1")
+        for w in [("2","1"),("1","1"),("-1","0"),("4","6"),("1",2),"12",["2"]]:
+            with self.assertRaises(ValueError):
+                audit(p,window=w)
+        for bad in [payload([("read",4,6)]),payload([("unrecognized",3,4)])]:
+            with self.assertRaises(ValueError):
+                audit(bad,window=("0","1"))
+
     def test_cli_json_round_trip(self):
         cmd=[sys.executable,"-m","tools.audit_attempt_phase_attribution","/dev/stdin"]
         p=subprocess.run(cmd,input=json.dumps(payload([("initialization",0,1),("verify",1,2)])),
                          capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(json.loads(p.stdout)["multiple_phase_kinds_s"],"0")
+        interval=subprocess.run(cmd+["--window","1.25","2.5"],
+                                input=json.dumps(payload([("verify",1,2)])),
+                                capture_output=True,text=True)
+        self.assertEqual(interval.returncode,0,interval.stderr)
+        self.assertEqual(json.loads(interval.stdout)["unclassified_s"],"1/2")

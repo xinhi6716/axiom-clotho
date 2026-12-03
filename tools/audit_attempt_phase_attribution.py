@@ -22,7 +22,13 @@ KINDS = frozenset({"initialization","write","read","verify","reset","settle","tr
 OUTCOMES = frozenset({"success","timeout","failed","aborted","unknown"})
 
 
-def audit(receipt):
+def audit(receipt, *, window=None):
+    """Optionally attribute a positive subwindow of a fully validated receipt.
+
+    Counts and raw durations refer to positive intersections with the selected
+    window; the original attempt's classification is retained even if the
+    slice does not contain its termination.
+    """
     keys = {"clock","attempt_window_s","terminal_outcome","phase_records"}
     if not isinstance(receipt,dict) or set(receipt)!=keys:
         raise ValueError("invalid attempt receipt fields")
@@ -37,6 +43,13 @@ def audit(receipt):
     start,end = map(decimal,bounds)
     if start>=end:
         raise ValueError("attempt window must have positive duration")
+    attempt_start,attempt_end = start,end
+    if window is not None:
+        if not isinstance(window,(list,tuple)) or len(window)!=2:
+            raise ValueError("expected exact [start,end] analysis bounds")
+        start,end = map(decimal,window)
+        if not attempt_start<=start<end<=attempt_end:
+            raise ValueError("analysis window must be positive and inside declared attempt")
     raw = receipt["phase_records"]
     if not isinstance(raw,list) or len(raw)>10_000:
         raise ValueError("phase_records must be a bounded list")
@@ -54,8 +67,11 @@ def audit(receipt):
             raise ValueError("unknown phase kind")
         ids.add(tag)
         lo,hi=decimal(lo),decimal(hi)
-        if not start<=lo<hi<=end:
+        if not attempt_start<=lo<hi<=attempt_end:
             raise ValueError("phase interval lies outside declared attempt or has zero duration")
+        lo,hi=max(lo,start),min(hi,end)
+        if lo>=hi:
+            continue
         count[kind]+=1
         raw_work+=hi-lo
         events[lo][kind]+=1
@@ -78,7 +94,7 @@ def audit(receipt):
         previous=point
     unclassified=partition.get((),Fraction(0))
     between_kinds=sum(x for k,x in partition.items() if len(k)>1)
-    return {
+    result = {
         "scope":"DECLARED_SINGLE_ATTEMPT_CLOCK_NOT_SYSTEM_ENERGY",
         "terminal_outcome":outcome,
         "elapsed_s":str(end-start),
@@ -92,18 +108,28 @@ def audit(receipt):
         "exclusive_wall_partitions":[{"active_phases":k,"elapsed_s":str(v)}
                                      for k,v in sorted(partition.items())],
     }
+    if window is not None:
+        result.update({
+            "scope":"DECLARED_ATTEMPT_SUBWINDOW_CLOCK_NOT_SYSTEM_ENERGY",
+            "source_attempt_window_s":[str(attempt_start),str(attempt_end)],
+            "analysis_window_s":[str(start),str(end)],
+            "terminal_outcome_scope":"SOURCE_ATTEMPT_NOT_SUBWINDOW",
+        })
+    return result
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt",type=Path)
+    parser.add_argument("--window",nargs=2,metavar=("START_S","END_S"),
+                        help="exact decimal subwindow on the receipt's clock")
     args=parser.parse_args()
     try:
         with args.receipt.open("rb") as f:
             raw=f.read(2_800_001)
         if len(raw)>2_800_000:
             raise ValueError("oversized attempt receipt")
-        result=audit(json.loads(raw,object_pairs_hook=unique_pairs))
+        result=audit(json.loads(raw,object_pairs_hook=unique_pairs),window=args.window)
     except (OSError,ValueError,RecursionError) as exc:
         print(f"invalid attempt receipt: {exc}",file=sys.stderr)
         return 2
