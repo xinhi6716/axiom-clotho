@@ -38,7 +38,7 @@ class PayloadTests(unittest.TestCase):
 
     def run_tool(self, code, directory=None, raw=None, strict=False, distinct=False, plan_hash=None,
                  manifest_hash=None, max_hash_bytes=None, distinct_content=False,
-                 minimum_native=None, minimum_csv=None):
+                 minimum_native=None, minimum_csv=None, different_paired=False):
         if isinstance(raw, bytes):
             self.manifest.write_bytes(raw)
         else:
@@ -50,6 +50,8 @@ class PayloadTests(unittest.TestCase):
             cmd.append("--distinct-files")
         if distinct_content:
             cmd.append("--distinct-content")
+        if different_paired:
+            cmd.append("--different-paired-formats")
         if plan_hash is not None:
             cmd.extend(("--expected-result-plan-sha256", plan_hash))
         if manifest_hash is not None:
@@ -125,6 +127,51 @@ class PayloadTests(unittest.TestCase):
         (self.payload / "record.bin").write_bytes(binary)
         self.data["exports"][0]["sha256"] = hashlib.sha256(binary).hexdigest()
         self.assertTrue(self.run_tool(0, distinct_content=True)["distinct_payload_content"]["complete"])
+
+    def test_different_paired_formats_rejects_separate_inodes_with_same_verified_bytes(self):
+        normal = self.run_tool(0, different_paired=True)["different_paired_formats"]
+        self.assertTrue(normal["complete"])
+        self.assertEqual(normal["result_pairs_examined"], 1)
+        csv_bytes = (self.payload / "record.csv").read_bytes()
+        (self.payload / "record.bin").write_bytes(csv_bytes)
+        self.data["exports"][0]["sha256"] = hashlib.sha256(csv_bytes).hexdigest()
+        old = self.run_tool(0, strict=True, distinct=True, distinct_content=True)
+        self.assertNotIn("different_paired_formats", old)
+        out = self.run_tool(1, strict=True, distinct=True, distinct_content=True, different_paired=True)
+        self.assertTrue(out["all_declared_payloads_verified"])
+        self.assertTrue(out["distinct_declared_files"]["complete"])
+        self.assertEqual(out["different_paired_formats"]["identical_digest_pairs"],
+                         [{"result_id": "r", "native_file_name": "record.bin", "csv_file_name": "record.csv"}])
+        self.assertEqual(out["different_paired_formats"]["unverified_pairs"], [])
+
+    def test_different_paired_formats_does_not_accept_missing_or_budget_skipped_sibling(self):
+        budget = self.run_tool(1, max_hash_bytes=1600002, different_paired=True)
+        self.assertEqual(budget["different_paired_formats"]["unverified_pairs"],
+                         [{"result_id": "r", "unverified_kinds": ["csv"]}])
+        self.data["exports"].pop()
+        missing = self.run_tool(1, different_paired=True)
+        self.assertEqual(missing["different_paired_formats"]["unverified_pairs"],
+                         [{"result_id": "r", "unverified_kinds": ["csv"]}])
+        self.assertEqual(missing["different_paired_formats"]["identical_digest_pairs"], [])
+
+    def test_different_paired_formats_rejects_post_hash_substitution_even_on_own(self):
+        original = module.verify_file
+
+        def verify_with_substitution(folder_fd, item, **options):
+            result = original(folder_fd, item, **options)
+            if item["kind"] == "csv":
+                native = self.payload / "record.bin"
+                native.rename(self.root / "moved.bin")
+                native.write_bytes((self.payload / "record.csv").read_bytes())
+            return result
+
+        with patch.object(module, "verify_file", side_effect=verify_with_substitution):
+            out = module.verify(self.data, self.payload, different_paired_formats=True)
+        self.assertTrue(out["all_declared_payloads_verified"])
+        self.assertFalse(out["complete"])
+        pair = out["different_paired_formats"]
+        self.assertEqual(pair["changed_after_hashing"], ["record.bin"])
+        self.assertEqual(pair["unverified_pairs"], [{"result_id": "r", "unverified_kinds": ["native"]}])
 
     def test_exact_streamed_bytes_and_scope(self):
         (self.payload / "ignored.txt").write_text("other")

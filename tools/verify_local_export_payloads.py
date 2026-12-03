@@ -136,6 +136,7 @@ def recheck_fingerprints(folder_fd: int, fingerprints: dict[str, tuple[int, ...]
 
 def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
            distinct_files: bool = False, distinct_content: bool = False,
+           different_paired_formats: bool = False,
            expected_plan_sha256: str | None = None,
            max_hash_bytes: int | None = None,
            minimum_payload_bytes: dict[str, int] | None = None) -> dict:
@@ -165,12 +166,12 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
             expected = {item["file_name"] for item in manifest["exports"]}
             inventory = inspect_inventory(fd, expected)
         options = {}
-        if strict_inventory or distinct_files:
+        if strict_inventory or distinct_files or different_paired_formats:
             options["fingerprints"] = fingerprints
         if budget is not None:
             options["hash_budget"] = budget
         rows = [verify_file(fd, item, **options) for item in manifest["exports"]]
-        if strict_inventory or distinct_files:
+        if strict_inventory or distinct_files or different_paired_formats:
             final_fingerprints = recheck_fingerprints(fd, fingerprints)
         if inventory is not None:
             inventory.update(final_fingerprints)
@@ -269,6 +270,35 @@ def verify(manifest: dict, payload_dir: Path, *, strict_inventory: bool = False,
             "complete": complete,
         }
         report["complete"] = report["complete"] and complete
+    if different_paired_formats:
+        pairs: dict[str, dict[str, dict]] = {item["result_id"]: {} for item in manifest["results"]}
+        for row in rows:
+            pairs[row["result_id"]][row["kind"]] = row
+        changed = set(final_fingerprints["changed_after_hashing"]) | {
+            row["file_name"] for row in final_fingerprints["unreadable_after_hashing"]
+        }
+        copied = []
+        unavailable = []
+        for result_id, pair in sorted(pairs.items()):
+            kinds = ("native", "csv")
+            lacking = [kind for kind in kinds
+                       if kind not in pair or pair[kind]["status"] != "verified"
+                       or pair[kind]["file_name"] in changed]
+            if lacking:
+                unavailable.append({"result_id": result_id, "unverified_kinds": lacking})
+            elif pair["native"]["actual_sha256"] == pair["csv"]["actual_sha256"]:
+                copied.append({"result_id": result_id, "native_file_name": pair["native"]["file_name"],
+                               "csv_file_name": pair["csv"]["file_name"]})
+        paired_complete = bool(pairs) and not copied and not unavailable
+        report["different_paired_formats"] = {
+            "identical_digest_pairs": copied,
+            "unverified_pairs": unavailable,
+            "result_pairs_examined": len(pairs),
+            "scope": "SAME_RESULT_VERIFIED_HASHES_NOT_FORMAT_VALIDATION",
+            **final_fingerprints,
+            "complete": paired_complete,
+        }
+        report["complete"] = report["complete"] and paired_complete
     return report
 
 
@@ -302,6 +332,8 @@ def main() -> int:
                         help="require distinct filesystem objects with each name rechecked after hashing")
     parser.add_argument("--distinct-content", action="store_true",
                         help="require different verified bytes across exports of the same kind")
+    parser.add_argument("--different-paired-formats", action="store_true",
+                        help="require different verified native and CSV hashes for each logical result")
     parser.add_argument("--expected-result-plan-sha256",
                         help="independently stored SHA-256 of the canonical pre-acquisition result plan")
     parser.add_argument("--expected-manifest-sha256",
@@ -321,6 +353,7 @@ def main() -> int:
         report = verify_manifest_bytes(
             raw, args.payload_dir, strict_inventory=args.strict_inventory,
             distinct_files=args.distinct_files, distinct_content=args.distinct_content,
+            different_paired_formats=args.different_paired_formats,
             expected_plan_sha256=args.expected_result_plan_sha256,
             expected_manifest_sha256=args.expected_manifest_sha256,
             max_hash_bytes=args.max_hash_bytes, minimum_payload_bytes=minimums)
