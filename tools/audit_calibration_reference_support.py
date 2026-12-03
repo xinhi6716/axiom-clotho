@@ -989,6 +989,59 @@ def source_loss_exposure_envelope(support, group_at, distance, losses):
     return nominal, vulnerable
 
 
+COHERENT_WIDTH_SOURCE_CAP = 12
+
+
+def worst_coherent_loss_width(support, group_at, distance, losses):
+    """Maximize newly uncovered width for one shared set of <= K lost sources.
+
+    Width is Lebesgue length, so isolated deficits do not determine the
+    maximizing set. Partition by the covering-source mask, then compute every
+    subset's total via a subset-sum transform. Nominal gaps are not new loss.
+    """
+    if distance < 0 or type(losses) is not int or losses < 0:
+        raise ValueError("nonnegative probe distance and integer source loss count required")
+    sources = sorted(set(group_at.values()))
+    if len(sources) > COHERENT_WIDTH_SOURCE_CAP:
+        raise ValueError(f"coherent loss width supports at most {COHERENT_WIDTH_SOURCE_CAP} sources")
+    bit = {source: 1 << i for i, source in enumerate(sources)}
+    changes, targets = {}, Counter()
+    for x, source in group_at.items():
+        changes.setdefault(x-distance, Counter())[source] += 1
+        changes.setdefault(x+distance, Counter())[source] -= 1
+    for a, b in support:
+        targets[a] += 1
+        targets[b] -= 1
+    events = sorted(changes.keys() | targets.keys())
+    widths = [0] * (1 << len(sources))
+    counts = Counter()
+    mask, active = 0, 0
+    for x, y in zip(events, events[1:]):
+        active += targets[x]
+        for source, delta in changes.get(x, {}).items():
+            counts[source] += delta
+            if counts[source]:
+                mask |= bit[source]
+            else:
+                mask &= ~bit[source]
+        if active:
+            widths[mask] += y-x
+    nominal_width = widths[0]
+    widths[0] = 0
+    for b in bit.values():
+        for m in range(len(widths)):
+            if m & b:
+                widths[m] += widths[m ^ b]
+    winner = (0, ())
+    for m, width in enumerate(widths):
+        n = m.bit_count()
+        if n <= losses and width >= winner[0]:
+            lost = tuple(source for source in sources if m & bit[source])
+            if width > winner[0] or (n, lost) < (len(winner[1]), winner[1]):
+                winner = (width, lost)
+    return nominal_width, *winner
+
+
 def robust_radius_after_source_losses(support, group_at, losses):
     """Return exact worst nearest-survivor radius and a coherent failure witness."""
     groups = set(group_at.values())
@@ -1046,7 +1099,12 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_source_costs_raw=None, probe_source_costs_sha256=None,
           probe_source_outage_raw=None, probe_source_outage_sha256=None,
           probe_source_restoration_costs_raw=None, probe_source_restoration_costs_sha256=None,
-          audit_single_source_exposure=False, probe_source_exposure_losses=None):
+          audit_single_source_exposure=False, probe_source_exposure_losses=None,
+          probe_source_worst_width_losses=None):
+    if probe_source_worst_width_losses is not None and (
+            type(probe_source_worst_width_losses) is not int or probe_source_worst_width_losses < 0
+            or probe_source_groups_raw is None):
+        raise ValueError("coherent loss width requires a nonnegative count and pinned source groups")
     if probe_source_exposure_losses is not None and (
             type(probe_source_exposure_losses) is not int or probe_source_exposure_losses < 0
             or probe_source_groups_raw is None):
@@ -1426,6 +1484,25 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                     envelope.update(nominal_gaps=exposure_pieces(nominal),
                                     newly_vulnerable=exposure_pieces(vulnerable))
                 report["probe_grid_plan"]["reserved_source_loss_exposure_envelope"] = envelope
+            if probe_source_worst_width_losses is not None:
+                k = probe_source_worst_width_losses
+                width_report = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "EXACT_SINGLE_COHERENT_OUTAGE_WIDTH"),
+                    "source_groups_sha256": probe_source_groups_sha256,
+                    "requested_max_source_losses": k,
+                    "max_distance_exact": str(distance),
+                    "source_count_cap": COHERENT_WIDTH_SOURCE_CAP,
+                    "isolated_offsets_counted_in_width": False,
+                }
+                if target and not invalid_reservations:
+                    nominal, newly, lost = worst_coherent_loss_width(target, group_at, distance, k)
+                    width_report.update(nominal_gap_width_exact=str(nominal),
+                                        maximum_newly_uncovered_width_exact=str(newly),
+                                        total_uncovered_width_for_witness_exact=str(nominal+newly),
+                                        lost_source_ids=lost)
+                report["probe_grid_plan"]["reserved_source_worst_loss_width"] = width_report
             if probe_source_outage_raw is not None:
                 failed_groups = frozen_probe_source_outage(
                     probe_source_outage_raw, probe_source_outage_sha256, groups)
@@ -1600,6 +1677,8 @@ def main(argv=None):
                         help="audit new gaps contributed by each coherent single-source outage")
     parser.add_argument("--probe-source-exposure-losses", metavar="K", type=int,
                         help="map the exact pointwise union of offsets that fail under up to K source losses")
+    parser.add_argument("--probe-source-worst-width-losses", metavar="K", type=int,
+                        help="maximize newly uncovered width under one coherent outage of up to K sources")
     parser.add_argument("--probe-source-loss-radius", metavar="K", type=int,
                         help="find the exact worst radius of the fixed roster under up to K source losses")
     parser.add_argument("--probe-source-costs", type=Path, metavar="CSV",
@@ -1648,7 +1727,8 @@ def main(argv=None):
                                                            if args.probe_source_restoration_costs else None),
                        probe_source_restoration_costs_sha256=args.probe_source_restoration_costs_sha256,
                        audit_single_source_exposure=args.audit_single_source_exposure,
-                       probe_source_exposure_losses=args.probe_source_exposure_losses)
+                       probe_source_exposure_losses=args.probe_source_exposure_losses,
+                       probe_source_worst_width_losses=args.probe_source_worst_width_losses)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
