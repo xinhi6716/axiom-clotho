@@ -974,6 +974,7 @@ const demoDownload=async name=>{
   await importSource('wide-comparison.csv',compareWide);
   const beforeCompare=await view();
   assert.equal(t('comparePin').disabled,true);
+  assert.equal(t('compareEscaped').disabled,true);
   jump('1');t('comparePin').click();
   assert.match(t('compareStatus').textContent,/不同欄位 0 \/ 23/);
   assert.equal(t('comparisonTable').children[1].children.length,0);
@@ -984,6 +985,10 @@ const demoDownload=async name=>{
   t('compareNext').click();
   assert.match(txt(t('comparisonTable')),/第 23 欄：備註 同一列\n第二行 不同的\n換行 不同/);
   assert.equal(t('compareNext').disabled,true);
+  t('compareEscaped').checked=true;t('compareEscaped').onchange();
+  assert.match(txt(t('comparisonTable')),/第 23 欄：備註\s+"同一列\\n第二行"/);
+  assert.equal(t('compareNext').disabled,true);
+  t('compareEscaped').checked=false;t('compareEscaped').onchange();
   t('compareChanged').checked=false;t('compareChanged').onchange();
   assert.equal(t('comparisonTable').children[1].children.length,20);
   assert.match(txt(t('comparisonTable')),/第 1 欄：x 1 1\.0 不同/);
@@ -993,7 +998,49 @@ const demoDownload=async name=>{
   assert.match(t('compareStatus').textContent,/已固定資料列 1/);
   jump('2');t('comparePin').click();
   assert.match(t('compareStatus').textContent,/固定列 2/);
+  const escapedFields=['台灣 ','a\u00a0b','a\u200bb','\u202eאב','e\u0301','\t\n','',
+    'literal\\u0020','<img src=x>','🙂\u{e0100}'];
+  const normalFields=['台灣','a b','ab','אב','é','\\t\\n',' ','literal ','<img src=y>','🙂'];
+  const quote=x=>'"'+x.replace(/"/g,'""')+'"';
+  const markedCsv=Buffer.from([
+    ['x','y','z',...escapedFields.map((_,i)=>'field'+i)].join(','),
+    ['1','2','3',...escapedFields.map(quote)].join(','),
+    ['4','5','6',...normalFields.map(quote)].join(','),
+  ].join('\n'));
+  await importSource('hidden-unicode.csv',markedCsv);
+  jump('1');t('comparePin').click();jump('2');
+  assert.equal(t('compareEscaped').disabled,false);
+  assert.match(t('compareStatus').textContent,/不同欄位 13 \/ 13/);
+  const beforeEscaping=(await recordDownload(2)).decodedFields;
+  assert.deepEqual(beforeEscaping.slice(3).map(x=>x.value),normalFields);
+  t('compareEscaped').checked=true;t('compareEscaped').onchange();
+  const rendered=t('comparisonTable').children[1].children.slice(3).map(row=>row.children.slice(1,3).map(cell=>{
+    assert.equal(cell.children[0].tag,'code');
+    assert.equal(cell.children[0].attrs.dir,'ltr');
+    return cell.children[0].textContent;
+  }));
+  assert.deepEqual(rendered.map(row=>row.map(s=>JSON.parse(s))),
+    escapedFields.map((value,i)=>[value,normalFields[i]]));
+  assert.deepEqual(rendered[0],['"台灣\\u0020"','"台灣"']);
+  assert.deepEqual(rendered[1],['"a\\u00a0b"','"a\\u0020b"']);
+  assert.deepEqual(rendered[2],['"a\\u200bb"','"ab"']);
+  assert.deepEqual(rendered[3],['"\\u202eאב"','"אב"']);
+  assert.deepEqual(rendered[4],['"e\\u0301"','"é"']);
+  assert.deepEqual(rendered[5],['"\\t\\n"','"\\\\t\\\\n"']);
+  assert.deepEqual(rendered[6],['""','"\\u0020"']);
+  assert.deepEqual(rendered[9],['"🙂\\udb40\\udd00"','"🙂"']);
+  assert.deepEqual((await recordDownload(2)).decodedFields,beforeEscaping);
+  const short=' '.repeat(4096), long=short+' ';
+  await importSource('oversize-diff.csv',Buffer.from('x,y,z,note\n1,2,3,'+quote(short)+'\n1,2,3,'+quote(long)));
+  jump('1');t('comparePin').click();jump('2');
+  t('compareEscaped').checked=true;t('compareEscaped').onchange();
+  const [,decodedShort,decodedLong]=t('comparisonTable').children[1].children[0].children;
+  assert.equal(JSON.parse(decodedShort.children[0].textContent),short);
+  assert.match(decodedLong.children[0].textContent,/文字過長.*下載此列 JSON/);
+  assert.equal((await recordDownload(2)).decodedFields[3].value,long);
   await importSource('fresh.csv',exact);
+  assert.equal(t('compareEscaped').disabled,true);
+  assert.equal(t('compareEscaped').checked,false);
   assert.equal(t('compareClear').disabled,true);
   assert.equal(t('comparisonTable').hidden,true);
   await importSource('private.csv',exact);
@@ -1048,5 +1095,5 @@ const demoDownload=async name=>{
   assert.equal(t('saveSettings').disabled,true);
   assert.equal(t('loadSettings').disabled,true);
   assert.equal(t('download').disabled,false);
-  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value, numeric range and pairwise source navigation, wide-column preview, pinned raw row comparison, explicit missing-row alignment/line gaps, text-only');
+  console.log('PASS: canvas draw calls, full-range axes, stale hit-target invalidation, examples, rotate/reset, group mode, PNG and provenance JSON downloads, raw SHA-256 and stale-import guards, BOM + quoted CSV/multiline, missing/unplottable/capped colors and view scale, malformed file preservation, semicolon drop, Excel sep directive, blank preamble, single-column, exact-value, numeric range and pairwise source navigation, wide-column preview, pinned raw row comparison and escaped Unicode diagnostics, explicit missing-row alignment/line gaps, text-only');
 })().catch(e=>{console.error(e);process.exitCode=1;});

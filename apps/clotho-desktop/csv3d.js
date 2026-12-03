@@ -212,7 +212,7 @@ function updateColumnProfile(){
 const previewPageSize=20;
 let previewColumnStart=0, compareAnchor=-1, compareStart=0;
 function display(s,name,kind,encoding='',byteIdentity=null){
-  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
+  const fresh=parse(s); previewColumnStart=0; compareAnchor=-1; compareStart=0; $('compareChanged').checked=true; $('compareEscaped').checked=false; dataset={...fresh,name,kind,encoding,byteIdentity,sampleCsv:kind?s:null};
   $('sampleCsv').hidden=!kind;
   const hasFingerprint=!!byteIdentity?.sha256;
   $('saveSettings').disabled=$('loadSettings').disabled=!hasFingerprint;
@@ -671,12 +671,18 @@ function updateExcludedNavigation(){
   $('excludedNext').setAttribute('aria-disabled',String(next===undefined));
   $('excludedCount').textContent='符合原因的排除列：'+count.toLocaleString('zh-TW');
 }
+// Keep the decoded field reversible as JSON while exposing visually silent text.
+function escapedComparisonValue(value){
+  if(value.length>4096)return '（文字過長，不展開；請下載此列 JSON）';
+  return JSON.stringify(value).replace(/[\p{C}\p{M}\p{Z}\p{Default_Ignorable_Code_Point}]/gu,c=>
+    c.split('').map(unit=>'\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
+}
 function updateRowComparison(){
   const anchor=dataset?.data[compareAnchor], current=dataset?.data[sourceFocus];
   $('comparePin').disabled=!current;
   $('compareClear').disabled=!anchor;
   const active=!!(anchor&&current);
-  $('compareChanged').disabled=!active;
+  $('compareChanged').disabled=$('compareEscaped').disabled=!active;
   $('comparisonTable').hidden=!active;
   if(!active){
     $('comparisonTable').replaceChildren();
@@ -685,7 +691,7 @@ function updateRowComparison(){
     $('comparePrev').disabled=$('compareNext').disabled=true;
     return;
   }
-  const columns=[], changedOnly=$('compareChanged').checked;
+  const columns=[], changedOnly=$('compareChanged').checked, escaped=$('compareEscaped').checked;
   let difference=0;
   for(let i=0;i<dataset.originalNames.length;i++){
     const changed=anchor.row[i]!==current.row[i];
@@ -703,8 +709,15 @@ function updateRowComparison(){
     const row=el('tr',''), th=el('th',columnChoice(dataset.originalNames[i],i));
     th.scope='row'; row.append(th);
     for(const x of [anchor.row[i],current.row[i]]){
-      const cell=el('td',x===undefined?'（無欄位）':x===''?'（空白）':x);
+      const cell=el('td','');
+      if(x===undefined)cell.textContent='（無欄位）';
+      else if(escaped){
+        const code=el('code',escapedComparisonValue(x));
+        code.setAttribute('dir','ltr'); cell.append(code);
+        code.style.unicodeBidi='isolate';
+      }else cell.textContent=x===''?'（空白）':x;
       cell.style.whiteSpace='pre-wrap';
+      cell.style.overflowWrap='anywhere';
       row.append(cell);
     }
     row.append(el('td',anchor.row[i]===current.row[i]?'相同':'不同')); body.append(row);
@@ -719,6 +732,7 @@ function updateRowComparison(){
 }
 $('comparePin').onclick=()=>{if(dataset?.data[sourceFocus]){compareAnchor=sourceFocus;compareStart=0;updateRowComparison();}};
 $('compareClear').onclick=()=>{compareAnchor=-1;compareStart=0;updateRowComparison();};
+$('compareEscaped').onchange=updateRowComparison;
 $('compareChanged').onchange=()=>{compareStart=0;updateRowComparison();};
 $('comparePrev').onclick=()=>{if(!$('comparePrev').disabled){compareStart-=previewPageSize;updateRowComparison();}};
 $('compareNext').onclick=()=>{if(!$('compareNext').disabled){compareStart+=previewPageSize;updateRowComparison();}};
