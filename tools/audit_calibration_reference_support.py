@@ -771,6 +771,48 @@ def minimum_probe_source_coverage(support, group_at, distance):
     return n, witness, covering
 
 
+def robust_radius_after_source_losses(support, group_at, losses):
+    """Return exact worst nearest-survivor radius and a coherent failure witness."""
+    groups = set(group_at.values())
+    if not support or len(groups) <= losses:
+        return None
+    scale = 2*lcm(*(Fraction(p).denominator for piece in support for p in piece),
+                  *(Fraction(x).denominator for x in group_at))
+    scaled_support = [(int(lo*scale), int(hi*scale)) for lo, hi in support]
+    scaled_points = {int(x*scale): g for x, g in group_at.items()}
+    hi = max(abs(x-p) for x in (min(scaled_points), max(scaled_points))
+             for p in (scaled_support[0][0], scaled_support[-1][1]))
+    lo = -1
+    # All scenario maxima occur at support endpoints or surviving Voronoi
+    # bisectors, hence are integers on this doubled common lattice.
+    while hi-lo > 1:
+        mid = (lo+hi)//2
+        n, _, _ = minimum_probe_source_coverage(scaled_support, scaled_points, mid)
+        if n > losses:
+            hi = mid
+        else:
+            lo = mid
+    failed = [] if hi == 0 else minimum_probe_source_coverage(scaled_support, scaled_points, hi-1)[2]
+    lost = set(failed)
+    lost.update(sorted(groups-lost)[:losses-len(lost)])
+    left = sorted(Fraction(x) for x,g in group_at.items() if g not in lost)
+    starts = [a for a,_ in support]
+    candidates = {p for piece in support for p in piece}
+    for x,y in zip(left,left[1:]):
+        p = (x+y)/2
+        idx = bisect_right(starts,p)-1
+        if idx >= 0 and p <= support[idx][1]:
+            candidates.add(p)
+    best = None
+    for p in candidates:
+        idx = bisect_right(left,p)
+        nearest_dist, nearest = min((abs(x-p),x) for x in left[max(0,idx-1):idx+1])
+        key = (-nearest_dist,p,nearest)
+        if best is None or key < best:
+            best = key
+    return -best[0],best[1],sorted(lost),best[2]
+
+
 def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped=False,
           probe_offset=None, perturbation_radius=None, required_units=(),
           fixed_perturbation_cohort=False, maximum_perturbation_radius=False,
@@ -782,13 +824,17 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
           probe_grid_sha256=None, probe_grid_max_distance=None, probe_grid_max_total_probes=None,
           probe_grid_audit_reservations=False, probe_source_groups_raw=None,
           probe_source_groups_sha256=None, plan_independent_probe_source=False,
-          audit_probe_source_loss_budget=False):
+          audit_probe_source_loss_budget=False, probe_source_loss_radius=None):
     if (probe_source_groups_raw is None) != (probe_source_groups_sha256 is None):
         raise ValueError("probe source groups require a file and its SHA-256")
     if plan_independent_probe_source and probe_source_groups_raw is None:
         raise ValueError("independent probe source repair requires pinned source groups")
     if audit_probe_source_loss_budget and probe_source_groups_raw is None:
         raise ValueError("probe source loss budget requires pinned source groups")
+    if probe_source_loss_radius is not None and (
+            type(probe_source_loss_radius) is not int or probe_source_loss_radius < 0
+            or probe_source_groups_raw is None):
+        raise ValueError("probe source loss radius requires a nonnegative count and pinned source groups")
     grid_requested = probe_grid_audit_reservations or any(x is not None for x in
                          (probe_grid_raw, probe_grid_sha256, probe_grid_max_distance,
                           probe_grid_max_total_probes, probe_source_groups_raw))
@@ -1103,6 +1149,22 @@ def audit(raw, expected_sha256, offset_low, offset_high, max_invalid, *, grouped
                     "target_offset_witness_exact": None if target_witness is None else str(target_witness),
                     "losing_all_of_these_sources_breaks_coverage": covering,
                 }
+            if probe_source_loss_radius is not None:
+                k = probe_source_loss_radius
+                r = None if invalid_reservations else robust_radius_after_source_losses(target, group_at, k)
+                report["probe_grid_plan"]["reserved_radius_under_source_loss"] = {
+                    "status": ("EMPTY_TARGET_SUPPORT" if not target else
+                               "INADMISSIBLE_MANDATORY_PROBE" if invalid_reservations else
+                               "NO_SURVIVING_PROBE" if r is None else
+                               "FINITE_UNDER_DECLARED_GROUPS"),
+                    "requested_source_losses": k,
+                    "worst_distance_exact": None if r is None else str(r[0]),
+                    "target_offset_witness_exact": None if r is None else str(r[1]),
+                    "lost_source_witness_ids": (sorted(groups) if target and not invalid_reservations
+                                                and r is None else [] if r is None else r[2]),
+                    "nearest_surviving_probe_exact": None if r is None else str(r[3]),
+                    "meets_requested_maximum_distance": None if r is None else r[0] <= distance,
+                }
             if plan_independent_probe_source:
                 if not target:
                     state, added, frontier = "EMPTY_TARGET_SUPPORT", None, None
@@ -1186,6 +1248,8 @@ def main(argv=None):
                         help="find a minimum backup schedule for one independent new source")
     parser.add_argument("--audit-probe-source-loss-budget", action="store_true",
                         help="audit the number of distinct source losses a fixed roster can tolerate")
+    parser.add_argument("--probe-source-loss-radius", metavar="K", type=int,
+                        help="find the exact worst radius of the fixed roster under up to K source losses")
     args = parser.parse_args(argv)
     try:
         report = audit(args.references.read_bytes(), args.references_sha256,
@@ -1211,7 +1275,8 @@ def main(argv=None):
                        probe_source_groups_raw=args.probe_source_groups.read_bytes() if args.probe_source_groups else None,
                        probe_source_groups_sha256=args.probe_source_groups_sha256,
                        plan_independent_probe_source=args.plan_independent_probe_source,
-                       audit_probe_source_loss_budget=args.audit_probe_source_loss_budget)
+                       audit_probe_source_loss_budget=args.audit_probe_source_loss_budget,
+                       probe_source_loss_radius=args.probe_source_loss_radius)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -390,3 +390,21 @@ closed probe neighborhoods still cover the point; the audit also checks each
 open gap between boundaries. A source covering an offset through several
 probes counts exactly once. This diagnostic neither reassigns/repairs the
 roster nor changes the existing admission gate or certifies physical independence.
+
+### Required radius for a fixed coherent source-loss count
+
+With the same pinned probe grid and source grouping, add
+`--probe-source-loss-radius K` to compute the **smallest worst-case
+distance** that still covers the entire fixed target support after loss of
+any set of up to K declared sources. It does not add probes or change the
+existing admission gate. The report includes an attaining target, failed
+source roster and nearest surviving probe. If K can remove all declared
+sources, no finite radius is reported.
+
+For example, a target of [-1,1] with independently labelled probes at
+-1, 0 and 1 requires radius 1/2 with no loss, 1 after one source loss,
+and 2 after two. Two probes assigned to one source do not count as two
+surviving alternatives. The exact search evaluates distinct-source coverage
+on a rational lattice containing every target endpoint distance and
+surviving Voronoi bisector distance. No physical independence, failure
+probability, or calibration quality is established by this calculation.
