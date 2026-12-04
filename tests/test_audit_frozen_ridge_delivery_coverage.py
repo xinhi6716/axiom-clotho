@@ -1,0 +1,166 @@
+from copy import deepcopy
+from hashlib import sha256
+from itertools import combinations
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.audit_frozen_ridge_delivery_coverage import MERGE_SCOPE, REPLAY_SCOPE, audit
+from tools.merge_saved_curve_prediction_shards import merge
+from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+GRID = [{"branch": "UP", "voltage": "0"}, {"branch": "DOWN", "voltage": "1/2"}]
+ARTIFACT = {"format": FORMAT, "features": [{"name": "power", "scale": "2"}],
+            "grid": GRID, "weights": [{"intercept": "0", "coefficients": ["2"]}, None]}
+
+
+def raw(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sha(data):
+    return sha256(data).hexdigest()
+
+
+def inputs():
+    aid = sha(raw(ARTIFACT))
+    queries = [{"features": ["power"], "rows": [{"device_id": k, "x": [i]}]}
+               for i, k in enumerate(("001", "01", "B"), 1)]
+    roster = {"artifact_sha256": aid, "shards": [
+        {"queries_sha256": sha(raw(q)), "device_ids": [q["rows"][0]["device_id"]]}
+        for q in queries]}
+    plan = {"roster_sha256": sha(raw(roster)),
+            "required": [{"device_id": "001", "grid": GRID},
+                         {"device_id": "01", "grid": [GRID[0]]},
+                         {"device_id": "B", "grid": [GRID[1]]}]}
+    return roster, plan, queries
+
+
+def receipts(queries, roster):
+    out = []
+    for q in queries:
+        report = {**predict_saved(ARTIFACT, q), "artifact_sha256": roster["artifact_sha256"],
+                  "queries_sha256": sha(raw(q))}
+        out.append((sha(raw(report)), report))
+    return out
+
+
+class FrozenRidgeDeliveryCoverage(unittest.TestCase):
+    def test_all_arrival_subsets_keep_denominators(self):
+        roster, plan, queries = inputs()
+        reports = receipts(queries, roster)
+        for n in range(4):
+            for selected in combinations(range(3), n):
+                m = merge(roster, ARTIFACT, [reports[i] for i in selected])
+                m["roster_sha256"] = plan["roster_sha256"]
+                a = audit(m, plan)
+                usable = sum(i in selected for i in (0, 1))
+                unsupported = sum(i in selected for i in (0, 2))
+                self.assertEqual(a["coverage"]["usable"], usable)
+                self.assertEqual(a["coverage"]["unsupported_coordinate"], unsupported)
+                self.assertEqual(a["coverage"]["missing_device"], 4 - usable - unsupported)
+                self.assertEqual(a["coverage"]["planned"], 4)
+                self.assertEqual(a["input_verification_scope"], MERGE_SCOPE)
+                self.assertEqual(a["status"], "HOLD")  # Even a complete transport lacks DOWN.
+                self.assertEqual(a["fully_usable_devices"], int(1 in selected))
+                self.assertEqual(a["branches"][0]["branch"], "DOWN")
+                self.assertEqual(a["branches"][0]["usable_fraction"], "0")
+                self.assertEqual(a["branches"][1]["planned"], 2)
+
+    def test_only_required_cells_matter(self):
+        r, p, q = inputs()
+        m = {**merge(r, ARTIFACT, receipts(q, r)), "roster_sha256": p["roster_sha256"]}
+        for row in p["required"]:
+            row["grid"] = [GRID[0]]
+        result = audit(m, p)
+        self.assertEqual(result["status"], "COMPLETE")
+        self.assertEqual(result["coverage"]["usable_fraction"], "1")
+        self.assertEqual(result["fully_usable_devices"], 3)
+
+    def test_strict_missing_grid_and_inputs(self):
+        r, p, q = inputs()
+        m = {**merge(r, ARTIFACT, receipts(q, r)[:-1]), "roster_sha256": p["roster_sha256"]}
+        for kind in ("different roster", "dropped device", "duplicate device", "unknown grid",
+                     "duplicate grid", "forged total", "forged status", "forged shard", "mixed mask"):
+            with self.subTest(kind=kind):
+                merge_copy, plan = deepcopy(m), deepcopy(p)
+                if kind == "different roster":
+                    plan["roster_sha256"] = "a" * 64
+                elif kind == "dropped device":
+                    plan["required"].pop()
+                elif kind == "duplicate device":
+                    plan["required"][1] = plan["required"][0]
+                elif kind == "unknown grid":
+                    plan["required"][0]["grid"] = [{"branch": "UP", "voltage": "1"}]
+                elif kind == "duplicate grid":
+                    plan["required"][0]["grid"] = [GRID[0], GRID[0]]
+                elif kind == "forged total":
+                    merge_copy["received_devices"] += 1
+                elif kind == "forged status":
+                    merge_copy["status"] = "COMPLETE"
+                elif kind == "forged shard":
+                    next(s for s in merge_copy["shards"] if s["report_sha256"] is None)[
+                        "missing_device_ids"] = ["01"]
+                elif kind == "mixed mask":
+                    merge_copy["curves"][0]["curve"][1] = "1"
+                with self.assertRaises(ValueError):
+                    audit(merge_copy, plan)
+
+    def test_cli_actual_predict_merge_and_coverage(self):
+        r, p, q = inputs()
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+
+            def call(tool, *args):
+                return subprocess.run([sys.executable, str(TOOLS / tool), *args], cwd=tmp,
+                                      capture_output=True, check=False)
+
+            for name, content in (("artifact", ARTIFACT), ("roster", r), ("query", q[0]), ("plan", p)):
+                (home / name).write_bytes(raw(content))
+            pred = call("predict_curve_from_saved_ridge.py", "predict", "artifact", "query",
+                        "--expected-artifact-sha256", r["artifact_sha256"],
+                        "--expected-queries-sha256", sha(raw(q[0])))
+            self.assertEqual(pred.returncode, 0, pred.stderr)
+            (home / "pred").write_bytes(pred.stdout)
+            m = call("merge_saved_curve_prediction_shards.py", "roster", "artifact",
+                     "--expected-roster-sha256", p["roster_sha256"], "--report", "pred", sha(pred.stdout))
+            self.assertEqual(m.returncode, 1, m.stderr)
+            (home / "merge").write_bytes(m.stdout)
+            args = ["merge", "plan", "--expected-merge-sha256", sha(m.stdout),
+                    "--expected-plan-sha256", sha(raw(p))]
+            got = call("audit_frozen_ridge_delivery_coverage.py", *args)
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertEqual(json.loads(got.stdout)["coverage"],
+                             {"planned": 4, "usable": 1, "missing_device": 2,
+                              "unsupported_coordinate": 1, "usable_fraction": "1/4"})
+            replay = call("verify_saved_ridge_shard_replay.py", "roster", "artifact",
+                          "--expected-roster-sha256", p["roster_sha256"],
+                          "--shard", "query", sha(raw(q[0])), "pred", sha(pred.stdout))
+            self.assertEqual(replay.returncode, 1, replay.stderr)
+            (home / "merge").write_bytes(replay.stdout)
+            args[3] = sha(replay.stdout)
+            checked = call("audit_frozen_ridge_delivery_coverage.py", *args)
+            self.assertEqual(checked.returncode, 1, checked.stderr)
+            coverage = json.loads(checked.stdout)
+            self.assertEqual(coverage["coverage"], json.loads(got.stdout)["coverage"])
+            self.assertEqual(coverage["input_verification_scope"], REPLAY_SCOPE)
+            receipt = json.loads(replay.stdout)
+            for count in (True, 0, 2):
+                mutated = {**receipt, "replayed_shards": count}
+                with self.assertRaisesRegex(ValueError, "replayed shard count"):
+                    audit(mutated, p)
+            with self.assertRaises(ValueError):
+                audit({**receipt, "scope": MERGE_SCOPE}, p)
+            (home / "plan").write_bytes(raw(p) + b"\n")
+            bad = call("audit_frozen_ridge_delivery_coverage.py", *args)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn(b"SHA-256 mismatch", bad.stderr)
+            self.assertEqual(bad.stdout, b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

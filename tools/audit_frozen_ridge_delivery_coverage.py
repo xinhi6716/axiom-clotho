@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Audit required-use coverage, not model accuracy, after Ridge shard reconciliation.
+
+Provide the pinned merge or exact shard replay output and an independently frozen required-use plan:
+{"roster_sha256": "...", "required": [{"device_id": "01", "grid":
+[{"branch": "SET", "voltage": "0"}]}]}.
+Every reconciled device must have at least one explicit required coordinate.
+Pin the plan before inspecting predictions. Pins do not authenticate the sender
+or certify that the model was run or that its predictions are accurate.
+"""
+import argparse
+from collections import Counter, defaultdict
+from fractions import Fraction
+import json
+from pathlib import Path
+
+if __package__:
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS
+    from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
+else:
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS
+    from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
+
+STATES = ("usable", "unsupported_coordinate", "missing_device")
+MERGE_SCOPE = "PORTABLE_MASKED_RIDGE_SHARD_RECONCILIATION"
+REPLAY_SCOPE = "PORTABLE_MASKED_RIDGE_EXACT_SHARD_REPLAY_NO_REFIT"
+
+
+def coordinate(item):
+    fields(item, {"branch", "voltage"})
+    if not match(item["branch"], IDENT):
+        raise ValueError("invalid branch")
+    return item["branch"], saved_number(item["voltage"])
+
+
+def read_merge(merge):
+    scope = merge.get("scope") if type(merge) is dict else None
+    if scope not in (MERGE_SCOPE, REPLAY_SCOPE):
+        raise ValueError("unsupported Ridge receipt scope")
+    expected = {"scope", "status", "artifact_sha256", "roster_sha256", "grid",
+                "expected_devices", "received_devices", "curves", "shards"}
+    fields(merge, expected | ({"replayed_shards"} if scope == REPLAY_SCOPE else set()))
+    if not all(match(merge[key], PIN) for key in ("artifact_sha256", "roster_sha256")):
+        raise ValueError("invalid receipt pins")
+    keys = list(map(coordinate, items(merge["grid"], 1, 512)))
+    grid = {key: i for i, key in enumerate(keys)}
+    if len(grid) != len(keys):
+        raise ValueError("duplicate merge coordinate")
+    rows = items(merge["curves"], 1, MAX_DEVICES)
+    if len(rows) * len(keys) > MAX_CELLS:
+        raise ValueError("merge coordinate limit exceeded")
+    curves, missing, common = {}, set(), None
+    for row in rows:
+        fields(row, {"device_id", "curve", "status"})
+        key, val = row["device_id"], row["curve"]
+        if not match(key, IDENT) or key in curves:
+            raise ValueError("invalid or duplicate merge device")
+        if row["status"] == "MISSING_PREDICTION" and val is None:
+            missing.add(key)
+        elif row["status"] == "PREDICTED":
+            val = items(val, len(grid), len(grid))
+            mask = tuple(x is None for x in val)
+            if common is not None and mask != common:
+                raise ValueError("merge coordinate support masks disagree")
+            common = mask
+            for x in val:
+                if x is not None:
+                    saved_number(x)
+        else:
+            raise ValueError("merge device status and curve disagree")
+        curves[key] = val
+    received = len(curves) - len(missing)
+    for field, count in (("expected_devices", len(curves)), ("received_devices", received)):
+        if type(merge[field]) is not int or merge[field] != count:
+            raise ValueError("merge device counts disagree")
+    if merge["status"] != ("HOLD" if missing else "COMPLETE"):
+        raise ValueError("merge status disagrees with missing devices")
+    claimed_missing, queries, reports = set(), set(), set()
+    for shard in items(merge["shards"], 1, MAX_SHARDS):
+        fields(shard, {"queries_sha256", "report_sha256", "missing_device_ids"})
+        query, report = shard["queries_sha256"], shard["report_sha256"]
+        if not match(query, PIN) or query in queries:
+            raise ValueError("invalid or duplicate query shard pin")
+        queries.add(query)
+        absent = items(shard["missing_device_ids"], 0, MAX_DEVICES)
+        if report is None:
+            if not absent:
+                raise ValueError("unreported shard has no missing roster rows")
+        elif not match(report, PIN) or report in reports:
+            raise ValueError("invalid or duplicate report pin")
+        else:
+            reports.add(report)
+        for key in absent:
+            if not match(key, IDENT) or key not in missing or key in claimed_missing:
+                raise ValueError("invalid shard missing-device reconciliation")
+            claimed_missing.add(key)
+    if claimed_missing != missing or len(reports) > received or bool(received) != bool(reports):
+        raise ValueError("shard status disagrees with merge device roster")
+    if scope == REPLAY_SCOPE:
+        n = merge["replayed_shards"]
+        if type(n) is not int or n != len(reports):
+            raise ValueError("replayed shard count disagrees with reported shard pins")
+    return grid, curves
+
+
+def summarize(counts):
+    total = counts.total()
+    return {"planned": total, **{k: counts[k] for k in STATES},
+            "usable_fraction": str(Fraction(counts["usable"], total))}
+
+
+def audit(merge, plan):
+    """Audit parsed pin-verified documents; all requested cells contribute once."""
+    grid, curves = read_merge(merge)
+    fields(plan, {"roster_sha256", "required"})
+    if plan["roster_sha256"] != merge["roster_sha256"]:
+        raise ValueError("required-use plan references a different shard roster")
+    by_branch, by_device, seen = defaultdict(Counter), [], set()
+    for row in items(plan["required"], len(curves), len(curves)):
+        fields(row, {"device_id", "grid"})
+        device = row["device_id"]
+        if not match(device, IDENT) or device in seen or device not in curves:
+            raise ValueError("required-use device missing, foreign or duplicated")
+        seen.add(device)
+        required = set()
+        val = curves[device]
+        counts = Counter()
+        for entry in items(row["grid"], 1, len(grid)):
+            key = coordinate(entry)
+            if key not in grid or key in required:
+                raise ValueError("unknown or duplicate required coordinate")
+            required.add(key)
+            state = ("missing_device" if val is None else
+                     "unsupported_coordinate" if val[grid[key]] is None else "usable")
+            counts[state] += 1
+            by_branch[key[0]][state] += 1
+        by_device.append({"device_id": device, **summarize(counts)})
+    totals = sum(by_branch.values(), Counter())
+    fully_usable = sum(x["planned"] == x["usable"] for x in by_device)
+    return {"scope": "FROZEN_RIDGE_REQUIRED_USE_COVERAGE_NOT_ACCURACY",
+            "status": "COMPLETE" if fully_usable == len(curves) else "HOLD",
+            "input_verification_scope": merge["scope"],
+            "expected_devices": len(curves), "fully_usable_devices": fully_usable,
+            "roster_sha256": merge["roster_sha256"], "coverage": summarize(totals),
+            "branches": [{"branch": k, **summarize(c)} for k, c in sorted(by_branch.items())],
+            "devices": sorted(by_device, key=lambda row: row["device_id"])}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("merge", "plan"):
+        parser.add_argument(name, type=Path)
+        parser.add_argument(f"--expected-{name}-sha256", required=True)
+    args = parser.parse_args(argv)
+    try:
+        result = audit(pinned(args.merge, args.expected_merge_sha256),
+                       pinned(args.plan, args.expected_plan_sha256))
+    except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
+        parser.exit(2, f"Ridge delivery coverage unavailable: {exc}\n")
+    result.update(merge_sha256=args.expected_merge_sha256, plan_sha256=args.expected_plan_sha256)
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0 if result["status"] == "COMPLETE" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
