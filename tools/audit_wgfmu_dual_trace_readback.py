@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Preflight a normalized B1530A/WGFMU two-channel trace export.
+
+Not a native EasyEXPERT parser. The operator must verify the native result,
+the normalization mapping and time roles against the installed export path.
+Manifest: {"native_result_sha256":"...", "channels":[
+ {"channel_id":"CH1","time_role":"START","clock_id":"C1","quantities":["DRIVE_V"]},
+ {"channel_id":"CH2","time_role":"CENTER","clock_id":"C2",
+  "quantities":["REFERENCE_V","RETURN_I"]}]}
+The manifest's native result digest identifies declared provenance; native
+bytes are not inspected. Pin manifest and CSV bytes independently.
+
+CSV header: channel_id,event_index,time_s,aperture_s,quantity,value_si,status.
+DRIVE_V and REFERENCE_V are measured node voltages in V (not commands);
+RETURN_I is signed current in A (not sign-corrected here). The time role is
+START, CENTER, or END for the complete positive integration aperture, with
+both time and aperture in seconds. Use exact decimal or rational encodings,
+not exponents. Indices and timestamps rise strictly between events within
+each channel. Within one channel, rows at the same event index must share
+time and aperture but may measure different quantities. Channel rows can
+be interleaved; do not infer correspondence from row number. CLIPPED and
+INVALID may keep an original value or a blank; either makes the receipt HOLD.
+Matching clock labels are declarations, not proof of synchronization.
+"""
+
+import argparse
+import csv
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+import re
+
+if __package__:
+    from .audit_paired_current_dwell import number, unique_fields
+else:
+    from audit_paired_current_dwell import number, unique_fields
+
+
+MAX_MANIFEST_BYTES = 16_384
+MAX_CSV_BYTES = 1_500_000
+MAX_ROWS = 10_000
+HEADER = ("channel_id", "event_index", "time_s", "aperture_s", "quantity",
+          "value_si", "status")
+PORT = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
+HEX = re.compile(r"[0-9a-f]{64}\Z")
+INDEX = re.compile(r"(?:0|[1-9][0-9]{0,9})\Z")
+ROLES = {"START", "CENTER", "END"}
+QUANTITIES = {frozenset({"DRIVE_V"}), frozenset({"REFERENCE_V", "RETURN_I"})}
+FLAGS = {"OK", "CLIPPED", "INVALID"}
+
+
+def _pin(raw, digest, limit, subject):
+    if type(raw) is not bytes or not 0 < len(raw) <= limit:
+        raise ValueError(f"{subject} size outside allowed range")
+    if type(digest) is not str or not HEX.fullmatch(digest) or sha256(raw).hexdigest() != digest:
+        raise ValueError(f"{subject} SHA-256 mismatch")
+
+
+def _port(value):
+    if type(value) is not str or not PORT.fullmatch(value):
+        raise ValueError("invalid channel or clock ID")
+    return value
+
+
+def _manifest(raw):
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if type(obj) is not dict or obj.keys() != {"native_result_sha256", "channels"}:
+        raise ValueError("invalid readback manifest")
+    digest, rows = obj["native_result_sha256"], obj["channels"]
+    if type(digest) is not str or not HEX.fullmatch(digest) or type(rows) is not list or len(rows) != 2:
+        raise ValueError("expected native provenance digest and two declared channels")
+    channels = {}
+    combinations = set()
+    for row in rows:
+        if type(row) is not dict or row.keys() != {"channel_id", "time_role", "clock_id", "quantities"}:
+            raise ValueError("invalid channel declaration")
+        chan, clock = map(_port, (row["channel_id"], row["clock_id"]))
+        role, quantities = row["time_role"], row["quantities"]
+        if chan in channels or type(role) is not str or role not in ROLES:
+            raise ValueError("duplicate channel or unknown timestamp role")
+        if type(quantities) is not list or any(type(q) is not str for q in quantities):
+            raise ValueError("expected channel measurement quantities")
+        labels = frozenset(quantities)
+        if len(quantities) != len(labels) or labels not in QUANTITIES or labels in combinations:
+            raise ValueError("drive and return quantities must be assigned to distinct channels")
+        combinations.add(labels)
+        channels[chan] = {"channel_id": chan, "clock_id": clock, "time_role": role,
+                          "quantities": sorted(quantities), "events": []}
+    return digest, channels
+
+
+def _events(raw, channels):
+    reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if tuple(next(reader, [])) != HEADER:
+        raise ValueError("CSV does not have the normalized trace header")
+    last = {}
+    seen = {key: set() for key in channels}
+    counts = {flag: 0 for flag in sorted(FLAGS)}
+    for i, row in enumerate(reader, 1):
+        if i > MAX_ROWS or len(row) != len(HEADER):
+            raise ValueError("CSV row count or width is invalid")
+        chan, raw_index, stamp, aperture, quantity, raw_value, status = row
+        if chan not in channels or quantity not in channels[chan]["quantities"]:
+            raise ValueError("sample quantity is not assigned to that channel")
+        if status not in FLAGS or not INDEX.fullmatch(raw_index):
+            raise ValueError("invalid sample status or event index")
+        index, t, a = int(raw_index), number(stamp), number(aperture)
+        if a <= 0:
+            raise ValueError("expected positive measured integration aperture")
+        value = None if raw_value == "" and status != "OK" else str(number(raw_value))
+        state = last.get(chan)
+        if state is None or index != state[0]:
+            if state is not None and (index <= state[0] or t <= state[1]):
+                raise ValueError("channel event index and timestamp must strictly increase")
+            event = {"event_index": index, "time_s": str(t), "aperture_s": str(a),
+                     "values_si": {}, "statuses": {}}
+            channels[chan]["events"].append(event)
+            last[chan] = index, t, a, event
+        else:
+            _, previous_t, previous_a, event = state
+            if t != previous_t or a != previous_a or quantity in event["values_si"]:
+                raise ValueError("inconsistent or duplicate channel event sample")
+        event["values_si"][quantity] = value
+        event["statuses"][quantity] = status
+        counts[status] += 1
+        seen[chan].add(quantity)
+    if any(set(obj["quantities"]) != seen[c] for c, obj in channels.items()):
+        raise ValueError("missing declared measurement quantity")
+    return counts
+
+
+def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha256):
+    _pin(manifest_bytes, expected_manifest_sha256, MAX_MANIFEST_BYTES, "manifest")
+    _pin(csv_bytes, expected_csv_sha256, MAX_CSV_BYTES, "CSV")
+    if expected_csv_sha256 == expected_manifest_sha256:
+        raise ValueError("manifest and CSV must identify distinct bytes")
+    try:
+        native_digest, channels = _manifest(manifest_bytes)
+        if native_digest in {expected_csv_sha256, expected_manifest_sha256}:
+            raise ValueError("native result must not alias normalized CSV or manifest")
+        counts = _events(csv_bytes, channels)
+    except csv.Error as exc:
+        raise ValueError("malformed normalized CSV") from exc
+    return {
+        "status": "HOLD" if counts["CLIPPED"] or counts["INVALID"] else "PASS",
+        "scope": "DECLARED_NORMALIZED_TRACE_STRUCTURE_ONLY_NO_CLOCK_OR_PHYSICAL_VALIDATION",
+        "manifest_sha256": expected_manifest_sha256,
+        "csv_sha256": expected_csv_sha256,
+        "declared_native_result_sha256": native_digest,
+        "sample_counts": counts,
+        "channels": list(channels.values()),
+    }
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("manifest", type=Path)
+    p.add_argument("csv", type=Path)
+    p.add_argument("--expected-manifest-sha256", required=True)
+    p.add_argument("--expected-csv-sha256", required=True)
+    args = p.parse_args(argv)
+    try:
+        with args.manifest.open("rb") as m, args.csv.open("rb") as c:
+            out = audit(m.read(MAX_MANIFEST_BYTES+1), args.expected_manifest_sha256,
+                        c.read(MAX_CSV_BYTES+1), args.expected_csv_sha256)
+    except (OSError, ValueError, RecursionError) as exc:
+        out = {"status": "HOLD", "reason": str(exc)}
+    print(json.dumps(out, sort_keys=True))
+    return 0 if out["status"] == "PASS" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

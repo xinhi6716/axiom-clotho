@@ -1,0 +1,168 @@
+import csv
+from fractions import Fraction
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.audit_wgfmu_dual_trace_readback import HEADER, audit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def manifest():
+    return {"native_result_sha256": "a"*64, "channels": [
+        {"channel_id": "CH1", "time_role": "START", "clock_id": "A",
+         "quantities": ["DRIVE_V"]},
+        {"channel_id": "CH2", "time_role": "CENTER", "clock_id": "B",
+         "quantities": ["RETURN_I", "REFERENCE_V"]},
+    ]}
+
+
+def rows():
+    return [
+        ["CH2", "11", "0.00002", "0.000004", "REFERENCE_V", "0.1", "OK"],
+        ["CH1", "3", "0.00002", "0.000005", "DRIVE_V", "0.3", "OK"],
+        ["CH2", "11", "1/50000", "1/250000", "RETURN_I", "-1/500000", "OK"],
+        ["CH2", "13", "0.000025", "0.000004", "RETURN_I", "-0.000002", "OK"],
+        ["CH1", "4", "0.00003", "0.000005", "DRIVE_V", "0.3", "OK"],
+    ]
+
+
+def encode(table, header=HEADER):
+    f = StringIO(newline="")
+    w = csv.writer(f, lineterminator="\r\n")
+    w.writerow(header)
+    w.writerows(table)
+    return f.getvalue().encode()
+
+
+def pin(raw):
+    return sha256(raw).hexdigest()
+
+
+def checked(doc=None, table=None):
+    data = json.dumps(manifest() if doc is None else doc).encode()
+    values = encode(rows() if table is None else table)
+    return audit(data, pin(data), values, pin(values))
+
+
+class TraceReadback(unittest.TestCase):
+    def test_interleaving_separate_indices_clocks_roles_and_sign(self):
+        out = checked()
+        self.assertEqual(out["status"], "PASS")
+        self.assertIn("NO_CLOCK_OR_PHYSICAL_VALIDATION", out["scope"])
+        self.assertEqual(out["sample_counts"], {"OK": 5, "CLIPPED": 0, "INVALID": 0})
+        d, r = out["channels"]
+        self.assertEqual((d["time_role"], d["clock_id"], r["time_role"], r["clock_id"]),
+                         ("START", "A", "CENTER", "B"))
+        self.assertEqual([x["event_index"] for x in d["events"]], [3, 4])
+        self.assertEqual([x["event_index"] for x in r["events"]], [11, 13])
+        self.assertEqual(r["events"][0]["time_s"], "1/50000")
+        self.assertEqual(r["events"][0]["values_si"], {"REFERENCE_V": "1/10",
+                                                      "RETURN_I": "-1/500000"})
+        self.assertEqual(r["events"][1]["values_si"], {"RETURN_I": "-1/500000"})
+
+    def test_equal_declared_clocks_and_times_never_assert_pairing(self):
+        doc = manifest()
+        doc["channels"][1]["clock_id"] = "A"
+        out = checked(doc)
+        self.assertNotIn("paired", out)
+        self.assertIn("NO_CLOCK", out["scope"])
+        # Samples at the same numeric time, genuinely different event indices,
+        # differing integration aperture and role must not be merged.
+        self.assertEqual([c["time_role"] for c in out["channels"]], ["START", "CENTER"])
+        self.assertEqual(out["channels"][0]["events"][0]["event_index"], 3)
+        self.assertEqual(out["channels"][1]["events"][0]["event_index"], 11)
+
+    def test_bad_flags_remain_grouped_and_hold(self):
+        ss = rows()
+        ss[2][-2:] = ["", "INVALID"]
+        ss[4][-1] = "CLIPPED"
+        out = checked(table=ss)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["sample_counts"], {"OK": 3, "CLIPPED": 1, "INVALID": 1})
+        self.assertIsNone(out["channels"][1]["events"][0]["values_si"]["RETURN_I"])
+
+    def test_pins_alias_duplicate_json_and_non_native_header_fail_closed(self):
+        m = json.dumps(manifest()).encode()
+        s = encode(rows())
+        with self.assertRaises(ValueError):
+            audit(m, pin(m+b" "), s, pin(s))
+        with self.assertRaises(ValueError):
+            audit(m, pin(m), s, pin(s+b"\n"))
+        doc = manifest()
+        doc["native_result_sha256"] = pin(s)
+        m2 = json.dumps(doc).encode()
+        with self.assertRaises(ValueError):
+            audit(m2, pin(m2), s, pin(s))
+        for malformed in [b'{"channels":[], "channels":[]}', m[:-1]+b', "extra": 3}']:
+            with self.assertRaises(ValueError):
+                audit(malformed, pin(malformed), s, pin(s))
+        native = b"Time,Voltage,Current\n0,0.1,-0.000002\n"
+        with self.assertRaises(ValueError):
+            audit(m, pin(m), native, pin(native))
+
+    def test_missing_role_alias_order_duplicate_and_bad_aperture(self):
+        for field, val in [("channel_id", "CH1"), ("quantities", ["DRIVE_V"]),
+                           ("time_role", "UNKNOWN")]:
+            d = manifest()
+            d["channels"][1][field] = val
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                checked(doc=d)
+        for idx, column, val in [(2, 2, "0"), (2, 3, "0"), (2, 3, "0.000005"),
+                                  (3, 1, "10"), (3, 1, "11"), (3, 2, "1/50000"),
+                                  (2, 4, "REFERENCE_V"), (3, 5, "2e-6"),
+                                  (2, 0, "CH1"), (4, 6, "BAD"), (2, 5, "")]:
+            ss = rows()
+            ss[idx][column] = val
+            with self.subTest(i=idx, col=column, val=val), self.assertRaises(ValueError):
+                checked(table=ss)
+        for ss in ([r for r in rows() if r[4] != "REFERENCE_V"],
+                   [r for r in rows() if r[0] != "CH1"]):
+            with self.assertRaises(ValueError):
+                checked(table=ss)
+
+    def test_deterministic_interleaving_oracle(self):
+        rng = random.Random(1400)
+        for _ in range(140):
+            queues = [[], []]
+            for role, chan in enumerate(("CH1", "CH2")):
+                for i in range(1, 2+rng.randrange(8)):
+                    qs = ["DRIVE_V"] if role == 0 else ["REFERENCE_V", "RETURN_I"]
+                    for q in qs:
+                        val = str(Fraction(rng.randint(-1000, 1000), 1000))
+                        queues[role].append([chan, str(i), str(Fraction(i, 10)),
+                                             "1/10000", q, val, "OK"])
+            expect = [{(int(r[1]), r[4]): r[5] for r in queue} for queue in queues]
+            order = []
+            while queues[0] or queues[1]:
+                slot = rng.choice([i for i, q in enumerate(queues) if q])
+                order.append(queues[slot].pop(0))
+            out = checked(table=order)
+            self.assertEqual(out["status"], "PASS")
+            actual = [{(event["event_index"], q): v
+                       for event in c["events"] for q, v in event["values_si"].items()}
+                      for c in out["channels"]]
+            self.assertEqual(actual, expect)
+
+    def test_live_cli_ok_and_hold(self):
+        with TemporaryDirectory() as tmp:
+            m, s = Path(tmp)/"manifest.json", Path(tmp)/"normalized.csv"
+            m.write_text(json.dumps(manifest()), encoding="utf-8")
+            s.write_bytes(encode(rows()))
+            command = [sys.executable, str(ROOT/"tools/audit_wgfmu_dual_trace_readback.py"),
+                       str(m), str(s), "--expected-manifest-sha256", pin(m.read_bytes()),
+                       "--expected-csv-sha256", pin(s.read_bytes())]
+            ok = subprocess.run(command, check=False, capture_output=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(json.loads(ok.stdout)["status"], "PASS")
+            s.write_bytes(s.read_bytes()+b" ")
+            bad = subprocess.run(command, check=False, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(json.loads(bad.stdout)["status"], "HOLD")
