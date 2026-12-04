@@ -1,0 +1,154 @@
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools import verify_saved_ridge_shard_replay as replay
+
+
+class ShardReplayTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+        self.artifact = {
+            "format": "MASKED_RIDGE_BRANCH_WEIGHTS_V1", "features": [{"name": "x", "scale": "2"}],
+            "grid": [{"branch": "up", "voltage": "0"}, {"branch": "up", "voltage": "1/2"}],
+            "weights": [{"intercept": "1/3", "coefficients": ["3/2"]}, None],
+        }
+        self.a_path, self.a_pin = self.save("artifact", self.artifact)
+        self.q1 = {"features": ["x"], "rows": [{"device_id": "A", "x": ["1/2"]},
+                                              {"device_id": "01", "x": ["3/4"]}]}
+        self.q2 = {"features": ["x"], "rows": [{"device_id": "B", "x": [-1]}]}
+        self.q1_path, self.q1_pin = self.save("q1", self.q1)
+        self.q2_path, self.q2_pin = self.save("q2", self.q2)
+        self.plan = {"artifact_sha256": self.a_pin, "shards": [
+            {"queries_sha256": self.q1_pin, "device_ids": ["A", "01"]},
+            {"queries_sha256": self.q2_pin, "device_ids": ["B"]},
+        ]}
+        self.roster_path, self.roster_pin = self.save("roster", self.plan)
+        self.r1 = self.report(self.q1_path, self.q1_pin)
+        self.r2 = self.report(self.q2_path, self.q2_pin)
+
+    def save(self, name, doc):
+        path = self.path / (name + ".json")
+        raw = json.dumps(doc, indent=1).encode()
+        path.write_bytes(raw)
+        return str(path), hashlib.sha256(raw).hexdigest()
+
+    def report(self, path, pin):
+        out = subprocess.check_output([
+            sys.executable, "-m", "tools.predict_curve_from_saved_ridge", "predict", self.a_path,
+            path, "--expected-artifact-sha256", self.a_pin, "--expected-queries-sha256", pin,
+        ])
+        return json.loads(out)
+
+    def call(self, *shards):
+        cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
+               self.a_path, "--expected-roster-sha256", self.roster_pin]
+        for sh in shards:
+            cmd.extend(("--shard", *sh))
+        return subprocess.run(cmd, text=True, capture_output=True, check=False)
+
+    def shard(self, i):
+        if i == 1:
+            return self.q1_path, self.q1_pin, *self.save("r1", self.r1)
+        return self.q2_path, self.q2_pin, *self.save("r2", self.r2)
+
+    def test_matches_existing_cli_and_exact_independent_oracle(self):
+        self.r1["curves"].reverse()
+        s1, s2 = self.shard(1), self.shard(2)
+        result = self.call(s2, s1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.call(s1, s2).stdout)
+        doc = json.loads(result.stdout)
+        self.assertEqual((doc["status"], doc["replayed_shards"]), ("COMPLETE", 2))
+        self.assertEqual([(r["device_id"], r["curve"]) for r in doc["curves"]],
+                         [("01", ["43/48", None]), ("A", ["17/24", None]), ("B", ["-5/12", None])])
+
+    def test_partial_and_missing_preserve_roster(self):
+        self.r1["curves"] = self.r1["curves"][:1]
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        doc = json.loads(result.stdout)
+        self.assertEqual(doc["status"], "HOLD")
+        self.assertEqual(doc["received_devices"], 1)
+        self.assertEqual([r["status"] for r in doc["curves"]],
+                         ["PREDICTED", "MISSING_PREDICTION", "MISSING_PREDICTION"])
+        empty = self.call()
+        self.assertEqual(empty.returncode, 1, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout)["received_devices"], 0)
+
+    def test_self_consistent_report_digest_does_not_prove_arithmetic(self):
+        self.r1["curves"][0]["curve"][0] = "11/12"  # Canonical, plausible, but wrong.
+        result = self.call(self.shard(1), self.shard(2))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("exact prediction mismatch", result.stderr)
+
+    def test_checks_actual_query_and_report_byte_pins(self):
+        qpath, qpin, rpath, rpin = self.shard(1)
+        for path in (qpath, rpath):
+            with self.subTest(path=path):
+                p = Path(path)
+                before = p.read_bytes()
+                p.write_bytes(before + b"\n")
+                result = self.call((qpath, qpin, rpath, rpin))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("external SHA-256 mismatch", result.stderr)
+                p.write_bytes(before)
+
+    def test_wrong_null_and_duplicate_prediction_rows_are_invalid(self):
+        self.r1["curves"][0]["curve"][1] = "0"
+        got = self.call(self.shard(1))
+        self.assertEqual(got.returncode, 2, got.stderr)
+        self.assertIn("coordinate 1", got.stderr)
+        self.r1["curves"][0]["curve"][1] = None
+        self.r1["curves"][1] = self.r1["curves"][0]
+        got = self.call(self.shard(1))
+        self.assertEqual(got.returncode, 2, got.stderr)
+        self.assertIn("duplicate prediction ID", got.stderr)
+
+    def test_actual_artifact_and_roster_are_pinned_even_when_all_shards_missing(self):
+        for path in (self.a_path, self.roster_path):
+            with self.subTest(path=path):
+                p = Path(path)
+                before = p.read_bytes()
+                p.write_bytes(before + b"\n")
+                got = self.call()
+                self.assertEqual(got.returncode, 2, got.stderr)
+                self.assertIn("external SHA-256 mismatch", got.stderr)
+                p.write_bytes(before)
+
+    def test_wrong_query_citation_and_duplicate_shards(self):
+        s1 = self.shard(1)
+        result = self.call(s1, s1)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("duplicate frozen query shard", result.stderr)
+        self.r1["queries_sha256"] = self.q2_pin
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("supplied frozen query SHA-256", result.stderr)
+
+    def test_frozen_roster_must_agree_with_the_actual_query_ids(self):
+        self.plan["shards"][0]["device_ids"] = ["X", "01"]
+        self.roster_path, self.roster_pin = self.save("new-roster", self.plan)
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("frozen shard owners", result.stderr)
+
+    def test_enforces_global_replay_budget_not_just_per_shard(self):
+        with patch.object(replay, "MAX_REPLAY_WORK", 5):
+            with self.assertRaisesRegex(ValueError, "aggregate replay work"):
+                replay.verify(self.plan, self.artifact, [
+                    (self.q1_pin, self.q1, "a" * 64, self.r1),
+                    (self.q2_pin, self.q2, "b" * 64, self.r2),
+                ])
+
+
+if __name__ == "__main__":
+    unittest.main()

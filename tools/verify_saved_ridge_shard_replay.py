@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Replay exact saved Ridge arithmetic on pinned query bytes without refitting.
+
+A report with an internally consistent digest can still claim wrong numbers.
+Replay verifies each reported row against the frozen artifact and query input.
+This does not prove who produced the report, training validity, or generalization.
+Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
+"""
+import argparse
+import json
+from pathlib import Path
+
+if __package__:
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
+    from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, read_artifact
+else:
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
+    from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, read_artifact
+
+MAX_REPLAY_WORK = 1_250_000
+
+
+def verify(plan, artifact, inputs):
+    """Consume (query pin, parsed query, report pin, parsed report) tuples."""
+    shards, owners = read_roster(plan)
+    names, _, models = read_artifact(artifact)
+    if len(owners) * len(models) > MAX_CELLS:
+        raise ValueError("frozen roster coordinate limit exceeded")
+    seen = set()
+
+    def replay():
+        work = 0
+        for query_pin, queries, report_pin, report in inputs:
+            if query_pin not in shards or query_pin in seen:
+                raise ValueError("unexpected or duplicate frozen query shard")
+            seen.add(query_pin)
+            fields(queries, {"features", "rows"})
+            ids = shards[query_pin]
+            rows = items(queries["rows"], len(ids), len(ids))
+            actual_ids = set()
+            for row in rows:
+                fields(row, {"device_id", "x"})
+                k = row["device_id"]
+                if type(k) is not str or k not in ids or k in actual_ids:
+                    raise ValueError("query IDs do not match frozen shard owners")
+                actual_ids.add(k)
+            work += len(rows) * len(models) * len(names)
+            if work > MAX_REPLAY_WORK:
+                raise ValueError("aggregate replay work limit exceeded")
+            fields(report, {"scope", "artifact_sha256", "queries_sha256", "grid", "curves"})
+            if report["queries_sha256"] != query_pin:
+                raise ValueError("report does not cite supplied frozen query SHA-256")
+            expected = {r["device_id"]: r["curve"] for r in predict_saved(artifact, queries)["curves"]}
+            for claimed in items(report["curves"], 1, len(ids)):
+                fields(claimed, {"device_id", "curve"})
+                key = claimed["device_id"]
+                if type(key) is not str or key not in expected:
+                    raise ValueError("prediction ID is not in replayed query shard")
+                for i, (got, want) in enumerate(zip(
+                    items(claimed["curve"], len(models), len(models)), expected[key], strict=True
+                )):
+                    if got != want:
+                        raise ValueError(f"exact prediction mismatch for {key!r} at coordinate {i}")
+            # Existing reconciliation separately verifies scope, artifact digest,
+            # grid, canonical encodings, null mask, and unique report owners.
+            yield report_pin, report
+
+    result = merge(plan, artifact, replay())
+    result["scope"] = "PORTABLE_MASKED_RIDGE_EXACT_SHARD_REPLAY_NO_REFIT"
+    result["replayed_shards"] = len(seen)
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roster", type=Path)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--expected-roster-sha256", required=True)
+    parser.add_argument("--shard", nargs=4, action="append", default=[],
+                        metavar=("QUERIES", "QUERY_SHA256", "REPORT", "REPORT_SHA256"),
+                        help="Provide the actual pinned query and report files; repeat per available shard.")
+    a = parser.parse_args(argv)
+    try:
+        if len(a.shard) > MAX_SHARDS:
+            raise ValueError("shard replay limit exceeded")
+        plan = pinned(a.roster, a.expected_roster_sha256)
+        read_roster(plan)
+        artifact = pinned(a.artifact, plan["artifact_sha256"])
+
+        def inputs():
+            for query_path, query_pin, report_path, report_pin in a.shard:
+                yield query_pin, pinned(Path(query_path), query_pin), report_pin, pinned(
+                    Path(report_path), report_pin
+                )
+
+        result = verify(plan, artifact, inputs())
+    except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
+        parser.exit(2, f"saved Ridge shard replay unavailable: {exc}\n")
+    result["roster_sha256"] = a.expected_roster_sha256
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0 if result["status"] == "COMPLETE" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
