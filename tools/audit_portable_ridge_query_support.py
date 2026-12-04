@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Check frozen portable Ridge queries against per-coordinate training ranges.
+
+Only devices with a non-null target at a coordinate contribute to that
+coordinate's ranges, matching the fit mask. A range pass is not joint support,
+physical lineage, prediction accuracy, or a verification of training itself.
+"""
+import argparse
+import json
+from pathlib import Path
+
+if __package__:
+    from .predict_curve_from_saved_ridge import (
+        IDENT, export, fields, items, match, pinned, query_number, read_artifact,
+    )
+    from .predict_curve_masked_ridge import _rows
+else:
+    from predict_curve_from_saved_ridge import (
+        IDENT, export, fields, items, match, pinned, query_number, read_artifact,
+    )
+    from predict_curve_masked_ridge import _rows
+
+MAX_WORK = 250_000
+
+
+def audit(artifact, report, train, queries, *, train_sha256):
+    names, _, weights = read_artifact(artifact)
+    if artifact != export(report) or report.get("train_sha256") != train_sha256:
+        raise ValueError("artifact or training bytes do not match fitted report")
+    fields(queries, {"features", "rows"})
+    if queries["features"] != names:
+        raise ValueError("query feature order or identity does not match artifact")
+    p, m = len(names), len(weights)
+    # Keep ranges in original feature units, not normalized predictor units.
+    training = _rows(train, p, m, [1] * p, True)
+    queries = items(queries["rows"], 1, 2048)
+    if p * m * (len(training) + len(queries)) > MAX_WORK:
+        raise ValueError("query range audit work limit exceeded")
+    frozen = {}
+    for row in queries:
+        fields(row, {"device_id", "x"})
+        key = row["device_id"]
+        if not match(key, IDENT) or key in frozen:
+            raise ValueError("invalid or duplicate query ID")
+        if key in training:
+            raise ValueError("query and training canonical device overlap")
+        frozen[key] = tuple(map(query_number, items(row["x"], p, p)))
+
+    ranges, query_outcomes = [], {key: [] for key in sorted(frozen)}
+    for i, (grid, model, recorded) in enumerate(
+        zip(artifact["grid"], weights, report["models"], strict=True)
+    ):
+        observed = [x for x, y in training.values() if y[i] is not None]
+        if len(observed) != recorded["observed_devices"]:
+            raise ValueError("training mask does not match fitted report counts")
+        if model is None:
+            ranges.append({**grid, "status": "NO_FITTED_MODEL",
+                           "observed_devices": len(observed), "ranges": None})
+            continue
+        bounds = [(min(values), max(values)) for values in zip(*observed, strict=True)]
+        ranges.append({
+            **grid, "status": "FITTED", "observed_devices": len(observed),
+            "ranges": [{"feature": name, "min": str(lo), "max": str(hi)}
+                       for name, (lo, hi) in zip(names, bounds, strict=True)],
+        })
+        for key, violations in query_outcomes.items():
+            gaps = []
+            for name, x, (lo, hi) in zip(names, frozen[key], bounds, strict=True):
+                if x < lo:
+                    gaps.append({"feature": name, "side": "below", "gap": str(lo - x)})
+                elif x > hi:
+                    gaps.append({"feature": name, "side": "above", "gap": str(x - hi)})
+            if gaps:
+                violations.append({"coordinate_index": i, "gaps": gaps})
+
+    fitted = sum(model is not None for model in weights)
+    return {
+        "scope": "PORTABLE_MASKED_RIDGE_MARGINAL_QUERY_SUPPORT_NOT_JOINT",
+        "fitted_coordinates": fitted,
+        "coordinates": ranges,
+        "queries": [
+            {"device_id": key, "status":
+             "OUTSIDE_RANGE" if gaps else
+             "HOLD_NO_FITTED_MODEL" if not fitted else
+             "INSIDE_MARGINAL_RANGES_FOR_FITTED_COORDINATES",
+             "violations": gaps}
+            for key, gaps in query_outcomes.items()
+        ],
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    names = ("artifact", "report", "train", "queries")
+    for name in names:
+        parser.add_argument(name, type=Path)
+        parser.add_argument(f"--expected-{name}-sha256", required=True)
+    a = parser.parse_args(argv)
+    pins = {name + "_sha256": getattr(a, "expected_" + name + "_sha256") for name in names}
+    try:
+        docs = [pinned(getattr(a, name), pins[name + "_sha256"]) for name in names]
+        result = {**audit(*docs, train_sha256=pins["train_sha256"]), **pins}
+    except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
+        parser.exit(2, f"portable Ridge range audit unavailable: {exc}\n")
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,138 @@
+import copy
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.audit_portable_ridge_query_support import audit
+from tools.predict_curve_from_saved_ridge import export
+from tools.predict_curve_masked_ridge import predict
+
+
+def encode(doc):
+    return json.dumps(doc, sort_keys=True).encode()
+
+
+def pin(doc):
+    return sha256(encode(doc)).hexdigest()
+
+
+def data():
+    plan = {
+        "features": [{"name": "power", "scale": 3}, {"name": "temperature", "scale": 2}],
+        "grid": [{"branch": "up", "voltage": i} for i in range(3)],
+        "alpha": 1, "min_devices": 2,
+    }
+    train = {"rows": [
+        {"device_id": "A", "x": [0, 0], "y": [0, None, 0]},
+        {"device_id": "B", "x": [2, 2], "y": [1, 1, None]},
+        {"device_id": "C", "x": [4, 4], "y": [None, 2, None]},
+        {"device_id": "D", "x": [90, 90], "y": [None, None, None]},
+    ]}
+    base_queries = {"rows": [{"device_id": "baseline", "x": [0, 0]}]}
+    report = {**predict(plan, train, base_queries), "plan_sha256": pin(plan),
+              "train_sha256": pin(train), "queries_sha256": pin(base_queries)}
+    queries = {"features": ["power", "temperature"], "rows": [
+        {"device_id": "Z", "x": [0, 4]},
+        {"device_id": "J", "x": [2, 2]},
+        {"device_id": "R", "x": ["5/2", "3/2"]},
+    ]}
+    return export(report), report, train, queries
+
+
+class PortableRidgeSupportTests(unittest.TestCase):
+    def run_audit(self, docs):
+        return audit(*docs, train_sha256=pin(docs[2]))
+
+    def test_coordinate_local_masks_and_exact_gaps(self):
+        out = self.run_audit(data())
+        coordinates = out["coordinates"]
+        self.assertEqual(out["fitted_coordinates"], 2)
+        self.assertEqual([c["observed_devices"] for c in coordinates], [2, 2, 1])
+        self.assertEqual(coordinates[0]["ranges"][0], {"feature": "power", "min": "0", "max": "2"})
+        self.assertEqual(coordinates[1]["ranges"][0], {"feature": "power", "min": "2", "max": "4"})
+        self.assertEqual(coordinates[2]["status"], "NO_FITTED_MODEL")
+        self.assertIsNone(coordinates[2]["ranges"])
+        self.assertEqual([q["device_id"] for q in out["queries"]], ["J", "R", "Z"])
+        self.assertEqual(out["queries"][0]["status"], "INSIDE_MARGINAL_RANGES_FOR_FITTED_COORDINATES")
+        self.assertEqual(out["queries"][1]["violations"], [
+            {"coordinate_index": 0, "gaps": [{"feature": "power", "side": "above", "gap": "1/2"}]},
+            {"coordinate_index": 1, "gaps": [{"feature": "temperature", "side": "below", "gap": "1/2"}]},
+        ])
+
+    def test_inside_marginal_box_but_not_joint_support(self):
+        artifact, report, train, queries = data()
+        # Restrict the demonstration to the first fitted coordinate.
+        artifact["grid"] = artifact["grid"][:1]
+        artifact["weights"] = artifact["weights"][:1]
+        report["grid"] = report["grid"][:1]
+        report["models"] = report["models"][:1]
+        for row in train["rows"]:
+            row["y"] = row["y"][:1]
+        report["train_sha256"] = pin(train)
+        queries["rows"] = [{"device_id": "anti-diagonal", "x": [0, 2]}]
+        out = self.run_audit((artifact, report, train, queries))
+        self.assertEqual(out["queries"][0]["status"], "INSIDE_MARGINAL_RANGES_FOR_FITTED_COORDINATES")
+        self.assertIn("NOT_JOINT", out["scope"])
+
+    def test_no_fitted_model_remains_hold(self):
+        _, report, train, queries = data()
+        report["min_devices"] = 3
+        for row in report["models"]:
+            row.update(intercept=None, coefficients=None)
+        out = self.run_audit((export(report), report, train, queries))
+        self.assertEqual(out["fitted_coordinates"], 0)
+        self.assertEqual({q["status"] for q in out["queries"]}, {"HOLD_NO_FITTED_MODEL"})
+
+    def test_refuse_bad_training_pin_artifact_counts_or_feature_order(self):
+        artifact, report, train, queries = data()
+        with self.assertRaisesRegex(ValueError, "bytes"):
+            audit(artifact, report, train, queries, train_sha256="0" * 64)
+        changed = copy.deepcopy(artifact)
+        changed["weights"][0]["intercept"] = "1024"
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.run_audit((changed, report, train, queries))
+        changed_report = copy.deepcopy(report)
+        changed_report["models"][0]["observed_devices"] = 3
+        with self.assertRaisesRegex(ValueError, "mask"):
+            self.run_audit((artifact, changed_report, train, queries))
+        queries["features"].reverse()
+        with self.assertRaisesRegex(ValueError, "feature order"):
+            self.run_audit((artifact, report, train, queries))
+
+    def test_refuse_overlap_duplicate_or_invalid_query(self):
+        for rows, error in (
+            ([{"device_id": "A", "x": [0, 0]}], "overlap"),
+            ([{"device_id": "J", "x": [0, 0]}] * 2, "duplicate"),
+            ([{"device_id": "J", "x": [0, None]}], "exact query"),
+        ):
+            with self.subTest(error=error):
+                artifact, report, train, queries = data()
+                queries["rows"] = rows
+                with self.assertRaisesRegex(ValueError, error):
+                    self.run_audit((artifact, report, train, queries))
+
+    def test_cli_reads_pinned_bytes_rejects_mutation(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, flags = [], []
+            for name, obj in zip(("artifact", "report", "train", "queries"), data(), strict=True):
+                path = Path(tmp) / name
+                path.write_bytes(encode(obj))
+                paths.append(str(path))
+                flags.extend(["--expected-" + name + "-sha256", pin(obj)])
+            cmd = [sys.executable, str(repo / "tools/audit_portable_ridge_query_support.py"), *paths, *flags]
+            first = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(first.stdout)["queries_sha256"], flags[-1])
+            Path(paths[-1]).write_bytes(Path(paths[-1]).read_bytes() + b"\n")
+            second = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(second.returncode, 2)
+            self.assertEqual(second.stdout, "")
+            self.assertIn("SHA-256 mismatch", second.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
