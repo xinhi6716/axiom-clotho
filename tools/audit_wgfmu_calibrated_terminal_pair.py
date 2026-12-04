@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Qualify an attained two-window voltage pair using prior deskew evidence.
+
+The frozen plan determines landmark roster/support and prior offset, fixed
+drive-clock apertures, input/contrast voltage tolerances and the maximum
+PWL segment gap. Calibration landmarks and the measured waveform receipt
+are independently byte-pinned. Configuration and source IDs are declared
+provenance, not a hardware attestation. The observed waveform is one
+acquisition; A and B share one offset, not two best-fitting shifts.
+
+The declared boxcar, piecewise-linear scalar traces, constant translation,
+and common constant path-drop are externally justified assumptions. If the
+actual instrument uses another averaging kernel, the math is not a
+replacement. A path-drop band widens both absolute means, but the *same*
+drop cancels for B−A. No sign of device state is inferred.
+"""
+import argparse
+from fractions import Fraction
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+if __package__:
+    from .audit_paired_current_dwell import number, unique_fields, budget
+    from . import (audit_wgfmu_boxcar_terminal_mean as mean,
+                   audit_wgfmu_landmark_offset as deskew,
+                   audit_wgfmu_paired_aperture_contrast as contrast)
+else:
+    from audit_paired_current_dwell import number, unique_fields, budget
+    import audit_wgfmu_boxcar_terminal_mean as mean
+    import audit_wgfmu_landmark_offset as deskew
+    import audit_wgfmu_paired_aperture_contrast as contrast
+
+MAX_BYTES = 1_500_000
+DIGEST = re.compile(r"[a-f0-9]{64}\Z")
+MODEL = "DECLARED_BOXCAR_PWL_CONSTANT_CLOCK_TRANSLATION_AND_PATH_DROP"
+EXACT = re.compile(r"-?[0-9]+(?:/[1-9][0-9]*)?\Z")
+
+
+def _digest(value):
+    if type(value) is not str or not DIGEST.fullmatch(value):
+        raise ValueError("expected lowercase SHA-256")
+    return value
+
+
+def _open(raw, expected):
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES:
+        raise ValueError("expected a bounded nonempty receipt")
+    if sha256(raw).hexdigest() != _digest(expected):
+        raise ValueError("bytes do not match externally pinned receipt")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+
+
+def _schema(row, fields):
+    if type(row) is not dict or row.keys() != set(fields.split()):
+        raise ValueError("invalid fields in plan or receipt")
+
+
+def _interval(values, parse=number):
+    if type(values) is not list or len(values) != 2:
+        raise ValueError("expected closed interval")
+    lo, hi = map(parse, values)
+    if lo > hi:
+        raise ValueError("reversed interval")
+    return lo, hi
+
+
+def _derived(x):
+    if type(x) is not str or len(x) > 3700 or not EXACT.fullmatch(x):
+        raise ValueError("nonportable exact derived number")
+    out = Fraction(x)
+    budget(out)
+    return out
+
+
+def _gate(measured, target):
+    if measured[0] >= target[0] and measured[1] <= target[1]:
+        return "PASS"
+    if measured[1] < target[0] or measured[0] > target[1]:
+        return "FAIL"
+    return "HOLD"
+
+
+def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
+    if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
+        raise ValueError("plan, calibration and measurement must be independently identified")
+    plan = _open(raw_plan, plan_sha)
+    cal = _open(raw_calibration, calibration_sha)
+    trace = _open(raw_trace, trace_sha)
+    _schema(plan, "model configuration_sha256 landmark_plan aperture_a_s aperture_b_s "
+                  "max_adjacent_gap_s path_drop_v target_a_v target_b_v max_abs_contrast_v")
+    _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks")
+    _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples")
+    if plan["model"] != MODEL:
+        raise ValueError("assumed measurement model was not declared")
+    config = _digest(plan["configuration_sha256"])
+    if cal["configuration_sha256"] != config or trace["configuration_sha256"] != config:
+        raise ValueError("declared calibration and waveform configurations do not match the plan")
+    acq_cal = _digest(cal["calibration_capture_sha256"])
+    acq_trace = _digest(trace["measurement_capture_sha256"])
+    if len({plan_sha, calibration_sha, trace_sha, acq_cal, acq_trace}) != 5:
+        raise ValueError("capture lineage must identify two distinct declared original records")
+
+    lo_a, hi_a = _interval(plan["aperture_a_s"])
+    lo_b, hi_b = _interval(plan["aperture_b_s"])
+    if not lo_a < hi_a <= lo_b < hi_b:
+        raise ValueError("require positive, ordered, nonoverlapping apertures")
+    _schema(plan["landmark_plan"], "prior_offset_s drive_support_s reference_support_s landmark_ids")
+    targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
+    drop = _interval(plan["path_drop_v"])
+    tol = number(plan["max_abs_contrast_v"])
+    if number(plan["max_adjacent_gap_s"]) <= 0 or tol < 0:
+        raise ValueError("invalid positive gap limit or contrast tolerance")
+    clock = deskew.audit({**plan["landmark_plan"], "landmarks":cal["landmarks"]})
+    result = {"scope":"CONDITIONAL_ONE_CAPTURE_COMMON_OFFSET_VOLTAGE_ONLY",
+              "plan_sha256":plan_sha, "calibration_sha256":calibration_sha, "trace_sha256":trace_sha,
+              "calibration_capture_sha256":acq_cal, "measurement_capture_sha256":acq_trace,
+              "clock":clock}
+    if clock["status"] != "CONSISTENT":
+        return {**result, "status":"HOLD", "reason":"NO_COMMON_LANDMARK_TRANSLATION"}
+    inputs = {k:trace[k] for k in ("drive_samples","reference_samples")}
+    inputs.update(max_adjacent_gap_s=plan["max_adjacent_gap_s"],offset_s=clock["common_offset_s"])
+    ends = [plan["aperture_a_s"], plan["aperture_b_s"]]
+    levels = [mean.audit({**inputs,"aperture_s":endpoint}) for endpoint in ends]
+    joint = contrast.audit({**inputs,"aperture_a_s":ends[0],"aperture_b_s":ends[1]})
+    if joint["status"] != "BOUNDED" or any(x["status"] != "BOUNDED" for x in levels):
+        return {**result, "status":"HOLD", "reason":"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"}
+    corrected = []
+    for z in levels:
+        lo, hi = _interval(z["terminal_mean_v"], _derived)
+        corrected.append((lo-drop[1],hi-drop[0]))
+    contrast_bound = _interval(joint["contrast_b_minus_a_v"], _derived)
+    budget(*[q for row in corrected for q in row])
+    all_gates = [_gate(x,y) for x,y in zip(corrected,targets)]+[_gate(contrast_bound,(-tol,tol))]
+    status = "FAIL" if "FAIL" in all_gates else "HOLD" if "HOLD" in all_gates else "PASS"
+    return {**result, "status":status, "level_a_v":list(map(str,corrected[0])),
+            "level_b_v":list(map(str,corrected[1])),
+            "contrast_b_minus_a_v":list(map(str,contrast_bound)),
+            "checks":dict(zip(("level_a","level_b","contrast"),all_gates)),
+            "mean_witness_offset_s":[x["offset_witness_s"] for x in levels],
+            "contrast_witness_offset_s":joint["offset_witness_s"]}
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ("plan","calibration","trace"):
+        p.add_argument(name,type=Path)
+        p.add_argument("--expected-"+name+"-sha256",required=True)
+    a=p.parse_args(argv)
+    try:
+        args=[]
+        for name in ("plan","calibration","trace"):
+            with getattr(a,name).open("rb") as f:
+                args.extend([f.read(MAX_BYTES+1),getattr(a,"expected_"+name+"_sha256")])
+        out=audit(*args)
+    except (OSError,ValueError,KeyError,TypeError,ArithmeticError,RecursionError) as e:
+        out={"status":"HOLD","reason":str(e)}
+    print(json.dumps(out,sort_keys=True))
+    return 0 if out["status"]=="PASS" else 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

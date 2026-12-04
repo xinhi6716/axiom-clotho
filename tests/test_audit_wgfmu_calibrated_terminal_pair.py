@@ -1,0 +1,105 @@
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools import audit_wgfmu_calibrated_terminal_pair as app
+
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def packed(ob):
+    b=json.dumps(ob,sort_keys=True,separators=(",",":")).encode()
+    return b,sha256(b).hexdigest()
+
+
+def fixture():
+    config="a"*64
+    p={"model":app.MODEL,"configuration_sha256":config,
+       "landmark_plan":{"prior_offset_s":["-1","1"],"drive_support_s":["0","10"],
+                        "reference_support_s":["0","10"],"landmark_ids":["a","b"]},
+       "aperture_a_s":["2","4"],"aperture_b_s":["6","8"],"max_adjacent_gap_s":"10",
+       "path_drop_v":["0","0"],"target_a_v":["9/10","11/10"],"target_b_v":["9/10","11/10"],
+       "max_abs_contrast_v":"0"}
+    c={"configuration_sha256":config,"calibration_capture_sha256":"b"*64,"landmarks":[
+        {"landmark_id":"a","drive_time_s":["1","3"],"reference_time_s":["2","2"]},
+        {"landmark_id":"b","drive_time_s":["7","9"],"reference_time_s":["8","8"]}]}
+    t={"configuration_sha256":config,"measurement_capture_sha256":"c"*64,
+       "drive_samples":[["0","1"],["10","2"]],"reference_samples":[["0","0"],["10","1"]]}
+    return p,c,t
+
+
+def run(p,c,t):
+    return app.audit(*packed(p),*packed(c),*packed(t))
+
+
+class TestDeskewPair(unittest.TestCase):
+    def test_common_offset_cancels_contrast_not_absolute(self):
+        p,c,t=fixture()
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"PASS")
+        self.assertEqual(out["clock"]["common_offset_s"],["-1","1"])
+        self.assertEqual(out["level_a_v"],["9/10","11/10"])
+        self.assertEqual(out["level_b_v"],["9/10","11/10"])
+        self.assertEqual(out["contrast_b_minus_a_v"],["0","0"])
+        p["target_a_v"]=["19/20","21/20"]
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["checks"]["contrast"],"PASS")
+
+    def test_same_path_drop_widens_absolute_only(self):
+        p,c,t=fixture()
+        p["path_drop_v"]=["0","1/50"]
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["level_a_v"],["22/25","11/10"])
+        self.assertEqual(out["contrast_b_minus_a_v"],["0","0"])
+
+    def test_offset_evidence_must_be_common_and_keep_full_support(self):
+        p,c,t=fixture()
+        c["landmarks"][0]["drive_time_s"]=["3","3"]
+        c["landmarks"][1]["drive_time_s"]=["7","7"]
+        out=run(p,c,t)
+        self.assertEqual(out["reason"],"NO_COMMON_LANDMARK_TRANSLATION")
+        self.assertNotIn("level_a_v",out)
+        p,c,t=fixture()
+        p["aperture_a_s"]=["0","2"]
+        out=run(p,c,t)
+        self.assertEqual(out["reason"],"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT")
+        self.assertNotIn("contrast_b_minus_a_v",out)
+
+    def test_detect_measured_contrast_and_do_not_borrow_config(self):
+        p,c,t=fixture()
+        t["drive_samples"]=[["0","1"],["10","3"]]
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"FAIL")
+        self.assertEqual(out["contrast_b_minus_a_v"],["2/5","2/5"])
+        t["configuration_sha256"]="f"*64
+        with self.assertRaises(ValueError):
+            run(p,c,t)
+        p,c,t=fixture()
+        t["measurement_capture_sha256"]=c["calibration_capture_sha256"]
+        with self.assertRaises(ValueError):
+            run(p,c,t)
+
+    def test_cli_three_receipts_are_independent_and_pinned(self):
+        packed_files=[packed(x) for x in fixture()]
+        with TemporaryDirectory() as d:
+            paths=[Path(d)/x for x in ("plan","calibration","trace")]
+            cmd=[sys.executable,str(ROOT/"tools/audit_wgfmu_calibrated_terminal_pair.py"),
+                 *map(str,paths)]
+            for name,path,(data,digest) in zip(("plan","calibration","trace"),paths,packed_files):
+                path.write_bytes(data)
+                cmd.extend(["--expected-"+name+"-sha256",digest])
+            good=subprocess.run(cmd,check=False,capture_output=True,text=True)
+            self.assertEqual(good.returncode,0,good.stdout)
+            for path,(data,_) in zip(paths,packed_files):
+                path.write_bytes(data+b" ")
+                bad=subprocess.run(cmd,check=False,capture_output=True,text=True)
+                path.write_bytes(data)
+                self.assertEqual(bad.returncode,2,bad.stdout)
+                self.assertEqual(json.loads(bad.stdout)["status"],"HOLD")
