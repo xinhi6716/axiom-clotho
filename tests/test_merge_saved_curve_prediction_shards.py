@@ -1,0 +1,166 @@
+from copy import deepcopy
+from hashlib import sha256
+from itertools import combinations
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.merge_saved_curve_prediction_shards import merge
+from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+ARTIFACT = {
+    "format": FORMAT,
+    "features": [{"name": "power", "scale": "2"}],
+    "grid": [{"branch": "UP", "voltage": "0"}, {"branch": "UP", "voltage": "1"}],
+    "weights": [{"intercept": "1/2", "coefficients": ["3/2"]}, None],
+}
+
+
+def raw(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(b):
+    return sha256(b).hexdigest()
+
+
+def fixture():
+    a = digest(raw(ARTIFACT))
+    qs = [
+        {"features": ["power"], "rows": [{"device_id": "C", "x": [4]},
+                                         {"device_id": "A", "x": [2]}]},
+        {"features": ["power"], "rows": [{"device_id": "B", "x": [1]}]},
+    ]
+    plan = {"artifact_sha256": a, "shards": [
+        {"queries_sha256": digest(raw(q)), "device_ids": [r["device_id"] for r in q["rows"]]}
+        for q in qs
+    ]}
+    return plan, qs
+
+
+def reports(plan, qs):
+    out = [
+        {**predict_saved(ARTIFACT, q),
+         "artifact_sha256": plan["artifact_sha256"],
+         "queries_sha256": digest(raw(q))}
+        for q in qs
+    ]
+    return [(digest(raw(r)), r) for r in out]
+
+
+class MergeSavedCurvePredictionShards(unittest.TestCase):
+    def test_every_arrival_subset_retains_roster_and_masks(self):
+        plan, qs = fixture()
+        incoming = reports(plan, qs)
+        expected = {"A": ["2", None], "B": ["5/4", None], "C": ["7/2", None]}
+        # The partition and branch masks must not change prediction values.
+        for n in range(3):
+            for subset in combinations(incoming, n):
+                found = {r["device_id"] for _, report in subset for r in report["curves"]}
+                r = merge(plan, ARTIFACT, subset)
+                self.assertEqual(r, merge(plan, ARTIFACT, subset[::-1]))
+                self.assertEqual(r["status"], "COMPLETE" if n == 2 else "HOLD")
+                self.assertEqual(r["expected_devices"], 3)
+                self.assertEqual(r["received_devices"], len(found))
+                self.assertEqual([v["device_id"] for v in r["curves"]], ["A", "B", "C"])
+                self.assertEqual({v["device_id"]: v["curve"] for v in r["curves"]},
+                                 {k: v if k in found else None for k, v in expected.items()})
+                self.assertEqual(set().union(*(set(s["missing_device_ids"]) for s in r["shards"])),
+                                 set(expected) - found)
+
+    def test_partial_report_keeps_absent_device_distinct_from_null_coordinate(self):
+        plan, qs = fixture()
+        _, first = reports(plan, qs)[0]
+        partial = {**first, "curves": first["curves"][:1]}
+        merged = merge(plan, ARTIFACT, [(digest(raw(partial)), partial)])
+        self.assertEqual(merged["status"], "HOLD")
+        self.assertEqual([(r["status"], r["curve"]) for r in merged["curves"]],
+                         [("PREDICTED", ["2", None]), ("MISSING_PREDICTION", None),
+                          ("MISSING_PREDICTION", None)])
+        self.assertEqual(next(s["missing_device_ids"] for s in merged["shards"] if s["report_sha256"]),
+                         ["C"])
+
+    def test_strict_receipt_roster_and_curve_shape(self):
+        plan, qs = fixture()
+        pairs = reports(plan, qs)
+        first = pairs[0][1]
+        bad_reports = [
+            ({**first, "scope": "unfitted"}, "scope"),
+            ({**first, "artifact_sha256": "a" * 64}, "artifact"),
+            ({**first, "queries_sha256": "b" * 64}, "query shard"),
+            ({**first, "grid": first["grid"][::-1]}, "grid"),
+            ({**first, "curves": [{"device_id": "B", "curve": ["1", None]}]}, "misplaced"),
+            ({**first, "curves": [first["curves"][0]] * 2}, "duplicate"),
+            ({**first, "curves": [{"device_id": "A", "curve": ["1", "0"]}]}, "support"),
+            ({**first, "curves": [{"device_id": "A", "curve": [None, None]}]}, "support"),
+            ({**first, "curves": [{"device_id": "A", "curve": ["2/4", None]}]}, "noncanonical"),
+        ]
+        for bad, reason in bad_reports:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                merge(plan, ARTIFACT, [(digest(raw(bad)), bad)])
+        with self.assertRaisesRegex(ValueError, "repeated prediction report"):
+            merge(plan, ARTIFACT, pairs + pairs[:1])
+        same_query = {**first, "curves": first["curves"][::-1]}
+        with self.assertRaisesRegex(ValueError, "repeated prediction query"):
+            merge(plan, ARTIFACT, pairs + [(digest(raw(same_query)), same_query)])
+        corrupt = deepcopy(plan)
+        corrupt["shards"][1]["device_ids"].append("A")
+        with self.assertRaisesRegex(ValueError, "duplicate device"):
+            merge(corrupt, ARTIFACT, [])
+
+    def test_actual_cli_reports_exact_bytes_order_and_hold(self):
+        plan, qs = fixture()
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+
+            def cli(tool, *args):
+                return subprocess.run([sys.executable, str(TOOLS / tool), *args], cwd=tmp,
+                                      capture_output=True, text=True, check=False)
+
+            (home / "artifact").write_bytes(raw(ARTIFACT))
+            (home / "roster").write_bytes(raw(plan))
+            args = ["roster", "artifact", "--expected-roster-sha256", digest(raw(plan))]
+            chosen = []
+            for i, q in enumerate(qs):
+                qpath, rpath = f"query-{i}", f"report-{i}"
+                (home / qpath).write_bytes(raw(q))
+                r = cli("predict_curve_from_saved_ridge.py", "predict", "artifact", qpath,
+                        "--expected-artifact-sha256", plan["artifact_sha256"],
+                        "--expected-queries-sha256", digest(raw(q)))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                (home / rpath).write_bytes(r.stdout.encode())
+                chosen.append(("--report", rpath, digest(r.stdout.encode())))
+            tool = "merge_saved_curve_prediction_shards.py"
+            first = cli(tool, *args, *chosen[0], *chosen[1])
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(json.loads(first.stdout)["status"], "COMPLETE")
+            self.assertEqual(first.stdout, cli(tool, *args, *chosen[1], *chosen[0]).stdout)
+            hold = cli(tool, *args, *chosen[1])
+            self.assertEqual(hold.returncode, 1, hold.stderr)
+            self.assertEqual(json.loads(hold.stdout)["status"], "HOLD")
+            bad = cli(tool, *args, *chosen[1][:-1], "f" * 64)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stdout, "")
+            self.assertIn("SHA-256 mismatch", bad.stderr)
+            (home / "report-1").write_bytes((home / "report-1").read_bytes() + b" ")
+            changed = cli(tool, *args, *chosen[1])
+            self.assertEqual(changed.returncode, 2)
+            self.assertIn("SHA-256 mismatch", changed.stderr)
+            no_reports = cli(tool, *args)
+            self.assertEqual(no_reports.returncode, 1)
+            self.assertEqual(json.loads(no_reports.stdout)["received_devices"], 0)
+            wrong_roster = cli(tool, *args[:-1], "a" * 64)
+            self.assertEqual(wrong_roster.returncode, 2)
+            self.assertIn("SHA-256 mismatch", wrong_roster.stderr)
+            (home / "artifact").write_bytes(raw(ARTIFACT) + b" ")
+            wrong_artifact = cli(tool, *args)
+            self.assertEqual(wrong_artifact.returncode, 2)
+            self.assertIn("SHA-256 mismatch", wrong_artifact.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

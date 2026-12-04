@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Reconcile pinned no-refit Ridge reports against a frozen query-shard roster.
+
+Pass roster.json and the fitted artifact, plus any --report PATH SHA256 pairs.
+The roster has artifact_sha256 and shards [{queries_sha256,device_ids}].
+Pins must come from a trusted external record. Passing checks establishes
+roster coverage and byte agreement, not how the pinned numbers were generated.
+Exit 0 means complete, 1 means a valid but incomplete result, and 2 means invalid.
+"""
+import argparse
+import json
+from pathlib import Path
+
+if __package__:
+    from .predict_curve_from_saved_ridge import (
+        IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number,
+    )
+else:
+    from predict_curve_from_saved_ridge import (
+        IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number,
+    )
+
+MAX_SHARDS = 32
+MAX_DEVICES = 2048
+MAX_CELLS = 250_000
+SOURCE = "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT"
+
+
+def read_roster(plan):
+    fields(plan, {"artifact_sha256", "shards"})
+    if not match(plan["artifact_sha256"], PIN):
+        raise ValueError("invalid artifact SHA-256 in roster")
+    shards, owners = {}, {}
+    for shard in items(plan["shards"], 1, MAX_SHARDS):
+        fields(shard, {"queries_sha256", "device_ids"})
+        key = shard["queries_sha256"]
+        if not match(key, PIN) or key in shards:
+            raise ValueError("invalid or duplicate query shard SHA-256")
+        ids = items(shard["device_ids"], 1, MAX_DEVICES)
+        for device in ids:
+            if not match(device, IDENT) or device in owners:
+                raise ValueError("invalid or duplicate device ID in frozen roster")
+            owners[device] = key
+        if len(owners) > MAX_DEVICES:
+            raise ValueError("frozen roster device limit exceeded")
+        shards[key] = set(ids)
+    return shards, owners
+
+
+def merge(plan, artifact, reports):
+    """Consume (report SHA-256, parsed report) pairs from the pin-checked caller."""
+    shards, owners = read_roster(plan)
+    _, _, models = read_artifact(artifact)
+    if len(owners) * len(models) > MAX_CELLS:
+        raise ValueError("frozen roster coordinate limit exceeded")
+    grid = artifact["grid"]
+    seen_shards, seen_pins, curves = {}, set(), {}
+    for pin, report in reports:
+        if not match(pin, PIN) or pin in seen_pins:
+            raise ValueError("invalid or repeated prediction report SHA-256")
+        seen_pins.add(pin)
+        fields(report, {"scope", "artifact_sha256", "queries_sha256", "grid", "curves"})
+        if report["scope"] != SOURCE or report["artifact_sha256"] != plan["artifact_sha256"]:
+            raise ValueError("prediction scope or artifact SHA-256 does not match roster")
+        if report["grid"] != grid:
+            raise ValueError("prediction grid does not match saved artifact")
+        key = report["queries_sha256"]
+        if not match(key, PIN) or key not in shards or key in seen_shards:
+            raise ValueError("unexpected or repeated prediction query shard")
+        seen_shards[key] = pin
+        for row in items(report["curves"], 1, len(shards[key])):
+            fields(row, {"device_id", "curve"})
+            device = row["device_id"]
+            if not match(device, IDENT) or device not in shards[key] or device in curves:
+                raise ValueError("unexpected, misplaced or duplicate prediction ID")
+            values = items(row["curve"], len(models), len(models))
+            for val, model in zip(values, models, strict=True):
+                if (val is None) != (model is None):
+                    raise ValueError("prediction support mask differs from saved artifact")
+                if val is not None:
+                    saved_number(val)
+            curves[device] = list(values)
+    return {
+        "scope": "PORTABLE_MASKED_RIDGE_SHARD_RECONCILIATION",
+        "status": "COMPLETE" if len(curves) == len(owners) else "HOLD",
+        "artifact_sha256": plan["artifact_sha256"],
+        "grid": grid,
+        "expected_devices": len(owners),
+        "received_devices": len(curves),
+        "curves": [{"device_id": k, "curve": curves.get(k),
+                    "status": "PREDICTED" if k in curves else "MISSING_PREDICTION"}
+                   for k in sorted(owners)],
+        "shards": [{"queries_sha256": key, "report_sha256": seen_shards.get(key),
+                    "missing_device_ids": sorted(shards[key] - curves.keys())}
+                   for key in sorted(shards)],
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roster", type=Path)
+    parser.add_argument("artifact", type=Path)
+    parser.add_argument("--expected-roster-sha256", required=True)
+    parser.add_argument("--report", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[])
+    a = parser.parse_args(argv)
+    try:
+        if len(a.report) > MAX_SHARDS:
+            raise ValueError("prediction report limit exceeded")
+        plan = pinned(a.roster, a.expected_roster_sha256)
+        read_roster(plan)
+        result = merge(plan, pinned(a.artifact, plan["artifact_sha256"]),
+                       ((pin, pinned(Path(path), pin)) for path, pin in a.report))
+    except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
+        parser.exit(2, f"prediction shard reconciliation unavailable: {exc}\n")
+    result["roster_sha256"] = a.expected_roster_sha256
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0 if result["status"] == "COMPLETE" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
