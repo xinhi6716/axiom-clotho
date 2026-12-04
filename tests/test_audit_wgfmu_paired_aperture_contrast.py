@@ -1,0 +1,107 @@
+from copy import deepcopy
+from fractions import Fraction as F
+from hashlib import sha256
+from pathlib import Path
+import json
+import random
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.audit_wgfmu_paired_aperture_contrast import audit
+
+
+def linear():
+    return {"drive_samples":[[i,f"{10+i}/10"] for i in range(11)],
+            "reference_samples":[[i,f"{i}/10"] for i in range(11)],
+            "aperture_a_s":[2,4],"aperture_b_s":[6,8],
+            "offset_s":[-1,1],"max_adjacent_gap_s":1}
+
+
+def triangular():
+    return {"drive_samples":[[i,2] for i in range(13)],
+            "reference_samples":[[i,max(0,2-abs(i-4))] for i in range(13)],
+            "aperture_a_s":[3,5],"aperture_b_s":[8,10],
+            "offset_s":[-1,1],"max_adjacent_gap_s":1}
+
+
+def independent_mean(rows, a, b):
+    integral=F()
+    for (x0,y0),(x1,y1) in zip(rows,rows[1:]):
+        l,r=max(a,x0),min(b,x1)
+        if l<r:
+            slope=F(y1-y0,x1-x0)
+            integral+=(r-l)*(y0+slope*((F(l)+r)/2-x0))
+    return integral/(b-a)
+
+
+class TestContrast(unittest.TestCase):
+    def test_shared_translation_cancels_exactly(self):
+        r=audit(linear())
+        self.assertEqual(r["contrast_b_minus_a_v"],["0","0"])
+        self.assertEqual(r["reference_contrast_v"],["2/5","2/5"])
+
+    def test_interior_extremum_and_signed_orientation(self):
+        p=triangular()
+        r=audit(p)
+        self.assertEqual(r["contrast_b_minus_a_v"],["1","3/2"])
+        self.assertEqual(r["offset_witness_s"],["-1","0"])
+        p["aperture_a_s"],p["aperture_b_s"]=p["aperture_b_s"],p["aperture_a_s"]
+        self.assertEqual(audit(p)["contrast_b_minus_a_v"],["-3/2","-1"])
+
+    def test_no_shrink_or_gap_bridge(self):
+        p=linear()
+        p["aperture_a_s"]=[0,2]
+        self.assertEqual(audit(p)["status"],"HOLD")
+        p=linear()
+        del p["reference_samples"][5]
+        self.assertEqual(audit(p)["status"],"HOLD")
+        p["aperture_b_s"]=[7,8]
+        p["aperture_a_s"]=[1,3]
+        self.assertEqual(audit(p)["status"],"BOUNDED")
+
+    def test_zero_width_offset_identity_and_bad_intervals(self):
+        p=linear()
+        p["offset_s"]=[1,1]
+        self.assertEqual(audit(p)["offset_witness_s"],["1","1"])
+        for k,value in [("aperture_a_s",[2,2]),("offset_s",[1,-1]),
+                        ("reference_samples",[[2,0],[1,0]]),("max_adjacent_gap_s",0)]:
+            v=deepcopy(p)
+            v[k]=value
+            with self.assertRaises(ValueError):
+                audit(v)
+
+    def test_independent_trapezoid_witnesses_and_subdivision(self):
+        rng=random.Random(10412)
+        for _ in range(80):
+            rows=[[[i,rng.randint(-4,4)] for i in range(11)] for j in range(2)]
+            p=linear()
+            p["drive_samples"],p["reference_samples"]=rows
+            p["aperture_a_s"]=[rng.randint(1,3),rng.randint(4,5)]
+            p["aperture_b_s"]=[rng.randint(5,6),rng.randint(7,9)]
+            r=audit(p)
+            def actual(w):
+                w=F(w)
+                t=[]
+                for a,b in [p["aperture_a_s"],p["aperture_b_s"]]:
+                    t.append(independent_mean(rows[0],F(a),F(b))-
+                             independent_mean(rows[1],a-w,b-w))
+                return t[1]-t[0]
+            lo,hi=map(F,r["contrast_b_minus_a_v"])
+            self.assertEqual([actual(w) for w in r["offset_witness_s"]],[lo,hi])
+            self.assertTrue(all(lo<=actual(F(x,16))<=hi for x in range(-16,17)))
+
+    def test_live_cli_byte_pin(self):
+        tool=Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_paired_aperture_contrast.py"
+        raw=json.dumps(triangular()).encode()
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/"trace.json"
+            path.write_bytes(raw)
+            cmd=[sys.executable,str(tool),str(path),"--expected-sha256",sha256(raw).hexdigest()]
+            run=subprocess.run(cmd,capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stderr)
+            path.write_bytes(raw+b" ")
+            run=subprocess.run(cmd,capture_output=True,text=True)
+            self.assertEqual(run.returncode,2)
+            self.assertEqual(json.loads(run.stdout)["status"],"HOLD")
