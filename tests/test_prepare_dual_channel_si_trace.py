@@ -1,0 +1,121 @@
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.prepare_dual_channel_si_trace import HEADER, normalize
+
+
+def stream(*rows):
+    return (",".join(HEADER) + "\n" + "".join(",".join(row) + "\n" for row in rows)).encode()
+
+
+def sha(data):
+    return sha256(data).hexdigest()
+
+
+def row(sample, channel, tag, time_unit, value, unit, event="e", trigger="t", mode="avg"):
+    return sample, event, trigger, mode, channel, tag, time_unit, value, unit
+
+
+def plan(v, i):
+    return {
+        "voltage": {"channel": "V1", "orientation": 1, "sha256": sha(v)},
+        "current": {"channel": "I1", "orientation": -1, "sha256": sha(i)},
+        "samples": [{"sample_id": sid, "event_id": "e", "trigger_id": "t", "mode": "avg"}
+                    for sid in ("01", "02")],
+    }
+
+
+def sample_values(report):
+    return [(r["voltage"]["tag_s"], r["voltage"]["value_si"],
+             r["current"]["tag_s"], r["current"]["value_si"], r["current_minus_voltage_tag_s"])
+            for r in report["samples"]]
+
+
+class DualChannel(unittest.TestCase):
+    def setUp(self):
+        self.v = stream(row("01", "V1", "10", "ns", "200", "mV"),
+                        row("02", "V1", "30", "ns", "-200", "mV"))
+        # Reordered source intentionally; only declared sample identity determines pairing.
+        self.i = stream(row("02", "I1", "0.031", "µs", "2000", "nA"),
+                        row("01", "I1", "0.011", "us", "-2000", "nA"))
+
+    def test_equivalent_units_and_orientation_yield_identical_rationals(self):
+        report = normalize(plan(self.v, self.i), self.v, self.i)
+        vs = stream(row("01", "V1", "1e-8", "s", ".2", "V"),
+                    row("02", "V1", "3e-8", "s", "-.2", "V"))
+        ins = stream(row("01", "I1", "11e-9", "s", "-2e-6", "A"),
+                     row("02", "I1", "31e-9", "s", "+2e-6", "A"))
+        self.assertEqual(report["status"], "MATCHED")
+        self.assertEqual(sample_values(report), sample_values(normalize(plan(vs, ins), vs, ins)))
+        self.assertEqual(sample_values(report)[0],
+                         ("1/100000000", "1/5", "11/1000000000", "1/500000", "1/1000000000"))
+        self.assertEqual(sample_values(report)[1][1:4:2], ("-1/5", "-1/500000"))
+        self.assertIn("NOT_PHYSICAL_SIMULTANEITY", report["scope"])
+
+    def test_same_tag_cannot_rescue_mismatched_trigger_mode_event_or_channel(self):
+        for change in ({"trigger": "other"}, {"event": "other"}, {"mode": "point"}):
+            bad = stream(row("01", "I1", "10", "ns", "-2", "µA", **change))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "mismatch"):
+                normalize(plan(self.v, bad), self.v, bad)
+        bad = stream(row("01", "V1", "10", "ns", "-2", "µA"))
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            normalize(plan(self.v, bad), self.v, bad)
+
+    def test_missing_retained_and_never_nearest_joined(self):
+        i = stream(row("02", "I1", "10", "ns", "-2", "µA"))
+        result = normalize(plan(self.v, i), self.v, i)
+        self.assertEqual(result["status"], "HOLD")
+        self.assertEqual(result["matched_samples"], 1)
+        first, second = result["samples"]
+        self.assertEqual((first["status"], first["current"], first["current_minus_voltage_tag_s"]),
+                         ("MISSING_CURRENT", None, None))
+        self.assertEqual(second["current_minus_voltage_tag_s"], "-1/50000000")
+        both = normalize(plan(stream(), stream()), stream(), stream())
+        self.assertTrue(all(r["status"] == "MISSING_BOTH" for r in both["samples"]))
+
+    def test_wrong_dimension_case_false_polarity_and_duplicate_names_reject(self):
+        for unit in ("NV", "V", "na", ""):
+            bad = stream(row("01", "I1", "10", "ns", "2", unit))
+            with self.assertRaisesRegex(ValueError, "wrong-dimension"):
+                normalize(plan(self.v, bad), self.v, bad)
+        one = row("01", "I1", "10", "ns", "2", "uA")
+        for bad in (stream(one, one), stream(row("1", "I1", "10", "ns", "2", "uA"))):
+            with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+                normalize(plan(self.v, bad), self.v, bad)
+        p = deepcopy(plan(self.v, self.i))
+        p["current"]["orientation"] = True
+        with self.assertRaisesRegex(ValueError, "orientation"):
+            normalize(p, self.v, self.i)
+
+    def test_cli_external_pins_and_frozen_internal_hashes(self):
+        hold = stream()
+        with tempfile.TemporaryDirectory() as folder:
+            files = [Path(folder) / name for name in ("plan.json", "v.csv", "i.csv")]
+            raw = [json.dumps(plan(self.v, hold)).encode(), self.v, hold]
+            for path, data in zip(files, raw, strict=True):
+                path.write_bytes(data)
+            cmd = [sys.executable, "-m", "tools.prepare_dual_channel_si_trace", *map(str, files)]
+            for kind, data in zip(("plan", "voltage", "current"), raw, strict=True):
+                cmd += [f"--expected-{kind}-sha256", sha(data)]
+            good = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(good.returncode, 1, good.stderr)
+            self.assertEqual(json.loads(good.stdout)["status"], "HOLD")
+            files[-1].write_bytes(self.i)
+            bad_external = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(bad_external.returncode, 2)
+            self.assertIn(b"external SHA-256", bad_external.stderr)
+            cmd[-1] = sha(self.i)
+            bad_internal = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(bad_internal.returncode, 2)
+            self.assertIn(b"frozen plan SHA-256", bad_internal.stderr)
+            self.assertEqual(bad_internal.stdout, b"")
+
+
+if __name__ == "__main__":
+    unittest.main()
