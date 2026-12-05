@@ -18,6 +18,8 @@ STAMP = (2026, 12, 1, 0, 0, 0)  # Fixed ZIP metadata, not build time.
 # Store and Deflate methods. Python's zipfile also reads BZIP2 and LZMA.
 PORTABLE_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 DOS_VOLUME_OR_DIRECTORY = 0x08 | 0x10
+# Public assets of these types are text, independent of Git core.autocrlf.
+LF_TEXT_SUFFIXES = frozenset({".html", ".js", ".css", ".md", ".ipynb", ".csv"})
 # Explicit allowlist: never accidentally bundle a user's CSV or a test artifact.
 FILES = (
     "START_Clotho.cmd",
@@ -57,9 +59,14 @@ def source_bytes(app=APP):
     output = {}
     for path, name, _ in sources:
         contents = path.read_bytes()
-        if name.endswith(".cmd"):
-            # Git normally checks this out as CRLF; also support an LF source export.
+        suffix = path.suffix
+        if suffix == ".cmd":
+            # Keep the Windows launcher CRLF, even with an LF source export.
             contents = contents.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        elif suffix in LF_TEXT_SUFFIXES:
+            # Windows checkout may expand these files to CRLF even when their
+            # Git blobs are LF. Package the same public text on either platform.
+            contents = contents.replace(b"\r\n", b"\n")
         output[PREFIX + name] = contents
     for path, name, before in sources:
         if fingerprint(path, name) != before:

@@ -118,6 +118,32 @@ class DesktopPackageTests(unittest.TestCase):
             self.assertEqual(source[desktop.PREFIX + "START_Clotho.cmd"], b"one\r\ntwo\r\n")
             self.assertNotIn(desktop.PREFIX + "samples/not-for-publication.csv", source)
 
+    def test_text_eol_checkout_does_not_change_payload_or_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root / "lf", root / "crlf"
+            for name in desktop.FILES:
+                for app, newline in ((first, b"\n"), (second, b"\r\n")):
+                    file = app / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(name.encode() + newline + b"tail" + newline)
+            expected = desktop.source_bytes(first)
+            actual = desktop.source_bytes(second)
+            self.assertEqual(actual, expected)
+            self.assertEqual(desktop.build(expected), desktop.build(actual))
+            self.assertTrue(actual[desktop.PREFIX + "index.html"].endswith(b"tail\n"))
+            self.assertTrue(actual[desktop.PREFIX + "START_Clotho.cmd"].endswith(b"tail\r\n"))
+
+    def test_future_binary_and_lone_cr_not_normalized(self):
+        names = ("data.dat", "README.md")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(desktop, "FILES", names):
+            root = Path(tmp)
+            (root / "data.dat").write_bytes(b"\x00\r\n\r")
+            (root / "README.md").write_bytes(b"one\r\ntwo\r")
+            payload = desktop.source_bytes(root)
+            self.assertEqual(payload[desktop.PREFIX + "data.dat"], b"\x00\r\n\r")
+            self.assertEqual(payload[desktop.PREFIX + "README.md"], b"one\ntwo\r")
+
     def test_sources_changed_during_read_are_not_published_as_mixed_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(desktop, "FILES", ("page.html", "ui.js")):
             root = Path(tmp)
