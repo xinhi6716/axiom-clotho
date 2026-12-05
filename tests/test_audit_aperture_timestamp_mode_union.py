@@ -113,6 +113,63 @@ class ApertureModeUnion(unittest.TestCase):
             self.assertEqual(out["jointly_compatible_modes"], sorted({m for m,_ in worlds}))
             self.assertEqual(out["status"] == "PASS", desired)
 
+    def test_shared_constant_touching_and_empty(self):
+        a = fixture(capture_id="a", tag=0, aperture=2, modes=["START"],
+                    offset=[0,2], reference_start=[0,1], settled=[1,3])
+        b = fixture(capture_id="b", tag=10, aperture=4, modes=["START"],
+                    offset=[1,2], reference_start=[11,12], settled=[11,15])
+        plan = {"captures": [a,b], "mode_coupling": "SHARED_MODE"}
+        self.assertEqual(audit(plan)["status"], "HOLD")
+        plan["offset_coupling"] = "SHARED_CONSTANT_OFFSET"
+        got = audit(plan)
+        self.assertEqual(got["status"], "PASS")
+        self.assertEqual(got["jointly_compatible_offsets"], {"START":["1","1"]})
+        self.assertEqual([r["possible_aperture_union"] for r in got["captures"]],
+                         [[["1","3"]], [["11","15"]]])
+        a["settled"] = [0,2]
+        got = audit(plan)
+        self.assertEqual(got["status"], "HOLD")
+        self.assertEqual(got["jointly_compatible_offsets"], {"START":["1","1"]})
+        self.assertEqual(got["captures"][0]["modes"][0]["outside_witness"],
+                         {"offset":"1","aperture":["1","3"]})
+        b["reference_start"] = ["11.1",12]
+        self.assertEqual(audit(plan)["jointly_compatible_offsets"], {})
+        self.assertEqual(audit(plan)["status"], "HOLD")
+        self.assertEqual(audit(plan)["captures"][0]["modes"][0]["status"],
+                         "EXCLUDED_BY_SHARED_OFFSET")
+
+    def test_shared_offset_world_enumeration(self):
+        shifts = {"START":0,"MIDPOINT":2,"END":4}
+        choices = list(product(((0,1),(-1,0),(1,2)),
+                               (None,(-1,0),(0,1),(1,2)),
+                               ((0,4),(-4,10))))
+        for a,b in product(choices,repeat=2):
+            captures = [fixture(capture_id=str(i)+"a", tag=i, aperture=4,
+                                offset=list(spec[0]), reference_start=(
+                                   None if spec[1] is None else list(spec[1])),
+                                settled=list(spec[2])) for i,spec in enumerate((a,b))]
+            # Direct enumeration avoids projecting away the shared value.
+            worlds = {m:[o for o in range(-1,3) if all(
+                r["offset"][0]<=o<=r["offset"][1] and
+                (r["reference_start"] is None or r["reference_start"][0]
+                 <= r["tag"]+o-shift <= r["reference_start"][1])
+                for r in captures)] for m,shift in shifts.items()}
+            got = audit({"captures":captures,"mode_coupling":"SHARED_MODE",
+                         "offset_coupling":"SHARED_CONSTANT_OFFSET"})
+            self.assertEqual(got["jointly_compatible_offsets"],
+                             {m:list(map(str,(min(xs),max(xs)))) for m,xs in worlds.items() if xs})
+            expected = any(worlds.values()) and all(
+                r["settled"][0]<=r["tag"]+o-shifts[m] and
+                r["tag"]+o-shifts[m]+4<=r["settled"][1]
+                for m,xs in worlds.items() for o in xs for r in captures)
+            self.assertEqual(got["status"]=="PASS", expected)
+
+    def test_shared_offset_requires_explicit_mode_and_valid_declaration(self):
+        for extra in ({"offset_coupling":"SHARED_CONSTANT_OFFSET"},
+                      {"mode_coupling":"SHARED_MODE","offset_coupling":True}):
+            with self.assertRaises(ValueError):
+                audit({"captures":[fixture()],**extra})
+
     def test_invalid_choices_timestamp_uncertainty_and_duplicates(self):
         for patch in ({"modes":["START","START"]}, {"modes":["AUTO"]},
                       {"modes":[[]]}, {"offset":[2,1]}, {"aperture":0},

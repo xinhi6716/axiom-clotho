@@ -6,8 +6,11 @@ Reference bounds, if present, must independently constrain physical aperture
 start in the same units; the settled window is solely a test, never evidence
 to eliminate modes. Optionally, mode_coupling="SHARED_MODE" asserts that
 all captures in this frozen plan use one independently justified convention;
-offsets still vary independently. This is not clock calibration or proof
-that the asserted coupling holds.
+offsets still vary independently. With SHARED_MODE, a separate declaration
+offset_coupling="SHARED_CONSTANT_OFFSET" attests that every listed capture
+uses the same constant residual offset in one independently justified epoch.
+Only offset bounds and independent start references constrain that offset.
+No resets, drift calibration, or physical verification are inferred.
 """
 import argparse
 from fractions import Fraction
@@ -39,7 +42,7 @@ def union(intervals):
     return [[str(x) for x in bounds] for bounds in out]
 
 
-def capture(row):
+def capture(row, coupled_offsets=None):
     fields(row, {"capture_id", "tag", "aperture", "offset", "settled", "modes", "reference_start"})
     ident = row["capture_id"]
     if not match(ident, IDENT):
@@ -62,6 +65,13 @@ def capture(row):
         if reference:
             lo, hi = max(lo, reference[0]), min(hi, reference[1])
         if lo <= hi:
+            if coupled_offsets is not None:
+                joint = coupled_offsets.get(mode)
+                if joint is None:
+                    possible["status"] = "EXCLUDED_BY_SHARED_OFFSET"
+                    mode_reports.append(possible)
+                    continue
+                lo, hi = (exact(origin + off) for off in joint)
             end = exact(hi + length)
             possible.update(compatible_start=[str(lo), str(hi)], occupied=[str(lo), str(end)])
             if settled[0] <= lo and end <= settled[1]:
@@ -94,11 +104,17 @@ def summarise(ident, reports, shared=None):
 
 def audit(plan):
     shared = isinstance(plan, dict) and "mode_coupling" in plan
-    fields(plan, {"captures", "mode_coupling"} if shared else {"captures"})
+    shared_offset = isinstance(plan, dict) and "offset_coupling" in plan
+    keys = {"captures"} | ({"mode_coupling"} if shared else set()) | (
+        {"offset_coupling"} if shared_offset else set())
+    fields(plan, keys)
     if shared and plan["mode_coupling"] != "SHARED_MODE":
         raise ValueError("mode_coupling must be SHARED_MODE if supplied")
+    if shared_offset and (not shared or plan["offset_coupling"] != "SHARED_CONSTANT_OFFSET"):
+        raise ValueError("SHARED_CONSTANT_OFFSET requires explicit SHARED_MODE")
+    rows = items(plan["captures"], 1, 1024)
     output = {}
-    for row in items(plan["captures"], 1, 1024):
+    for row in rows:
         report = capture(row)
         ident = report["capture_id"]
         if ident in output:
@@ -110,9 +126,33 @@ def audit(plan):
         for r in output.values():
             compatible.intersection_update(e["mode"] for e in r["modes"]
                                            if e["compatible_start"] is not None)
+        if shared_offset:
+            # Offset coordinates differ from physical start coordinates by
+            # the mode-specific origin. Do not intersect raw start times.
+            joint_offsets = {}
+            for row in rows:
+                tag, length = map(query_number, (row["tag"], row["aperture"]))
+                for entry in output[row["capture_id"]]["modes"]:
+                    mode = entry["mode"]
+                    if mode not in compatible:
+                        continue
+                    origin = exact(tag - FRACTIONS[mode] * length)
+                    lo, hi = (exact(Fraction(t) - origin) for t in entry["compatible_start"])
+                    if mode in joint_offsets:
+                        a, b = joint_offsets[mode]
+                        lo, hi = max(lo, a), min(hi, b)
+                    joint_offsets[mode] = lo, hi
+            joint_offsets = {m: bounds for m, bounds in joint_offsets.items()
+                             if bounds[0] <= bounds[1]}
+            compatible = set(joint_offsets)
+            result.update(offset_coupling="SHARED_CONSTANT_OFFSET",
+                          jointly_compatible_offsets={mode: list(map(str, joint_offsets[mode]))
+                                                      for mode in sorted(compatible)})
+            output = {row["capture_id"]: capture(row, joint_offsets) for row in rows}
+        else:
+            for ident, r in output.items():
+                output[ident] = summarise(ident, r["modes"], compatible)
         result.update(mode_coupling="SHARED_MODE", jointly_compatible_modes=sorted(compatible))
-        for ident, r in output.items():
-            output[ident] = summarise(ident, r["modes"], compatible)
     result.update(status="PASS" if all(r["status"] == "PASS_ALL_COMPATIBLE"
                                       for r in output.values()) else "HOLD",
                   captures=[output[ident] for ident in sorted(output)])
