@@ -89,6 +89,41 @@ class RecordedCadenceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"positive"):
             audit([item("a",TRACE)],F(1),F(0))
 
+    def test_time_anomalies_are_preserved_and_never_used_for_coverage(self):
+        anomalous = (b"time_s,voltage_v,current_a\n0,0,0\n0,.1,0\n1,.2,.1\n"
+                     b"0,.3,.2\n0,.4,.3\n2,.5,.3\n")
+        r = audit([item("a", anomalous), item("ok", TRACE)], F(10), F(1),
+                  required_window=(F(0), F("1.6e-7")), report_time_anomalies=True)
+        self.assertEqual(r["hold_reasons"], {"RECORDED_TIMESTAMP_TIES":["a"],
+                                             "RECORDED_TIMESTAMP_REVERSALS":["a"]})
+        bad = r["traces"]["a"]
+        self.assertEqual((bad["rows"], bad["gap_count"], bad["equal_time_transitions"],
+                          bad["backward_time_transitions"]), (6,5,2,1))
+        for name in ("gap_min_s", "gap_max_s", "gap_limit_met", "uniform_stored_gap",
+                     "required_window_covered", "largest_gap_divided_by_nominal_resolution"):
+            self.assertIsNone(bad[name])
+        self.assertTrue(r["traces"]["ok"]["required_window_covered"])
+        self.assertEqual(bad["byte_sha256"], item("a",anomalous)[1])
+        with self.assertRaisesRegex(ValueError, "non-increasing"):
+            audit([item("a",anomalous)], F(2))
+
+    def test_ties_only_cli_holds_and_ties_not_repaired(self):
+        tied = TRACE.replace(b"1.6e-7", b"8e-8")
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "trace.csv"
+            p.write_bytes(tied)
+            cmd = [sys.executable,"tools/audit_recorded_trace_cadence.py","--trace","x",
+                   str(p),item("x",tied)[1],"--max-recorded-gap-s",".001",
+                   "--require-pass","--report-time-anomalies"]
+            run = subprocess.run(cmd,capture_output=True,text=True)
+            self.assertEqual(run.returncode,1)
+            out = json.loads(run.stdout)
+            self.assertEqual(out["hold_reasons"],{"RECORDED_TIMESTAMP_TIES":["x"]})
+            self.assertEqual(out["traces"]["x"]["rows"],3)
+            noflag = subprocess.run(cmd[:-1],capture_output=True,text=True)
+            self.assertEqual(noflag.returncode,2)
+            self.assertFalse(noflag.stdout)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as unt:
             path=Path(unt)/"t.csv"
