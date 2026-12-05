@@ -4,6 +4,9 @@
 A paired polarity check uses the same positive resistance in both observations.
 Other declared voltage/current boxes vary independently. Results are exact for
 that set; they establish neither synchronized apertures nor calibration truth.
+By default PASS concerns the selected pairs only. The frozen plan can require
+every record already in the normalized receipt to be assigned; this cannot
+detect an acquisition omitted from the normalized plan itself.
 """
 import argparse
 import json
@@ -19,6 +22,7 @@ else:
 SCOPE = "FROZEN_IDS_AND_RECORDED_TAGS_NOT_PHYSICAL_SIMULTANEITY"
 ROW_FIELDS = {"sample_id","event_id","trigger_id","mode","voltage","current",
               "status","current_minus_voltage_tag_s"}
+FULL_ROSTER = "REQUIRE_ALL_NORMALIZED_SAMPLES"
 PAIR_FIELDS = {"id","positive","negative","reference_ohm","voltage_radius_V","current_radius_A",
                "residual_tol_A","even_tol_A","odd_tol_A"}
 
@@ -115,7 +119,11 @@ def report_interval(bound, tolerance):
 
 
 def audit(plan, receipt):
-    fields(plan, {"si_plan_sha256","pairs"})
+    base = {"si_plan_sha256","pairs"}
+    strict_roster = type(plan) is dict and plan.keys() == base | {"roster_policy"}
+    fields(plan, base | {"roster_policy"} if strict_roster else base)
+    if strict_roster and plan["roster_policy"] != FULL_ROSTER:
+        raise ValueError("unsupported frozen polarity roster policy")
     if (type(receipt) is not dict or not match(plan["si_plan_sha256"],PIN)
         or plan["si_plan_sha256"]!=receipt.get("plan_sha256")):
         raise ValueError("pair plan must reference actual frozen SI plan")
@@ -153,9 +161,14 @@ def audit(plan, receipt):
             ("odd",combo(ip,im,-1),combo(vp,vm,-1),ot))}
         ok=all(x["status"]=="PASS" for x in components.values())
         rows.append({**row,"components":components,"status":"PASS" if ok else "HOLD_RESIDUAL"})
+    unused = sorted(data.keys() - seen)
+    pairs_pass = all(row["status"] == "PASS" for row in rows)
     return {"scope":"CONDITIONAL_NORMALIZED_POLARITY_PAIR_SHARED_RESISTOR",
-            "status":"PASS" if all(r["status"]=="PASS" for r in rows) else "HOLD",
-            "unused_normalized_samples":len(data)-len(seen),"pairs":rows}
+            "status":"PASS" if pairs_pass and not (strict_roster and unused) else "HOLD",
+            "roster_policy":FULL_ROSTER if strict_roster else "SELECTED_PAIRS_ONLY",
+            "roster_status":("HOLD_UNPAIRED_NORMALIZED_SAMPLES" if strict_roster and unused else
+                             "FULL_NORMALIZED_ROSTER" if strict_roster else "NOT_REQUIRED"),
+            "unused_normalized_samples":len(unused),"unused_normalized_sample_ids":unused,"pairs":rows}
 
 
 def main():

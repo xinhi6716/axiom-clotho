@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_normalized_passive_polarity_pair import audit
+from tools.audit_normalized_passive_polarity_pair import FULL_ROSTER, audit
 from tools.prepare_dual_channel_si_trace import HEADER,normalize
 
 def digest(data):
@@ -81,6 +81,35 @@ class PairedPolarity(unittest.TestCase):
         for a,b in ((p,bad),({**p,"si_plan_sha256":"0"*64},r),
                     ({**p,"pairs":[p["pairs"][0],{**p["pairs"][0],"id":"duplicate"}]},r)):
             with self.assertRaises(ValueError):audit(a,b)
+
+    def test_full_roster_cannot_pass_with_unassigned_missing_or_present_records(self):
+        p,r=fixture()
+        complete=audit(dict(p,roster_policy=FULL_ROSTER),r)
+        self.assertEqual((complete["status"],complete["roster_status"]),("PASS","FULL_NORMALIZED_ROSTER"))
+        for present in (False,True):
+            extra=deepcopy(r["samples"][0])
+            extra.update(sample_id="omitted", event_id="ep2", trigger_id="tp2")
+            if not present:
+                extra.update(current=None,current_minus_voltage_tag_s=None,status="MISSING_CURRENT")
+            with self.subTest(present=present):
+                changed=dict(r,samples=[extra,*r["samples"]],expected_samples=3,
+                             matched_samples=2+present,status="MATCHED" if present else "HOLD")
+                legacy=audit(p,changed)
+                self.assertEqual((legacy["status"],legacy["roster_policy"]),("PASS","SELECTED_PAIRS_ONLY"))
+                result=audit(dict(p,roster_policy=FULL_ROSTER),changed)
+                self.assertEqual(result["status"],"HOLD")
+                self.assertEqual(result["roster_status"],"HOLD_UNPAIRED_NORMALIZED_SAMPLES")
+                self.assertEqual(result["unused_normalized_sample_ids"],["omitted"])
+                self.assertEqual(result["pairs"][0]["status"],"PASS")
+        with self.assertRaisesRegex(ValueError,"unsupported frozen"):
+            audit(dict(p,roster_policy=True),r)
+
+    def test_strict_roster_still_holds_for_paired_missing_channel(self):
+        p,r=fixture(missing=True)
+        result=audit(dict(p,roster_policy=FULL_ROSTER),r)
+        self.assertEqual(result["roster_status"],"FULL_NORMALIZED_ROSTER")
+        self.assertEqual(result["status"],"HOLD")
+        self.assertEqual(result["pairs"][0]["status"],"HOLD_MISSING_CHANNEL")
 
     def test_cli_dual_byte_pins(self):
         p,r=fixture()
