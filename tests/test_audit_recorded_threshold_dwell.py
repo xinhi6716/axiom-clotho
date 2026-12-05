@@ -11,6 +11,41 @@ from tools.audit_recorded_threshold_dwell import audit, segment_fractions
 
 
 class TestThresholdDwell(unittest.TestCase):
+    def test_frozen_gap_keeps_full_elapsed_denominator_and_never_certifies_hold(self):
+        x = {"ordered_time_current_samples": [[str(t), "0"] for t in (0, 1, 9, 10)],
+             "closed_current_band_a": ["-1", "1"], "max_outside_band_fraction": "0.1"}
+        legacy = audit(x)
+        self.assertEqual(legacy["inside_band_time_s"], "10")
+        self.assertEqual(legacy["status"], "POLYGON_WITHIN_CAP")
+        self.assertNotIn("unsupported_elapsed_s", legacy)
+        y = audit(x | {"max_adjacent_gap_s": "1"})
+        self.assertEqual(y["inside_band_time_s"], "2")
+        self.assertEqual(y["supported_elapsed_s"], "2")
+        self.assertEqual(y["unsupported_elapsed_s"], "8")
+        self.assertEqual(y["unsupported_ordered_segment_count"], 1)
+        self.assertEqual(y["elapsed_s"], "10")
+        self.assertIsNone(y["outside_band_fraction"])
+        self.assertEqual(y["partial_polygon_outside_band_fraction_range"], ["0", "4/5"])
+        self.assertEqual(y["status"], "HOLD_UNSUPPORTED_TIME_GAPS")
+        self.assertEqual(audit(x | {"max_adjacent_gap_s": "8"})["status"],
+                         "POLYGON_WITHIN_CAP")
+        self.assertEqual(audit(x | {"max_adjacent_gap_s": "0.9"})
+                         ["partial_polygon_outside_band_fraction_range"], ["0", "1"])
+
+    def test_partial_polygon_keeps_recorded_order_and_exact_duration_partition(self):
+        x = {"ordered_time_current_samples": [["-2", "-2"], ["-1.5", "2"],
+                                                ["0", "2"], ["0.25", "2"]],
+             "closed_current_band_a": ["-1", "1"], "max_adjacent_gap_s": "0.500"}
+        y = audit(x)
+        self.assertEqual(y["below_band_time_s"], "1/8")
+        self.assertEqual(y["inside_band_time_s"], "1/4")
+        self.assertEqual(y["above_band_time_s"], "3/8")
+        self.assertEqual(y["supported_elapsed_s"], "3/4")
+        self.assertEqual(y["unsupported_elapsed_s"], "3/2")
+        self.assertEqual(y["partial_polygon_outside_band_fraction_range"], ["2/9", "8/9"])
+        self.assertEqual(y["status"], "HOLD_UNSUPPORTED_TIME_GAPS")
+        self.assertEqual(y, audit(x | {"max_adjacent_gap_s": "0.5"}))
+
     def test_unequal_duration_crossings_and_boundary_plateau(self):
         x = audit({"ordered_time_current_samples": [["-1", "-2"], ["2", "1"], ["7", "1"], ["9", "2"]],
                    "closed_current_band_a": ["-1", "1"]})
@@ -42,6 +77,11 @@ class TestThresholdDwell(unittest.TestCase):
                        {"ordered_time_current_samples": [["1", "1"], ["2", "--"]]},
                        {"ordered_time_current_samples": [["1", "1"], ["2", None]]},
                        {"closed_current_band_a": ["1", "-1"]},
+                       {"max_adjacent_gap_s": "0"},
+                       {"max_adjacent_gap_s": "-1"},
+                       {"max_adjacent_gap_s": 1},
+                       {"max_adjacent_gap_s": None},
+                       {"max_adjacent_gap_s": "1e0"},
                        {"max_outside_band_fraction": "1.01"}):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 audit(valid | update)
@@ -57,6 +97,11 @@ class TestThresholdDwell(unittest.TestCase):
                 p = subprocess.run(command, capture_output=True, text=True)
                 self.assertEqual(p.returncode, code, p.stderr)
                 self.assertEqual(json.loads(p.stdout)["status"], status)
+            path.write_text(json.dumps(case | {"max_adjacent_gap_s": "1",
+                                                "max_outside_band_fraction": "1"}), encoding="utf-8")
+            p = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertEqual(json.loads(p.stdout)["status"], "HOLD_UNSUPPORTED_TIME_GAPS")
             path.write_text('{"closed_current_band_a":[],"closed_current_band_a":[]}', encoding="utf-8")
             p = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(p.returncode, 2, p.stderr)
