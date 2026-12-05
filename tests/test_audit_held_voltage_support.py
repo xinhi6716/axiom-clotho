@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "tools" / "audit_held_voltage_support.py"
@@ -270,6 +271,76 @@ class VoltageSupportTests(unittest.TestCase):
                         self.assertEqual(out, baseline)
                 else:
                     self.assertEqual(got.stdout, "")
+
+    def test_fixed_grid_rejects_rotating_ids_but_allows_rotating_alternate_slots(self):
+        doc = dict(schema_version=2, voltage_unit="V", minimum_other_devices=1,
+                   minimum_alternate_devices=1,
+                   held=[dict(device="held", slot="target", voltages=["0", "0.0", "1"])])
+        def row(donor, slot, *points):
+            return dict(device=donor, slot=slot, intervals=[[p, p] for p in points])
+
+        doc["training"] = [row("c", "target", "0"), row("d", "target", "1"),
+                           row("d", "alt", "0"), row("c", "alt", "1")]
+        flags = dict(distinct_donors=True, fixed_grid_donors=True)
+        result = MODULE.audit(doc, **flags)
+        self.assertEqual(result["distinct_donor_support"]["meets_floors"], 3)
+        self.assertEqual(result["fixed_grid_donor_support"]["marginal_floor_not_met"], 1)
+
+        doc["training"] = [row("c", "target", "0", "1"), row("c", "alt", "0", "1"),
+                           row("e", "target", "0"), row("d", "target", "1"),
+                           row("d", "alt", "0"), row("e", "alt", "1")]
+        self.assertEqual(MODULE.audit(doc, **flags)["fixed_grid_donor_support"]
+                         ["union_below_combined_floor"], 1)
+
+        doc["training"] = [row("c", "target", "0", "1"),
+                           row("d", "alt1", "0"), row("d", "alt2", "1")]
+        self.assertEqual(MODULE.audit(doc, **flags)["fixed_grid_donor_support"]["meets_floors"], 1)
+        with patch.object(MODULE, "MAX_FIXED_GRID_CHECKS", 5):
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                MODULE.audit(doc, **flags)
+        doc["held"][0]["voltages"].append(None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "roster.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            cmd = [sys.executable, str(SCRIPT), str(path), "--fixed-grid-donors", "--external-cohort"]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertEqual(result["held_points"], 4)
+            self.assertEqual(result["fixed_grid_held_rows"], 1)
+            self.assertEqual(result["fixed_grid_donor_support"]["unknown_grid_voltage"], 1)
+            doc["held"][0]["voltages"].remove(None)
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+
+    def test_fixed_grid_exhaustive_independent_assignment_oracle(self):
+        roster = ("a", "b", "c")
+        masks = list(product((False, True), repeat=4))
+        for a, b, c in product(masks, repeat=3):
+            coverage = dict(zip(roster, (a, b, c), strict=True))
+            rows = []
+            for donor, values in coverage.items():
+                for offset, slot in ((0, "target"), (2, "alt")):
+                    intervals = [[str(v)] * 2 for v in range(2) if values[v + offset]]
+                    if intervals:
+                        rows.append(dict(device=donor, slot=slot, intervals=intervals))
+            # An own-device donor covers everything but must not help either role.
+            rows.extend(dict(device="held", slot=slot, intervals=[["0", "1"]])
+                        for slot in ("target", "alt"))
+            for m, n in product((1, 2), repeat=2):
+                same = [set(ids) for ids in combinations(roster, m)
+                        if all(coverage[who][v] for who in ids for v in range(2))]
+                alt = [set(ids) for ids in combinations(roster, n)
+                       if all(coverage[who][v+2] for who in ids for v in range(2))]
+                want = ("marginal_floor_not_met" if not same or not alt else
+                        "meets_floors" if any(not x & y for x in same for y in alt) else
+                        "union_below_combined_floor")
+                doc = dict(schema_version=2, voltage_unit="V", minimum_other_devices=m,
+                           minimum_alternate_devices=n, training=rows,
+                           held=[dict(device="held", slot="target", voltages=["0", "1"])])
+                got = MODULE.audit(doc, fixed_grid_donors=True)["fixed_grid_donor_support"]
+                self.assertEqual(got[want], 1)
+                self.assertEqual(sum(got.values()), 1)
 
     def test_v2_cli_requires_alternate_support_and_canonical_positive_floor(self):
         with tempfile.TemporaryDirectory() as tmp:

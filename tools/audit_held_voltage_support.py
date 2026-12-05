@@ -3,6 +3,12 @@
 By default each held query excludes its own device from the donor pool.
 Use --external-cohort for one fixed training/held split with no literal
 device ID in common. This does not verify physical identity behind IDs.
+
+With --fixed-grid-donors (v2), each held device/slot row's declared voltage
+list is its frozen sampled grid. A donor retains its role across that grid;
+an alternate donor may use a different non-target slot at each coordinate.
+A null voltage leaves the whole row unresolved. The audit proves neither
+support between grid points nor statistical or physical independence.
 """
 
 from bisect import bisect_left, bisect_right
@@ -16,6 +22,7 @@ import stat
 
 MAX_BYTES = 8_000_000
 MAX_ROWS = 100_000
+MAX_FIXED_GRID_CHECKS = 1_000_000
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", re.ASCII)
 DECIMAL = re.compile(r"[+-]?[0-9]{1,24}(?:\.[0-9]{1,24})?", re.ASCII)
 UNKNOWN = frozenset(("unknown", "unreported", "not_reported"))
@@ -95,11 +102,45 @@ def alternate_counts(slot_intervals, queries):
     return result
 
 
+def fixed_grid_counts(rows, training_slots, same_floor, alternate_floor):
+    # Bound cross-product probes before searching, without counting null rows
+    # as resolved or allowing an omitted coordinate to narrow the grid.
+    work = len(training_slots) * sum(len(grid) for _, _, grid in rows if None not in grid)
+    if work > MAX_FIXED_GRID_CHECKS:
+        raise ValueError("fixed sampled-grid donor work limit exceeded")
+    counts = dict.fromkeys(("meets_floors", "union_below_combined_floor",
+                           "marginal_floor_not_met", "unknown_grid_voltage"), 0)
+    for held_device, target_slot, grid in rows:
+        if None in grid:
+            counts["unknown_grid_voltage"] += 1
+            continue
+        fixed_same = fixed_alt = None
+        for v in grid:
+            same, alt = set(), set()
+            for (donor, slot), edges in training_slots.items():
+                if donor != held_device and supported(edges, v):
+                    (same if slot == target_slot else alt).add(donor)
+            if fixed_same is None:
+                fixed_same, fixed_alt = same, alt
+            else:
+                fixed_same.intersection_update(same)
+                fixed_alt.intersection_update(alt)
+            if len(fixed_same) < same_floor or len(fixed_alt) < alternate_floor:
+                break  # Further intersections cannot restore a marginal.
+        if len(fixed_same) < same_floor or len(fixed_alt) < alternate_floor:
+            counts["marginal_floor_not_met"] += 1
+        elif len(fixed_same | fixed_alt) < same_floor + alternate_floor:
+            counts["union_below_combined_floor"] += 1
+        else:
+            counts["meets_floors"] += 1
+    return counts
+
+
 class ExternalCohortOverlap(ValueError):
     """Declared training and external cohort device rosters overlap."""
 
 
-def audit(doc, *, external_cohort=False, distinct_donors=False):
+def audit(doc, *, external_cohort=False, distinct_donors=False, fixed_grid_donors=False):
     keys = {"schema_version", "voltage_unit", "minimum_other_devices", "training", "held"}
     if type(doc) is not dict or type(doc.get("schema_version")) is not int:
         raise ValueError("expected a versioned manifest")
@@ -108,7 +149,7 @@ def audit(doc, *, external_cohort=False, distinct_donors=False):
         keys.add("minimum_alternate_devices")
     if version not in (1, 2) or set(doc) != keys or doc["voltage_unit"] != "V":
         raise ValueError("expected v1 or v2 manifest with literal voltage unit V")
-    if distinct_donors and version != 2:
+    if (distinct_donors or fixed_grid_donors) and version != 2:
         raise ValueError("distinct donor allocation requires manifest v2")
     alternate_floor = doc.get("minimum_alternate_devices")
     if version == 2 and (type(alternate_floor) is not int
@@ -164,6 +205,7 @@ def audit(doc, *, external_cohort=False, distinct_donors=False):
     all_queries = 0
     paired_queries = Counter()
     pooled_by_query = {}
+    fixed_rows = []
     for row in held:
         if type(row) is not dict or set(row) != {"device", "slot", "voltages"}:
             raise ValueError("invalid held declaration")
@@ -179,6 +221,11 @@ def audit(doc, *, external_cohort=False, distinct_donors=False):
         if all_queries > MAX_ROWS:
             raise ValueError("held query limit exceeded")
         per_device[device][0] += len(row["voltages"])
+        if fixed_grid_donors:
+            # Repeated sampled voltages do not increase whole-grid support.
+            # The legacy point denominator still counts each declared entry.
+            grid = dict.fromkeys(voltage(v) if v is not None else None for v in row["voltages"])
+            fixed_rows.append((device, slot, grid))
         for raw_v in row["voltages"]:
             if raw_v is None:
                 pairs["missing_voltage"] += 1
@@ -252,6 +299,12 @@ def audit(doc, *, external_cohort=False, distinct_donors=False):
                     (total, allocation_by_device[device])
                     for device, (total, _) in per_device.items()),
             )
+    if fixed_grid_donors:
+        receipt.update(
+            fixed_grid_donor_mode="FIXED_DISJOINT_LITERAL_IDS_PER_HELD_DEVICE_SLOT_SAMPLED_GRID",
+            fixed_grid_donor_support=fixed_grid_counts(fixed_rows, self_slot, floor, alternate_floor),
+            fixed_grid_held_rows=len(fixed_rows),
+        )
     return receipt
 
 
@@ -277,6 +330,8 @@ def main():
                         help="require disjoint training and held literal IDs across all slots")
     parser.add_argument("--distinct-donors", action="store_true",
                         help="v2 only: require separate literal donor IDs for each role per query")
+    parser.add_argument("--fixed-grid-donors", action="store_true",
+                        help="v2 only: require the same respective donor IDs across each held grid")
     args = parser.parse_args()
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -287,7 +342,8 @@ def main():
         if len(raw) > MAX_BYTES:
             raise ValueError("manifest exceeds byte limit")
         receipt = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys),
-                        external_cohort=args.external_cohort, distinct_donors=args.distinct_donors)
+                        external_cohort=args.external_cohort, distinct_donors=args.distinct_donors,
+                        fixed_grid_donors=args.fixed_grid_donors)
     except ExternalCohortOverlap as exc:
         parser.exit(2, f"error: {exc}\n")
     except (OSError, ValueError, RecursionError):
@@ -297,6 +353,8 @@ def main():
                 else receipt["point_support"]["both_supported"])
     if args.distinct_donors:
         complete = receipt["distinct_donor_support"]["meets_floors"]
+    if args.fixed_grid_donors:
+        return int(receipt["fixed_grid_donor_support"]["meets_floors"] != receipt["fixed_grid_held_rows"])
     return 0 if complete == receipt["held_points"] else 1
 
 
