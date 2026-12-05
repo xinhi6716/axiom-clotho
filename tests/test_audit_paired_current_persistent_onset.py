@@ -1,4 +1,6 @@
+from copy import deepcopy
 from fractions import Fraction as F
+from hashlib import sha256
 import json
 from pathlib import Path
 import random
@@ -7,7 +9,7 @@ import sys
 import unittest
 
 from tools.audit_paired_current_dwell import BASIS
-from tools.audit_paired_current_persistent_onset import audit, policy_sha256
+from tools.audit_paired_current_persistent_onset import audit, detection_plan_sha256, policy_sha256
 
 
 def fixture(a, b, minimum, *, window=(0, 6), cap=6, threshold=1):
@@ -129,6 +131,35 @@ class PersistenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 policy_sha256(invalid)
 
+    def test_detection_plan_pins_threshold_window_caps_but_not_samples(self):
+        a, b = [(0, 0), (2, 3), (6, 2)], [(0, 0), (4, 3), (6, 2)]
+        data = fixture(a, b, "2/2", cap=6)
+        independent = sha256(
+            b"clotho.current-persistence.plan.v1\n"
+            b"clotho.current-persistence.v1:strict-abs;connected-span>=duration\n"
+            b"EXTERNALLY_ESTABLISHED_COMMON_CLOCK\n1\n0\n6\n1\n6\n6\n"
+        ).hexdigest()
+        self.assertEqual(detection_plan_sha256(data["paired_receipt"], "1.0"), independent)
+        kw = {"expected_policy_sha256": policy_sha256(1),
+              "expected_detection_plan_sha256": independent}
+        result = audit(data, **kw)
+        self.assertEqual(result["detection_plan_sha256"], independent)
+        self.assertEqual(result["detection_plan_pin_scope"],
+                         "POLICY_THRESHOLD_WINDOW_GAP_CAPS_NOT_PAIRED_DATA")
+        for field, value in (("threshold_a", 2), ("window_s", [0, 5]),
+                             ("arm_a", {"samples": list(map(list, a)), "max_adjacent_gap_s": 5}),
+                             ("arm_b", {"samples": list(map(list, b)), "max_adjacent_gap_s": 5})):
+            altered = deepcopy(data)
+            altered["paired_receipt"][field] = value
+            with self.assertRaisesRegex(ValueError, "detection plan"):
+                audit(altered, **kw)
+        altered = deepcopy(data)
+        altered["paired_receipt"]["threshold_a"] = "1.00"
+        altered["paired_receipt"]["arm_a"]["max_adjacent_gap_s"] = "12/2"
+        altered["paired_receipt"]["arm_b"]["samples"][1][1] = 4
+        self.assertNotEqual(audit(altered, **kw)["complete_window_persistent_onset"],
+                            result["complete_window_persistent_onset"])
+
     def test_cli_status(self):
         script = Path(__file__).resolve().parents[1] / "tools/audit_paired_current_persistent_onset.py"
         p = [sys.executable, str(script), "--expected-policy-sha256", policy_sha256(1)]
@@ -137,6 +168,12 @@ class PersistenceTest(unittest.TestCase):
             data = json.dumps(fixture(a, a, 1, cap=cap)).encode()
             r = subprocess.run(p, input=data, capture_output=True)
             self.assertEqual(r.returncode, code, r.stderr)
+        raw = fixture(a, a, 1)
+        external = detection_plan_sha256(raw["paired_receipt"], 1)
+        for value, code in ((external, 0), ("0"*64, 2)):
+            process = subprocess.run(p+["--expected-detection-plan-sha256", value],
+                                     input=json.dumps(raw).encode(), capture_output=True)
+            self.assertEqual(process.returncode, code, process.stderr)
         self.assertEqual(subprocess.run(p, input=b'{"paired_receipt":1,"paired_receipt":2}',
                                         capture_output=True).returncode, 2)
 

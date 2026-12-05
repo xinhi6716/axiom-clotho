@@ -6,7 +6,8 @@ duration. An excluded threshold-touch point splits episodes; exactly equal
 span qualifies even if an endpoint is open, and endpoint membership is
 reported. A left-prevalent episode's true duration is unknown even if its
 clipped span is short. Results concern recorded interpolants, not analog
-dwell or independent alignment.
+dwell or independent alignment. The optional detection-plan pin binds the
+threshold, analysis window, and original gap caps as well as the duration.
 """
 import argparse
 from fractions import Fraction
@@ -35,6 +36,33 @@ def _minimum(value):
 def policy_sha256(minimum_persistence_s):
     """Fingerprint of duration and fixed episode semantics; not a data pin."""
     return sha256(f"{POLICY}\n{_minimum(minimum_persistence_s)}\n".encode("ascii")).hexdigest()
+
+def detection_plan_sha256(paired, minimum_persistence_s):
+    """Pin semantic detection parameters, not the recorded signal itself."""
+    if (not isinstance(paired, dict)
+            or paired.keys() != {"time_basis", "window_s", "threshold_a", "arm_a", "arm_b"}
+            or paired["time_basis"] != dwell.BASIS):
+        raise ValueError("detection plan requires the declared common-clock receipt")
+    window = paired["window_s"]
+    if not isinstance(window, list) or len(window) != 2:
+        raise ValueError("detection plan requires two window boundaries")
+    lo, hi = map(dwell.number, window)
+    threshold = dwell.number(paired["threshold_a"])
+    if lo >= hi or threshold < 0:
+        raise ValueError("invalid detection plan window or threshold")
+    caps = []
+    for name in ("arm_a", "arm_b"):
+        arm = paired[name]
+        if not isinstance(arm, dict) or arm.keys() != {"samples", "max_adjacent_gap_s"}:
+            raise ValueError("detection plan requires both original gap caps")
+        cap = dwell.number(arm["max_adjacent_gap_s"])
+        if cap <= 0:
+            raise ValueError("detection plan gap caps must be positive")
+        caps.append(cap)
+    fields = ("clotho.current-persistence.plan.v1", POLICY, dwell.BASIS,
+              str(_minimum(minimum_persistence_s)), str(lo), str(hi),
+              str(threshold), *(str(cap) for cap in caps))
+    return sha256(("\n".join(fields) + "\n").encode("ascii")).hexdigest()
 
 
 def _episodes(trace, lo, hi, threshold):
@@ -91,13 +119,18 @@ def first_persistent_episode(trace, lo, hi, threshold, minimum):
             "short_completed_episodes": skipped}
 
 
-def audit(receipt, *, expected_policy_sha256):
+def audit(receipt, *, expected_policy_sha256, expected_detection_plan_sha256=None):
     if not isinstance(receipt, dict) or receipt.keys() != {"paired_receipt", "minimum_persistence_s"}:
         raise ValueError("expected paired_receipt and minimum_persistence_s")
     pin = policy_sha256(receipt["minimum_persistence_s"])
     if not isinstance(expected_policy_sha256, str) or pin != expected_policy_sha256:
         raise ValueError("persistence policy differs from external pin")
     paired = receipt["paired_receipt"]
+    plan_pin = None
+    if expected_detection_plan_sha256 is not None:
+        plan_pin = detection_plan_sha256(paired, receipt["minimum_persistence_s"])
+        if plan_pin != expected_detection_plan_sha256:
+            raise ValueError("detection plan differs from external pin")
     coverage = dwell.audit(paired)
     minimum = _minimum(receipt["minimum_persistence_s"])
     out = {"scope": "PAIRED_RECORDED_PERSISTENT_CURRENT_ONSETS_NOT_ANALOG_LATENCY",
@@ -109,6 +142,9 @@ def audit(receipt, *, expected_policy_sha256):
            "common_admitted_s": coverage["common_admitted_s"],
            "complete_window": coverage["complete_window"],
            "complete_window_persistent_onset": None}
+    if plan_pin is not None:
+        out["detection_plan_sha256"] = plan_pin
+        out["detection_plan_pin_scope"] = "POLICY_THRESHOLD_WINDOW_GAP_CAPS_NOT_PAIRED_DATA"
     if not out["complete_window"]:
         return out
     lo, hi = map(dwell.number, paired["window_s"])
@@ -129,13 +165,16 @@ def audit(receipt, *, expected_policy_sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-policy-sha256", required=True)
+    parser.add_argument("--expected-detection-plan-sha256",
+                        help="independently frozen policy, threshold, window and per-arm gap caps")
     args = parser.parse_args()
     try:
         raw = sys.stdin.buffer.read(dwell.MAX_BYTES + 1)
         if len(raw) > dwell.MAX_BYTES:
             raise ValueError("receipt exceeds byte limit")
         receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=dwell.unique_fields)
-        out = audit(receipt, expected_policy_sha256=args.expected_policy_sha256)
+        out = audit(receipt, expected_policy_sha256=args.expected_policy_sha256,
+                    expected_detection_plan_sha256=args.expected_detection_plan_sha256)
     except (ValueError, RecursionError) as exc:
         print(f"paired persistent current onset unavailable: {exc}", file=sys.stderr)
         return 2
