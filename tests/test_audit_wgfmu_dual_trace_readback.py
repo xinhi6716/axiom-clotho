@@ -84,6 +84,64 @@ class TraceReadback(unittest.TestCase):
         self.assertEqual(out["channels"][1]["events"][0]["values_si"], {"REFERENCE_V": "1/10"})
         self.assertEqual(out["channels"][1]["events"][1]["values_si"], {"RETURN_I": "-1/500000"})
 
+    def test_frozen_roster_separates_wholly_missing_partial_and_unexpected(self):
+        m = json.dumps(manifest()).encode()
+        expected = json.dumps({"expected_events": {"CH2": [11, 12], "CH1": [3, 4]}}).encode()
+        table = [r for i, r in enumerate(rows()) if i not in (2, 4)]
+        values = encode(table)
+        report = audit(m, pin(m), values, pin(values),
+                       roster_bytes=expected, expected_roster_sha256=pin(expected))
+        self.assertEqual(report["status"], "HOLD")
+        self.assertEqual(report["expected_event_count"], 4)
+        self.assertEqual(report["missing_events"], [{"channel_id": "CH1", "event_index": 4},
+                                                   {"channel_id": "CH2", "event_index": 12}])
+        self.assertEqual(report["unexpected_events"], [{"channel_id": "CH2", "event_index": 13}])
+        self.assertEqual(report["incomplete_events"], [{"channel_id": "CH2", "event_index": 11,
+                                                       "missing_quantities": ["RETURN_I"]}])
+        self.assertEqual(report["sample_counts"]["OK"], 4)
+        self.assertEqual([len(c["events"]) for c in report["channels"]], [1, 2])
+
+    def test_frozen_roster_matches_sparse_indices_and_handles_empty_trace(self):
+        m = json.dumps(manifest()).encode()
+        expected = b'{"expected_events":{"CH1":[3,4],"CH2":[11,13]}}'
+        for table, event_count in [(rows(), 0), ([], 4)]:
+            v = encode(table)
+            with self.subTest(event_count=event_count):
+                out = audit(m, pin(m), v, pin(v), roster_bytes=expected,
+                            expected_roster_sha256=pin(expected))
+                self.assertEqual(out["status"], "HOLD" if event_count else "PASS")
+                self.assertEqual(len(out["missing_events"]), event_count)
+                self.assertEqual(out["unexpected_events"], [])
+                self.assertEqual(out["incomplete_events"], [])
+        self.assertNotIn("missing_events", checked())
+
+    def test_frozen_roster_pins_and_identity_validation(self):
+        m, v = json.dumps(manifest()).encode(), encode(rows())
+        expected = b'{"expected_events":{"CH1":[3,4],"CH2":[11,13]}}'
+        for a in (b'{"expected_events":{"CH1":[3,3],"CH2":[11]}}',
+                  b'{"expected_events":{"CH1":[3],"CH2":[true]}}',
+                  b'{"expected_events":{"CH1":[3],"CH1":[4],"CH2":[11]}}',
+                  b'{"expected_events":{"CH1":[3],"ALIEN":[11]}}',
+                  b'{"expected_events":{"CH1":[],"CH2":[11]}}'):
+            with self.subTest(roster=a), self.assertRaises(ValueError):
+                audit(m, pin(m), v, pin(v), roster_bytes=a, expected_roster_sha256=pin(a))
+        with self.assertRaisesRegex(ValueError, "roster SHA-256"):
+            audit(m, pin(m), v, pin(v), roster_bytes=expected,
+                  expected_roster_sha256=pin(expected+b" "))
+        with TemporaryDirectory() as d:
+            mm, vv, rr = (Path(d)/name for name in ("manifest.json", "trace.csv", "roster.json"))
+            mm.write_bytes(m); vv.write_bytes(v); rr.write_bytes(expected)
+            cmd = [sys.executable, str(ROOT/"tools/audit_wgfmu_dual_trace_readback.py"),
+                   str(mm), str(vv), "--expected-manifest-sha256", pin(m),
+                   "--expected-csv-sha256", pin(v), "--roster", str(rr)]
+            bad = subprocess.run(cmd, check=False, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("supplied together", json.loads(bad.stdout)["reason"])
+            ok = subprocess.run(cmd + ["--expected-roster-sha256", pin(expected)],
+                                check=False, capture_output=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual(json.loads(ok.stdout)["expected_roster_sha256"], pin(expected))
+
     def test_equal_declared_clocks_and_times_never_assert_pairing(self):
         doc = manifest()
         doc["channels"][1]["clock_id"] = "A"

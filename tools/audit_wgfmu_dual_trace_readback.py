@@ -23,7 +23,13 @@ INVALID may keep an original value or a blank; either makes the receipt HOLD.
 Every observed channel event must contain its own full declared quantity roster:
 a quantity present only at a different event cannot satisfy that roster. HOLD
 lists the exact missing quantities without filling or pairing them. Event index
-gaps alone do not identify wholly unobserved events.
+gaps alone do not identify wholly unobserved events. Optionally supply a
+separately frozen, independently pinned roster JSON:
+{"expected_events":{"CH1":[3,4],"CH2":[11,13]}}. Its event indices must be
+assigned by the acquisition plan's normalization, preserving e.g. distinct
+pattern cycles and loops rather than pooling recurring names. Missing whole
+events and unexpected events cause HOLD; neither means that a physical
+acquisition was or was not executed. Expected entries never become samples.
 Matching clock labels are declarations, not proof of synchronization.
 """
 
@@ -43,6 +49,7 @@ else:
 
 MAX_MANIFEST_BYTES = 16_384
 MAX_CSV_BYTES = 1_500_000
+MAX_ROSTER_BYTES = 200_000
 MAX_ROWS = 10_000
 HEADER = ("channel_id", "event_index", "time_s", "aperture_s", "quantity",
           "value_si", "status")
@@ -94,7 +101,25 @@ def _manifest(raw):
     return digest, channels
 
 
-def _events(raw, channels):
+def _roster(raw, channels):
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if type(obj) is not dict or obj.keys() != {"expected_events"}:
+        raise ValueError("invalid frozen event roster")
+    expected = obj["expected_events"]
+    if type(expected) is not dict or expected.keys() != channels.keys():
+        raise ValueError("frozen event roster must name both declared channels exactly")
+    for indices in expected.values():
+        if (type(indices) is not list or not indices
+                or any(type(index) is not int or not 0 <= index <= 9_999_999_999 for index in indices)
+                or any(a >= b for a, b in zip(indices, indices[1:]))):
+            raise ValueError("frozen event indices must be strictly increasing bounded integers")
+    if sum(len(indices) * len(channels[chan]["quantities"])
+           for chan, indices in expected.items()) > MAX_ROWS:
+        raise ValueError("frozen event roster exceeds sample-row capacity")
+    return expected
+
+
+def _events(raw, channels, *, require_global_quantities):
     reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     if tuple(next(reader, [])) != HEADER:
         raise ValueError("CSV does not have the normalized trace header")
@@ -129,21 +154,28 @@ def _events(raw, channels):
         event["statuses"][quantity] = status
         counts[status] += 1
         seen[chan].add(quantity)
-    if any(set(obj["quantities"]) != seen[c] for c, obj in channels.items()):
+    if require_global_quantities and any(set(obj["quantities"]) != seen[c] for c, obj in channels.items()):
         raise ValueError("missing declared measurement quantity")
     return counts
 
 
-def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha256):
+def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha256, *,
+          roster_bytes=None, expected_roster_sha256=None):
     _pin(manifest_bytes, expected_manifest_sha256, MAX_MANIFEST_BYTES, "manifest")
     _pin(csv_bytes, expected_csv_sha256, MAX_CSV_BYTES, "CSV")
+    roster_requested = roster_bytes is not None or expected_roster_sha256 is not None
+    if roster_requested:
+        _pin(roster_bytes, expected_roster_sha256, MAX_ROSTER_BYTES, "frozen event roster")
+        if expected_roster_sha256 in {expected_manifest_sha256, expected_csv_sha256}:
+            raise ValueError("event roster, manifest and CSV must identify distinct bytes")
     if expected_csv_sha256 == expected_manifest_sha256:
         raise ValueError("manifest and CSV must identify distinct bytes")
     try:
         native_digest, channels = _manifest(manifest_bytes)
-        if native_digest in {expected_csv_sha256, expected_manifest_sha256}:
-            raise ValueError("native result must not alias normalized CSV or manifest")
-        counts = _events(csv_bytes, channels)
+        if native_digest in {expected_csv_sha256, expected_manifest_sha256, expected_roster_sha256}:
+            raise ValueError("native result must not alias normalized CSV, manifest or event roster")
+        expected = _roster(roster_bytes, channels) if roster_requested else None
+        counts = _events(csv_bytes, channels, require_global_quantities=not roster_requested)
     except csv.Error as exc:
         raise ValueError("malformed normalized CSV") from exc
     incomplete = [
@@ -152,8 +184,17 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         for event in channel["events"]
         if (missing := sorted(set(channel["quantities"]) - event["values_si"].keys()))
     ]
-    return {
-        "status": "HOLD" if incomplete or counts["CLIPPED"] or counts["INVALID"] else "PASS",
+    missing, unexpected = [], []
+    if expected is not None:
+        for chan, indices in sorted(expected.items()):
+            found = {event["event_index"] for event in channels[chan]["events"]}
+            missing.extend({"channel_id": chan, "event_index": index}
+                           for index in sorted(set(indices) - found))
+            unexpected.extend({"channel_id": chan, "event_index": index}
+                              for index in sorted(found - set(indices)))
+    report = {
+        "status": ("HOLD" if incomplete or missing or unexpected or counts["CLIPPED"] or counts["INVALID"]
+                   else "PASS"),
         "scope": "DECLARED_NORMALIZED_TRACE_STRUCTURE_ONLY_NO_CLOCK_OR_PHYSICAL_VALIDATION",
         "manifest_sha256": expected_manifest_sha256,
         "csv_sha256": expected_csv_sha256,
@@ -162,6 +203,11 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         "incomplete_events": incomplete,
         "channels": list(channels.values()),
     }
+    if expected is not None:
+        report.update(expected_roster_sha256=expected_roster_sha256,
+                      expected_event_count=sum(map(len, expected.values())),
+                      missing_events=missing, unexpected_events=unexpected)
+    return report
 
 
 def main(argv=None):
@@ -170,11 +216,20 @@ def main(argv=None):
     p.add_argument("csv", type=Path)
     p.add_argument("--expected-manifest-sha256", required=True)
     p.add_argument("--expected-csv-sha256", required=True)
+    p.add_argument("--roster", type=Path, help="independently frozen channel event roster JSON")
+    p.add_argument("--expected-roster-sha256")
     args = p.parse_args(argv)
     try:
+        if (args.roster is None) != (args.expected_roster_sha256 is None):
+            raise ValueError("--roster and --expected-roster-sha256 must be supplied together")
+        roster = None
+        if args.roster is not None:
+            with args.roster.open("rb") as f:
+                roster = f.read(MAX_ROSTER_BYTES+1)
         with args.manifest.open("rb") as m, args.csv.open("rb") as c:
             out = audit(m.read(MAX_MANIFEST_BYTES+1), args.expected_manifest_sha256,
-                        c.read(MAX_CSV_BYTES+1), args.expected_csv_sha256)
+                        c.read(MAX_CSV_BYTES+1), args.expected_csv_sha256,
+                        roster_bytes=roster, expected_roster_sha256=args.expected_roster_sha256)
     except (OSError, ValueError, RecursionError) as exc:
         out = {"status": "HOLD", "reason": str(exc)}
     print(json.dumps(out, sort_keys=True))
