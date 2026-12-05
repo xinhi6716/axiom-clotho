@@ -59,6 +59,21 @@ class RecordedCadenceTest(unittest.TestCase):
         self.assertEqual(result["status"],"HOLD")
         self.assertFalse(result["traces"]["a"]["uniform_stored_gap"])
 
+    def test_fast_cropped_segment_does_not_cover_requested_window(self):
+        span = F("1.6e-7")
+        for start, end, passes in ((F(0), span, True), (F("1e-9"), span, True),
+                                   (F("-1e-9"), span, False), (F(0), span + F("1e-9"), False)):
+            with self.subTest(start=start, end=end):
+                result = audit([item("crop", TRACE)], F("80e-9"), required_window=(start, end))
+                self.assertEqual(result["status"] == "RECORDED_CADENCE_OK", passes)
+                per = result["traces"]["crop"]
+                self.assertTrue(per["gap_limit_met"])
+                self.assertEqual(per["required_window_covered"], passes)
+                self.assertEqual(F(per["last_recorded_s"]), span)
+        for bounds in ((span, span), (span, F(0))):
+            with self.assertRaisesRegex(ValueError, "start must precede"):
+                audit([item("crop", TRACE)], span, required_window=bounds)
+
     def test_fail_closed(self):
         for raw in (TRACE.replace(b"time_s",b"time_ms"),
                     TRACE.replace(b"1.6e-7",b"8e-8"),
@@ -82,6 +97,9 @@ class RecordedCadenceTest(unittest.TestCase):
                   item("a",TRACE)[1],"--max-recorded-gap-s","0.000000079"]
             result=subprocess.run(args,check=True,capture_output=True,text=True)
             self.assertEqual(json.loads(result.stdout)["status"],"HOLD")
+            good_args = args[:-1] + ["8e-8", "--required-time-window-s", "0", "1.7e-7"]
+            r = subprocess.run(good_args, check=True, capture_output=True, text=True)
+            self.assertFalse(json.loads(r.stdout)["traces"]["a"]["required_window_covered"])
             path.write_bytes(ALIAS)
             result=subprocess.run(args,capture_output=True,text=True)
             self.assertEqual(result.returncode,2)

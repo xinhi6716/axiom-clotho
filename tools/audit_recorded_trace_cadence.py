@@ -4,6 +4,8 @@
 An identical sequence modulo a constant timestamp shift is a provenance
 review trigger, not proof of duplicate acquisition or shared device identity.
 Neither this fingerprint nor a recorded gap establishes physical aperture.
+The optional required window checks capture coverage in the supplied time
+origin; it cannot infer or reconcile clock epochs across files.
 """
 import argparse
 import csv
@@ -62,17 +64,19 @@ def summarize(raw):
         relative.update((",".join(map(str, (t - origin, *values[1:]))) + "\n").encode("ascii"))
     if n < 2:
         raise ValueError("need two recorded samples")
-    return ({"rows": n, "gap_count":n-1, "gap_min_s":str(smallest), "gap_max_s":str(largest),
+    return ({"rows": n, "first_recorded_s":str(origin), "last_recorded_s":str(previous), "gap_count":n-1, "gap_min_s":str(smallest), "gap_max_s":str(largest),
              "uniform_stored_gap":smallest == largest,
              "canonical_trace_sha256":canonical.hexdigest(),
              "relative_time_trace_sha256":relative.hexdigest()}, largest)
 
 
-def audit(inputs, gap_limit, nominal_resolution=None):
+def audit(inputs, gap_limit, nominal_resolution=None, *, required_window=None):
     if not 1 <= len(inputs) <= MAX_TRACES or gap_limit <= 0:
         raise ValueError("require bounded trace list and positive stored gap limit")
     if nominal_resolution is not None and nominal_resolution <= 0:
         raise ValueError("nominal resolution must be positive")
+    if required_window is not None and required_window[0] >= required_window[1]:
+        raise ValueError("required window start must precede its end")
     reports, groups, relative_groups = {}, {}, {}
     for name, expected, raw in inputs:
         if not LABEL.fullmatch(name) or name in reports:
@@ -85,6 +89,14 @@ def audit(inputs, gap_limit, nominal_resolution=None):
         relative_groups.setdefault(summary["relative_time_trace_sha256"], []).append(name)
         summary["byte_sha256"] = expected
         summary["gap_limit_met"] = maximum <= gap_limit
+        if required_window is not None:
+            need_start, need_end = required_window
+            summary["required_window_covered"] = (
+                Fraction(summary["first_recorded_s"]) <= need_start
+                and Fraction(summary["last_recorded_s"]) >= need_end
+            )
+        else:
+            summary["required_window_covered"] = None
         if nominal_resolution is not None:
             summary["largest_gap_divided_by_nominal_resolution"] = str(maximum/nominal_resolution)
         reports[name] = summary
@@ -92,9 +104,11 @@ def audit(inputs, gap_limit, nominal_resolution=None):
     rebased = sorted(sorted(ids) for ids in relative_groups.values()
                      if len({reports[name]["canonical_trace_sha256"] for name in ids}) > 1)
     return {"scope":"STORED_TIMESTAMP_GAPS_AND_EXACT_TVI_ALIASES_NOT_APERTURE_OR_INDEPENDENCE",
-            "status":"HOLD" if aliases or rebased or any(not r["gap_limit_met"] for r in reports.values())
+            "status":"HOLD" if aliases or rebased or any(not r["gap_limit_met"] or r["required_window_covered"] is False
+                                             for r in reports.values())
                        else "RECORDED_CADENCE_OK",
             "declared_max_gap_s":str(gap_limit),
+            "required_window_s":None if required_window is None else list(map(str, required_window)),
             "nominal_instrument_resolution_s":None if nominal_resolution is None else str(nominal_resolution),
             "files":len(reports),"distinct_canonical_traces":len(groups),
             "alias_groups":aliases,"time_origin_alias_groups":rebased,"traces":reports}
@@ -105,6 +119,8 @@ def main():
     p.add_argument("--trace", nargs=3, action="append", metavar=("ID","PATH","SHA256"), required=True)
     p.add_argument("--max-recorded-gap-s",required=True)
     p.add_argument("--nominal-resolution-s")
+    p.add_argument("--required-time-window-s", nargs=2, metavar=("START", "END"),
+                   help="required recorded coverage in the declared timestamp origin")
     a = p.parse_args()
     try:
         if len(a.trace)>MAX_TRACES:
@@ -116,8 +132,11 @@ def main():
             if len(b)>MAX_BYTES:
                 raise ValueError("trace too large")
             items.append((name,digest,b))
+        window = (None if a.required_time_window_s is None else
+                  tuple(map(parse_number, a.required_time_window_s)))
         result=audit(items,parse_number(a.max_recorded_gap_s),
-                     parse_number(a.nominal_resolution_s) if a.nominal_resolution_s is not None else None)
+                     parse_number(a.nominal_resolution_s) if a.nominal_resolution_s is not None else None,
+                     required_window=window)
     except (ValueError,OSError,csv.Error) as exc:
         p.exit(2,f"{p.prog}: {exc}\n")
     print(json.dumps(result,indent=2,sort_keys=True))
