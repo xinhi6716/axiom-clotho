@@ -5,6 +5,8 @@ Plan: {"branches": [{"branch": ID, "direction": "UP"|"DOWN",
 "voltage_v": [decimal strings in scan order], "max_gap_v": decimal string}]}.
 Trace: {"branches": {ID: {"voltage_v": [decimal strings], "current_a":
 [decimal strings or null]} or null}}. An absent branch must be explicit null.
+Raw trace numbers also accept scientific notation with exponents from -18 to
+18; frozen grid and gap cap continue to require plain decimal strings.
 All trace rows, including unobserved currents, remain in acquisition order.
 
 Outputs preserve grid order, exact signed current (integer or fraction string),
@@ -34,6 +36,8 @@ else:
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
 SHA = re.compile(r"[a-f0-9]{64}")
 DECIMAL = re.compile(r"[+-]?[0-9]{1,12}(?:\.[0-9]{1,18})?")
+TRACE_SCIENTIFIC = re.compile(r"[+-]?[0-9]{1,12}(?:\.[0-9]{1,18})?[eE]([+-]?[0-9]{1,2})")
+MAX_TRACE_EXPONENT = 18
 MAX_BRANCHES = 16
 MAX_COORDS = 20_000
 
@@ -55,6 +59,15 @@ def number(raw):
     return Fraction(raw)
 
 
+def raw_number(raw):
+    scientific = TRACE_SCIENTIFIC.fullmatch(raw) if type(raw) is str else None
+    if scientific is None:
+        return number(raw)
+    if abs(int(scientific.group(1))) > MAX_TRACE_EXPONENT:
+        raise ValueError("raw trace exponent exceeds magnitude 18")
+    return Fraction(raw)
+
+
 def monotone(items, sign):
     oriented = [sign * value for value in items]
     if any(a >= b for a, b in zip(oriented, oriented[1:])):
@@ -66,8 +79,8 @@ def align_branch(branch, raw, grid, sign, cap):
     v, i = [], []
     if raw is not None:
         shape(raw, ("voltage_v", "current_a"))
-        v = [number(x) for x in array(raw["voltage_v"], MAX_COORDS)]
-        i = [None if x is None else number(x) for x in array(raw["current_a"], len(v), len(v))]
+        v = [raw_number(x) for x in array(raw["voltage_v"], MAX_COORDS)]
+        i = [None if x is None else raw_number(x) for x in array(raw["current_a"], len(v), len(v))]
     oriented = monotone(v, sign)
     currents, evidence = [], []
 

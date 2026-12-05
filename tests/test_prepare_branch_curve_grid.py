@@ -85,6 +85,37 @@ class GridPrep(TestCase):
                     result = prepare(p, t)["branches"][0]["current_a_exact"]
                     self.assertEqual([Fraction(y) for y in result], [slope * int(k) + intercept for k in v])
 
+    def test_native_scientific_values_preserve_signed_exact_interpolation(self):
+        plan = {"branches": [{"branch": "B", "direction": "UP", "max_gap_v": "0.5",
+                              "voltage_v": ["0", "0.2", "0.4"]}]}
+        trace = {"branches": {"B": {"voltage_v": ["0e0", "4E-1"],
+                                    "current_a": ["2.0E-9", "-6e-9"]}}}
+        branch = prepare(plan, trace)["branches"][0]
+        self.assertEqual(branch["current_a_exact"],
+                         ["1/500000000", "-1/500000000", "-3/500000000"])
+        self.assertEqual(branch["observed_mask"], [True, True, True])
+        self.assertEqual(branch["evidence"][1],
+                         {"status": "INTERPOLATED", "source_indices": [0, 1], "voltage_gap_v": "2/5"})
+        trace["branches"]["B"]["current_a"][0] = None
+        branch = prepare(plan, trace)["branches"][0]
+        self.assertEqual(branch["observed_mask"], [False, False, True])
+        self.assertEqual(branch["evidence"][1]["status"], "MISSING_BRACKET")
+
+    def test_scientific_input_does_not_relax_order_or_plan(self):
+        plan, trace = fixture()
+        for raw in ["1e-19", "1E+19", "1e100", "nan", "1_0e1", 1e-9]:
+            for field in ["voltage_v", "current_a"]:
+                malformed = deepcopy(trace)
+                malformed["branches"]["negative.out"][field][0] = raw
+                with self.subTest(raw=raw, field=field), self.assertRaises(ValueError):
+                    prepare(plan, malformed)
+        trace["branches"]["negative.out"]["voltage_v"] = ["0", "0e-18"]
+        with self.assertRaisesRegex(ValueError, "voltage order"):
+            prepare(plan, trace)
+        plan["branches"][0]["max_gap_v"] = "6e-1"
+        with self.assertRaisesRegex(ValueError, "bounded decimal"):
+            prepare(plan, fixture()[1])
+
     def test_pinned_cli(self):
         with TemporaryDirectory() as directory:
             plan, trace = [Path(directory) / x for x in ["plan.json", "trace.json"]]
