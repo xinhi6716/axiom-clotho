@@ -1,0 +1,105 @@
+from hashlib import sha256
+from itertools import combinations, product
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.audit_wgfmu_retrieval_delivery import audit, _uncovered
+
+
+def plan(required=((0, 8),)):
+    return {"axes":[{"axis_id":"ch1:RAW","available_length":8,"required_ranges":required}],
+            "requests":[{"call_id":"first","axis_id":"ch1:RAW","first_index":0,"requested_rows":4},
+                        {"call_id":"tail","axis_id":"ch1:RAW","first_index":4,"requested_rows":8}]}
+
+
+def receipt(actual_tail=4, first_tail=4):
+    return {"responses":[{"call_id":"tail","axis_id":"ch1:RAW","first_returned_index":first_tail,
+                          "returned_rows":actual_tail,"status":"RETRIEVED"},
+                         {"call_id":"first","axis_id":"ch1:RAW","first_returned_index":0,
+                          "returned_rows":4,"status":"RETRIEVED"}]}
+
+
+def run(p, r):
+    a,b = json.dumps(p).encode(),json.dumps(r).encode()
+    return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest())
+
+
+class TestRetrievalDelivery(unittest.TestCase):
+    def test_exact_clipping_and_out_of_order_responses(self):
+        out = run(plan(),receipt())
+        self.assertEqual(out["status"],"PASS")
+        self.assertEqual(out["verified_clipping"],[["tail",8,4]])
+        self.assertEqual(out["uncovered_required_ranges"],{})
+
+    def test_requested_size_cannot_hide_missing_actual_tail(self):
+        for n in (1,2,3,5,8):
+            out = run(plan(),receipt(n))
+            self.assertEqual(out["status"],"HOLD")
+            self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[4,8]]})
+            self.assertEqual(out["response_mismatches"],[
+                ["tail","ch1:RAW",4,4,"ch1:RAW",4,n]])
+        shifted = run(plan(),receipt(first_tail=5))
+        self.assertEqual(shifted["status"],"HOLD")
+        self.assertEqual(len(shifted["response_mismatches"]),1)
+
+    def test_exact_receipts_can_fail_incomplete_plan(self):
+        p = plan()
+        p["requests"][0]["requested_rows"] = 3
+        r = receipt()
+        r["responses"][1]["returned_rows"] = 3
+        out = run(p,r)
+        self.assertEqual(out["response_mismatches"],[])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[3,4]]})
+        self.assertEqual(out["status"],"HOLD")
+        p["axes"][0]["required_ranges"] = [[0,3],[4,8]]
+        self.assertEqual(run(p,r)["status"],"PASS")
+
+    def test_missing_failed_unexpected_and_wrong_axis_are_distinct(self):
+        r=receipt()
+        r["responses"].pop()
+        r["responses"][0].update(status="FAILED",first_returned_index=None,returned_rows=0)
+        r["responses"].append({"call_id":"extra","axis_id":"ch1:RAW",
+                               "first_returned_index":0,"returned_rows":4,"status":"RETRIEVED"})
+        out = run(plan(),r)
+        self.assertEqual(out["failed_responses"],["tail"])
+        self.assertEqual(out["missing_responses"],["first"])
+        self.assertEqual(out["unexpected_responses"],["extra"])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,8]]})
+        wrong_axis = receipt()
+        wrong_axis["responses"][0]["axis_id"]="ch1:AVERAGED"
+        self.assertEqual(len(run(plan(),wrong_axis)["response_mismatches"]),1)
+
+    def test_independent_pointwise_coverage_oracle(self):
+        # Span arithmetic must not allocate individual points in real audits.
+        # Cross-check every two seen and two required intervals on a 5-point oracle.
+        spans = list(combinations(range(6),2))
+        for a,b,c,d in product(spans,repeat=4):
+            if a[1]>b[0]:
+                continue
+            actual = _uncovered((a,b),(c,d))
+            expected = (set(range(*a))|set(range(*b))) - (set(range(*c))|set(range(*d)))
+            self.assertEqual(set().union(*(set(range(*x)) for x in actual)),expected)
+
+    def test_live_cli_rejects_wrong_pin_and_duplicate_response(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
+        plan_bytes = json.dumps(plan()).encode()
+        with TemporaryDirectory() as td:
+            a,b = Path(td,"plan"),Path(td,"receipt")
+            a.write_bytes(plan_bytes)
+            r = receipt()
+            raw=json.dumps(r).encode()
+            b.write_bytes(raw)
+            cmd=[sys.executable,str(script),str(a),str(b),"--expected-plan-sha256",
+                 sha256(plan_bytes).hexdigest(),"--expected-receipts-sha256",sha256(raw).hexdigest()]
+            result = subprocess.run(cmd,text=True,capture_output=True)
+            self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(0,"PASS"))
+            b.write_bytes(raw+b" ")
+            result = subprocess.run(cmd,text=True,capture_output=True)
+            self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(2,"INVALID"))
+            r["responses"].append(r["responses"][0])
+            with self.assertRaisesRegex(ValueError,"duplicate response"):
+                run(plan(),r)

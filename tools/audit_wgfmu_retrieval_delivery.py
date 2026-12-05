@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Reconcile a WGFMU point-retrieval plan with the declared responses.
+
+This is an offline receipt check, not an instrument caller or native parser.
+Plan JSON has axes [{"axis_id": "...", "available_length": N,
+"required_ranges": [[begin, end_exclusive], ...]}], and requests
+[{"call_id": "...", "axis_id": "...", "first_index": i, "requested_rows": n}].
+Receipts JSON has responses [{"call_id": "...", "axis_id": "...",
+"first_returned_index": i, "returned_rows": n, "status": "RETRIEVED"}].
+A FAILED response has zero rows and null first_returned_index.
+
+The intended count is min(requested_rows, frozen_available_length - first_index).
+See Keysight B1530A User's Guide Ed.8, pp. 4-35/36 and 4-41:
+https://www.keysight.com.cn/cn/zh/assets/9018-01706/user-manuals/9018-01706.pdf#page=111
+The returned ledger must not infer first index or row count from the request
+or buffer capacity. Only verified response spans cover required ranges.
+Independent native rows, channel/mode axis, original byte integrity and
+physical acquisition require separate checks. PASS is declaration consistency.
+"""
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from pathlib import Path
+import re
+
+if __package__:
+    from .audit_paired_current_dwell import unique_fields
+else:
+    from audit_paired_current_dwell import unique_fields
+
+MAX_BYTES = 1_000_000
+MAX_ITEMS = 10_000
+MAX_BOUND = 10_000_000_000
+IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _object(value, keys, label):
+    if type(value) is not dict or value.keys() != keys:
+        raise ValueError(f"invalid {label} fields")
+    return value
+
+
+def _sequence(value, label, minimum=0):
+    if type(value) is not list or not minimum <= len(value) <= MAX_ITEMS:
+        raise ValueError(f"invalid {label} roster")
+    return value
+
+
+def _id(key):
+    if type(key) is not str or not IDENTITY.fullmatch(key):
+        raise ValueError("invalid identity")
+    return key
+
+
+def _int(value, lower, upper):
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError("index or length outside allowed range")
+    return value
+
+
+def _pinned(raw, digest):
+    if (type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES or
+            type(digest) is not str or not DIGEST.fullmatch(digest) or
+            hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError("frozen JSON size or external SHA-256 mismatch")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+
+
+def _read_plan(payload):
+    _object(payload, {"axes","requests"}, "plan")
+    axes, requests, interval_count = {}, {}, 0
+    for axis in _sequence(payload["axes"], "axis", 1):
+        _object(axis, {"axis_id","available_length","required_ranges"}, "axis")
+        key = _id(axis["axis_id"])
+        if key in axes:
+            raise ValueError("duplicate frozen axis")
+        size = _int(axis["available_length"], 1, MAX_BOUND)
+        required = []
+        for pair in _sequence(axis["required_ranges"], "required range", 1):
+            interval_count += 1
+            if interval_count > MAX_ITEMS:
+                raise ValueError("required interval budget exceeded")
+            if type(pair) is not list or len(pair) != 2:
+                raise ValueError("invalid required half-open range")
+            begin, end = _int(pair[0],0,size-1), _int(pair[1],1,size)
+            if begin >= end or (required and begin < required[-1][1]):
+                raise ValueError("required ranges must be ordered and nonoverlapping")
+            required.append((begin,end))
+        axes[key] = (size,required)
+    for request in _sequence(payload["requests"], "request",1):
+        _object(request, {"call_id","axis_id","first_index","requested_rows"}, "request")
+        call, axis = _id(request["call_id"]), _id(request["axis_id"])
+        if call in requests or axis not in axes:
+            raise ValueError("duplicate request or unknown frozen axis")
+        size,_ = axes[axis]
+        begin = _int(request["first_index"],0,size-1)
+        count = _int(request["requested_rows"],1,MAX_BOUND)
+        requests[call]=(axis,begin,count,min(count,size-begin))
+    return axes,requests
+
+
+def _read_responses(payload):
+    _object(payload, {"responses"}, "response payload")
+    out = {}
+    for response in _sequence(payload["responses"], "response"):
+        _object(response, {"call_id","axis_id","first_returned_index","returned_rows","status"}, "response")
+        call,axis = _id(response["call_id"]),_id(response["axis_id"])
+        if call in out:
+            raise ValueError("duplicate response")
+        count = _int(response["returned_rows"],0,MAX_BOUND)
+        begin = response["first_returned_index"]
+        status = response["status"]
+        if status == "FAILED":
+            if count or begin is not None:
+                raise ValueError("failed response cannot carry returned rows")
+        elif status == "RETRIEVED":
+            if not count:
+                raise ValueError("retrieved response cannot be empty")
+            _int(begin,0,MAX_BOUND-count)
+        else:
+            raise ValueError("unknown response status")
+        out[call]=(axis,begin,count,status)
+    return out
+
+
+def _uncovered(required, seen):
+    merged = []
+    for a,b in sorted(seen):
+        if not merged or a > merged[-1][1]:
+            merged.append([a,b])
+        else:
+            merged[-1][1]=max(merged[-1][1],b)
+    gaps, j = [], 0
+    for a,b in required:
+        while j < len(merged) and merged[j][1] <= a:
+            j += 1
+        while j < len(merged) and merged[j][0] < b:
+            c,d = merged[j]
+            if c > a:
+                gaps.append([a,c])
+            a = max(a,d)
+            if d >= b:
+                break
+            j += 1
+        if a < b:
+            gaps.append([a,b])
+    return gaps
+
+
+def audit(plan, plan_sha256, receipts, receipts_sha256):
+    axes, requests = _read_plan(_pinned(plan,plan_sha256))
+    observed = _read_responses(_pinned(receipts,receipts_sha256))
+    missing = sorted(requests.keys() - observed.keys())
+    unexpected = sorted(observed.keys() - requests.keys())
+    failed, mismatched, clipped = [], [], []
+    delivered = defaultdict(list)
+    for call in sorted(requests.keys() & observed.keys()):
+        axis,begin,requested,expected = requests[call]
+        actual_axis,actual_begin,actual,status = observed[call]
+        if axis != actual_axis or (status == "RETRIEVED" and
+                (begin != actual_begin or expected != actual)):
+            mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
+        elif status == "FAILED":
+            failed.append(call)
+        else:
+            if expected < requested:
+                clipped.append([call,requested,actual])
+            delivered[axis].append((begin,begin+actual))
+    gaps={}
+    for axis,(_,required) in sorted(axes.items()):
+        missing_intervals = _uncovered(required,delivered[axis])
+        if missing_intervals:
+            gaps[axis]=missing_intervals
+    return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps)) else "PASS",
+            "scope":"PINNED_WGFMU_DECLARED_RETRIEVAL_RESPONSE_SPANS_ONLY",
+            "missing_responses":missing,"unexpected_responses":unexpected,
+            "failed_responses":failed,"response_mismatches":mismatched,
+            "verified_clipping":clipped,"uncovered_required_ranges":gaps}
+
+
+def _read(path):
+    with path.open("rb") as f:
+        return f.read(MAX_BYTES+1)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("plan",type=Path)
+    p.add_argument("receipts",type=Path)
+    p.add_argument("--expected-plan-sha256",required=True)
+    p.add_argument("--expected-receipts-sha256",required=True)
+    args = p.parse_args(argv)
+    try:
+        out = audit(_read(args.plan),args.expected_plan_sha256,
+                    _read(args.receipts),args.expected_receipts_sha256)
+    except (OSError,ValueError,RecursionError) as exc:
+        print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
+        return 2
+    print(json.dumps(out,sort_keys=True))
+    return 0 if out["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
