@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from tools.predict_curve_from_saved_ridge import export, predict_saved
 from tools.predict_curve_masked_ridge import predict
@@ -94,6 +95,45 @@ class PortableCurve(unittest.TestCase):
         report["models"][0]["intercept"] = None
         with self.assertRaises(ValueError):
             export(report)
+
+    def test_pinned_prediction_receipt_counts_pins_commas_and_newline(self):
+        artifact = export(predict(*setup()))
+        query = {"features": ["power", "temp"],
+                 "rows": [{"device_id": k, "x": [-2, "1/9"]} for k in ["Z", "A"]]}
+        pins = {"artifact_sha256": "a" * 64, "queries_sha256": "b" * 64}
+        plain = predict_saved(artifact, query)
+        receipt = predict_saved(artifact, query, receipt_pins=pins)
+        self.assertEqual(receipt, {**plain, **pins})
+        self.assertEqual([r["device_id"] for r in receipt["curves"]], ["A", "Z"])
+        size = len(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()) + 1
+        mod = "tools.predict_curve_from_saved_ridge.MAX_BYTES"
+        with patch(mod, size):
+            self.assertEqual(predict_saved(artifact, query, receipt_pins=pins), receipt)
+        with patch(mod, size - 1):
+            with self.assertRaisesRegex(ValueError, "downstream pinned byte limit"):
+                predict_saved(artifact, query, receipt_pins=pins)
+
+    def test_cli_reports_no_partial_json_when_prediction_exceeds_downstream_limit(self):
+        artifact = {
+            "format": "MASKED_RIDGE_BRANCH_WEIGHTS_V1",
+            "features": [{"name": "power", "scale": "1"}],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(48)],
+            "weights": [{"intercept": "0", "coefficients": [f"1/{10**590 + 1}"]}] * 48,
+        }
+        query = {"features": ["power"],
+                 "rows": [{"device_id": f"owner-{i}", "x": [1]} for i in range(180)]}
+        with TemporaryDirectory() as name:
+            args = [sys.executable, str(ROOT / "predict_curve_from_saved_ridge.py"), "predict"]
+            for noun, obj in (("artifact", artifact), ("queries", query)):
+                raw = json.dumps(obj).encode()
+                path = Path(name) / noun
+                path.write_bytes(raw)
+                args.append(str(path))
+                args += [f"--expected-{noun}-sha256", sha256(raw).hexdigest()]
+            result = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("smaller query shards", result.stderr)
 
     def test_cli_runs_without_training_module_and_requires_both_pins(self):
         with TemporaryDirectory() as name:

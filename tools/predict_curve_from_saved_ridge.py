@@ -4,7 +4,9 @@
 Export projects only the ordered features, branch grid, and exact weights from
 the previously fitted report. It deliberately drops any previous query rows,
 fit counts, and input receipts. The artifact holds no split roster: the caller
-must audit group independence upstream if running a benchmark.
+must audit group independence upstream if running a benchmark. Prediction CLI
+receipts fit the downstream pinned byte limit, or are not emitted. For large
+outputs, freeze smaller query shards before prediction.
 """
 import argparse
 from decimal import Decimal
@@ -13,6 +15,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import sys
 
 if __package__:
     from .audit_trace_split_digests import MAX_BYTES, read_bounded
@@ -144,7 +147,11 @@ def export(report):
     return {**candidate, "features": [dict(x) for x in f], "grid": [dict(x) for x in g]}
 
 
-def predict_saved(artifact, queries):
+def compact_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def predict_saved(artifact, queries, *, receipt_pins=None):
     names, scales, models = read_artifact(artifact)
     fields(queries, {"features", "rows"})
     if queries["features"] != names:
@@ -152,6 +159,17 @@ def predict_saved(artifact, queries):
     data = items(queries["rows"], 1, 2048)
     if len(data) * len(models) * len(names) > 1_250_000:
         raise ValueError("prediction work limit exceeded")
+    result = {"scope": "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT",
+              "grid": [dict(x) for x in artifact["grid"]], "curves": []}
+    bytes_used = 0
+    if receipt_pins is not None:
+        fields(receipt_pins, {"artifact_sha256", "queries_sha256"})
+        if not all(match(value, PIN) for value in receipt_pins.values()):
+            raise ValueError("invalid prediction receipt digest")
+        result.update(receipt_pins)
+        # Base envelope includes an empty array; inserting whole row tokens
+        # adds exactly each encoded row and commas, regardless of sort order.
+        bytes_used = len(compact_json(result)) + 1  # terminal newline
     curves = {}
     for row in data:
         fields(row, {"device_id", "x"})
@@ -169,10 +187,17 @@ def predict_saved(artifact, queries):
             for x, w in zip(xs, weights, strict=True):
                 total = exact(total + x * w)
             ys.append(str(exact(intercept + total)))
-        curves[k] = ys
-    return {"scope": "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT",
-            "grid": [dict(x) for x in artifact["grid"]],
-            "curves": [{"device_id": k, "curve": curves[k]} for k in sorted(curves)]}
+        rendered = {"device_id": k, "curve": ys}
+        if receipt_pins is not None:
+            bytes_used += len(compact_json(rendered)) + bool(curves)
+            if bytes_used > MAX_BYTES:
+                raise ValueError(
+                    "prediction receipt exceeds downstream pinned byte limit; "
+                    "use independently frozen smaller query shards"
+                )
+        curves[k] = rendered
+    result["curves"] = [curves[k] for k in sorted(curves)]
+    return result
 
 
 def pinned(path, digest):
@@ -196,12 +221,15 @@ def main(argv=None):
         if a.mode == "export":
             result = export(pinned(a.report, a.expected_report_sha256))
         else:
-            result = predict_saved(pinned(a.artifact, a.expected_artifact_sha256),
-                                   pinned(a.queries, a.expected_queries_sha256))
-            result.update(artifact_sha256=a.expected_artifact_sha256, queries_sha256=a.expected_queries_sha256)
+            result = predict_saved(
+                pinned(a.artifact, a.expected_artifact_sha256),
+                pinned(a.queries, a.expected_queries_sha256),
+                receipt_pins={"artifact_sha256": a.expected_artifact_sha256,
+                              "queries_sha256": a.expected_queries_sha256},
+            )
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         p.exit(2, f"portable masked Ridge unavailable: {exc}\n")
-    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    sys.stdout.buffer.write(compact_json(result).encode("ascii") + b"\n")
     return 0
 
 
