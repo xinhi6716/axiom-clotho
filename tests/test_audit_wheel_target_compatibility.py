@@ -4,10 +4,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
+
+from packaging.tags import sys_tags
 import unittest
 import zipfile
 
-from tools.audit_wheel_target_compatibility import audit
+from tools.audit_wheel_target_compatibility import audit, capture_target
 
 TARGET = {"python_version":"3.12.16", "supported_tags":["cp312-cp312-win_amd64", "py3-none-any"]}
 TOOL = Path(__file__).resolve().parents[1]/"tools/audit_wheel_target_compatibility.py"
@@ -87,3 +90,34 @@ class WheelTargetCompatibility(unittest.TestCase):
         r=subprocess.run(cmd,capture_output=True,text=True)
         self.assertEqual(r.returncode,2)
         self.assertFalse(r.stdout)
+
+    def test_capture_target_receipt_from_running_interpreter_and_reaudit(self):
+        cmd = [sys.executable, str(TOOL), "--capture-target"]
+        a = subprocess.run(cmd, capture_output=True, check=True)
+        b = subprocess.run(cmd, capture_output=True, check=True)
+        self.assertEqual(a.stdout, b.stdout)
+        self.assertEqual(a.stderr, b.stderr)
+        self.assertTrue(a.stdout.endswith(b"\n"))
+        self.assertNotIn(b"\r", a.stdout)
+        target = json.loads(a.stdout)
+        self.assertEqual(target["python_version"], ".".join(map(str, sys.version_info[:3])))
+        self.assertEqual(target["supported_tags"], sorted({str(t) for t in sys_tags()}))
+        pin = sha256(a.stdout).hexdigest()
+        self.assertEqual(a.stderr.decode().strip(), f"target_sha256={pin}")
+
+        receipt = self.root / "target.json"
+        receipt.write_bytes(a.stdout)
+        wheel = self.wheel()
+        audited = subprocess.run(
+            [sys.executable, str(TOOL), str(wheel), str(receipt),
+             "--expected-wheel-sha256", digest(wheel), "--expected-target-sha256", pin],
+            capture_output=True, check=True,
+        )
+        self.assertEqual(json.loads(audited.stdout)["status"], "DECLARATIONS_COMPATIBLE")
+
+    def test_capture_does_not_label_release_candidate_as_final(self):
+        from collections import namedtuple
+        version_info = namedtuple("VersionInfo", "major minor micro releaselevel serial")
+        with patch("tools.audit_wheel_target_compatibility.sys.version_info",
+                   version_info(3, 14, 0, "candidate", 1)), self.assertRaisesRegex(ValueError, "final"):
+            capture_target()

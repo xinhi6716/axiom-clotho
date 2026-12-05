@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Check a pinned wheel's tags and Requires-Python against a frozen target.
 
-Capture packaging.tags.sys_tags() and the final Python version on the target,
-not the build machine. Does not install, resolve dependencies or prove imports.
+Run with --capture-target on the target interpreter (not the build machine),
+save stdout as the target receipt and record its SHA-256 from stderr.
+Does not install, resolve dependencies or prove imports.
 """
 import argparse
 from email import policy
@@ -12,10 +13,11 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+import sys
 import zipfile
 
 from packaging.specifiers import SpecifierSet
-from packaging.tags import parse_tag
+from packaging.tags import parse_tag, sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
@@ -123,13 +125,40 @@ def audit(path, expected_wheel, target):
             "python_compatible":matches_py,"matching_target_tags":intersection}
 
 
+def capture_target():
+    version = sys.version_info
+    if version.releaselevel != "final":
+        raise ValueError("target capture requires a final interpreter release")
+    receipt = {
+        "python_version": ".".join(map(str, version[:3])),
+        "supported_tags": sorted({str(tag) for tag in sys_tags()}),
+    }
+    valid_target(receipt)
+    raw = (json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    if len(raw) > MAX_TEXT:
+        raise ValueError("target receipt exceeds byte budget")
+    return raw
+
+
 def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
     p=argparse.ArgumentParser(description=__doc__)
+    if args == ["--capture-target"]:
+        try:
+            receipt = capture_target()
+        except (OSError, ValueError) as exc:
+            p.exit(2, f"target capture unavailable: {exc}\n")
+        # Byte output avoids CRLF translation; the digest identifies what is emitted.
+        sys.stdout.buffer.write(receipt)
+        sys.stdout.buffer.flush()
+        print(f"target_sha256={sha256(receipt).hexdigest()}", file=sys.stderr)
+        return 0
+
     p.add_argument("wheel",type=Path)
     p.add_argument("target",type=Path)
     p.add_argument("--expected-wheel-sha256",required=True)
     p.add_argument("--expected-target-sha256",required=True)
-    a=p.parse_args(argv)
+    a=p.parse_args(args)
     try:
         with open_regular(a.target) as f:
             raw=f.read(MAX_TEXT+1)
