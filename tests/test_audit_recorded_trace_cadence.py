@@ -32,6 +32,22 @@ class RecordedCadenceTest(unittest.TestCase):
         self.assertEqual(result["status"],"HOLD")
         self.assertEqual(result["distinct_canonical_traces"],1)
 
+    def test_rezero_alias_not_mistaken_for_a_distinct_trace(self):
+        shifted = b"time_s,voltage_v,current_a\n2,0,0\n2.00000008,.2,.1\n2.00000016,.2,.2\n"
+        result = audit([item("shifted", shifted), item("a", TRACE), item("b", ALIAS)], F("80e-9"))
+        self.assertEqual(result["status"], "HOLD")
+        self.assertEqual(result["alias_groups"], [["a", "b"]])
+        self.assertEqual(result["time_origin_alias_groups"], [["a", "b", "shifted"]])
+        self.assertEqual(result["distinct_canonical_traces"], 2)
+        changed = (shifted.replace(b"2.00000008", b"2.00000007"),
+                   shifted.replace(b",.1\n", b",.3\n"),
+                   shifted.replace(b"08,.2", b"08,.3"))
+        for raw in changed:
+            with self.subTest(raw=raw):
+                out = audit([item("a", TRACE), item("shifted", raw)], F("1e-6"))
+                self.assertEqual(out["status"], "RECORDED_CADENCE_OK")
+                self.assertEqual(out["time_origin_alias_groups"], [])
+
     def test_changing_current_does_not_alias(self):
         result=audit([item("a",TRACE),item("b",TRACE.replace(b",.1\n",b",.3\n"))],F("80e-9"))
         self.assertEqual(result["distinct_canonical_traces"],2)

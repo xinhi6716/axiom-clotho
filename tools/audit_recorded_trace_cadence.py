@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Audit stored t/V/I cadence and exact aliases, not physical aperture or independence."""
+"""Audit stored t/V/I cadence and exact aliases, including re-zeroed time.
+
+An identical sequence modulo a constant timestamp shift is a provenance
+review trigger, not proof of duplicate acquisition or shared device identity.
+Neither this fingerprint nor a recorded gap establishes physical aperture.
+"""
 import argparse
 import csv
 from fractions import Fraction
@@ -34,6 +39,8 @@ def summarize(raw):
     if tuple(next(rdr, ())) not in HEADERS:
         raise ValueError("explicit seconds, volts and amperes required")
     canonical = sha256(b"clotho-tvi-s-v-a-fraction-v1\n")
+    relative = sha256(b"clotho-relative-tvi-s-v-a-fraction-v1\n")
+    origin = None
     previous, smallest, largest = None, None, None
     n = 0
     for row in rdr:
@@ -42,6 +49,8 @@ def summarize(raw):
             raise ValueError("invalid trace row width or count")
         values = tuple(map(parse_number, row))
         t = values[0]
+        if origin is None:
+            origin = t
         if previous is not None:
             gap = t - previous
             if gap <= 0:
@@ -50,11 +59,13 @@ def summarize(raw):
             largest = gap if largest is None else max(largest, gap)
         previous = t
         canonical.update((",".join(map(str,values))+"\n").encode("ascii"))
+        relative.update((",".join(map(str, (t - origin, *values[1:]))) + "\n").encode("ascii"))
     if n < 2:
         raise ValueError("need two recorded samples")
     return ({"rows": n, "gap_count":n-1, "gap_min_s":str(smallest), "gap_max_s":str(largest),
              "uniform_stored_gap":smallest == largest,
-             "canonical_trace_sha256":canonical.hexdigest()}, largest)
+             "canonical_trace_sha256":canonical.hexdigest(),
+             "relative_time_trace_sha256":relative.hexdigest()}, largest)
 
 
 def audit(inputs, gap_limit, nominal_resolution=None):
@@ -62,7 +73,7 @@ def audit(inputs, gap_limit, nominal_resolution=None):
         raise ValueError("require bounded trace list and positive stored gap limit")
     if nominal_resolution is not None and nominal_resolution <= 0:
         raise ValueError("nominal resolution must be positive")
-    reports, groups = {}, {}
+    reports, groups, relative_groups = {}, {}, {}
     for name, expected, raw in inputs:
         if not LABEL.fullmatch(name) or name in reports:
             raise ValueError("invalid or repeated trace ID")
@@ -71,19 +82,22 @@ def audit(inputs, gap_limit, nominal_resolution=None):
         summary, maximum = summarize(raw)
         canonical = summary["canonical_trace_sha256"]
         groups.setdefault(canonical, []).append(name)
+        relative_groups.setdefault(summary["relative_time_trace_sha256"], []).append(name)
         summary["byte_sha256"] = expected
         summary["gap_limit_met"] = maximum <= gap_limit
         if nominal_resolution is not None:
             summary["largest_gap_divided_by_nominal_resolution"] = str(maximum/nominal_resolution)
         reports[name] = summary
     aliases = sorted(sorted(ids) for ids in groups.values() if len(ids) > 1)
+    rebased = sorted(sorted(ids) for ids in relative_groups.values()
+                     if len({reports[name]["canonical_trace_sha256"] for name in ids}) > 1)
     return {"scope":"STORED_TIMESTAMP_GAPS_AND_EXACT_TVI_ALIASES_NOT_APERTURE_OR_INDEPENDENCE",
-            "status":"HOLD" if aliases or any(not r["gap_limit_met"] for r in reports.values())
+            "status":"HOLD" if aliases or rebased or any(not r["gap_limit_met"] for r in reports.values())
                        else "RECORDED_CADENCE_OK",
             "declared_max_gap_s":str(gap_limit),
             "nominal_instrument_resolution_s":None if nominal_resolution is None else str(nominal_resolution),
             "files":len(reports),"distinct_canonical_traces":len(groups),
-            "alias_groups":aliases,"traces":reports}
+            "alias_groups":aliases,"time_origin_alias_groups":rebased,"traces":reports}
 
 
 def main():
