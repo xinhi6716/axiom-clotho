@@ -12,7 +12,11 @@ strings such as "1/3" (also accepts plain decimal strings). JSON null in the tra
 
 Within the inclusive radius in frozen standardized Euclidean distance, take
 the k nearest observed devices separately at each coordinate, breaking exact
-ties by device ID, and return their median. Do not relax k/radius, impute or
+ties by device ID, and return their median. An optional frozen plan field
+"tie_policy":"include_all_at_k" instead takes the median of all observations
+at or below the kth distance, so unordered device labels do not select among
+equidistant records. This can use more than k devices but never outside the
+radius; freeze the choice before scoring. Do not relax k/radius, impute or
 interpolate missing targets, or inspect query targets. This is a baseline,
 not a confidence interval or a guarantee of convex-hull support. Feature
 scales, radii, grid and k must be chosen without held target information.
@@ -82,7 +86,12 @@ def _id(value):
 
 
 def _cfg(plan):
-    _fields(plan, ("features", "grid", "radius", "k"))
+    base = {"features", "grid", "radius", "k"}
+    if type(plan) is not dict or plan.keys() not in (base, base | {"tie_policy"}):
+        raise ValueError("unexpected plan, training or query fields")
+    include_ties = "tie_policy" in plan
+    if include_ties and plan["tie_policy"] != "include_all_at_k":
+        raise ValueError("unsupported frozen tie policy")
     features = {}
     for entry in _list(plan["features"], MAX_DIM, "feature"):
         _fields(entry, ("name", "scale"))
@@ -101,7 +110,7 @@ def _cfg(plan):
     k, radius = plan["k"], _number(plan["radius"])
     if type(k) is not int or not 1 <= k <= MAX_TRAIN or radius < 0:
         raise ValueError("k must be a bounded positive integer and radius nonnegative")
-    return tuple(features.values()), coords, k, radius * radius
+    return tuple(features.values()), coords, k, radius * radius, include_ties
 
 
 def _rows(data, dims, grids, is_train):
@@ -122,7 +131,7 @@ def _rows(data, dims, grids, is_train):
 
 
 def predict(plan, train, queries):
-    scales, grid, k, radius2 = _cfg(plan)
+    scales, grid, k, radius2, include_ties = _cfg(plan)
     training, train_ids = _rows(train, scales, len(grid), True)
     requested, query_ids = _rows(queries, scales, len(grid), False)
     if train_ids & query_ids:
@@ -142,19 +151,29 @@ def predict(plan, train, queries):
             observed = [(d2, y[j]) for d2, _, y in nearby if y[j] is not None]
             count = len(observed)
             if count < k:
-                curve.append({"prediction": None, "prediction_exact": None, "status": "INSUFFICIENT_LOCAL_SUPPORT",
-                              "observed_local_devices": count, "kth_distance_squared": None})
+                row = {"prediction": None, "prediction_exact": None, "status": "INSUFFICIENT_LOCAL_SUPPORT",
+                       "observed_local_devices": count, "kth_distance_squared": None}
+                if include_ties:
+                    row["used_local_devices"] = 0
+                curve.append(row)
                 continue
             kth = observed[k-1][0]
-            vals = sorted(v for _, v in observed[:k])
-            median = (vals[(k-1)//2] + vals[k//2])/2
-            curve.append({"prediction": float(median), "prediction_exact": str(median), "status": "PREDICTED",
-                          "observed_local_devices": count, "kth_distance_squared": str(kth)})
+            vals = sorted(v for d2, v in observed if d2 <= kth) if include_ties else sorted(v for _, v in observed[:k])
+            n = len(vals)
+            median = (vals[(n-1)//2] + vals[n//2])/2
+            row = {"prediction": float(median), "prediction_exact": str(median), "status": "PREDICTED",
+                   "observed_local_devices": count, "kth_distance_squared": str(kth)}
+            if include_ties:
+                row["used_local_devices"] = n
+            curve.append(row)
         predictions.append({"device_id": query_id, "curve": curve})
-    return {"scope": "MASKED_LOCAL_MEDIAN_FROZEN_SUPPORT",
+    result = {"scope": "MASKED_LOCAL_MEDIAN_FROZEN_SUPPORT",
             "grid": [{"branch": branch, "voltage_exact": str(voltage)} for branch, voltage in grid],
             "predictions": predictions,
             "training_devices": len(training)}
+    if include_ties:
+        result["tie_policy"] = plan["tie_policy"]
+    return result
 
 
 def _parse_decimal(token):

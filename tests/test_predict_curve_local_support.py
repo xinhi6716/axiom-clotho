@@ -44,6 +44,32 @@ class LocalMaskedCurve(TestCase):
         train["rows"].reverse()
         self.assertEqual(out, predict(plan, train, queries))
 
+    def test_frozen_tie_policy_uses_all_at_k_and_is_invariant_to_id_relabeling(self):
+        plan, train, queries = fixture()
+        legacy = predict(plan, train, queries)
+        self.assertEqual(legacy["predictions"][0]["curve"][0]["prediction_exact"], "2")
+        renamed = deepcopy(train)
+        renamed["rows"][0]["device_id"], renamed["rows"][1]["device_id"] = "a", "c"
+        self.assertEqual(predict(plan, renamed, queries)["predictions"][0]["curve"][0]["prediction_exact"], "50")
+        plan["tie_policy"] = "include_all_at_k"
+        a = predict(plan, train, queries)
+        renamed["rows"].reverse()
+        self.assertEqual(a, predict(plan, renamed, queries))
+        self.assertEqual(a["tie_policy"], "include_all_at_k")
+        c = a["predictions"][0]["curve"]
+        self.assertEqual([x["prediction_exact"] for x in c], ["3", "-3", None])
+        self.assertEqual([x["used_local_devices"] for x in c], [3, 2, 0])
+        self.assertEqual([x["kth_distance_squared"] for x in c], ["1", "1", None])
+
+    def test_opt_in_tie_policy_does_not_use_devices_beyond_the_kth_distance(self):
+        plan, train, queries = fixture()
+        plan.update(k=1, radius=8, tie_policy="include_all_at_k")
+        c = predict(plan, train, queries)["predictions"][0]["curve"]
+        self.assertEqual([x["prediction_exact"] for x in c], ["1", "-1", "100"])
+        self.assertEqual([x["used_local_devices"] for x in c], [1, 1, 1])
+        with self.assertRaisesRegex(ValueError, "tie policy"):
+            predict({**plan, "tie_policy": "unfrozen-fallback"}, train, queries)
+
     def test_exact_radius_is_inclusive_and_zero_is_observed(self):
         plan, train, queries = fixture()
         plan["features"] = [{"name": "x", "scale": Decimal(".3")}]
