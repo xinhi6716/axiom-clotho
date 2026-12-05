@@ -1,4 +1,5 @@
 from copy import deepcopy
+import csv
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -89,6 +90,70 @@ class TerminalVoltageRoleLineage(unittest.TestCase):
             plan["terminal"]["sha256"] = digest(raw)
             with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "selected column"):
                 self.run_audit(plan=plan, terminal=raw)
+
+    def test_frozen_per_role_counts_accept_distinct_lengths_and_quoted_records(self):
+        terminal = b'\xef\xbb\xbftime_s,voltage,note\r\n0,opaque,"line1\r\nline2"\r\n1,.1,ok\r\n'
+        plan = deepcopy(self.plan)
+        plan["command"]["expected_data_rows"] = 1
+        plan["terminal"].update(expected_data_rows=2, sha256=digest(terminal))
+        result = self.run_audit(plan=plan, terminal=terminal)
+        self.assertEqual(result["terminal"]["expected_data_rows"], 2)
+        self.assertEqual(result["command"]["expected_data_rows"], 1)
+        self.assertEqual(result["status"], "DECLARED_ROLE_LINEAGE_MATCH")
+        receipt = deepcopy(plan)
+        receipt["terminal"]["expected_data_rows"] = 1
+        with self.assertRaisesRegex(ValueError, "terminal receipt lineage differs"):
+            self.run_audit(plan=plan, receipt=receipt, terminal=terminal)
+
+    def test_frozen_counts_reject_tail_defects_without_weakening_legacy(self):
+        for tail, n, reason in (
+            (b"1,\n", 2, "complete selected column"),
+            (b"1\n", 2, "complete selected column"),
+            (b"1,.2,extra\n", 2, "complete selected column"),
+            (b"\n", 2, "complete selected column"),
+            (b"", 2, "fewer data rows"),
+            (b"1,.2\n", 1, "more data rows"),
+        ):
+            terminal = self.terminal + tail
+            plan = deepcopy(self.plan)
+            plan["terminal"]["sha256"] = digest(terminal)
+            with self.subTest(tail=tail):
+                legacy = self.run_audit(plan=plan, terminal=terminal)
+                self.assertEqual(legacy["status"], "DECLARED_ROLE_LINEAGE_MATCH")
+                self.assertNotIn("expected_data_rows", legacy["terminal"])
+                plan["command"]["expected_data_rows"] = 1
+                plan["terminal"]["expected_data_rows"] = n
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.run_audit(plan=plan, terminal=terminal)
+
+    def test_frozen_count_mode_must_be_complete_and_bounded(self):
+        plan = deepcopy(self.plan)
+        plan["terminal"]["expected_data_rows"] = 1
+        with self.assertRaisesRegex(ValueError, "both roles"):
+            self.run_audit(plan=plan)
+        for invalid in (True, 0, -1, 1.0, "1", 1_000_001):
+            plan["command"]["expected_data_rows"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid expected"):
+                self.run_audit(plan=plan)
+
+    def test_frozen_count_mode_rejects_late_invalid_csv_syntax(self):
+        terminal = self.terminal + b'1,"unterminated\n'
+        plan = deepcopy(self.plan)
+        plan["command"]["expected_data_rows"] = 1
+        plan["terminal"].update(expected_data_rows=2, sha256=digest(terminal))
+        with self.assertRaises(csv.Error):
+            self.run_audit(plan=plan, terminal=terminal)
+        tool = Path(__file__).resolve().parents[1] / "tools/audit_terminal_voltage_role_lineage.py"
+        raw = json.dumps(plan).encode()
+        with TemporaryDirectory() as directory:
+            paths = [Path(directory) / str(i) for i in range(4)]
+            for path, content in zip(paths, (raw, raw, self.command, terminal), strict=True):
+                path.write_bytes(content)
+            args = [sys.executable, str(tool), *map(str, paths), "--expected-plan-sha256", digest(raw)]
+            blocked = subprocess.run(args, capture_output=True, check=False)
+            self.assertEqual(blocked.returncode, 2)
+            self.assertIn(b"lineage HOLD", blocked.stderr)
+            self.assertEqual(blocked.stdout, b"")
 
     def test_end_to_end_cli_fails_closed_without_positive_json(self):
         tool = Path(__file__).resolve().parents[1] / "tools/audit_terminal_voltage_role_lineage.py"

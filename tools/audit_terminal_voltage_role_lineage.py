@@ -11,7 +11,11 @@ Use globally distinct canonical channel and acquisition path IDs within the run.
 The plan, frozen after source review, must come from outside the export pipeline.
 Pin its bytes out of band; a receipt rewritten to match an untrusted plan is not
 evidence. Separate CSV inputs are exact-byte checked against the plan and must
-contain the selected field. Values, timing, monitor isolation and electrical
+contain the selected field. An optional expected_data_rows on BOTH roles in
+both declarations freezes their independent counts and additionally requires
+every CSV data record to be rectangular with a nonempty selected field.
+Counts may differ across roles. This checks export shape, not capture
+completeness. Numeric values, timing, monitor isolation and electrical
 correctness are not evaluated. Matching bytes and metadata do not authenticate
 how a source measured them.
 """
@@ -30,6 +34,8 @@ else:
 
 MANIFEST_LIMIT = 16_384
 CSV_LIMIT = 16_000_000
+ROW_LIMIT = 1_000_000
+ROW_FIELD = "expected_data_rows"
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}")
 SHA = re.compile(r"[a-f0-9]{64}")
 ROLES = {"command": "SOURCE_SETPOINT", "terminal": "INDEPENDENT_VOLTAGE_MONITOR"}
@@ -53,10 +59,17 @@ def _load(raw, name):
     trace_id = obj["trace_id"]
     if not _matches(ID, trace_id):
         raise ValueError(f"{name} has invalid trace identity")
+    row_count_roles = set()
     for role, kind in ROLES.items():
         row = obj[role]
-        if type(row) is not dict or row.keys() != {"kind", "channel", "path", "column", "sha256"}:
+        fields = {"kind", "channel", "path", "column", "sha256"}
+        if type(row) is not dict or not fields <= row.keys() <= fields | {ROW_FIELD}:
             raise ValueError(f"{name} has missing or unexpected {role} fields")
+        if ROW_FIELD in row:
+            n = row[ROW_FIELD]
+            if type(n) is not int or not 1 <= n <= ROW_LIMIT:
+                raise ValueError(f"{name} {role} has invalid expected data row count")
+            row_count_roles.add(role)
         if row["kind"] != kind:
             raise ValueError(f"{name} {role} is not declared as {kind}")
         for field in ("channel", "path"):
@@ -68,6 +81,8 @@ def _load(raw, name):
             raise ValueError(f"{name} {role} has invalid column label")
         if not _matches(SHA, row["sha256"]):
             raise ValueError(f"{name} {role} has invalid SHA-256")
+    if row_count_roles and row_count_roles != set(ROLES):
+        raise ValueError(f"{name} must declare expected data rows for both roles")
     for field in ("channel", "path", "sha256"):
         if obj["command"][field].casefold() == obj["terminal"][field].casefold():
             raise ValueError(f"{name} command and terminal require distinct {field} identities")
@@ -84,9 +99,20 @@ def _stream(raw, expected, role):
             or len({col.strip().casefold() for col in header}) != len(header)
             or expected["column"] not in header):
         raise ValueError(f"{role} CSV has missing or ambiguous selected column")
-    row = next(reader, [])
-    if len(row) != len(header) or not row[header.index(expected["column"])].strip():
-        raise ValueError(f"{role} CSV lacks a first data row for selected column")
+    position = header.index(expected["column"])
+    if ROW_FIELD not in expected:
+        row = next(reader, [])
+        if len(row) != len(header) or not row[position].strip():
+            raise ValueError(f"{role} CSV lacks a first data row for selected column")
+        return
+    count = 0
+    for count, row in enumerate(reader, 1):
+        if count > expected[ROW_FIELD]:
+            raise ValueError(f"{role} CSV has more data rows than frozen count")
+        if len(row) != len(header) or not row[position].strip():
+            raise ValueError(f"{role} CSV data row {count} lacks a complete selected column")
+    if count != expected[ROW_FIELD]:
+        raise ValueError(f"{role} CSV has fewer data rows than frozen count")
 
 
 def audit(plan_raw, receipt_raw, command_raw, terminal_raw, *, expected_plan_sha256):
