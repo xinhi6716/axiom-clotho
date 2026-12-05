@@ -58,6 +58,43 @@ class BranchReadout(unittest.TestCase):
             self.assertTrue(all(t["current_A"]=="3" and t["bracket_indices"]==[2,2]
                                 for t in r["phase_results"]))
 
+    def test_global_stride_preserves_phase_across_shared_reversal(self):
+        raw = trace([0, 1, 2, 3, 2, 1, 0], [0, 1, 2, 10, 4, 5, 6])
+        p = plan(raw)
+        p["branches"] = [{"id": "b", "start": 1, "end": 3, "direction": "INCREASING"},
+                         {"id": "r", "start": 3, "end": 6, "direction": "DECREASING"}]
+        p["targets"] = [{"id": name, "branch": name, "voltage_V": "3", "max_bracket_V": 3}
+                        for name in ("b", "r")]
+        legacy = audit(raw, p)
+        self.assertEqual(legacy["phase_mode"], "BRANCH_ANCHORED")
+        self.assertTrue(all(x["phase_results"][0]["bracket_indices"] == [3, 3]
+                            for x in legacy["targets"]))
+
+        p["phase_mode"] = "RECORD_GLOBAL_STRIDE"
+        result = audit(raw, p)
+        self.assertEqual(result["phase_mode"], p["phase_mode"])
+        for target, n_even in zip(result["targets"], (1, 2), strict=True):
+            self.assertEqual(target["full"]["bracket_indices"], [3, 3])
+            even, odd = target["phase_results"]
+            self.assertEqual((even["retained"], even["status"], even["current_A"]),
+                             (n_even, "HOLD_UNBRACKETED", None))
+            self.assertEqual((odd["status"], odd["bracket_indices"], odd["current_A"]),
+                             ("EXACT_RETAINED_SAMPLE", [3, 3], "10"))
+
+    def test_global_empty_phase_and_single_sample_do_not_invent_a_bracket(self):
+        raw = trace([0, 1, 2, 3, 4], [0, 10, 20, 30, 40])
+        p = plan(raw, "3/2")
+        p.update(phase_mode="RECORD_GLOBAL_STRIDE", factors=[4])
+        p["branches"][0].update(start=1, end=2)
+        target = audit(raw, p)["targets"][0]
+        self.assertEqual(target["full"]["current_A"], "15")
+        self.assertEqual([r["retained"] for r in target["phase_results"]], [0, 1, 1, 0])
+        self.assertTrue(all(r["status"] == "HOLD_UNBRACKETED" and r["bracket_indices"] is None
+                            for r in target["phase_results"]))
+        for invalid in (None, True, "STRIDE", []):
+            with self.subTest(mode=invalid), self.assertRaisesRegex(ValueError, "phase mode"):
+                audit(raw, {**p, "phase_mode": invalid})
+
     def test_outside_no_extrapolation_bad_hash_and_roster(self):
         raw = trace([0,1,2,3,4],[0,1,2,3,4])
         p = plan(raw,"5","10")

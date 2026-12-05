@@ -4,7 +4,13 @@
 No branch sorting, extrapolation, interpolation over a frozen support-gap
 limit, or invention of a single visit on a possibly reversed branch.
 Interpolation here describes the piecewise-linear recorded representation,
-not the underlying device or a bound on its unobserved current.
+not the underlying device or a bound on its unobserved current. BRANCH_ANCHORED
+(the legacy default) forces both branch endpoints and restarts phase at each
+branch. RECORD_GLOBAL_STRIDE instead retains only zero-based record indices
+congruent to the phase modulo the factor, across all branches; it never
+forces a branch boundary. The phase origin is the first pinned CSV row, not
+a hardware trigger or pre-export sample index. Neither convention models
+physical acquisition.
 """
 import argparse
 from bisect import bisect_left
@@ -24,6 +30,8 @@ MAX_BRANCHES = 32
 MAX_TARGETS = 64
 MAX_PROBES = 20_000
 MAX_INDEX_WORK = 150_000
+BRANCH_ANCHORED = "BRANCH_ANCHORED"
+RECORD_GLOBAL_STRIDE = "RECORD_GLOBAL_STRIDE"
 
 
 def unique_rows(rows, keys):
@@ -60,7 +68,12 @@ def evaluate(rows, indices, oriented, target, gap):
 
 
 def audit(raw, plan):
-    fields(plan, {"trace_sha256", "branches", "targets", "factors"})
+    keys = {"trace_sha256", "branches", "targets", "factors"}
+    if type(plan) is not dict or plan.keys() not in (keys, keys | {"phase_mode"}):
+        raise ValueError("invalid frozen readout plan fields")
+    mode = plan.get("phase_mode", BRANCH_ANCHORED)
+    if mode not in (BRANCH_ANCHORED, RECORD_GLOBAL_STRIDE):
+        raise ValueError("invalid or unknown frozen phase mode")
     if plan["trace_sha256"] != sha256(raw).hexdigest():
         raise ValueError("frozen plan refers to different trace bytes")
     rows = parse_trace(raw)
@@ -112,8 +125,11 @@ def audit(raw, plan):
                                      if monotone else held("HOLD_NONMONOTONE"))})
         active = reports[-len(by_branch[name]):]
         for k, phase in phases:
-            first = phase if phase else k
-            retained = [start, *range(start + first, end, k), end]
+            if mode == RECORD_GLOBAL_STRIDE:
+                retained = list(range(start + (phase - start) % k, end + 1, k))
+            else:
+                first = phase if phase else k
+                retained = [start, *range(start + first, end, k), end]
             sweep = [sign * rows[i][1] for i in retained] if monotone else []
             for report, (_, target, gap) in zip(active, by_branch[name], strict=True):
                 outcome = (evaluate(rows, retained, sweep, sign*target, gap)
@@ -121,6 +137,7 @@ def audit(raw, plan):
                 report["phase_results"].append({"factor": k, "phase": phase, "retained": len(retained),
                                                 **outcome})
     return {"scope": "RECORDED_BRANCH_READOUT_PHASE_SUPPORT_NOT_PHYSICAL_TRUTH",
+            "phase_mode": mode,
             "targets": sorted(reports, key=lambda r: r["id"])}
 
 
