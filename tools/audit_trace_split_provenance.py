@@ -4,8 +4,11 @@
 Each manifest must declare the identical (split, trace_id) roster. A declared
 digest assigned to several namespaced device keys is flagged even within one
 split. An optional independently pinned split,trace_id roster can detect
-rows omitted by both declarations. Matching declarations do not verify
-raw bytes or physical identities, or detect omissions upstream of the plan.
+rows omitted by both declarations. With --bind-expected-roster, use
+split,trace_id,trace_sha256,device_namespace,device_id instead to detect
+digest or device-key drift on the same split/trace. Matching declarations
+do not verify raw bytes or physical identities, or detect omissions upstream
+of the plan.
 """
 import argparse
 from collections import defaultdict
@@ -31,20 +34,33 @@ def _validated_rows(raw):
     return reader
 
 
-def _expected_roster(raw, pin):
-    expected = {}
-    for split, trace in ancestry._rows(raw, pin, ancestry.SPLIT_HEADER, digests.MAX_ROWS):
-        if not digests.SPLIT.fullmatch(split) or not digests.valid_key(trace) or trace in expected:
+_BOUND_ROSTER_HEADER = [*ancestry.SPLIT_HEADER, "trace_sha256", "device_namespace", "device_id"]
+
+
+def _expected_roster(raw, pin, *, bind):
+    expected, seen = {}, set()
+    header = _BOUND_ROSTER_HEADER if bind else ancestry.SPLIT_HEADER
+    for split, trace, *binding in ancestry._rows(raw, pin, header, digests.MAX_ROWS):
+        if not digests.SPLIT.fullmatch(split) or not digests.valid_key(trace) or trace in seen:
             raise ValueError("invalid expected split/key or trace assigned more than once")
-        expected[trace] = split
-    if len(set(expected.values())) < 2:
+        if bind:
+            digest, namespace, device = binding
+            if (not digests.HEX.fullmatch(digest) or not digests.valid_key(namespace)
+                    or not digests.valid_key(device)):
+                raise ValueError("invalid expected trace digest or device key")
+        seen.add(trace)
+        expected[(split, trace)] = tuple(binding)
+    if len({split for split, _ in expected}) < 2:
         raise ValueError("expected roster must declare at least two nonempty splits")
-    return {(split, trace) for trace, split in expected.items()}
+    return expected
 
 
-def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, roster_pin=None):
+def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, roster_pin=None,
+          bind_roster=False):
     if (roster_raw is None) != (roster_pin is None):
         raise ValueError("expected roster bytes and SHA-256 must be provided together")
+    if bind_roster and roster_raw is None:
+        raise ValueError("binding mode requires an independently pinned expected roster")
     digest_report = digests.audit(digest_raw, digest_pin)
     device_report = devices.audit(device_raw, device_pin)
     digest_at = {(split, trace): digest
@@ -89,9 +105,9 @@ def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, ro
                                   and not aliases),
     }
     if roster_raw is not None:
-        expected = _expected_roster(roster_raw, roster_pin)
-        missing = expected - digest_at.keys()
-        unexpected = digest_at.keys() - expected
+        expected = _expected_roster(roster_raw, roster_pin, bind=bind_roster)
+        missing = expected.keys() - digest_at.keys()
+        unexpected = digest_at.keys() - expected.keys()
 
         def records(keys):
             return [{"split": split, "trace_id": trace} for split, trace in sorted(keys)]
@@ -102,6 +118,20 @@ def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, ro
                       missing_expected_trace_rows=records(missing),
                       unexpected_trace_rows=records(unexpected))
         report["no_declared_conflicts"] &= report["expected_roster_complete"]
+        if bind_roster:
+            mismatches = []
+            for key in sorted(expected.keys() & digest_at.keys()):
+                split, trace = key
+                digest, namespace, device = expected[key]
+                wrong_digest = digest_at[key] != digest
+                wrong_device = device_at[key] != (namespace, device)
+                if wrong_digest or wrong_device:
+                    mismatches.append({"split": split, "trace_id": trace,
+                                       "trace_sha256_mismatch": wrong_digest,
+                                       "device_key_mismatch": wrong_device})
+            report["expected_roster_bindings_match"] = report["expected_roster_complete"] and not mismatches
+            report["expected_roster_binding_mismatches"] = mismatches
+            report["no_declared_conflicts"] &= report["expected_roster_bindings_match"]
     return report
 
 
@@ -113,6 +143,8 @@ def main(argv=None):
     parser.add_argument("--devices-sha256", required=True)
     parser.add_argument("--expected-roster", type=Path)
     parser.add_argument("--expected-roster-sha256")
+    parser.add_argument("--bind-expected-roster", action="store_true",
+                        help="require a five-column roster binding each trace to its digest and device key")
     args = parser.parse_args(argv)
     try:
         if (args.expected_roster is None) != (args.expected_roster_sha256 is None):
@@ -120,7 +152,8 @@ def main(argv=None):
         roster = None if args.expected_roster is None else digests.read_bounded(args.expected_roster)
         report = audit(digests.read_bounded(args.digests), args.digests_sha256,
                        digests.read_bounded(args.devices), args.devices_sha256,
-                       roster_raw=roster, roster_pin=args.expected_roster_sha256)
+                       roster_raw=roster, roster_pin=args.expected_roster_sha256,
+                       bind_roster=args.bind_expected_roster)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split provenance audit unavailable: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

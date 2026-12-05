@@ -98,6 +98,78 @@ class ProvenanceAuditTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_bound_plan_detects_digest_and_namespaced_device_drift(self):
+        header = "split,trace_id,trace_sha256,device_namespace,device_id"
+        frozen = raw(header, self.base[::-1])
+        roster = raw("split,trace_id", [row[:2] for row in self.base])
+        a, b = self.base
+        for changed_digest, changed_namespace, changed_id in itertools.product((False, True), repeat=3):
+            changed = (b[0], b[1], digest(b"c") if changed_digest else b[2],
+                       "lot3" if changed_namespace else b[3],
+                       "device3" if changed_id else b[4])
+            args = manifests([a, changed], reverse=True)
+            legacy = provenance.audit(*args, roster_raw=roster, roster_pin=digest(roster))
+            self.assertTrue(legacy["no_declared_conflicts"])
+            self.assertNotIn("expected_roster_bindings_match", legacy)
+            result = provenance.audit(*args, roster_raw=frozen, roster_pin=digest(frozen),
+                                      bind_roster=True)
+            self.assertTrue(result["expected_roster_complete"])
+            device_drift = changed_namespace or changed_id
+            ok = not (changed_digest or device_drift)
+            self.assertEqual(result["expected_roster_bindings_match"], ok)
+            self.assertEqual(result["no_declared_conflicts"], ok)
+            self.assertEqual(result["expected_roster_binding_mismatches"], [] if ok else [
+                {"split": "test", "trace_id": "b.csv", "trace_sha256_mismatch": changed_digest,
+                 "device_key_mismatch": device_drift},
+            ])
+
+    def test_bound_roster_requires_full_pinned_rows_and_counts_missing(self):
+        header = "split,trace_id,trace_sha256,device_namespace,device_id"
+        a, b = self.base
+        args = manifests(self.base)
+        frozen = raw(header, self.base)
+        with self.assertRaisesRegex(ValueError, "requires an independently pinned"):
+            provenance.audit(*args, bind_roster=True)
+        with self.assertRaisesRegex(ValueError, "does not match external pin"):
+            provenance.audit(*args, roster_raw=frozen, roster_pin="0" * 64, bind_roster=True)
+        for plan in (raw("split,trace_id", [a[:2], b[:2]]),
+                     raw(header, [a, (*b[:2], "NOT_SHA", *b[3:])]),
+                     raw(header, [a, (*b[:3], "", b[4])]),
+                     raw(header, [a, b, ("validation", *a[1:])])):
+            with self.assertRaises(ValueError):
+                provenance.audit(*args, roster_raw=plan, roster_pin=digest(plan), bind_roster=True)
+        missing = raw(header, [a, b, ("test", "other.csv", digest(b"c"), "lot3", "device2")])
+        answer = provenance.audit(*args, roster_raw=missing, roster_pin=digest(missing),
+                                  bind_roster=True)
+        self.assertFalse(answer["expected_roster_complete"])
+        self.assertFalse(answer["expected_roster_bindings_match"])
+        self.assertFalse(answer["no_declared_conflicts"])
+        self.assertEqual(answer["expected_roster_binding_mismatches"], [])
+
+    def test_script_bound_plan_positive_negative_and_bad_pin(self):
+        script = Path(provenance.__file__).resolve()
+        header = "split,trace_id,trace_sha256,device_namespace,device_id"
+        with tempfile.TemporaryDirectory() as d:
+            paths = [Path(d) / f"{n}.csv" for n in ("digests", "devices", "roster")]
+            dr, dh, dv, vh = manifests(self.base)
+            paths[0].write_bytes(dr)
+            paths[1].write_bytes(dv)
+            cmd = [sys.executable, str(script), "--digests", str(paths[0]),
+                   "--digests-sha256", dh, "--devices", str(paths[1]), "--devices-sha256", vh,
+                   "--bind-expected-roster", "--expected-roster", str(paths[2]),
+                   "--expected-roster-sha256"]
+            for namespace, status in [("lot2", 0), ("lot3", 1), ("lot4", 2)]:
+                b = self.base[1]
+                frozen = raw(header, [self.base[0], (*b[:3], namespace, b[4])])
+                paths[2].write_bytes(frozen)
+                got = subprocess.run([*cmd, digest(frozen) if status != 2 else "0"*64],
+                                     capture_output=True, text=True)
+                self.assertEqual(got.returncode, status, got.stderr)
+                if status == 2:
+                    self.assertEqual(got.stdout, "")
+                else:
+                    self.assertEqual(json.loads(got.stdout)["expected_roster_bindings_match"], status == 0)
+
     def test_rejects_conflicting_attributes_for_same_logical_trace(self):
         row = ("validation", "a.csv", self.h1, "lot2", "device1")
         with self.assertRaisesRegex(ValueError, "different device keys"):
