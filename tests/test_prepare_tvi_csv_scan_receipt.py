@@ -54,6 +54,30 @@ class ScanReceipt(unittest.TestCase):
             with self.subTest(tokens=tokens), self.assertRaisesRegex(ValueError, "tokens"):
                 parse_scan(p, SYNTHETIC)
 
+    def test_separate_declared_masks_from_disallowed_overflow_inventory(self):
+        fixture = SYNTHETIC.replace(b'tail,+1.25,', b'tail,OVER,')
+        plan = deepcopy(PLAN)
+        plan["missing_current_tokens"].append("OVER")
+        baseline = parse_scan(plan, fixture)
+        self.assertEqual(baseline["missing_current_token_counts"], {"": 0, "MASK": 1, "OVER": 1})
+        self.assertIsNone(baseline["missing_current_max_counts"])
+        cap = {"": 0, "MASK": 1, "OVER": 0}
+        plan["missing_current_max_counts"] = cap
+        with self.assertRaisesRegex(ValueError, "line 5: missing-current cap exceeded.*OVER"):
+            parse_scan(plan, fixture)
+        allowed = parse_scan(plan, SYNTHETIC)
+        self.assertEqual(allowed["missing_current_token_counts"], {"": 0, "MASK": 1, "OVER": 0})
+        self.assertEqual(allowed["missing_current_max_counts"], cap)
+        cap["MASK"] = 0
+        with self.assertRaisesRegex(ValueError, "line 4: missing-current cap exceeded.*MASK"):
+            parse_scan(plan, SYNTHETIC)
+
+    def test_missing_current_caps_cannot_silently_omit_tokens_or_use_boolean(self):
+        for caps in (None, {"MASK": 1}, {"": 0, "MASK": True},
+                     {"": 0, "MASK": -1}, {"": 0, "MASK": 1, "UNDECLARED": 0}):
+            with self.subTest(caps=caps), self.assertRaisesRegex(ValueError, "one bounded nonnegative"):
+                parse_scan(dict(PLAN, missing_current_max_counts=caps), SYNTHETIC)
+
     def test_invalid_schema_and_headers(self):
         for k, v in (("units", {"time": "V", "voltage": "mV", "current": "µA"}),
                      ("unit_evidence", " "), ("columns", dict.fromkeys(PLAN["columns"], "X"))):

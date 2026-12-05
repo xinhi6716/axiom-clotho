@@ -4,7 +4,9 @@
 The plan identifies three distinct source columns, explicit SI-unit symbols,
 and a nonempty unit evidence reference supplied by the caller. The receipt
 does not authenticate that evidence, reconstruct time between files, or
-identify the physical device, terminal, or acquisition branch.
+identify the physical device, terminal, or acquisition branch. An optional
+per-token missing-current cap is a completeness gate, not a diagnosis of
+what an instrument code means; unconfigured caps do not imply a pass.
 """
 
 import argparse
@@ -57,7 +59,10 @@ def rational(field, prefix):
 
 
 def parse_scan(plan, raw):
-    fields(plan, ("columns", "units", "unit_evidence", "missing_current_tokens"))
+    required = {"columns", "units", "unit_evidence", "missing_current_tokens"}
+    cap_key = "missing_current_max_counts"
+    if type(plan) is not dict or not required <= plan.keys() <= required | {cap_key}:
+        raise ValueError("unexpected scan plan fields")
     columns, units = plan["columns"], plan["units"]
     fields(columns, ROLES)
     fields(units, ROLES)
@@ -74,6 +79,11 @@ def parse_scan(plan, raw):
             or len(set(missing)) != len(missing)):
         raise ValueError("invalid explicit missing-current tokens")
     masked = set(missing)
+    caps = plan[cap_key] if cap_key in plan else None
+    if cap_key in plan and (type(caps) is not dict or caps.keys() != masked
+                            or any(type(n) is not int or not 0 <= n <= MAX_ROWS for n in caps.values())):
+        raise ValueError("missing-current max counts require one bounded nonnegative integer per exact token")
+    counts = dict.fromkeys(missing, 0)
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_CSV:
         raise ValueError("expected a bounded nonempty CSV")
     if b"\0" in raw:
@@ -96,7 +106,12 @@ def parse_scan(plan, raw):
                 raise ValueError(f"line {start}: bad CSV row width or row count limit")
             try:
                 t, v = rational(row[ti], prefixes[0]), rational(row[vi], prefixes[1])
-                i = None if row[ii] in masked else rational(row[ii], prefixes[2])
+                current_token = row[ii]
+                i = None if current_token in masked else rational(current_token, prefixes[2])
+                if i is None:
+                    counts[current_token] += 1
+                    if caps is not None and counts[current_token] > caps[current_token]:
+                        raise ValueError(f"missing-current cap exceeded for exact token {current_token!r}")
             except ValueError as exc:
                 raise ValueError(f"line {start}: {exc}") from exc
             if prev is not None and t <= prev:
@@ -110,7 +125,8 @@ def parse_scan(plan, raw):
         raise ValueError("no data records")
     return {"scope": "SINGLE_CSV_EXPLICIT_UNIT_SCAN_ORDER_ONLY",
             "csv_sha256": sha256(raw).hexdigest(), "unit_evidence": plan["unit_evidence"],
-            "source_columns": dict(columns), "source_units": dict(units), "rows": result}
+            "source_columns": dict(columns), "source_units": dict(units),
+            "missing_current_token_counts": counts, "missing_current_max_counts": caps, "rows": result}
 
 
 def main(argv=None):
