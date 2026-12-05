@@ -9,8 +9,14 @@ Use one receipt entry per held row per arm, including failures. Repeated CV
 must explicitly schedule each repeat. IDs are case sensitive and not normalized.
 
 PASS certifies accounting only. Check score_coverage_status separately before
-computing scores. Neither file verifies what data went into a model fit, the
-truth of a reported status, or the validity or presence of the prediction
+computing scores. For a shell guard ahead of scoring all held rows, use
+--require-complete-score-coverage: exit 0 means complete reported coverage,
+exit 1 means structurally accounted but incomplete reported coverage, and
+exit 2 means HOLD (unreconciled or invalid inputs). Without this flag, exit
+0 means attempt accounting passed regardless of score coverage. The JSON
+accounting/coverage results are identical with and without the flag.
+Neither file verifies what data went into a model fit, the truth of a reported
+status, or the validity or presence of the prediction
 value. Bind receipts to verified output at the producer boundary.
 """
 import argparse
@@ -141,6 +147,8 @@ def main(argv=None):
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--expected-plan-sha256", required=True)
     parser.add_argument("--expected-receipt-sha256", required=True)
+    parser.add_argument("--require-complete-score-coverage", action="store_true",
+                        help="exit 1 on accounted but incomplete joint prediction coverage")
     args = parser.parse_args(argv)
     try:
         result = reconcile(_pinned(args.plan, args.expected_plan_sha256),
@@ -150,7 +158,11 @@ def main(argv=None):
     except (ValueError, OSError, RecursionError) as exc:
         result = {"status": "HOLD", "reason": str(exc)}
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "PASS" else 2
+    if result["status"] != "PASS":
+        return 2
+    if args.require_complete_score_coverage and result["score_coverage_status"] != "COMPLETE":
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

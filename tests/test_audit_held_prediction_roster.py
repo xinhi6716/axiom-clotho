@@ -127,3 +127,43 @@ class HeldRoster(TestCase):
             result = subprocess.run(get_cmd(raw_plan, malformed), capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(json.loads(result.stdout)["status"], "HOLD")
+
+
+    def test_strict_cli_distinguishes_scoring_coverage_from_accounting(self):
+        plan, complete = fixture()
+        partial, none = deepcopy(complete), deepcopy(complete)
+        partial["attempts"][0].update(status="FAILED", failure_code="OOM")
+        for row in none["attempts"]:
+            row.update(status="FAILED", failure_code="OOM")
+        structural_hold = {"attempts": complete["attempts"][1:]}
+        with TemporaryDirectory() as temp:
+            expected, actual = (Path(temp) / name for name in ("plan.json", "receipt.json"))
+            raw_plan = json.dumps(plan).encode()
+            expected.write_bytes(raw_plan)
+            for receipt, accounting, coverage, default_exit, gate_exit in (
+                (complete, "PASS", "COMPLETE", 0, 0),
+                (partial, "PASS", "PARTIAL", 0, 1),
+                (none, "PASS", "NONE", 0, 1),
+                (structural_hold, "HOLD", "NOT_EVALUATED", 2, 2),
+            ):
+                with self.subTest(coverage=coverage):
+                    raw_receipt = json.dumps(receipt).encode()
+                    actual.write_bytes(raw_receipt)
+                    cmd = [sys.executable, str(TOOL), str(expected), str(actual),
+                           "--expected-plan-sha256", sha256(raw_plan).hexdigest(),
+                           "--expected-receipt-sha256", sha256(raw_receipt).hexdigest()]
+                    default = subprocess.run(cmd, capture_output=True)
+                    guarded = subprocess.run([*cmd, "--require-complete-score-coverage"],
+                                             capture_output=True)
+                    self.assertEqual(default.returncode, default_exit, default.stderr)
+                    self.assertEqual(guarded.returncode, gate_exit, guarded.stderr)
+                    self.assertEqual(guarded.stdout, default.stdout)
+                    result = json.loads(guarded.stdout)
+                    self.assertEqual(result["status"], accounting)
+                    self.assertEqual(result["score_coverage_status"], coverage)
+                    self.assertEqual(result["held_rows_per_arm"], 4)
+            actual.write_bytes(b"tampered")
+            invalid = subprocess.run([*cmd, "--require-complete-score-coverage"],
+                                     capture_output=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertIn("SHA-256", json.loads(invalid.stdout)["reason"])
