@@ -95,6 +95,9 @@ def _alignments(alignment, expected_plan, expected_trace, coords):
                 or not 0 <= observed <= raw <= grid.MAX_COORDS):
             raise ValueError("invalid alignment gap or raw-node count")
         state_counts = Counter()
+        previous_position = None
+        observed_indices, missing_indices = set(), set()
+        exact_nodes, brackets = {}, {}
         for voltage, value, mask, ev in zip(
                 voltages, grid.array(branch["current_a_exact"], size, size),
                 grid.array(branch["observed_mask"], size, size),
@@ -117,11 +120,51 @@ def _alignments(alignment, expected_plan, expected_trace, coords):
                     raise ValueError("invalid alignment evidence gap")
             elif gap is not None:
                 raise ValueError("only alignment brackets have a gap")
+            if indices:
+                # The producer walks the grid in acquisition direction, so
+                # node k precedes bracket [k,k+1], which precedes node k+1.
+                position = 2 * indices[0] + (width == 2)
+                if previous_position is not None and position < previous_position:
+                    raise ValueError("alignment source positions reverse acquisition order")
+                previous_position = position
+            if state in NODE_STATES:
+                index = indices[0]
+                if index in exact_nodes:
+                    raise ValueError("alignment reuses one source node at multiple voltages")
+                exact_nodes[index] = voltage
+                (observed_indices if state == "OBSERVED_NODE" else missing_indices).add(index)
+            elif state in BRACKET_STATES:
+                index = indices[0]
+                if index in brackets:
+                    old_state, old_gap, first, _ = brackets[index]
+                    if (old_state, old_gap) != (state, g):
+                        raise ValueError("alignment assigns conflicting evidence to the same bracket")
+                else:
+                    first = voltage
+                brackets[index] = state, g, first, voltage
+                if state != "MISSING_BRACKET":
+                    observed_indices.update(indices)
             if (type(mask) is not bool or mask != (value is not None) or mask != (state in OBSERVED_STATES)
                     or (mask and type(value) is not str)):
                 raise ValueError("alignment current, mask, and evidence disagree")
             rows[name, voltage] = _canonical(value) if mask else None
             state_counts[state] += 1
+        if (observed_indices & missing_indices or len(observed_indices) > observed
+                or len(missing_indices) > raw - observed):
+            raise ValueError("alignment node availability contradicts raw-node counts")
+        for index, (state, gap, first, last) in brackets.items():
+            if (state == "MISSING_BRACKET"
+                    and (observed == raw or {index, index + 1} <= observed_indices)):
+                raise ValueError("alignment missing bracket has no possibly missing endpoint")
+            left, right = exact_nodes.get(index), exact_nodes.get(index + 1)
+            # A bracket is open at both endpoints; a span equal to the full
+            # gap cannot be interior. Alternative current values are not
+            # checked from this structural receipt.
+            if (abs(last-first) >= gap
+                    or (left is not None and abs(last-left) >= gap)
+                    or (right is not None and abs(right-first) >= gap)
+                    or (left is not None and right is not None and abs(right-left) != gap)):
+                raise ValueError("alignment bracket voltages contradict its exact gap")
         counts = branch["counts"]
         if (type(counts) is not dict or any(type(v) is not int for v in counts.values())
                 or counts != dict(state_counts) or state_counts["OBSERVED_NODE"] > observed):

@@ -98,6 +98,38 @@ class WorkflowBridgeTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bridge.build(plan, roster, aligned)
 
+    def test_reject_cross_coordinate_source_contradictions(self):
+        for mode in ("reverse", "reused", "insufficient_observed", "gap_vs_nodes"):
+            with self.subTest(mode=mode):
+                plan, roster, aligned = fixture()
+                branch = aligned["rows"][0]["alignment"]["branches"][0]
+                e = branch["evidence"]
+                if mode == "reverse":
+                    e[0]["source_indices"], e[2]["source_indices"] = [1], [0]
+                elif mode == "reused":
+                    e[2]["source_indices"] = [0]
+                elif mode == "insufficient_observed":
+                    branch["raw_node_count"] = 3
+                    e[1]["source_indices"], e[2]["source_indices"] = [1, 2], [2]
+                else:
+                    e[1]["voltage_gap_v"] = "2"
+                with self.assertRaisesRegex(ValueError, "source positions|source node|node availability|exact gap"):
+                    bridge.build(plan, roster, aligned)
+
+    def test_real_descending_receipt_allows_multiple_points_in_one_bracket(self):
+        raw = {"voltage_v": ["4", "0"], "current_a": ["-4", "0"]}
+        nodes = list(map(align.number, ["4", "3", "1", "0"]))
+        rec = align.align_branch(
+            {"branch": "D", "direction": "DOWN", "voltage_v": ["4", "3", "1", "0"],
+             "max_gap_v": "4"}, raw, nodes, -1, align.number("4"))
+        alignment = {"scope": bridge.ALIGNMENT_SCOPE, "status": "PASS",
+                     "plan_sha256": "a"*64, "trace_sha256": "b"*64, "branches": [rec]}
+        self.assertEqual(bridge._alignments(alignment, "a"*64, "b"*64,
+                                          [("D", x) for x in nodes]), ["-4", "-3", "-1", "0"])
+        rec["evidence"][2]["voltage_gap_v"] = "3"
+        with self.assertRaisesRegex(ValueError, "conflicting evidence"):
+            bridge._alignments(alignment, "a"*64, "b"*64, [("D", x) for x in nodes])
+
     def test_cli_pins_exact_bytes_and_will_not_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
