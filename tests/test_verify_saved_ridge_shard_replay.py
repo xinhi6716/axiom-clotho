@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import verify_saved_ridge_shard_replay as replay
+from tools.predict_curve_from_saved_ridge import MAX_BYTES
 
 
 class ShardReplayTests(unittest.TestCase):
@@ -82,6 +83,55 @@ class ShardReplayTests(unittest.TestCase):
         empty = self.call()
         self.assertEqual(empty.returncode, 1, empty.stderr)
         self.assertEqual(json.loads(empty.stdout)["received_devices"], 0)
+
+    def test_exact_replay_only_emits_receipts_the_coverage_cli_can_read(self):
+        grid = [{"branch": "up", "voltage": str(i)} for i in range(64)]
+        weight = {"intercept": "9" * 600, "coefficients": ["0"]}
+        self.a_path, self.a_pin = self.save(
+            "big-artifact", {**self.artifact, "grid": grid, "weights": [weight] * len(grid)}
+        )
+        declarations, all_ids, inputs = [], [], []
+        for n in range(2):
+            ids = [f"d{n}-{i}" for i in range(60)]
+            all_ids.extend(ids)
+            qp, qpin = self.save(f"big-q{n}", {
+                "features": ["x"], "rows": [{"device_id": k, "x": [0]} for k in ids],
+            })
+            rp, rpin = self.save(f"big-r{n}", self.report(qp, qpin))
+            self.assertLess(Path(rp).stat().st_size, MAX_BYTES)
+            declarations.append({"device_ids": ids, "queries_sha256": qpin})
+            inputs.append((qp, qpin, rp, rpin))
+
+        self.roster_path, self.roster_pin = self.save(
+            "big-roster", {"artifact_sha256": self.a_pin, "shards": declarations}
+        )
+        partial = self.call(*inputs[:1])
+        self.assertEqual(partial.returncode, 1, partial.stderr)
+        self.assertEqual(json.loads(partial.stdout)["received_devices"], 60)
+        # Read exact subprocess bytes (no universal-newline transform).
+        replay_path = self.path / "partial.json"
+        replay_cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay",
+                      self.roster_path, self.a_path, "--expected-roster-sha256", self.roster_pin]
+        partial_bytes = subprocess.run(
+            [*replay_cmd, "--shard", *inputs[0]], capture_output=True, check=False
+        ).stdout
+        self.assertEqual(partial_bytes, partial.stdout.encode("ascii"))
+        replay_path.write_bytes(partial_bytes)
+        plan_path, plan_pin = self.save("required-use", {
+            "roster_sha256": self.roster_pin,
+            "required": [{"device_id": k, "grid": grid[:1]} for k in all_ids],
+        })
+        audit = subprocess.run([
+            sys.executable, "-m", "tools.audit_frozen_ridge_delivery_coverage",
+            str(replay_path), plan_path, "--expected-merge-sha256",
+            hashlib.sha256(partial_bytes).hexdigest(), "--expected-plan-sha256", plan_pin,
+        ], capture_output=True, check=False)
+        self.assertEqual(audit.returncode, 1, audit.stderr)
+        self.assertEqual(json.loads(audit.stdout)["coverage"]["usable"], 60)
+
+        oversized = self.call(*inputs)
+        self.assertEqual((oversized.returncode, len(oversized.stdout)), (2, 0), oversized.stderr)
+        self.assertIn("downstream pinned byte limit", oversized.stderr)
 
     def test_self_consistent_report_digest_does_not_prove_arithmetic(self):
         self.r1["curves"][0]["curve"][0] = "11/12"  # Canonical, plausible, but wrong.

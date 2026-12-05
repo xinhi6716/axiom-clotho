@@ -4,18 +4,19 @@
 A report with an internally consistent digest can still claim wrong numbers.
 Replay validates every supplied query row, but evaluates the saved weights only
 for claimed rows. Unreported owners remain missing in the frozen denominator.
+CLI receipts fit the pinned delivery-coverage reader, or are not emitted.
 This does not prove who produced the report, training validity, or generalization.
 Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
 """
 import argparse
-import json
+import sys
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt
     from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt
     from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 
 MAX_REPLAY_WORK = 1_250_000
@@ -110,10 +111,11 @@ def main(argv=None):
                 )
 
         result = verify(plan, artifact, inputs())
+        result["roster_sha256"] = a.expected_roster_sha256
+        serialized = serialize_receipt(result)
     except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
         parser.exit(2, f"saved Ridge shard replay unavailable: {exc}\n")
-    result["roster_sha256"] = a.expected_roster_sha256
-    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    sys.stdout.buffer.write(serialized)
     return 0 if result["status"] == "COMPLETE" else 1
 
 
