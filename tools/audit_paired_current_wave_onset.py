@@ -9,8 +9,12 @@ exceeds is right-censored; it is not assigned a zero or a latency at window
 end. The signed delay is reported only for two interior onsets. This is not
 an analog-response, physical event, or independent clock-alignment claim.
 
-Uses the JSON receipt accepted by audit_paired_current_dwell; reads stdin.
+With --audit-prefix, an incomplete window may still identify onset when
+each onset precedes that arm's first unsupported segment. Later supported
+islands cannot identify first onset after a gap. An incomplete-window
+report keeps its HOLD exit status. Uses the paired dwell receipt on stdin.
 """
+import argparse
 from fractions import Fraction
 import json
 import sys
@@ -50,7 +54,35 @@ def first_onset(trace, lo, hi, threshold):
             "boundary_is_exceedance": None}
 
 
-def audit(receipt):
+def supported_prefix(trace, lo, hi, threshold):
+    times, _, _ = trace
+    cuts = [lo, *(t for t in times if lo < t < hi), hi]
+    end, stop = hi, None
+    for left, right in zip(cuts, cuts[1:]):
+        kind, _ = dwell.span(trace, left, right)
+        if kind != "admitted":
+            end, stop = left, kind
+            break
+    if end == lo:
+        result = {"status": "HOLD_NO_SUPPORTED_PREFIX", "boundary_s": None,
+                  "boundary_is_exceedance": None}
+    else:
+        result = first_onset(trace, lo, end, threshold)
+        if stop is not None and result["status"] == "RIGHT_CENSORED":
+            result["status"] = "HOLD_FIRST_GAP_BEFORE_ONSET"
+    return {**result, "prefix_end_s": str(end), "stop_reason": stop}
+
+
+def compare_interior(a, b):
+    if a["status"] != "INTERIOR_ONSET" or b["status"] != "INTERIOR_ONSET":
+        return None, None
+    # Derived fractions may exceed the input string length guard.
+    delta = Fraction(b["boundary_s"]) - Fraction(a["boundary_s"])
+    dwell.budget(delta)
+    return str(delta), "A_FIRST" if delta > 0 else "B_FIRST" if delta < 0 else "TIED"
+
+
+def audit(receipt, *, audit_prefix=False):
     coverage = dwell.audit(receipt)
     out = {
         "scope": "PAIRED_RECORDED_CURRENT_INTERPOLANT_ONSET_NOT_ANALOG_LATENCY",
@@ -62,34 +94,36 @@ def audit(receipt):
         "complete_window": coverage["complete_window"],
         "complete_window_onset": None,
     }
-    if not out["complete_window"]:
+    if not out["complete_window"] and not audit_prefix:
         return out
     lo, hi = map(dwell.number, receipt["window_s"])
     threshold = dwell.number(receipt["threshold_a"])
-    a, b = (first_onset(dwell.arm(receipt[key]), lo, hi, threshold)
-            for key in ("arm_a", "arm_b"))
-    delay = order = None
-    if a["status"] == b["status"] == "INTERIOR_ONSET":
-        # Derived fractions may exceed the input string length guard.
-        delta = Fraction(b["boundary_s"]) - Fraction(a["boundary_s"])
-        dwell.budget(delta)
-        delay = str(delta)
-        order = "A_FIRST" if delta > 0 else "B_FIRST" if delta < 0 else "TIED"
-    out["complete_window_onset"] = {
-        "arm_a": a, "arm_b": b,
-        "b_minus_a_onset_s": delay,
-        "interior_onset_order": order,
-    }
+    traces = [dwell.arm(receipt[key]) for key in ("arm_a", "arm_b")]
+
+    def paired(a, b):
+        delay, order = compare_interior(a, b)
+        return {"arm_a": a, "arm_b": b, "b_minus_a_onset_s": delay,
+                "interior_onset_order": order}
+
+    if out["complete_window"]:
+        out["complete_window_onset"] = paired(
+            *(first_onset(trace, lo, hi, threshold) for trace in traces))
+    if audit_prefix:
+        out["supported_prefix_onset"] = paired(
+            *(supported_prefix(trace, lo, hi, threshold) for trace in traces))
     return out
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit-prefix", action="store_true")
+    args = parser.parse_args(argv)
     try:
         raw = sys.stdin.buffer.read(dwell.MAX_BYTES + 1)
         if len(raw) > dwell.MAX_BYTES:
             raise ValueError("receipt exceeds byte limit")
         receipt = json.loads(raw.decode("utf-8"), object_pairs_hook=dwell.unique_fields)
-        result = audit(receipt)
+        result = audit(receipt, audit_prefix=args.audit_prefix)
     except (ValueError, RecursionError) as exc:
         print(f"paired current onset unavailable: {exc}", file=sys.stderr)
         return 2

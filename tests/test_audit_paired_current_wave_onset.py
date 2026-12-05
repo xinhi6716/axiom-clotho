@@ -96,6 +96,46 @@ class TestPairedWaveOnset(unittest.TestCase):
         self.assertIsNone(got["complete_window_onset"])
         self.assertEqual(got["arm_b_coverage_s"]["over_gap"], "1")
 
+    def test_late_gaps_leave_both_earlier_interior_onsets_identified(self):
+        a = [(0, 0), (1, 2), (8, 4), (9, 0)]
+        b = [(0, 0), (1, -3), (2, -4), (9, 0)]
+        row = receipt(a, b, window=(0, 9), caps=(1, 1))
+        self.assertNotIn("supported_prefix_onset", onset.audit(row))
+        got = onset.audit(row, audit_prefix=True)
+        self.assertFalse(got["complete_window"])
+        self.assertIsNone(got["complete_window_onset"])
+        prefix = got["supported_prefix_onset"]
+        self.assertEqual(prefix["arm_a"]["prefix_end_s"], "1")
+        self.assertEqual(prefix["arm_b"]["prefix_end_s"], "2")
+        self.assertEqual(prefix["arm_a"]["stop_reason"], "over_gap")
+        self.assertEqual(prefix["b_minus_a_onset_s"], "-1/6")
+        self.assertEqual(prefix["interior_onset_order"], "B_FIRST")
+
+    def test_gap_at_threshold_and_later_island_are_not_first_onset(self):
+        a = [(0, 0), (1, 1), (8, 0), (9, 2)]
+        b = [(1, 0), (2, 2), (8, 0), (9, 0)]
+        row = receipt(a, b, window=(0, 9), caps=(1, 1))
+        proc = subprocess.run([sys.executable, str(CLI), "--audit-prefix"],
+                              input=json.dumps(row), capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        got = json.loads(proc.stdout)["supported_prefix_onset"]
+        self.assertEqual(got["arm_a"]["status"], "HOLD_FIRST_GAP_BEFORE_ONSET")
+        self.assertEqual(got["arm_a"]["prefix_end_s"], "1")
+        self.assertEqual(got["arm_b"]["status"], "HOLD_NO_SUPPORTED_PREFIX")
+        self.assertEqual(got["arm_b"]["stop_reason"], "outside")
+        self.assertIsNone(got["b_minus_a_onset_s"])
+
+    def test_opt_in_full_prefix_matches_original_lead_in_censoring_rules(self):
+        a = [(0, 0), (1, 1), (2, 1)]
+        b = [(0, 4), (1, 0), (2, 0)]
+        got = onset.audit(receipt(a, b), audit_prefix=True)
+        self.assertTrue(got["complete_window"])
+        prefix = got["supported_prefix_onset"]
+        for arm in ("arm_a", "arm_b"):
+            self.assertEqual(labels(prefix[arm]), labels(got["complete_window_onset"][arm]))
+            self.assertEqual(prefix[arm]["prefix_end_s"], "2")
+            self.assertIsNone(prefix[arm]["stop_reason"])
+
     def test_cli_status_and_duplicate_keys(self):
         a = [(0, 0), (2, 2)]
         rows = ((json.dumps(receipt(a, a)), 0),
