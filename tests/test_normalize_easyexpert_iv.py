@@ -1,4 +1,5 @@
 import codecs
+from contextlib import redirect_stderr
 import csv
 import json
 from io import StringIO
@@ -7,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from tools import normalize_easyexpert_iv
 from tools.normalize_easyexpert_iv import convert
 
 SOURCE = (
@@ -194,6 +197,49 @@ class NormalizeEasyExpertTests(unittest.TestCase):
                         self.assertIn(b"line 10, " + channel + b":", failed.stderr)
                         self.assertIn(error, failed.stderr)
                         self.assertFalse(result.exists())
+
+    def test_cli_spills_both_csv_stages_and_publishes_only_success(self):
+        actual_spool = tempfile.SpooledTemporaryFile
+        observed = []
+
+        def observe(**kwargs):
+            spool = actual_spool(**kwargs)
+            observed.append(spool)
+            return spool
+
+        status = '旗,"record"'
+        capture = StringIO(newline="")
+        tagged = csv.writer(capture, lineterminator="\n")
+        tagged.writerow(("Data Name", "V", "I", "Status"))
+        tagged.writerow(("Data Unit", "V", "nA", ""))
+        tagged.writerows([("Data Value", "2", "7", status)] * 250)
+        native = capture.getvalue()
+        with tempfile.TemporaryDirectory() as temp:
+            source, result = Path(temp) / "source.txt", Path(temp) / "out.csv"
+            argv = [str(source), str(result), "--delimiter", "comma",
+                    "--voltage", "V", "--current", "I", "--status", "Status"]
+            source.write_text(native, encoding="utf-8")
+            with patch.object(normalize_easyexpert_iv, "STAGING_MEMORY_BYTES", 1024), \
+                    patch.object(tempfile, "SpooledTemporaryFile", side_effect=observe):
+                self.assertEqual(normalize_easyexpert_iv.main(argv), 0)
+                self.assertEqual(len(observed), 2)
+                self.assertTrue(all(spool._rolled and spool.closed for spool in observed))
+                with result.open(encoding="utf-8", newline="") as normalized:
+                    rows = list(csv.reader(normalized))
+                self.assertEqual(rows[1:], [[str(i), "2", "7E-9", status]
+                                           for i in range(250)])
+                result.unlink()
+                observed.clear()
+                source.write_text(native + "Data Value,2,bad,late\n", encoding="utf-8")
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaises(SystemExit) as caught:
+                    normalize_easyexpert_iv.main(argv)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("line 253, I:", errors.getvalue())
+                self.assertEqual(len(observed), 2)
+                self.assertTrue(all(spool._rolled and spool.closed for spool in observed))
+                self.assertFalse(result.exists())
+                self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["source.txt"])
 
     def test_cli_can_preserve_input_and_refuses_bad_layout_or_existing_output(self):
         cli = Path(__file__).resolve().parents[1] / "tools/normalize_easyexpert_iv.py"

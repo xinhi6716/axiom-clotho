@@ -19,6 +19,15 @@ else:
     from read_easyexpert_tagged import read_export
 
 DELIMITERS = {"comma": ",", "tab": "\t"}
+STAGING_MEMORY_BYTES = 1024 * 1024
+
+
+def _staging_csv():
+    # SpooledTemporaryFile defaults to max_size=0, which never rolls over
+    # automatically. Bound each extra projected/output copy; read_export
+    # still materializes the native record list for extent and audit checks.
+    return tempfile.SpooledTemporaryFile(max_size=STAGING_MEMORY_BYTES,
+                                         mode="w+", encoding="utf-8", newline="")
 
 
 def _read_command_plan(path, expected_sha256, count):
@@ -364,7 +373,7 @@ def convert(source, output, *, voltage, current, status=None, delimiter=",",
     # A CSV adapter feeds the same strict numeric conversion as plain I/V CSV.
     # Prefix/suffix metadata has already been stripped by the narrow reader.
     indices = [channels[name][0] for name in selected]
-    with tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as table:
+    with _staging_csv() as table:
         writer = csv.writer(table)
         writer.writerow(selected)
         def selected_samples():
@@ -648,7 +657,7 @@ def main(argv=None):
     args = cli.parse_args(argv)
     try:
         with open_measurement_text(args.source, args.source_sha256) as source, \
-                tempfile.SpooledTemporaryFile(mode="w+", encoding="utf-8", newline="") as result:
+                _staging_csv() as result:
             convert(source, result, voltage=args.voltage, current=args.current,
                     status=args.status, delimiter=DELIMITERS[args.delimiter],
                     include_source_line_end=args.source_line_end, time_channel=args.time_channel,
