@@ -5,6 +5,8 @@ This is a no-fit, no-data comparison, not a certificate of predictor runtime
 success: the deployed predictor has query, intermediate arithmetic, and work
 limits plus a serialized receipt byte limit. Input/coordinate order is reported separately from map equality.
 Optionally replay a separately pinned finite batch on both deployed predictors.
+The default aligns by feature name; use --require-identical-query-input to
+check the same pinned query file without rewriting its feature order.
 A blocked batch does not establish equal runtime behavior, even if both block.
 """
 
@@ -25,6 +27,7 @@ else:
 
 MAX_RUNTIME_CELLS = 8192
 ARITHMETIC_LIMIT = "exact prediction exceeded arithmetic budget"
+QUERY_FEATURE_MISMATCH = "query feature order or identity does not match artifact"
 RECEIPT_LIMIT_PREFIX = "prediction receipt exceeds downstream pinned byte limit;"
 # The deployed serializer accepts only 64 lowercase hex characters per pin.
 # These fixed-width surrogates reproduce its byte budget for the reordered
@@ -118,8 +121,9 @@ def compare(left, right):
 
 
 
-def compare_runtime(left, right, result, queries):
-    """Check the finite named batch after compare validated both artifacts."""
+def compare_runtime(left, right, result, queries, *, identical_query_receipt_pins=None):
+    """Replay the finite batch with name alignment, or with unchanged pinned input."""
+    identical = identical_query_receipt_pins is not None
     fields(queries, {"features", "rows"})
     names = items(queries["features"], 1, 12)
     if not all(match(n, IDENT) for n in names) or len(set(names)) != len(names):
@@ -140,18 +144,25 @@ def compare_runtime(left, right, result, queries):
         return {"status": "HOLD_NO_COMMON_ARTIFACT_SCHEMA", "rows": len(rows),
                 "left": None, "right": None, "differing_cells": None}
 
-    def predict(artifact):
+    def predict(artifact, side):
         ordered = [f["name"] for f in artifact["features"]]
-        if set(ordered) != set(names):
-            raise ValueError("runtime query feature set does not match artifacts")
-        indices = [names.index(n) for n in ordered]
-        request = {"features": ordered, "rows": [
-            {"device_id": r["device_id"], "x": [r["x"][i] for i in indices]}
-            for r in rows
-        ]}
+        if identical:
+            request = queries
+            pins = identical_query_receipt_pins[side]
+        else:
+            if set(ordered) != set(names):
+                raise ValueError("runtime query feature set does not match artifacts")
+            indices = [names.index(n) for n in ordered]
+            request = {"features": ordered, "rows": [
+                {"device_id": r["device_id"], "x": [r["x"][i] for i in indices]}
+                for r in rows
+            ]}
+            pins = SIZE_ONLY_PINS
         try:
-            out = predict_saved(artifact, request, receipt_pins=SIZE_ONLY_PINS)
+            out = predict_saved(artifact, request, receipt_pins=pins)
         except ValueError as exc:
+            if identical and str(exc) == QUERY_FEATURE_MISMATCH:
+                return "PREDICTOR_QUERY_FEATURE_ORDER_OR_IDENTITY_MISMATCH", None
             limit = predictor_limit(exc)
             if limit is None:
                 raise
@@ -162,12 +173,17 @@ def compare_runtime(left, right, result, queries):
             [row["curve"][i] for i in lex] for row in out["curves"]
         ]
 
-    l_status, l_values = predict(left)
-    r_status, r_values = predict(right)
+    l_status, l_values = predict(left, "left")
+    r_status, r_values = predict(right, "right")
     count = None
     if l_values is None or r_values is None:
-        status = ("HOLD_BOTH_RUNTIME_LIMIT" if l_values is None and r_values is None
-                  else "ASYMMETRIC_RUNTIME_LIMIT")
+        if identical:
+            status = ("HOLD_BOTH_IDENTICAL_QUERY_INPUT_REJECTED"
+                      if l_values is None and r_values is None
+                      else "ASYMMETRIC_IDENTICAL_QUERY_INPUT_REJECTED")
+        else:
+            status = ("HOLD_BOTH_RUNTIME_LIMIT" if l_values is None and r_values is None
+                      else "ASYMMETRIC_RUNTIME_LIMIT")
     else:
         count = sum(x != y for a, b in zip(l_values, r_values, strict=True)
                     for x, y in zip(a, b, strict=True))
@@ -182,19 +198,34 @@ def main(argv=None):
         parser.add_argument(f"--expected-{side}-sha256", required=True)
     parser.add_argument("--runtime-queries", type=Path)
     parser.add_argument("--expected-runtime-queries-sha256")
+    parser.add_argument("--require-identical-query-input", action="store_true")
     args = parser.parse_args(argv)
     if (args.runtime_queries is None) != (args.expected_runtime_queries_sha256 is None):
         parser.error("--runtime-queries and its SHA-256 must be supplied together")
+    if args.require_identical_query_input and args.runtime_queries is None:
+        parser.error("--require-identical-query-input requires a pinned runtime query file")
     try:
         left = pinned(args.left, args.expected_left_sha256)
         right = pinned(args.right, args.expected_right_sha256)
         result = compare(left, right)
         if args.runtime_queries is not None:
             digest = args.expected_runtime_queries_sha256
+            identical_pins = None
+            if args.require_identical_query_input:
+                identical_pins = {
+                    side: {"artifact_sha256": getattr(args, f"expected_{side}_sha256"),
+                           "queries_sha256": digest}
+                    for side in ("left", "right")
+                }
             result["runtime_batch"] = {
-                **compare_runtime(left, right, result, pinned(args.runtime_queries, digest)),
+                **compare_runtime(
+                    left, right, result, pinned(args.runtime_queries, digest),
+                    identical_query_receipt_pins=identical_pins,
+                ),
                 "queries_sha256": digest,
             }
+            if args.require_identical_query_input:
+                result["runtime_batch"]["query_input_mode"] = "IDENTICAL_PINNED_FILE_NO_REORDER"
     except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
         parser.exit(2, f"saved Ridge equivalence audit unavailable: {exc}\n")
     result.update(left_sha256=args.expected_left_sha256, right_sha256=args.expected_right_sha256)

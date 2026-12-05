@@ -218,6 +218,68 @@ class SavedRidgeEquivalenceTests(unittest.TestCase):
             self.assertNotIn("do-not-copy", valid.stdout)
             self.assertEqual(json.loads(valid.stdout)["runtime_batch"]["queries_sha256"], qd)
 
+    def test_identical_pinned_query_file_against_actual_deployed_cli(self):
+        a = fixture()
+        b = copy.deepcopy(a)
+        b["features"].reverse()
+        b["weights"][0]["coefficients"].reverse()
+        with tempfile.TemporaryDirectory() as path:
+            def write(name, data):
+                f = Path(path) / name
+                f.write_text(json.dumps(data), encoding="utf-8")
+                return str(f), sha256(f.read_bytes()).hexdigest()
+
+            left, ld = write("left", a)
+            right, rd = write("right", b)
+            q = {"features": ["y", "x"], "rows": [{"device_id": "private-id", "x": [1, 2]}]}
+            queries, qd = write("queries", q)
+
+            def run(*args):
+                return subprocess.run([sys.executable, *args], capture_output=True, text=True)
+
+            def deployed(path, digest):
+                return run(str(Path(audit.__file__).with_name("predict_curve_from_saved_ridge.py")),
+                           "predict", path, queries, "--expected-artifact-sha256", digest,
+                           "--expected-queries-sha256", qd)
+
+            def audited(right, rd, *flags, pinned=True):
+                query_args = ["--runtime-queries", queries,
+                              "--expected-runtime-queries-sha256", qd] if pinned else []
+                return run(str(Path(audit.__file__)), left, right,
+                           "--expected-left-sha256", ld, "--expected-right-sha256", rd,
+                           *query_args, *flags)
+
+            strict = "--require-identical-query-input"
+            confirmed = deployed(left, ld)
+            self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+            self.assertEqual(json.loads(confirmed.stdout)["queries_sha256"], qd)
+            rejected = deployed(right, rd)
+            self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+            self.assertIn("query feature order or identity", rejected.stderr)
+            loose = audited(right, rd)
+            self.assertEqual(loose.returncode, 0, loose.stderr)
+            self.assertEqual(json.loads(loose.stdout)["runtime_batch"]["status"], "MATCH_ON_PINNED_BATCH")
+            different = audited(right, rd, strict)
+            self.assertEqual(different.returncode, 0, different.stderr)
+            self.assertNotIn("private-id", different.stdout)
+            self.assertEqual(json.loads(different.stdout)["runtime_batch"], {
+                "status": "ASYMMETRIC_IDENTICAL_QUERY_INPUT_REJECTED", "rows": 1,
+                "differing_cells": None, "left": "REPLAY_CONFIRMED",
+                "right": "PREDICTOR_QUERY_FEATURE_ORDER_OR_IDENTITY_MISMATCH",
+                "queries_sha256": qd, "query_input_mode": "IDENTICAL_PINNED_FILE_NO_REORDER",
+            })
+            matching = json.loads(audited(left, ld, strict).stdout)["runtime_batch"]
+            self.assertEqual((matching["status"], matching["differing_cells"]),
+                             ("MATCH_ON_PINNED_BATCH", 0))
+            self.assertEqual(audited(left, ld, strict, pinned=False).returncode, 2)
+            q["features"] = ["not-x", "y"]
+            queries, qd = write("queries", q)
+            self.assertEqual(deployed(left, ld).returncode, 2)
+            self.assertEqual(deployed(right, rd).returncode, 2)
+            both = json.loads(audited(right, rd, strict).stdout)["runtime_batch"]
+            self.assertEqual(both["status"], "HOLD_BOTH_IDENTICAL_QUERY_INPUT_REJECTED")
+            self.assertIsNone(both["differing_cells"])
+
     def test_strict_artifact_validation(self):
         a = fixture()
         b = copy.deepcopy(a)
