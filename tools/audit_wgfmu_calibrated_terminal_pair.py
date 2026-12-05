@@ -6,7 +6,12 @@ drive-clock apertures, input/contrast voltage tolerances and the maximum
 PWL segment gap. Calibration landmarks and the measured waveform receipt
 are independently byte-pinned. Configuration and source IDs are declared
 provenance, not a hardware attestation. The observed waveform is one
-acquisition; A and B share one offset, not two best-fitting shifts.
+acquisition; A and B share one offset, not two best-fitting shifts. A plan
+can also gate transfer on an externally justified calibration lifetime. This
+requires an externally identified common clock epoch and enclosing acquisition
+times for both captures in that epoch (not trace-relative sample times).
+Age is evaluated conservatively across both complete enclosures; timestamps
+and lifetime bounds are declarations, not proof of stability.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -86,6 +91,26 @@ def _gate(measured, target):
     return "HOLD"
 
 
+def _check_transfer(policy, cal, trace):
+    _schema(policy, "clock_epoch_sha256 max_calibration_age_s")
+    epoch = _digest(policy["clock_epoch_sha256"])
+    horizon = number(policy["max_calibration_age_s"])
+    if horizon <= 0:
+        raise ValueError("calibration lifetime must be positive")
+    captures = []
+    for record in (cal, trace):
+        _schema(record, "clock_epoch_sha256 enclosure_s")
+        if _digest(record["clock_epoch_sha256"]) != epoch:
+            raise ValueError("capture time does not use the frozen transfer clock epoch")
+        captures.append(_interval(record["enclosure_s"]))
+    (cal_start,cal_end), (trace_start,trace_end) = captures
+    age = trace_start-cal_end, trace_end-cal_start
+    budget(*age)
+    return {"clock_epoch_sha256":epoch, "age_s":list(map(str,age)),
+            "max_calibration_age_s":str(horizon),
+            "status":"PASS" if 0 <= age[0] and age[1] <= horizon else "HOLD"}
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -95,9 +120,13 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     plan_fields = ("model configuration_sha256 landmark_plan aperture_a_s aperture_b_s "
                    "max_adjacent_gap_s path_drop_v target_a_v target_b_v max_abs_contrast_v")
     differential = type(plan) is dict and plan.get("model") == DIFFERENTIAL_MODEL
-    _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else ""))
-    _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks")
-    _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples")
+    transfer = type(plan) is dict and "calibration_transfer" in plan
+    capture_fields = " capture_time" if transfer else ""
+    _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else "") +
+            (" calibration_transfer" if transfer else ""))
+    _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks" + capture_fields)
+    _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples" +
+            capture_fields)
     if plan["model"] not in (MODEL, DIFFERENTIAL_MODEL):
         raise ValueError("assumed measurement model was not declared")
     config = _digest(plan["configuration_sha256"])
@@ -129,6 +158,11 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
               "clock":clock}
     if differential:
         result["declared_path_drop_change_b_minus_a_v"] = list(map(str, drift))
+    if transfer:
+        age = _check_transfer(plan["calibration_transfer"],cal["capture_time"],trace["capture_time"])
+        result["calibration_transfer"] = age
+        if age["status"] != "PASS":
+            return {**result, "status":"HOLD", "reason":"CALIBRATION_TRANSFER_AGE_NOT_CERTIFIED"}
     if clock["status"] != "CONSISTENT":
         return {**result, "status":"HOLD", "reason":"NO_COMMON_LANDMARK_TRANSLATION"}
     inputs = {k:trace[k] for k in ("drive_samples","reference_samples")}

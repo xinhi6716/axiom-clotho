@@ -112,6 +112,48 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(p,c,t)
 
+    def test_frozen_age_window_requires_all_capture_times_to_be_compatible(self):
+        p,c,t=fixture()
+        epoch="e"*64
+        p["calibration_transfer"]={"clock_epoch_sha256":epoch,"max_calibration_age_s":"5"}
+        c["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":["100","102"]}
+        t["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":["102","105"]}
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"PASS")
+        self.assertEqual(out["calibration_transfer"]["age_s"],["0","5"])
+        for observed,age in [
+            (["101","105"],["-1","5"]),      # overlapping uncertainty
+            (["102","105.1"],["0","51/10"]), # max exceeds lifetime
+            (["98","99"],["-4","-1"]),       # reversed acquisition
+            (["108","110"],["6","10"]),      # stale despite matching configuration
+        ]:
+            with self.subTest(observed=observed):
+                t["capture_time"]["enclosure_s"]=observed
+                out=run(p,c,t)
+                self.assertEqual(out["status"],"HOLD")
+                self.assertEqual(out["reason"],"CALIBRATION_TRANSFER_AGE_NOT_CERTIFIED")
+                self.assertEqual(out["calibration_transfer"]["age_s"],age)
+                self.assertNotIn("checks",out)
+
+    def test_strict_transfer_cannot_use_unpinned_or_mismatched_capture_time(self):
+        p,c,t=fixture()
+        epoch="e"*64
+        stamp={"clock_epoch_sha256":epoch,"enclosure_s":["0","0"]}
+        p["calibration_transfer"]={"clock_epoch_sha256":epoch,"max_calibration_age_s":"5"}
+        c["capture_time"]=dict(stamp)
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+        t["capture_time"]={**stamp,"clock_epoch_sha256":"f"*64}
+        with self.assertRaisesRegex(ValueError,"transfer clock epoch"):
+            run(p,c,t)
+        t["capture_time"]=dict(stamp)
+        p["calibration_transfer"]["max_calibration_age_s"]="0"
+        with self.assertRaisesRegex(ValueError,"lifetime must be positive"):
+            run(p,c,t)
+        del p["calibration_transfer"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+
     def test_cli_three_receipts_are_independent_and_pinned(self):
         packed_files=[packed(x) for x in fixture()]
         with TemporaryDirectory() as d:
