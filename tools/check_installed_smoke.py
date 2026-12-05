@@ -20,6 +20,7 @@ import subprocess
 import sys
 import sysconfig
 from urllib.parse import urlsplit
+import zipfile
 
 
 def require(condition, message):
@@ -53,7 +54,45 @@ def archive_sha256(archive):
     return digest
 
 
-def checked_build_identity(source, wheel, expected_checkout, distribution):
+RUNTIME_PACKAGES = ('groupbench', 'mlworkflow')
+RUNTIME_FILES = ('__init__.py', 'cli.py')
+MAX_RUNTIME_FILE_BYTES = 8 * 1024**2
+
+
+def verify_runtime_source_bytes(wheel_stream, import_origins):
+    """Match selected installed source files to the inspected archive bytes."""
+    require(set(import_origins) == set(RUNTIME_PACKAGES), 'Incomplete runtime package origins')
+    checked = 0
+    wheel_stream.seek(0)
+    try:
+        with zipfile.ZipFile(wheel_stream) as wheel:
+            for name in RUNTIME_PACKAGES:
+                init = import_origins[name]
+                require(init.name == '__init__.py' and init.parent.name == name,
+                        f'Unexpected installed package initializer: {name}')
+                for filename in RUNTIME_FILES:
+                    relative = f'{name}/{filename}'
+                    records = [m for m in wheel.infolist() if m.filename == relative]
+                    require(len(records) == 1 and 0 < records[0].file_size <= MAX_RUNTIME_FILE_BYTES,
+                            f'Wheel lacks a unique bounded runtime source: {relative}')
+                    with wheel.open(records[0]) as entry:
+                        archived = entry.read(MAX_RUNTIME_FILE_BYTES + 1)
+                    require(len(archived) == records[0].file_size,
+                            f'Wheel runtime source size differs: {relative}')
+                    installed = init.parent / filename
+                    require(installed.resolve().parent == init.parent and installed.is_file(),
+                            f'Installed runtime source is missing or outside package: {relative}')
+                    with installed.open('rb') as stream:
+                        observed = stream.read(len(archived) + 1)
+                    require(observed == archived,
+                            f'Installed runtime source differs from the selected wheel: {relative}')
+                    checked += 1
+    except (OSError, zipfile.BadZipFile, NotImplementedError) as exc:
+        raise RuntimeError('Cannot verify selected installed runtime source bytes') from exc
+    return checked
+
+
+def checked_build_identity(source, wheel, expected_checkout, distribution, *, import_origins=None):
     """Link a tested install to bytes + checkout, without attesting their derivation."""
     if wheel is None and expected_checkout is None:
         return None
@@ -77,14 +116,6 @@ def checked_build_identity(source, wheel, expected_checkout, distribution):
 
     require(wheel.suffix == '.whl' and wheel.is_file() and wheel.stat().st_size <= 64 * 1024**2,
             'Expected a bounded local wheel file')
-    digest = hashlib.sha256()
-    with wheel.open('rb') as stream:
-        count = 0
-        while block := stream.read(1024 * 1024):
-            count += len(block)
-            require(count <= 64 * 1024**2, 'Wheel exceeds the byte limit')
-            digest.update(block)
-    sha256 = digest.hexdigest()
     try:
         raw = distribution.read_text('direct_url.json')
         direct = json.loads(raw) if raw is not None and len(raw) <= 8192 else {}
@@ -92,13 +123,27 @@ def checked_build_identity(source, wheel, expected_checkout, distribution):
         archive = direct['archive_info']
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
         raise RuntimeError('No usable installed local wheel provenance') from exc
-    require(url.scheme == 'file' and archive_sha256(archive) == sha256,
-            'Installed local archive digest differs from the selected wheel')
-    return {
+    digest = hashlib.sha256()
+    with wheel.open('rb') as stream:
+        count = 0
+        while block := stream.read(1024 * 1024):
+            count += len(block)
+            require(count <= 64 * 1024**2, 'Wheel exceeds the byte limit')
+            digest.update(block)
+        sha256 = digest.hexdigest()
+        require(url.scheme == 'file' and archive_sha256(archive) == sha256,
+                'Installed local archive digest differs from the selected wheel')
+        checked = (verify_runtime_source_bytes(stream, import_origins)
+                   if import_origins is not None else None)
+    result = {
         'source_checkout_sha': checkout,
         'installed_local_wheel_sha256': sha256,
         'scope': 'clean checkout and installed local wheel matched separately; no build attestation',
     }
+    if checked is not None:
+        result['runtime_source_bytes_matched'] = checked
+        result['runtime_source_scope'] = 'package initializers and CLI .py only; not all installed bytes'
+    return result
 
 
 def main():
@@ -119,13 +164,16 @@ def main():
     require(not purelib.is_relative_to(source), 'Do not import the source checkout')
     require(metadata.version('ml-super-calculator') == args.expected_version,
             'Installed distribution version differs from expected source version')
-    for name in ('groupbench', 'mlworkflow'):
+    origins = {}
+    for name in RUNTIME_PACKAGES:
         spec = importlib.util.find_spec(name)
         require(spec is not None and spec.origin is not None
                 and Path(spec.origin).resolve().is_relative_to(purelib),
                 name + ' must come from this environment, not editable/source imports')
+        origins[name] = Path(spec.origin).resolve()
     build_identity = checked_build_identity(
-        source, args.wheel, args.expected_source_commit, metadata.distribution('ml-super-calculator'))
+        source, args.wheel, args.expected_source_commit, metadata.distribution('ml-super-calculator'),
+        import_origins=origins)
     work.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
                PYTHONUTF8='1', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
