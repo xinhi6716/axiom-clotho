@@ -30,7 +30,13 @@ assigned by the acquisition plan's normalization, preserving e.g. distinct
 pattern cycles and loops rather than pooling recurring names. Missing whole
 events and unexpected events cause HOLD; neither means that a physical
 acquisition was or was not executed. Expected entries never become samples.
-Matching clock labels are declarations, not proof of synchronization.
+For admission to one frozen interpretation, the roster can include
+"expected_channel_layout": {"CH1":{"time_role":"START","clock_id":"C1",
+"quantities":["DRIVE_V"]},"CH2":{"time_role":"CENTER","clock_id":"C2",
+"quantities":["REFERENCE_V","RETURN_I"]}}. The strict gate requires this
+binding; it does not require knowing a post-run native digest beforehand.
+Quantity ordering is immaterial. Matching clock labels are declarations,
+not proof of synchronization or native point counts within one event.
 """
 
 import argparse
@@ -101,10 +107,28 @@ def _manifest(raw):
     return digest, channels
 
 
-def _roster(raw, channels):
+def _roster(raw, channels, *, require_channel_layout):
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
-    if type(obj) is not dict or obj.keys() != {"expected_events"}:
+    if type(obj) is not dict or obj.keys() not in (
+            {"expected_events"}, {"expected_events", "expected_channel_layout"}):
         raise ValueError("invalid frozen event roster")
+    bound = "expected_channel_layout" in obj
+    if require_channel_layout and not bound:
+        raise ValueError("strict roster requires frozen channel layout")
+    if bound:
+        layout = obj["expected_channel_layout"]
+        if type(layout) is not dict or layout.keys() != channels.keys():
+            raise ValueError("frozen channel layout must name both declared channels exactly")
+        for chan, expected in layout.items():
+            if type(expected) is not dict or expected.keys() != {"time_role", "clock_id", "quantities"}:
+                raise ValueError("invalid frozen channel layout declaration")
+            quantities = expected["quantities"]
+            actual = channels[chan]
+            if (type(quantities) is not list or any(type(q) is not str for q in quantities)
+                    or sorted(quantities) != actual["quantities"]
+                    or expected["clock_id"] != actual["clock_id"]
+                    or expected["time_role"] != actual["time_role"]):
+                raise ValueError(f"manifest contradicts frozen channel layout for {chan!r}")
     expected = obj["expected_events"]
     if type(expected) is not dict or expected.keys() != channels.keys():
         raise ValueError("frozen event roster must name both declared channels exactly")
@@ -116,7 +140,7 @@ def _roster(raw, channels):
     if sum(len(indices) * len(channels[chan]["quantities"])
            for chan, indices in expected.items()) > MAX_ROWS:
         raise ValueError("frozen event roster exceeds sample-row capacity")
-    return expected
+    return expected, bound
 
 
 def _events(raw, channels, *, require_global_quantities):
@@ -160,10 +184,12 @@ def _events(raw, channels, *, require_global_quantities):
 
 
 def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha256, *,
-          roster_bytes=None, expected_roster_sha256=None):
+          roster_bytes=None, expected_roster_sha256=None, require_channel_layout=False):
     _pin(manifest_bytes, expected_manifest_sha256, MAX_MANIFEST_BYTES, "manifest")
     _pin(csv_bytes, expected_csv_sha256, MAX_CSV_BYTES, "CSV")
     roster_requested = roster_bytes is not None or expected_roster_sha256 is not None
+    if require_channel_layout and not roster_requested:
+        raise ValueError("strict roster requires a frozen event roster and channel layout")
     if roster_requested:
         _pin(roster_bytes, expected_roster_sha256, MAX_ROSTER_BYTES, "frozen event roster")
         if expected_roster_sha256 in {expected_manifest_sha256, expected_csv_sha256}:
@@ -174,7 +200,9 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         native_digest, channels = _manifest(manifest_bytes)
         if native_digest in {expected_csv_sha256, expected_manifest_sha256, expected_roster_sha256}:
             raise ValueError("native result must not alias normalized CSV, manifest or event roster")
-        expected = _roster(roster_bytes, channels) if roster_requested else None
+        expected, layout_bound = (_roster(roster_bytes, channels,
+                                         require_channel_layout=require_channel_layout)
+                                  if roster_requested else (None, False))
         counts = _events(csv_bytes, channels, require_global_quantities=not roster_requested)
     except csv.Error as exc:
         raise ValueError("malformed normalized CSV") from exc
@@ -207,6 +235,8 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         report.update(expected_roster_sha256=expected_roster_sha256,
                       expected_event_count=sum(map(len, expected.values())),
                       missing_events=missing, unexpected_events=unexpected)
+    if layout_bound:
+        report["frozen_channel_layout_verified"] = True
     return report
 
 
@@ -218,6 +248,8 @@ def main(argv=None):
     p.add_argument("--expected-csv-sha256", required=True)
     p.add_argument("--roster", type=Path, help="independently frozen channel event roster JSON")
     p.add_argument("--expected-roster-sha256")
+    p.add_argument("--require-channel-layout", action="store_true",
+                   help="require externally pinned expected_channel_layout in the event roster")
     args = p.parse_args(argv)
     try:
         if (args.roster is None) != (args.expected_roster_sha256 is None):
@@ -229,7 +261,8 @@ def main(argv=None):
         with args.manifest.open("rb") as m, args.csv.open("rb") as c:
             out = audit(m.read(MAX_MANIFEST_BYTES+1), args.expected_manifest_sha256,
                         c.read(MAX_CSV_BYTES+1), args.expected_csv_sha256,
-                        roster_bytes=roster, expected_roster_sha256=args.expected_roster_sha256)
+                        roster_bytes=roster, expected_roster_sha256=args.expected_roster_sha256,
+                        require_channel_layout=args.require_channel_layout)
     except (OSError, ValueError, RecursionError) as exc:
         out = {"status": "HOLD", "reason": str(exc)}
     print(json.dumps(out, sort_keys=True))

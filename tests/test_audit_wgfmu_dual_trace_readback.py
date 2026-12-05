@@ -142,6 +142,68 @@ class TraceReadback(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(json.loads(ok.stdout)["expected_roster_sha256"], pin(expected))
 
+    def test_strict_roster_binds_normalized_layout_not_later_native_digest(self):
+        doc = manifest()
+        roster = {"expected_events": {"CH1": [3, 4], "CH2": [11, 13]},
+                  "expected_channel_layout": {
+                      c["channel_id"]: {k: c[k] for k in ("time_role", "clock_id", "quantities")}
+                      for c in doc["channels"]}}
+        data = json.dumps(roster).encode()
+        legacy = json.dumps({"expected_events": roster["expected_events"]}).encode()
+
+        def go(doc, table, evidence=data, strict=True):
+            m, v = json.dumps(doc).encode(), encode(table)
+            return audit(m, pin(m), v, pin(v), roster_bytes=evidence,
+                        expected_roster_sha256=pin(evidence), require_channel_layout=strict)
+
+        doc["native_result_sha256"] = "c"*64
+        doc["channels"].reverse()
+        doc["channels"][0]["quantities"].reverse()
+        self.assertTrue(go(doc, rows())["frozen_channel_layout_verified"])
+        self.assertEqual(go(doc, rows()[:-1])["status"], "HOLD")
+        self.assertNotIn("frozen_channel_layout_verified", go(doc, rows(), legacy, False))
+        with self.assertRaisesRegex(ValueError, "strict roster requires"):
+            go(doc, rows(), legacy)
+
+        for field, changed in (("time_role", "END"), ("clock_id", "A")):
+            broken = manifest()
+            broken["channels"][1][field] = changed
+            with self.subTest(field=field):
+                self.assertEqual(go(broken, rows(), legacy, False)["status"], "PASS")
+                with self.assertRaisesRegex(ValueError, "contradicts frozen channel layout"):
+                    go(broken, rows(), strict=False)
+
+        # The reordered roles and the new CSV agree with each other and the
+        # event count, but independently frozen channel semantics differ.
+        swapped = manifest()
+        swapped["channels"][0]["quantities"], swapped["channels"][1]["quantities"] = (
+            swapped["channels"][1]["quantities"], swapped["channels"][0]["quantities"])
+        table = [
+            ["CH1", "3", "1", "1", "REFERENCE_V", "0", "OK"],
+            ["CH1", "3", "1", "1", "RETURN_I", "0", "OK"],
+            ["CH1", "4", "2", "1", "REFERENCE_V", "0", "OK"],
+            ["CH1", "4", "2", "1", "RETURN_I", "0", "OK"],
+            ["CH2", "11", "1", "1", "DRIVE_V", "0", "OK"],
+            ["CH2", "13", "2", "1", "DRIVE_V", "0", "OK"],
+        ]
+        self.assertEqual(go(swapped, table, legacy, False)["status"], "PASS")
+        with self.assertRaisesRegex(ValueError, "contradicts frozen channel layout"):
+            go(swapped, table)
+
+    def test_strict_channel_layout_cli_blocks_legacy_roster(self):
+        with TemporaryDirectory() as tmp:
+            m, v, r = (Path(tmp)/n for n in ("manifest.json", "trace.csv", "roster.json"))
+            m.write_text(json.dumps(manifest()), encoding="utf-8")
+            v.write_bytes(encode(rows()))
+            r.write_text('{"expected_events":{"CH1":[3,4],"CH2":[11,13]}}', encoding="utf-8")
+            cmd = [sys.executable, str(ROOT/"tools/audit_wgfmu_dual_trace_readback.py"),
+                   str(m), str(v), "--expected-manifest-sha256", pin(m.read_bytes()),
+                   "--expected-csv-sha256", pin(v.read_bytes()), "--require-channel-layout"]
+            for extra in ([], ["--roster", str(r), "--expected-roster-sha256", pin(r.read_bytes())]):
+                out = subprocess.run(cmd+extra, capture_output=True)
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("strict roster requires", json.loads(out.stdout)["reason"])
+
     def test_equal_declared_clocks_and_times_never_assert_pairing(self):
         doc = manifest()
         doc["channels"][1]["clock_id"] = "A"
