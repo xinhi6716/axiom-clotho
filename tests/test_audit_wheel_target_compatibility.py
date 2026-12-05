@@ -26,15 +26,18 @@ class WheelTargetCompatibility(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         self.root=Path(self.home.name)
 
-    def wheel(self, requirement=">=3.10", tag="py3-none-any", internal=None, name="fixture", root="fixture-1.0"):
-        f=self.root/f"fixture-1.0-{tag}.whl"
+    def wheel(self, requirement=">=3.10", tag="py3-none-any", internal=None, name="fixture",
+              root="fixture-1.0", filename_build=None, wheel_build=None):
+        build_part = f"{filename_build}-" if filename_build is not None else ""
+        f=self.root/f"fixture-1.0-{build_part}{tag}.whl"
         hdr=f"Metadata-Version: 2.4\nName: {name}\nVersion: 1.0\n"
         if requirement is not None:
             hdr+=f"Requires-Python: {requirement}\n"
         with zipfile.ZipFile(f,"w") as z:
             z.writestr(f"{root}.dist-info/METADATA",hdr+"\n")
             z.writestr(f"{root}.dist-info/WHEEL",
-                       f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {internal or tag}\n")
+                       f"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: {internal or tag}\n"
+                       + (f"Build: {wheel_build}\n" if wheel_build is not None else ""))
         return f
 
     def result(self,f,target=TARGET):
@@ -76,6 +79,27 @@ class WheelTargetCompatibility(unittest.TestCase):
             self.result(self.wheel(),{**TARGET,"supported_tags":["py3-none-any"]*2})
         with self.assertRaisesRegex(ValueError,"SHA"):
             audit(self.wheel(),"a"*64,TARGET)
+
+    def test_wheel_build_identity_agrees_with_filename(self):
+        wheel = self.wheel(filename_build="02local", wheel_build="02local")
+        original_digest = digest(wheel)
+        self.assertEqual(self.result(wheel)["status"], "DECLARATIONS_COMPATIBLE")
+
+        # Renaming does not change the pinned bytes, but changes the advertised build.
+        for filename in ("fixture-1.0-03local-py3-none-any.whl", "fixture-1.0-py3-none-any.whl"):
+            renamed = self.root / filename
+            renamed.write_bytes(wheel.read_bytes())
+            with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, "Build.*filename"):
+                audit(renamed, original_digest, TARGET)
+
+        for filename_build, wheel_build, error in (
+            ("1", None, "Build.*filename"),
+            ("1", "1\nBuild: 1", "duplicate Build"),
+            ("1", " ", "blank Build"),
+        ):
+            f = self.wheel(filename_build=filename_build, wheel_build=wheel_build)
+            with self.subTest(wheel_build=wheel_build), self.assertRaisesRegex(ValueError, error):
+                self.result(f)
 
     def test_cli_real_exit_status_and_target_byte_fence(self):
         target=self.root/"target.json"

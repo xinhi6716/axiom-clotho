@@ -75,7 +75,10 @@ def once(m, key, required=True):
 
 def audit(path, expected_wheel, target):
     py, tags = valid_target(target)
-    name, version, _, filename_tag = parse_wheel_filename(path.name)
+    name, version, build, filename_tag = parse_wheel_filename(path.name)
+    # The digest pins archive bytes, not the filename's build label. Keep
+    # the original spelling, including leading zeroes in a valid label.
+    filename_build = path.name.split("-", 3)[2] if build else None
     if len(filename_tag) > 4096:
         raise ValueError("wheel filename tags exceed budget")
     with open_regular(path) as f:
@@ -102,6 +105,8 @@ def audit(path, expected_wheel, target):
             raise ValueError("METADATA identity disagrees with filename")
         if not re.fullmatch(r"1\.[0-9]+",once(wheel,"Wheel-Version")):
             raise ValueError("unsupported wheel format")
+        if once(wheel, "Build", False) != filename_build:
+            raise ValueError("WHEEL Build disagrees with filename")
         declared_tags = set()
         tag_fields=wheel.get_all("Tag",[])
         if not 1 <= len(tag_fields) <= 4096:
