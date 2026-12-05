@@ -1,4 +1,9 @@
-"""Audit outcome-free, paired voltage support for physical-device holdouts."""
+"""Audit outcome-free, paired voltage support for physical-device holdouts.
+
+By default each held query excludes its own device from the donor pool.
+Use --external-cohort for one fixed training/held split with no literal
+device ID in common. This does not verify physical identity behind IDs.
+"""
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
@@ -90,7 +95,11 @@ def alternate_counts(slot_intervals, queries):
     return result
 
 
-def audit(doc):
+class ExternalCohortOverlap(ValueError):
+    """Declared training and external cohort device rosters overlap."""
+
+
+def audit(doc, *, external_cohort=False):
     keys = {"schema_version", "voltage_unit", "minimum_other_devices", "training", "held"}
     if type(doc) is not dict or type(doc.get("schema_version")) is not int:
         raise ValueError("expected a versioned manifest")
@@ -156,6 +165,9 @@ def audit(doc):
         if type(row) is not dict or set(row) != {"device", "slot", "voltages"}:
             raise ValueError("invalid held declaration")
         device, slot = label(row["device"]), label(row["slot"])
+        if external_cohort and device in by_device:
+            raise ExternalCohortOverlap(
+                "training and external cohort share at least one literal device ID")
         key = device, slot
         if key in held_keys or type(row["voltages"]) is not list or not row["voltages"]:
             raise ValueError("missing queries or duplicate held device/slot")
@@ -190,6 +202,8 @@ def audit(doc):
                                                     "neither_supported", "missing_voltage")},
         "paired_support_by_device": groups,
     }
+    if external_cohort:
+        receipt["cohort_mode"] = "DISJOINT_EXTERNAL_LITERAL_DEVICE_IDS"
     if version == 2:
         bins = Counter()
         informative = Counter()
@@ -231,6 +245,8 @@ def unique_keys(items):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", help="frozen outcome-free v1 or v2 JSON manifest")
+    parser.add_argument("--external-cohort", action="store_true",
+                        help="require disjoint training and held literal IDs across all slots")
     args = parser.parse_args()
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -240,7 +256,10 @@ def main():
             raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ValueError("manifest exceeds byte limit")
-        receipt = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys))
+        receipt = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys),
+                        external_cohort=args.external_cohort)
+    except ExternalCohortOverlap as exc:
+        parser.exit(2, f"error: {exc}\n")
     except (OSError, ValueError, RecursionError):
         parser.exit(2, "error: invalid voltage support manifest\n")
     print(json.dumps(receipt, sort_keys=True))

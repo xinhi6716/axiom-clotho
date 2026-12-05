@@ -84,6 +84,55 @@ def witness():
 
 
 class VoltageSupportTests(unittest.TestCase):
+    def test_fixed_external_cohort_forbids_donors_from_other_held_devices(self):
+        doc = {
+            "schema_version": 1, "voltage_unit": "V", "minimum_other_devices": 1,
+            "training": [{"device": device, "slot": "same", "intervals": [["0", "2"]]}
+                         for device in ("A", "B")],
+            "held": [{"device": device, "slot": "same", "voltages": ["1"]}
+                     for device in ("A", "B")],
+        }
+        self.assertEqual(MODULE.audit(doc)["point_support"]["both_supported"], 2)
+        with self.assertRaisesRegex(ValueError, "share at least one literal device ID"):
+            MODULE.audit(doc, external_cohort=True)
+        for row, device in zip(doc["held"], ("C", "D"), strict=True):
+            row["device"] = device
+        legacy = MODULE.audit(doc)
+        self.assertEqual(MODULE.audit(doc, external_cohort=True),
+                         {**legacy, "cohort_mode": "DISJOINT_EXTERNAL_LITERAL_DEVICE_IDS"})
+        doc["held"][1]["voltages"] = ["3"]
+        got = MODULE.audit(doc, external_cohort=True)
+        self.assertEqual(got["point_support"]["both_supported"], 1)
+        self.assertEqual(got["point_support"]["neither_supported"], 1)
+
+    def test_external_overlap_ignores_slots_voltage_availability_and_row_order(self):
+        doc = witness()
+        doc.update(schema_version=2, minimum_alternate_devices=1)
+        doc["held"][1].update(slot="other-slot", voltages=[None])
+        for _ in range(2):
+            self.assertEqual(MODULE.audit(doc)["point_support"]["missing_voltage"], 2)
+            with self.assertRaises(MODULE.ExternalCohortOverlap):
+                MODULE.audit(doc, external_cohort=True)
+            doc["training"].reverse()
+            doc["held"].reverse()
+
+    def test_external_cli_distinguishes_invalid_overlap_from_no_support(self):
+        doc = witness()
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory) / "manifest.json"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            cmd = [sys.executable, str(SCRIPT), str(p), "--external-cohort"]
+            got = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 2)
+            self.assertEqual(got.stdout, "")
+            self.assertIn("share at least one literal device ID", got.stderr)
+            doc["held"][1]["device"] = "independent"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            got = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 1, got.stderr)
+            self.assertEqual(json.loads(got.stdout)["cohort_mode"],
+                             "DISJOINT_EXTERNAL_LITERAL_DEVICE_IDS")
+
     def test_exact_against_independent_membership_oracle(self):
         rng = Random(81723)
         for _ in range(650):
