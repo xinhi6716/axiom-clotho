@@ -6,7 +6,11 @@ scale and origin. The common origin cancels; arm offsets and aperture
 corrections are independent additive closed bounds in corrected seconds.
 This does not align clocks, infer a physical event, establish the bounds, or
 reclassify observation-window topology. Strict exceedance is not attained at
-its infimum. No latency is imputed for incomplete coverage or censoring.
+its infimum. By default incomplete window coverage withholds latency. With
+--use-supported-prefix, two interior first onsets identified before either
+arm's first coverage gap can support a correction, without claiming complete
+window coverage. A later supported island cannot establish a first onset
+after an earlier gap, and censored boundaries are never imputed.
 """
 import argparse
 from fractions import Fraction
@@ -47,7 +51,7 @@ def policy_sha256(clock_policy):
     return sha256(json.dumps([POLICY, values], separators=(",", ":")).encode("ascii")).hexdigest()
 
 
-def audit(receipt, *, expected_policy_sha256):
+def audit(receipt, *, expected_policy_sha256, use_supported_prefix=False):
     if not isinstance(receipt, dict) or receipt.keys() != {"paired_receipt", "clock_policy"}:
         raise ValueError("expected paired_receipt and clock_policy")
     policy = receipt["clock_policy"]
@@ -55,8 +59,12 @@ def audit(receipt, *, expected_policy_sha256):
     if pin != expected_policy_sha256:
         raise ValueError("clock policy differs from external SHA-256")
     bounds = _bounds(policy)
-    recorded = onset.audit(receipt["paired_receipt"])
+    recorded = onset.audit(receipt["paired_receipt"], audit_prefix=use_supported_prefix)
     observed = recorded["complete_window_onset"]
+    support = "COMPLETE_WINDOW"
+    if observed is None and use_supported_prefix:
+        observed = recorded["supported_prefix_onset"]
+        support = "SUPPORTED_PREFIX_ONLY"
     raw = observed["b_minus_a_onset_s"] if observed is not None else None
     result = {
         "scope": "DECLARED_CORRECTIONS_FOR_RECORDED_ONSET_LATENCY_NOT_ANALOG",
@@ -69,6 +77,8 @@ def audit(receipt, *, expected_policy_sha256):
         "strict_reversal_possible": False,
         "extremal_corrections": None,
     }
+    if use_supported_prefix:
+        result["onset_support"] = support if raw is not None else "NO_IDENTIFIED_PAIRED_ONSET"
     if raw is None:
         return result
     delta = Fraction(raw)
@@ -100,13 +110,16 @@ def audit(receipt, *, expected_policy_sha256):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--expected-policy-sha256", required=True)
+    parser.add_argument("--use-supported-prefix", action="store_true",
+                        help="correct two identified first onsets before later gaps")
     args = parser.parse_args(argv)
     try:
         raw = sys.stdin.buffer.read(dwell.MAX_BYTES + 1)
         if len(raw) > dwell.MAX_BYTES:
             raise ValueError("receipt exceeds byte limit")
         report = audit(json.loads(raw, object_pairs_hook=dwell.unique_fields),
-                       expected_policy_sha256=args.expected_policy_sha256)
+                       expected_policy_sha256=args.expected_policy_sha256,
+                       use_supported_prefix=args.use_supported_prefix)
     except (ValueError, RecursionError) as exc:
         print(f"paired onset clock audit unavailable: {exc}", file=sys.stderr)
         return 2

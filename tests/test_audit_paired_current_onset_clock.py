@@ -15,9 +15,9 @@ def model(scale=(1, 1), ao=(0, 0), bo=(0, 0), aa=(0, 0), ba=(0, 0)):
     return dict(zip(clock.FIELDS, map(list, (scale, ao, bo, aa, ba))))
 
 
-def run(wave, policy):
+def run(wave, policy, **kwargs):
     return clock.audit({"paired_receipt": wave, "clock_policy": policy},
-                       expected_policy_sha256=clock.policy_sha256(policy))
+                       expected_policy_sha256=clock.policy_sha256(policy), **kwargs)
 
 
 def waves():
@@ -46,6 +46,31 @@ class OnsetClockTest(unittest.TestCase):
             self.assertIsNone(got["latency_s_bounds"])
             self.assertEqual(got["possible_orders"], [])
             self.assertIsNone(got["extremal_corrections"])
+
+    def test_correct_two_first_onsets_before_later_gaps_only_when_enabled(self):
+        a = [(0, 0), (1, 2), (4, 2)]
+        b = [(0, 0), (1, 1), (2, 2), (4, 2)]
+        wave = receipt(a, b, window=(0, 4), caps=(1, 1))
+        policy = model(("1/2", "3/2"), aa=(0, 1))
+        old = run(wave, policy)
+        self.assertIsNone(old["latency_s_bounds"])
+        self.assertNotIn("onset_support", old)
+        got = run(wave, policy, use_supported_prefix=True)
+        self.assertFalse(got["recorded_onset"]["complete_window"])
+        self.assertIsNone(got["recorded_onset"]["complete_window_onset"])
+        self.assertEqual(got["onset_support"], "SUPPORTED_PREFIX_ONLY")
+        self.assertEqual(got["latency_s_bounds"], ["-3/4", "3/4"])
+        full = run(waves(), policy, use_supported_prefix=True)
+        self.assertEqual(full["onset_support"], "COMPLETE_WINDOW")
+        self.assertEqual(full["latency_s_bounds"], got["latency_s_bounds"])
+
+    def test_supported_later_island_does_not_recover_first_onset(self):
+        a = [(0, 0), (1, 2), (4, 2)]
+        b = [(0, 0), (1, 1), (3, 0), (4, 2)]
+        wave = receipt(a, b, window=(0, 4), caps=(1, 1))
+        report = run(wave, model(), use_supported_prefix=True)
+        self.assertEqual(report["onset_support"], "NO_IDENTIFIED_PAIRED_ONSET")
+        self.assertIsNone(report["latency_s_bounds"])
 
     def test_rational_corner_oracle(self):
         rng = random.Random(410486)
@@ -91,6 +116,14 @@ class OnsetClockTest(unittest.TestCase):
             self.assertEqual(got.returncode, status, got.stderr)
             bad = subprocess.run(cmd[:-1] + ["0" * 64], text=True, input=raw, capture_output=True)
             self.assertEqual(bad.returncode, 2, bad.stderr)
+        late = receipt([(0, 0), (1, 2), (4, 2)], [(0, 0), (1, 1), (2, 2), (4, 2)],
+                       window=(0, 4), caps=(1, 1))
+        raw = json.dumps({"paired_receipt": late, "clock_policy": p})
+        for flag, status in (([], 1), (["--use-supported-prefix"], 0)):
+            proc = subprocess.run(cmd + flag, text=True, input=raw, capture_output=True)
+            self.assertEqual(proc.returncode, status, proc.stderr)
+            self.assertFalse(json.loads(proc.stdout)["recorded_onset"]["complete_window"])
+
 
 
 if __name__ == "__main__":
