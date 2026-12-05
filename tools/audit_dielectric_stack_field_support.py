@@ -4,7 +4,8 @@
 This surrogate assumes isotropic linear dielectrics, uniform area, no free
 interfacial charge, and that all declared terminal V drops across these
 layers. It is not a filament, local field, breakdown, or safety estimate.
-Inputs are independent hard boxes, not a probability model.
+Inputs are independent hard boxes, not a probability model. Voltage shares
+use the same layer in the numerator and denominator, not independent bounds.
 """
 import argparse
 import json
@@ -57,13 +58,21 @@ def audit(plan):
     for k,(d,e,basis) in sorted(layers.items()):
         # E_k = V/(d_k + sum_{j != k} d_j eps_k/eps_j).
         # eps_k, shared across terms, is monotonic in the same direction.
-        lo, hi = d
+        other_lo = other_hi = 0
         for j,(dj,ej,_) in layers.items():
             if j != k:
-                lo = exact(lo + exact(dj[0]*e[0]/ej[1]))
-                hi = exact(hi + exact(dj[1]*e[1]/ej[0]))
+                other_lo = exact(other_lo + exact(dj[0]*e[0]/ej[1]))
+                other_hi = exact(other_hi + exact(dj[1]*e[1]/ej[0]))
+        lo, hi = exact(d[0] + other_lo), exact(d[1] + other_hi)
+        # V_k/V = d_k/(d_k + other), defined as a transfer coefficient
+        # even at V=0. Match the same d_k on both sides of the ratio.
+        share_lo = exact(d[0] / exact(d[0] + other_hi))
+        share_hi = exact(d[1] / exact(d[1] + other_lo))
+        drop = [exact(voltage*share) for voltage in v for share in (share_lo,share_hi)]
         extremes = [exact(voltage/denom) for voltage in v for denom in (lo,hi)]
         out[k] = {"field_support":[str(min(extremes)),str(max(extremes))],
+                  "voltage_share_support":[str(share_lo),str(share_hi)],
+                  "layer_voltage_v_support":[str(min(drop)),str(max(drop))],
                   "effective_thickness_nm":[str(lo),str(hi)],"thickness_basis":basis}
     return {**result, "status":"BOUNDED_IDEAL_SURROGATE", "fields":out,
             "cross_layer_bounds_are_marginal":True}

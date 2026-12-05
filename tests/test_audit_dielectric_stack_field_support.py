@@ -27,6 +27,17 @@ class FieldTest(unittest.TestCase):
         self.assertEqual(r["fields"]["a"]["field_support"],["1/4","1/4"])
         self.assertEqual(r["fields"]["b"]["field_support"],["1/12","1/12"])
 
+    def test_shared_denominator_preserves_voltage_share(self):
+        # Independent division of numerator/denominator intervals would
+        # instead give [1/6, 2] for a's share.
+        p=plan([-2,3],layer("a",[1,4],[1,1]),layer("b",[1,2],[1,1]))
+        a=audit(p)["fields"]["a"]
+        self.assertEqual(a["voltage_share_support"],["1/3","4/5"])
+        self.assertEqual(a["layer_voltage_v_support"],["-8/5","12/5"])
+        one=audit(plan([0,0],layer("a",[1,4],[2,9])))["fields"]["a"]
+        self.assertEqual(one["voltage_share_support"],["1","1"])
+        self.assertEqual(one["layer_voltage_v_support"],["0","0"])
+
     def test_unknown_or_incidental_zero_never_divide(self):
         for x in (layer("a",None,[2,4],"UNKNOWN"), layer("a",[0,1],[2,3]),
                   layer("a",[1,2],[0,2]),layer("a",[1,2],None)):
@@ -42,11 +53,18 @@ class FieldTest(unittest.TestCase):
             for v in ([-2,-1],[-1,2],[0,3]):
                 p=plan(v,layer("a",d_a,e_a),layer("b",d_b,e_b))
                 result=audit(p)
-                pairs=[(F(V,Ea)/ (F(Da,Ea)+F(Db,Eb)),F(V,Eb)/(F(Da,Ea)+F(Db,Eb)))
-                       for V,Da,Ea,Db,Eb in itertools.product(v,d_a,e_a,d_b,e_b)]
-                for i,k in enumerate("ab"):
-                    vals=[q[i] for q in pairs]
-                    self.assertEqual(result["fields"][k]["field_support"],list(map(str,(min(vals),max(vals)))))
+                worlds=list(itertools.product(v,d_a,e_a,d_b,e_b))
+                for k in "ab":
+                    triples=[]
+                    for V,Da,Ea,Db,Eb in worlds:
+                        q_a,q_b=F(Da,Ea),F(Db,Eb)
+                        q,d=(q_a,Da) if k=="a" else (q_b,Db)
+                        share=q/(q_a+q_b)
+                        triples.append((V*share/d,share,V*share))
+                    for key,vals in zip(("field_support","voltage_share_support",
+                                         "layer_voltage_v_support"),zip(*triples)):
+                        self.assertEqual(result["fields"][k][key],
+                                         list(map(str,(min(vals),max(vals)))))
 
     def test_pinned_cli_calibration_label(self):
         p=plan([1,2],layer("a",[2,4],[5,9],"CALIBRATION_DERIVED_BOX"))
