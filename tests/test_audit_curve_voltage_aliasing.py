@@ -35,6 +35,28 @@ class VoltageAliasing(TestCase):
                          {"voltage_v": "1/2", "raw_pwl_current_a": "8",
                           "reconstructed_current_a": "0", "raw_minus_reconstructed_a": "8"})
 
+    def test_raw_scientific_aliases_match_exact_report_in_both_directions(self):
+        decimal_v = ["0", "0.5", "1"]
+        decimal_i = ["0", "-0.000000002", "0"]
+        scientific_v = ["0e0", "5E-1", "1.00e+00"]
+        scientific_i = ["0E+0", "-2e-09", "0e0"]
+        for direction in ("UP", "DOWN"):
+            order = slice(None, None, 1 if direction == "UP" else -1)
+            grid = ["0", "1"][order]
+            expected = branch(grid, decimal_v[order], decimal_i[order], direction)
+            actual = branch(grid, scientific_v[order], scientific_i[order], direction)
+            self.assertEqual(actual, expected)
+            self.assertEqual(actual["status"], "PASS")
+            self.assertEqual(actual["max_absolute_distortion_a"], "1/500000000")
+            self.assertEqual(actual["integrated_absolute_distortion_a_v"], "1/1000000000")
+            self.assertEqual(actual["max_absolute_distortion_witness"]["raw_minus_reconstructed_a"],
+                             "-1/500000000")
+
+    def test_frozen_grid_and_gap_still_require_plain_decimals(self):
+        for grid, cap in ((["0", "1e0"], "2"), (["0", "1"], "2e0")):
+            with self.assertRaisesRegex(ValueError, "bounded decimal"):
+                branch(grid, ["0e0", "1e0", "2e0"], ["0e0", "1e0", "0e0"], cap=cap)
+
     def test_missing_nodes_do_not_make_a_measured_endpoint_bridge(self):
         r = branch([0, 4], [0, 1, 2, 3, 4], [0, 2, None, 1, 0])
         self.assertEqual((r["reason"], r["raw_eligible_width_v"], r["reconstructed_width_v"]),
@@ -72,7 +94,7 @@ class VoltageAliasing(TestCase):
             self.assertEqual(r["max_absolute_distortion_a"], str(max(map(abs, residuals))))
 
     def test_pinned_cli_and_no_raw_support(self):
-        plan, trace = fixture([0, 2], [0, 1, 2], [0, 1, 0])
+        plan, trace = fixture([0, 2], ["0e0", "1e0", "2e0"], ["0e0", "1e0", "0e0"])
         with TemporaryDirectory() as tmp:
             pp, tp = Path(tmp, "p.json"), Path(tmp, "t.json")
             pp.write_text(json.dumps(plan))

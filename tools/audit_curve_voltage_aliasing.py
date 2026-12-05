@@ -2,7 +2,8 @@
 """Audit distortion caused solely by reconstructing a frozen voltage grid.
 
 Accepts the same independently pinned plan and raw trace as
-prepare_branch_curve_grid. Interpolate the raw signed currents at grid nodes,
+prepare_branch_curve_grid, including bounded scientific notation for raw V/I.
+Interpolate the raw signed currents at grid nodes,
 then connect adjacent grid nodes only if their entire edge is covered by one
 continuous eligible raw support run. The raw gap cap qualifies RAW edges,
 not the coarse grid step size. No unsupported interval is bridged.
@@ -20,11 +21,11 @@ from pathlib import Path
 
 if __package__:
     from .evaluate_masked_curve_integral import area, eligible_width, interpolate
-    from .prepare_branch_curve_grid import number, pinned, prepare
+    from .prepare_branch_curve_grid import number, pinned, prepare, raw_number
     from .audit_wafer_paired_randomization import _enforce_budget
 else:
     from evaluate_masked_curve_integral import area, eligible_width, interpolate
-    from prepare_branch_curve_grid import number, pinned, prepare
+    from prepare_branch_curve_grid import number, pinned, prepare, raw_number
     from audit_wafer_paired_randomization import _enforce_budget
 
 
@@ -33,7 +34,7 @@ def _branch(aligned, raw):
     cap = number(aligned["max_gap_v"])
     raw_v = [] if raw is None else raw["voltage_v"]
     raw_i = [] if raw is None else raw["current_a"]
-    raw_nodes = [(sign * number(v), None if i is None else number(i))
+    raw_nodes = [(sign * raw_number(v), None if i is None else raw_number(i))
                  for v, i in zip(raw_v, raw_i, strict=True)]
     fine = [(a, b) for a, b in zip(raw_nodes, raw_nodes[1:])
             if a[1] is not None and b[1] is not None and b[0] - a[0] <= cap]
