@@ -58,6 +58,7 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
                 m = merge(roster, ARTIFACT, [reports[i] for i in selected])
                 m["roster_sha256"] = plan["roster_sha256"]
                 a = audit(m, plan)
+                self.assertEqual(audit(m, plan, roster=roster), a)
                 usable = sum(i in selected for i in (0, 1))
                 unsupported = sum(i in selected for i in (0, 2))
                 self.assertEqual(a["coverage"]["usable"], usable)
@@ -110,6 +111,46 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit(merge_copy, plan)
 
+    def test_frozen_roster_rejects_globally_consistent_shard_mutations(self):
+        r, p, q = inputs()
+        m = {**merge(r, ARTIFACT, receipts(q, r)[:1]), "roster_sha256": p["roster_sha256"]}
+        reference = audit(m, p, roster=r)
+        for case in ("swap missing", "wrong query pin", "wrong artifact", "foreign device"):
+            with self.subTest(case=case):
+                forged, plan = deepcopy(m), deepcopy(p)
+                if case == "swap missing":
+                    a, b = [s for s in forged["shards"] if s["report_sha256"] is None]
+                    a["missing_device_ids"], b["missing_device_ids"] = (
+                        b["missing_device_ids"], a["missing_device_ids"])
+                elif case == "wrong query pin":
+                    forged["shards"][0]["queries_sha256"] = "d" * 64
+                elif case == "wrong artifact":
+                    forged["artifact_sha256"] = "d" * 64
+                else:
+                    forged["curves"][0]["device_id"] = "elsewhere"
+                    plan["required"][0]["device_id"] = "elsewhere"
+                self.assertEqual(audit(forged, plan)["coverage"], reference["coverage"])
+                with self.assertRaisesRegex(ValueError, "frozen (shard membership|roster)"):
+                    audit(forged, plan, roster=r)
+
+    def test_frozen_roster_requires_report_to_have_a_delivered_member(self):
+        _, p, singles = inputs()
+        q = [{**singles[0], "rows": singles[0]["rows"] + singles[1]["rows"]}, singles[2]]
+        r = {"artifact_sha256": sha(raw(ARTIFACT)), "shards": [
+            {"queries_sha256": sha(raw(shard)),
+             "device_ids": [row["device_id"] for row in shard["rows"]]}
+            for shard in q]}
+        p["roster_sha256"] = sha(raw(r))
+        m = {**merge(r, ARTIFACT, receipts(q, r)[:1]), "roster_sha256": p["roster_sha256"]}
+        self.assertEqual(audit(m, p, roster=r), audit(m, p))
+        missing = next(s for s in m["shards"] if s["report_sha256"] is None)
+        # Report count still equals received devices (two), but both delivered
+        # devices belong to the other shard. The merge producer forbids empty reports.
+        missing["report_sha256"] = "d" * 64
+        self.assertEqual(audit(m, p)["coverage"]["planned"], 4)
+        with self.assertRaisesRegex(ValueError, "report presence disagrees"):
+            audit(m, p, roster=r)
+
     def test_cli_actual_predict_merge_and_coverage(self):
         r, p, q = inputs()
         with TemporaryDirectory() as tmp:
@@ -143,11 +184,17 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
             self.assertEqual(replay.returncode, 1, replay.stderr)
             (home / "merge").write_bytes(replay.stdout)
             args[3] = sha(replay.stdout)
-            checked = call("audit_frozen_ridge_delivery_coverage.py", *args)
+            checked = call("audit_frozen_ridge_delivery_coverage.py", *args, "--roster", "roster")
             self.assertEqual(checked.returncode, 1, checked.stderr)
             coverage = json.loads(checked.stdout)
             self.assertEqual(coverage["coverage"], json.loads(got.stdout)["coverage"])
             self.assertEqual(coverage["input_verification_scope"], REPLAY_SCOPE)
+            self.assertIs(coverage["frozen_roster_membership_verified"], True)
+            (home / "roster").write_bytes(raw(r) + b"\n")
+            invalid_roster = call("audit_frozen_ridge_delivery_coverage.py", *args, "--roster", "roster")
+            self.assertEqual(invalid_roster.returncode, 2)
+            self.assertIn(b"SHA-256 mismatch", invalid_roster.stderr)
+            self.assertEqual(invalid_roster.stdout, b"")
             receipt = json.loads(replay.stdout)
             for count in (True, 0, 2):
                 mutated = {**receipt, "replayed_shards": count}

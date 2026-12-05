@@ -5,6 +5,8 @@ Provide the pinned merge or exact shard replay output and an independently froze
 {"roster_sha256": "...", "required": [{"device_id": "01", "grid":
 [{"branch": "SET", "voltage": "0"}]}]}.
 Every reconciled device must have at least one explicit required coordinate.
+Pass --roster to verify the receipt's shard/device membership against the frozen
+roster bytes identified by the plan, not only its global coverage counts.
 Pin the plan before inspecting predictions. Pins do not authenticate the sender
 or certify that the model was run or that its predictions are accurate.
 """
@@ -15,10 +17,10 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
     from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
     from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
 
 STATES = ("usable", "unsupported_coordinate", "missing_device")
@@ -103,18 +105,38 @@ def read_merge(merge):
     return grid, curves
 
 
+def check_frozen_roster(merge, curves, roster):
+    shards, owners = read_roster(roster)
+    if roster["artifact_sha256"] != merge["artifact_sha256"]:
+        raise ValueError("receipt artifact differs from frozen roster")
+    if set(curves) != owners.keys():
+        raise ValueError("receipt device IDs differ from frozen roster")
+    receipt_shards = {shard["queries_sha256"]: shard for shard in merge["shards"]}
+    if receipt_shards.keys() != shards.keys():
+        raise ValueError("receipt query shard pins differ from frozen roster")
+    for query, members in shards.items():
+        shard = receipt_shards[query]
+        absent = {key for key in members if curves[key] is None}
+        if absent != set(shard["missing_device_ids"]):
+            raise ValueError("receipt missing devices disagree with frozen shard membership")
+        if (shard["report_sha256"] is not None) != bool(members - absent):
+            raise ValueError("receipt report presence disagrees with frozen shard membership")
+
+
 def summarize(counts):
     total = counts.total()
     return {"planned": total, **{k: counts[k] for k in STATES},
             "usable_fraction": str(Fraction(counts["usable"], total))}
 
 
-def audit(merge, plan):
+def audit(merge, plan, *, roster=None):
     """Audit parsed pin-verified documents; all requested cells contribute once."""
     grid, curves = read_merge(merge)
     fields(plan, {"roster_sha256", "required"})
     if plan["roster_sha256"] != merge["roster_sha256"]:
         raise ValueError("required-use plan references a different shard roster")
+    if roster is not None:
+        check_frozen_roster(merge, curves, roster)
     by_branch, by_device, seen = defaultdict(Counter), [], set()
     for row in items(plan["required"], len(curves), len(curves)):
         fields(row, {"device_id", "grid"})
@@ -151,13 +173,25 @@ def main(argv=None):
     for name in ("merge", "plan"):
         parser.add_argument(name, type=Path)
         parser.add_argument(f"--expected-{name}-sha256", required=True)
+    parser.add_argument("--roster", type=Path,
+                        help="verify shard membership against this plan-pinned frozen roster")
     args = parser.parse_args(argv)
     try:
-        result = audit(pinned(args.merge, args.expected_merge_sha256),
-                       pinned(args.plan, args.expected_plan_sha256))
+        merge = pinned(args.merge, args.expected_merge_sha256)
+        plan = pinned(args.plan, args.expected_plan_sha256)
+        if args.roster is not None:
+            fields(plan, {"roster_sha256", "required"})
+            roster = pinned(args.roster, plan["roster_sha256"])
+            # Explicit JSON null is malformed, not equivalent to omitting --roster.
+            fields(roster, {"artifact_sha256", "shards"})
+        else:
+            roster = None
+        result = audit(merge, plan, roster=roster)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"Ridge delivery coverage unavailable: {exc}\n")
     result.update(merge_sha256=args.expected_merge_sha256, plan_sha256=args.expected_plan_sha256)
+    if args.roster is not None:
+        result["frozen_roster_membership_verified"] = True
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["status"] == "COMPLETE" else 1
 
