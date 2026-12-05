@@ -6,6 +6,8 @@ review trigger, not proof of duplicate acquisition or shared device identity.
 Neither this fingerprint nor a recorded gap establishes physical aperture.
 The optional required window checks capture coverage in the supplied time
 origin; it cannot infer or reconcile clock epochs across files.
+Use --require-pass when admitting traces: HOLD exits 1 after printing the
+audit receipt, whereas malformed or mismatched evidence exits 2 without it.
 """
 import argparse
 import csv
@@ -103,10 +105,20 @@ def audit(inputs, gap_limit, nominal_resolution=None, *, required_window=None):
     aliases = sorted(sorted(ids) for ids in groups.values() if len(ids) > 1)
     rebased = sorted(sorted(ids) for ids in relative_groups.values()
                      if len({reports[name]["canonical_trace_sha256"] for name in ids}) > 1)
+    holds = {}
+    if aliases:
+        holds["EXACT_CANONICAL_ALIAS"] = aliases
+    if rebased:
+        holds["TIME_ORIGIN_ALIAS"] = rebased
+    gap_failures = sorted(name for name, report in reports.items() if not report["gap_limit_met"])
+    uncovered = sorted(name for name, report in reports.items() if report["required_window_covered"] is False)
+    if gap_failures:
+        holds["RECORDED_GAP_EXCEEDS_LIMIT"] = gap_failures
+    if uncovered:
+        holds["REQUIRED_WINDOW_NOT_COVERED"] = uncovered
     return {"scope":"STORED_TIMESTAMP_GAPS_AND_EXACT_TVI_ALIASES_NOT_APERTURE_OR_INDEPENDENCE",
-            "status":"HOLD" if aliases or rebased or any(not r["gap_limit_met"] or r["required_window_covered"] is False
-                                             for r in reports.values())
-                       else "RECORDED_CADENCE_OK",
+            "status":"HOLD" if holds else "RECORDED_CADENCE_OK",
+            "hold_reasons": holds,
             "declared_max_gap_s":str(gap_limit),
             "required_window_s":None if required_window is None else list(map(str, required_window)),
             "nominal_instrument_resolution_s":None if nominal_resolution is None else str(nominal_resolution),
@@ -121,6 +133,8 @@ def main():
     p.add_argument("--nominal-resolution-s")
     p.add_argument("--required-time-window-s", nargs=2, metavar=("START", "END"),
                    help="required recorded coverage in the declared timestamp origin")
+    p.add_argument("--require-pass", action="store_true",
+                   help="exit 1 on HOLD after emitting the audit receipt (default: report only)")
     a = p.parse_args()
     try:
         if len(a.trace)>MAX_TRACES:
@@ -140,7 +154,7 @@ def main():
     except (ValueError,OSError,csv.Error) as exc:
         p.exit(2,f"{p.prog}: {exc}\n")
     print(json.dumps(result,indent=2,sort_keys=True))
-    return 0
+    return int(a.require_pass and result["status"] != "RECORDED_CADENCE_OK")
 
 
 if __name__ == "__main__":

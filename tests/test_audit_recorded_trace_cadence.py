@@ -104,3 +104,33 @@ class RecordedCadenceTest(unittest.TestCase):
             result=subprocess.run(args,capture_output=True,text=True)
             self.assertEqual(result.returncode,2)
             self.assertFalse(result.stdout)
+
+    def test_gate_exits_after_reporting_all_holds_and_preserves_input_errors(self):
+        with tempfile.TemporaryDirectory() as unt:
+            directory = Path(unt)
+            prefix = [sys.executable, "tools/audit_recorded_trace_cadence.py", "--require-pass"]
+            shifted = b"time_s,voltage_v,current_a\n2,0,0\n2.00000008,.2,.1\n2.00000016,.2,.2\n"
+            def trace(name, data):
+                path = directory / (name + ".csv")
+                path.write_bytes(data)
+                return ["--trace", name, str(path), item(name, data)[1]]
+
+            base = prefix + trace("a", TRACE) + ["--max-recorded-gap-s", "8e-8",
+                                                 "--required-time-window-s", "0", "1.6e-7"]
+            good = subprocess.run(base, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(good.stdout)["hold_reasons"], {})
+            all_holds = base + trace("b", ALIAS) + trace("shift", shifted) + [
+                "--max-recorded-gap-s", "7.9e-8"]
+            held = subprocess.run(all_holds, capture_output=True, text=True)
+            self.assertEqual(held.returncode, 1)
+            self.assertEqual(json.loads(held.stdout)["hold_reasons"], {
+                "EXACT_CANONICAL_ALIAS": [["a", "b"]],
+                "TIME_ORIGIN_ALIAS": [["a", "b", "shift"]],
+                "RECORDED_GAP_EXCEEDS_LIMIT": ["a", "b", "shift"],
+                "REQUIRED_WINDOW_NOT_COVERED": ["shift"],
+            })
+            for bad_trace in (trace("x", TRACE)[:-1] + ["0" * 64],
+                              trace("reset", TRACE.replace(b"1.6e-7", b"0"))):
+                bad = subprocess.run(base + bad_trace, capture_output=True, text=True)
+                self.assertEqual(bad.returncode, 2)
+                self.assertEqual(bad.stdout, "")
