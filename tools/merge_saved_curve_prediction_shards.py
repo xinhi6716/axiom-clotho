@@ -3,6 +3,9 @@
 
 Pass roster.json and the fitted artifact, plus any --report PATH SHA256 pairs.
 The roster has artifact_sha256 and shards [{queries_sha256,device_ids}].
+Supply one --query PATH SHA256 for every roster shard to independently
+check the roster against pinned query bytes, even when reports are missing.
+This does not run predictions or verify prediction arithmetic.
 Pins must come from a trusted external record. Passing checks establishes
 roster coverage and byte agreement, not how the pinned numbers were generated.
 The JSON receipt must fit the pinned byte limit of the downstream audit.
@@ -15,11 +18,11 @@ import sys
 
 if __package__:
     from .predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, read_artifact, saved_number,
+        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, query_number, read_artifact, saved_number,
     )
 else:
     from predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, read_artifact, saved_number,
+        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, query_number, read_artifact, saved_number,
     )
 
 MAX_SHARDS = 32
@@ -47,6 +50,32 @@ def read_roster(plan):
             raise ValueError("frozen roster device limit exceeded")
         shards[key] = set(ids)
     return shards, owners
+
+
+def verify_query_roster(plan, artifact, inputs):
+    """Check owner identity for all frozen input shards, even unreported ones."""
+    shards, _ = read_roster(plan)
+    names, _, _ = read_artifact(artifact)
+    seen = set()
+    for pin, queries in inputs:
+        if not match(pin, PIN) or pin not in shards or pin in seen:
+            raise ValueError("unexpected or repeated query SHA-256 for roster verification")
+        seen.add(pin)
+        fields(queries, {"features", "rows"})
+        if queries["features"] != names:
+            raise ValueError("query feature order or identity does not match saved artifact")
+        expected = shards[pin]
+        ids = set()
+        for row in items(queries["rows"], len(expected), len(expected)):
+            fields(row, {"device_id", "x"})
+            device = row["device_id"]
+            if not match(device, IDENT) or device not in expected or device in ids:
+                raise ValueError("query devices do not match frozen shard roster")
+            ids.add(device)
+            for value in items(row["x"], len(names), len(names)):
+                query_number(value)
+    if seen != shards.keys():
+        raise ValueError("query roster verification requires every frozen query shard")
 
 
 def merge(plan, artifact, reports):
@@ -120,13 +149,22 @@ def main(argv=None):
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--expected-roster-sha256", required=True)
     parser.add_argument("--report", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[])
+    parser.add_argument("--query", action="append", nargs=2, metavar=("PATH", "SHA256"),
+                        default=[], help="Check pinned query roster; provide every frozen shard.")
     a = parser.parse_args(argv)
     try:
         if len(a.report) > MAX_SHARDS:
             raise ValueError("prediction report limit exceeded")
+        if len(a.query) > MAX_SHARDS:
+            raise ValueError("query roster verification shard limit exceeded")
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
-        result = merge(plan, pinned(a.artifact, plan["artifact_sha256"]),
+        artifact = pinned(a.artifact, plan["artifact_sha256"])
+        if a.query:
+            verify_query_roster(plan, artifact, (
+                (pin, pinned(Path(path), pin)) for path, pin in a.query
+            ))
+        result = merge(plan, artifact,
                        ((pin, pinned(Path(path), pin)) for path, pin in a.report))
         result["roster_sha256"] = a.expected_roster_sha256
         serialized = serialize_receipt(result)

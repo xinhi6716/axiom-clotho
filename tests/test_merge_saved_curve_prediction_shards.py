@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tools.merge_saved_curve_prediction_shards import MAX_BYTES, merge, serialize_receipt
+from tools.merge_saved_curve_prediction_shards import MAX_BYTES, merge, serialize_receipt, verify_query_roster
 from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -113,6 +113,32 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate device"):
             merge(corrupt, ARTIFACT, [])
 
+    def test_query_preflight_checks_denominator_of_absent_shard(self):
+        plan, qs = fixture()
+        incoming = reports(plan, qs)
+        docs = [(digest(raw(q)), q) for q in qs]
+        verify_query_roster(plan, ARTIFACT, docs[::-1])
+        misleading = deepcopy(plan)
+        misleading["shards"][1]["device_ids"] = ["unrelated-device"]
+        # Reconciliation alone can only see the roster's claim, because the
+        # report for that shard has not arrived.
+        legacy = merge(misleading, ARTIFACT, incoming[:1])
+        self.assertEqual(legacy["status"], "HOLD")
+        self.assertEqual(legacy["curves"][-1]["device_id"], "unrelated-device")
+        with self.assertRaisesRegex(ValueError, "query devices"):
+            verify_query_roster(misleading, ARTIFACT, docs)
+        with self.assertRaisesRegex(ValueError, "every frozen query shard"):
+            verify_query_roster(plan, ARTIFACT, docs[:1])
+        with self.assertRaisesRegex(ValueError, "repeated query"):
+            verify_query_roster(plan, ARTIFACT, docs + docs[:1])
+        bad_features = {**docs[0][1], "features": ["different"]}
+        with self.assertRaisesRegex(ValueError, "feature order"):
+            verify_query_roster(plan, ARTIFACT, [(docs[0][0], bad_features), docs[1]])
+        bad_value = deepcopy(docs[0][1])
+        bad_value["rows"][0]["x"] = [False]
+        with self.assertRaises(ValueError):
+            verify_query_roster(plan, ARTIFACT, [(docs[0][0], bad_value), docs[1]])
+
     def test_receipt_budget_counts_escaped_bytes_and_final_newline(self):
         obj = {"metadata": "±"}
         expected = raw(obj)
@@ -188,6 +214,22 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
             hold = cli(tool, *args, *chosen[1])
             self.assertEqual(hold.returncode, 1, hold.stderr)
             self.assertEqual(json.loads(hold.stdout)["status"], "HOLD")
+            verification = [part for i, q in enumerate(qs)
+                            for part in ("--query", f"query-{i}", digest(raw(q)))]
+            for prefix in ([], chosen[0], chosen[0] + chosen[1]):
+                verified = cli(tool, *args, *prefix, *verification)
+                legacy = cli(tool, *args, *prefix)
+                self.assertEqual((verified.returncode, verified.stdout),
+                                 (legacy.returncode, legacy.stdout), verified.stderr)
+            omitted = cli(tool, *args, *chosen[0], *verification[:3])
+            self.assertEqual(omitted.returncode, 2)
+            self.assertEqual(omitted.stdout, "")
+            self.assertIn("every frozen query shard", omitted.stderr)
+            (home / "query-1").write_bytes(raw(qs[1]) + b" ")
+            bad_query = cli(tool, *args, *chosen[0], *verification)
+            self.assertEqual(bad_query.returncode, 2)
+            self.assertEqual(bad_query.stdout, "")
+            self.assertIn("SHA-256 mismatch", bad_query.stderr)
             bad = cli(tool, *args, *chosen[1][:-1], "f" * 64)
             self.assertEqual(bad.returncode, 2)
             self.assertEqual(bad.stdout, "")
