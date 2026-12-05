@@ -6,6 +6,9 @@ the realized voltage to the closed predictive interval. This tool bounds
 the paired score, not event probability or coverage of future devices.
 Sharp aggregate bounds assume each device/branch event can vary separately
 within its own observed bracket. Use null to declare unavailable support.
+With --distinguish-hold, exit 0 means complete, 1 means valid but
+unresolved, and 2 means invalid. Without it both incomplete and invalid
+exit 2 as before; a valid unresolved result still emits its full receipt.
 """
 import argparse
 from collections import defaultdict
@@ -145,6 +148,8 @@ def main(argv=None):
     for name in ("design", "evidence"):
         parser.add_argument(name, type=Path)
         parser.add_argument(f"--expected-{name}-sha256", required=True)
+    parser.add_argument("--distinguish-hold", action="store_true",
+                        help="return 1 for valid unresolved evidence instead of the legacy 2")
     args = parser.parse_args(argv)
     try:
         result = evaluate_pinned(_pinned(args.design, args.expected_design_sha256),
@@ -153,7 +158,7 @@ def main(argv=None):
         parser.exit(2, f"{parser.prog}: {exc}\n")
     result.update(design_sha256=args.expected_design_sha256, evidence_sha256=args.expected_evidence_sha256)
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] == "PASS" else 2
+    return 0 if result["status"] == "PASS" else (1 if args.distinguish_hold else 2)
 
 
 if __name__ == "__main__":

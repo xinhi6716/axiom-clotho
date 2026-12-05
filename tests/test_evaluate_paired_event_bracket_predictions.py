@@ -89,6 +89,49 @@ class PairedEventTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate_pinned(design, bad)
 
+    def test_cli_distinguishes_valid_unresolved_evidence_from_invalid(self):
+        cli = Path(__file__).resolve().parents[1] / "tools" / "evaluate_paired_event_bracket_predictions.py"
+        design = {"alpha": "1/2", "rows": [
+            {"device": "d1", "branch": "SET", "candidate": [1, 3], "baseline": [0, 4]},
+            {"device": "d2", "branch": "SET", "candidate": [1, 3], "baseline": [0, 4]},
+        ]}
+        evidence = {"rows": [
+            {"device": "d1", "branch": "SET", "observed": [0, 4]},
+            {"device": "d2", "branch": "SET", "observed": None},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            left, right = Path(tmp, "design"), Path(tmp, "evidence")
+            left.write_text(json.dumps(design), encoding="utf-8")
+            def run(value, *, split=True, bad_pin=False):
+                right.write_text(json.dumps(value), encoding="utf-8")
+                args = [sys.executable, str(cli), str(left), str(right),
+                        "--expected-design-sha256", sha256(left.read_bytes()).hexdigest(),
+                        "--expected-evidence-sha256",
+                        ("0"*64 if bad_pin else sha256(right.read_bytes()).hexdigest())]
+                if split:
+                    args.append("--distinguish-hold")
+                return subprocess.run(args, capture_output=True, text=True)
+
+            hold, legacy = run(evidence), run(evidence, split=False)
+            self.assertEqual(legacy.returncode, 2, legacy.stderr)
+            self.assertEqual(hold.returncode, 1, hold.stderr)
+            self.assertEqual(hold.stdout, legacy.stdout)
+            report = json.loads(hold.stdout)
+            self.assertEqual(report["status"], "HOLD")
+            self.assertEqual(report["planned_devices"], 2)
+            self.assertEqual(report["paired_devices"], 1)
+            self.assertIsNone(report[MARGIN])
+            self.assertNotEqual(report["evidence_sha256"], "0"*64)
+
+            for invalid in (run(evidence, bad_pin=True), run({"rows": evidence["rows"][:1]})):
+                self.assertEqual(invalid.returncode, 2)
+                self.assertEqual(invalid.stdout, "")
+
+            evidence["rows"][1]["observed"] = [0, 4]
+            complete = run(evidence)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
+            self.assertEqual(json.loads(complete.stdout)[MARGIN], ["-2", "2"])
+
     def test_cli_two_sha_pins(self):
         cli = Path(__file__).resolve().parents[1] / "tools" / "evaluate_paired_event_bracket_predictions.py"
         d = row()
