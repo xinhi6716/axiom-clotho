@@ -93,6 +93,45 @@ class TestLandmarkOffset(unittest.TestCase):
                     row[key] = sorted((rng.randint(-7, 7), rng.randint(-7, 7)))
             self.assertEqual(audit(doc)["common_offset_s"], brute(doc))
 
+    def test_frozen_order_rejects_individually_matching_reversed_landmarks(self):
+        p = fixture()
+        p["landmark_ids"].reverse()
+        self.assertEqual(audit(p)["status"], "CONSISTENT")
+        p["minimum_landmark_separation_s"] = 0
+        out = audit(p)
+        self.assertIsNone(out["common_offset_s"])
+        self.assertFalse(out["within_channel_order_compatible"])
+
+    def test_ordered_offset_support_against_direct_enumeration(self):
+        r = Random(2046)
+        for _ in range(240):
+            doc = fixture((-5, 5))
+            doc["landmark_ids"] += ["z"]
+            doc["landmarks"] += [{"landmark_id":"z"}]
+            gap = r.randint(0, 2)
+            doc["minimum_landmark_separation_s"] = gap
+            ds, rs = [], []
+            for row in doc["landmarks"]:
+                for k, dest in (("drive_time_s", ds), ("reference_time_s", rs)):
+                    lo, hi = sorted((r.randint(-5,5),r.randint(-5,5)))
+                    row[k] = [lo,hi]
+                    dest.append(range(lo,hi+1))
+            admissible = sorted({delta for delta in range(-5,6) for d in product(*ds)
+                                 if all(d[i+1]-d[i]>=gap for i in range(2))
+                                 and all(d[i]-delta in rs[i] for i in range(3))})
+            value = [str(admissible[0]),str(admissible[-1])] if admissible else None
+            self.assertEqual(audit(doc)["common_offset_s"], value)
+
+    def test_calibrated_pair_applies_the_frozen_separation_gate(self):
+        from test_audit_wgfmu_calibrated_terminal_pair import fixture as pair_fixture, run
+        p,c,t = pair_fixture()
+        p["landmark_plan"]["minimum_landmark_separation_s"] = "7"
+        out = run(p,c,t)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertIsNone(out["clock"]["common_offset_s"])
+        self.assertFalse(out["clock"]["within_channel_order_compatible"])
+        self.assertNotIn("contrast_b_minus_a_v", out)
+
     def test_cli_verifies_both_receipts_and_holds_on_mutation(self):
         doc = fixture()
         data = {"landmarks": doc.pop("landmarks")}

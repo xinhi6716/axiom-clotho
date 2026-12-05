@@ -112,7 +112,9 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     lo_b, hi_b = _interval(plan["aperture_b_s"])
     if not lo_a < hi_a <= lo_b < hi_b:
         raise ValueError("require positive, ordered, nonoverlapping apertures")
-    _schema(plan["landmark_plan"], "prior_offset_s drive_support_s reference_support_s landmark_ids")
+    lm_plan = plan["landmark_plan"]
+    if type(lm_plan) is not dict or lm_plan.keys() not in (deskew.PLAN, deskew.PLAN | {deskew.ORDER}):
+        raise ValueError("invalid frozen landmark plan fields")
     targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
     drop = _interval(plan["path_drop_v"])
     drift = (_interval(plan["path_drop_change_b_minus_a_v"]) if differential

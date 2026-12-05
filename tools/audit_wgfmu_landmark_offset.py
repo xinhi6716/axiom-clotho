@@ -10,7 +10,9 @@ translation model; all landmarks have to support the *same* offset.
 This is exact for the supplied interval-only constraints, not a proof of
 clock synchronization, negligible drift, or validity between landmarks.
 The measured supports constrain landmark times only, not arbitrary future
-measurement transfer.
+measurement transfer. The optional frozen minimum separation interprets
+landmark_ids as acquisition order and requires one sequence of latent
+landmark times respecting that separation on both clocks.
 
 CLI takes a separately pinned plan (all audit keys except landmarks) and
 receipt (only landmarks), preserving independently frozen enrollment.
@@ -28,6 +30,7 @@ else:
 
 
 PLAN = {"prior_offset_s", "drive_support_s", "reference_support_s", "landmark_ids"}
+ORDER = "minimum_landmark_separation_s"
 FIELDS = {"landmark_id", "drive_time_s", "reference_time_s"}
 ID = re.compile(r"[A-Za-z0-9_.:-]{1,80}\Z")
 MAX_LANDMARKS = 4096
@@ -55,7 +58,8 @@ def _out(a, b):
 
 def audit(payload):
     """Return the exact feasible offset interval, or HOLD if it is empty."""
-    if type(payload) is not dict or payload.keys() != PLAN | {"landmarks"}:
+    base = PLAN | {"landmarks"}
+    if type(payload) is not dict or payload.keys() not in (base, base | {ORDER}):
         raise ValueError("unexpected landmark certificate fields")
     prior = _bound(payload["prior_offset_s"], "prior offset")
     drive = _bound(payload["drive_support_s"], "drive support")
@@ -68,7 +72,7 @@ def audit(payload):
     roster = list(map(_name, ids))
     if len(set(roster)) != len(roster):
         raise ValueError("repeated landmark in frozen roster")
-    seen = {}
+    seen, times = {}, {}
     for row in rows:
         if type(row) is not dict or row.keys() != FIELDS:
             raise ValueError("unexpected paired landmark fields")
@@ -81,16 +85,40 @@ def audit(payload):
             raise ValueError("landmark interval extends outside measured channel support")
         lo, hi = d[0]-r[1], d[1]-r[0]
         budget(lo, hi)
-        seen[key] = lo, hi
+        seen[key], times[key] = (lo, hi), (d, r)
     if set(seen) != set(roster):
         raise ValueError("observed landmarks differ from frozen roster")
 
     low = max(prior[0], *(seen[k][0] for k in roster))
     high = min(prior[1], *(seen[k][1] for k in roster))
-    feasible = _out(low, high)
+    extra = {}
+    ordered = True
+    if ORDER in payload:
+        gap = number(payload[ORDER])
+        if gap < 0:
+            raise ValueError("minimum landmark separation must be nonnegative")
+        # Subtract j*gap so constraints are weak ordering. For each j the
+        # largest previous drive and ref lows determine its earliest time.
+        prefix_d = prefix_r = None
+        order_low, order_high = low, high
+        for j, key in enumerate(roster):
+            (dl, dh), (rl, rh) = times[key]
+            shift = j * gap
+            dl, dh, rl, rh = dl-shift, dh-shift, rl-shift, rh-shift
+            prefix_d = dl if prefix_d is None else max(prefix_d, dl)
+            prefix_r = rl if prefix_r is None else max(prefix_r, rl)
+            ordered = ordered and prefix_d <= dh and prefix_r <= rh
+            order_low = max(order_low, prefix_d-rh)
+            order_high = min(order_high, dh-prefix_r)
+            budget(order_low, order_high)
+        extra = {ORDER:str(gap), "within_channel_order_compatible":ordered,
+                 "order_tight_lower_s":str(order_low), "order_tight_upper_s":str(order_high)}
+        low, high = order_low, order_high
+    feasible = _out(low, high) if ordered else None
     return {
         "status": "CONSISTENT" if feasible is not None else "HOLD",
         "scope": SCOPE,
+        **extra,
         "common_offset_s": feasible,
         "prior_offset_s": _out(*prior),
         # Endpoints retained separately even for an empty intersection.
@@ -127,7 +155,7 @@ def main(argv=None):
     try:
         plan = _read_pin(a.plan, a.expected_plan_sha256)
         data = _read_pin(a.receipt, a.expected_receipt_sha256)
-        if type(plan) is not dict or plan.keys() != PLAN:
+        if type(plan) is not dict or plan.keys() not in (PLAN, PLAN | {ORDER}):
             raise ValueError("invalid plan fields")
         if type(data) is not dict or data.keys() != {"landmarks"}:
             raise ValueError("invalid paired observation fields")
