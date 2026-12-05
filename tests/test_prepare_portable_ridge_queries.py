@@ -36,7 +36,7 @@ class CompileQueriesTest(unittest.TestCase):
         self.model = json.dumps(ARTIFACT).encode()
         self.artifact.write_bytes(self.model)
 
-    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None, output=None, bom=False):
+    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None, output=None, bom=False, replayable=False):
         self.csv.write_bytes(raw)
         cmd = [sys.executable, str(COMPILER), str(self.artifact), str(self.csv),
                "--expected-artifact-sha256", model_pin or digest(self.model),
@@ -47,6 +47,8 @@ class CompileQueriesTest(unittest.TestCase):
             cmd += ["--output", str(output)]
         if bom:
             cmd += ["--allow-utf8-bom"]
+        if replayable:
+            cmd += ["--require-replayable"]
         return subprocess.run(cmd, check=False, capture_output=True)
 
     def test_end_to_end_preserves_numeric_text_and_query_identity(self):
@@ -132,6 +134,50 @@ class CompileQueriesTest(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (2, b""))
         self.assertFalse(missing.parent.exists())
         self.assertEqual(list(self.queries.parent.glob(".clotho-query-*")), [])
+
+    def test_replay_preflight_preserves_exact_query_bytes_and_atomic_mode(self):
+        raw = b"device_id,P,p\n0001,2.0e+1,1/3\n"
+        legacy = self.compile(raw)
+        checked = self.compile(raw, replayable=True)
+        self.assertEqual((checked.returncode, checked.stdout), (0, legacy.stdout), checked.stderr)
+        checked = self.compile(raw, output=self.queries, replayable=True)
+        self.assertEqual((checked.returncode, checked.stdout), (0, b""), checked.stderr)
+        self.assertEqual(self.queries.read_bytes(), legacy.stdout)
+
+    def test_replay_preflight_withholds_valid_input_whose_receipt_exceeds_cap(self):
+        artifact = {
+            "format": "MASKED_RIDGE_BRANCH_WEIGHTS_V1",
+            "features": [{"name": "power", "scale": "1"}],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(48)],
+            "weights": [{"intercept": "0", "coefficients": [f"1/{10**590 + 1}"]}] * 48,
+        }
+        self.model = json.dumps(artifact).encode()
+        self.artifact.write_bytes(self.model)
+        raw = b"device_id,power\n" + b"".join(f"owner-{i},1\n".encode() for i in range(180))
+        self.assertEqual(self.compile(raw).returncode, 0)
+        for destination in (None, self.queries):
+            with self.subTest(destination=destination):
+                checked = self.compile(raw, output=destination, replayable=True)
+                self.assertEqual((checked.returncode, checked.stdout), (2, b""))
+                self.assertIn(b"smaller query shards", checked.stderr)
+                self.assertFalse(self.queries.exists())
+                self.assertEqual(list(self.queries.parent.glob(".clotho-query-*")), [])
+
+    def test_replay_preflight_rejects_arithmetic_overflow_even_for_small_batch(self):
+        artifact = {
+            "format": "MASKED_RIDGE_BRANCH_WEIGHTS_V1",
+            "features": [{"name": "power", "scale": f"1/{10**600 + 1}"}],
+            "grid": [{"branch": "up", "voltage": "0"}],
+            "weights": [{"intercept": "0", "coefficients": [str(10**600)]}],
+        }
+        self.model = json.dumps(artifact).encode()
+        self.artifact.write_bytes(self.model)
+        raw = b"device_id,power\nowner,1\n"
+        self.assertEqual(self.compile(raw).returncode, 0)
+        checked = self.compile(raw, replayable=True, output=self.queries)
+        self.assertEqual((checked.returncode, checked.stdout), (2, b""))
+        self.assertIn(b"arithmetic budget", checked.stderr)
+        self.assertFalse(self.queries.exists())
 
     def test_invalid_batch_does_not_publish_new_name(self):
         result = self.compile(b"device_id,P,p\na,0,NaN\n", output=self.queries)

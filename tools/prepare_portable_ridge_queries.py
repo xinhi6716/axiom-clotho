@@ -9,7 +9,10 @@ original bytes (including the BOM) remain covered by the CSV pin.
 Use --output to publish a query file atomically to a new path without
 overwriting a previous batch. Without it, emit query JSON on stdout; shell
 redirection can truncate an existing file before this program checks the pins.
-Pin the resulting query file separately for prediction.
+Pin the resulting query file separately for prediction. Use
+--require-replayable before freezing a batch to run the exact saved predictor
+without retaining a prediction receipt. This checks its arithmetic and output
+byte budget, not the model's accuracy, observed support, or split independence.
 """
 import argparse
 import csv
@@ -23,11 +26,11 @@ import tempfile
 
 if __package__:
     from .predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, match, pinned, query_number, read_artifact, read_bounded,
+        IDENT, MAX_BYTES, PIN, match, pinned, predict_saved, query_number, read_artifact, read_bounded,
     )
 else:
     from predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, match, pinned, query_number, read_artifact, read_bounded,
+        IDENT, MAX_BYTES, PIN, match, pinned, predict_saved, query_number, read_artifact, read_bounded,
     )
 
 
@@ -97,6 +100,8 @@ def main(argv=None):
     parser.add_argument("--id-column", default="device_id")
     parser.add_argument("--allow-utf8-bom", action="store_true",
                         help="accept the optional leading UTF-8 signature without changing raw pinning")
+    parser.add_argument("--require-replayable", action="store_true",
+                        help="check exact prediction arithmetic and receipt size before publishing")
     parser.add_argument("--output", type=Path, help="publish to a new path; refuse replacement")
     args = parser.parse_args(argv)
     try:
@@ -109,6 +114,12 @@ def main(argv=None):
         output = (json.dumps(queries, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
         if len(output) > MAX_BYTES:
             raise ValueError("query JSON exceeds predictor input byte limit")
+        if args.require_replayable:
+            predict_saved(
+                artifact, queries,
+                receipt_pins={"artifact_sha256": args.expected_artifact_sha256,
+                              "queries_sha256": sha256(output).hexdigest()},
+            )
         if args.output is not None:
             write_new_output(args.output, output)
     except (OSError, ValueError, ArithmeticError, RecursionError, csv.Error) as exc:
