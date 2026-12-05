@@ -15,6 +15,15 @@ export contract, not configured measurement points or a count inferred by
 this auditor. The roster has one mode per channel/event. Matching counts
 and ordinals attest ledger consistency, not native bytes, values, timing,
 adapter correctness, or physical acquisition.
+
+Optional global validation: set the pinned plan's index_basis to
+CHANNEL_MODE_GLOBAL and provide native_start_index for every event. The
+ledger adds native_point_index as its fifth column and must preserve the
+actual returned channel/mode index, not recompute it from event labels.
+Each row must satisfy native_point_index == native_start_index + point_index.
+Expected ranges cannot overlap on the same channel/mode axis; gaps are
+allowed for events not in the scoped plan. --require-native-axis rejects
+legacy plans when the independent global binding is required.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -31,6 +40,8 @@ else:
     from audit_paired_current_dwell import unique_fields
 
 FIELDS = ("channel_id", "event_index", "export_mode", "point_index")
+NATIVE_FIELDS = FIELDS + ("native_point_index",)
+NATIVE_BASIS = "CHANNEL_MODE_GLOBAL"
 PLAN_FIELDS = (set(FIELDS) - {"point_index"}) | {"returned_rows"}
 MAX_ROWS = 10_000
 MAX_BYTES = 1_000_000
@@ -60,58 +71,81 @@ def _identity(channel, event, mode):
 
 def _plan(raw):
     payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
-    if (type(payload) is not dict or payload.keys() != {"events"} or
+    if (type(payload) is not dict or payload.keys() not in ({"events"}, {"events", "index_basis"}) or
             type(payload["events"]) is not list or not 1 <= len(payload["events"]) <= MAX_ROWS):
         raise ValueError("invalid frozen export roster")
+    native = "index_basis" in payload
+    if native and payload["index_basis"] != NATIVE_BASIS:
+        raise ValueError("invalid native index basis")
+    event_fields = PLAN_FIELDS | {"native_start_index"} if native else PLAN_FIELDS
     expected = {}
+    ranges = defaultdict(list)
     total = 0
     for item in payload["events"]:
-        if type(item) is not dict or item.keys() != PLAN_FIELDS:
+        if type(item) is not dict or item.keys() != event_fields:
             raise ValueError("invalid frozen event fields")
         mode = item["export_mode"]
         key = _identity(item["channel_id"], item["event_index"], mode)
         count = item["returned_rows"]
         if key in expected or type(count) is not int or not 1 <= count <= MAX_ROWS:
             raise ValueError("duplicate frozen event or invalid returned_rows")
-        expected[key] = mode, count
+        start = item.get("native_start_index")
+        if native:
+            if type(start) is not int or not 0 <= start <= MAX_INDEX - count + 1:
+                raise ValueError("invalid native_start_index or native range")
+            ranges[(key[0], mode)].append((start, start + count))
+        expected[key] = mode, count, start
         total += count
         if total > MAX_ROWS:
             raise ValueError("frozen returned-row budget exceeded")
-    return expected
+    for intervals in ranges.values():
+        ordered = sorted(intervals)
+        if any(end > next_start for (_, end), (next_start, _) in zip(ordered, ordered[1:])):
+            raise ValueError("overlapping frozen native ranges on a channel/mode axis")
+    return expected, native
 
 
-def _rows(raw):
+def _rows(raw, native):
     reader = csv.reader(StringIO(raw.decode("utf-8"), newline=""), strict=True)
-    if next(reader, None) != list(FIELDS):
+    fields = NATIVE_FIELDS if native else FIELDS
+    if next(reader, None) != list(fields):
         raise ValueError("unexpected export ledger header")
     observed = defaultdict(Counter)
+    native_indices = defaultdict(Counter)
     count = 0
     for count, row in enumerate(reader, 1):
         if count > MAX_ROWS:
             raise ValueError("observed returned-row budget exceeded")
-        if len(row) != len(FIELDS):
+        if len(row) != len(fields):
             raise ValueError("invalid export ledger row")
-        channel, event, mode, point = row
+        channel, event, mode, point = row[:4]
         if not INDEX.fullmatch(event) or not INDEX.fullmatch(point):
             raise ValueError("noncanonical event_index or point_index")
         key = _identity(channel, int(event), mode)
         observed[(*key, mode)][int(point)] += 1
-    return observed, count
+        if native:
+            if not INDEX.fullmatch(row[4]):
+                raise ValueError("noncanonical native_point_index")
+            native_indices[(*key, mode)][(int(point), int(row[4]))] += 1
+    return observed, count, native_indices
 
 
-def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256):
+def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *, require_native_axis=False):
     _pin(ledger, expected_ledger_sha256, "ledger")
     _pin(roster, expected_roster_sha256, "roster")
-    expected = _plan(roster)
-    observed, total_rows = _rows(ledger)
+    expected, native = _plan(roster)
+    if require_native_axis and not native:
+        raise ValueError("required frozen native index basis is absent")
+    observed, total_rows, native_indices = _rows(ledger, native)
     found = defaultdict(set)
     for channel, event, mode in observed:
         found[(channel, event)].add(mode)
     missing = sorted(expected.keys() - found.keys())
     unexpected = sorted(found.keys() - expected.keys())
     mismatched_modes, mismatched_counts, mismatched_points, duplicates = [], [], [], []
+    native_mismatches = []
     for key in sorted(expected.keys() & found.keys()):
-        mode, count = expected[key]
+        mode, count, start = expected[key]
         modes = sorted(found[key])
         if modes != [mode]:
             mismatched_modes.append([*key, mode, modes])
@@ -122,6 +156,10 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256):
         actual_count = sum(points.values())
         if count != actual_count:
             mismatched_counts.append([*key, mode, count, actual_count])
+        if native:
+            for (point, returned), multiplicity in sorted(native_indices[(*key, mode)].items()):
+                if 0 <= point < count and start + point != returned:
+                    native_mismatches.append([*key, mode, point, start + point, returned, multiplicity])
         expected_indices = set(range(count))
         absent = sorted(expected_indices - points.keys())
         extra = sorted(points.keys() - expected_indices)
@@ -135,9 +173,12 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256):
     # Lists throughout, so the function and decoded CLI report agree.
     issues["missing_events"] = list(map(list, missing))
     issues["unexpected_events"] = list(map(list, unexpected))
+    if native:
+        issues["native_point_index_mismatches"] = native_mismatches
+    scope = "PINNED_EXPORTED_ROW_WITH_NATIVE_AXIS_LEDGER_ONLY" if native else "PINNED_EXPORTED_ROW_LEDGER_ONLY"
     return {"status": "HOLD" if any(issues.values()) else "PASS",
-            "scope": "PINNED_EXPORTED_ROW_LEDGER_ONLY",
-            "expected_rows": sum(count for _, count in expected.values()),
+            "scope": scope,
+            "expected_rows": sum(count for _, count, _ in expected.values()),
             "observed_rows": total_rows, **issues}
 
 
@@ -152,10 +193,12 @@ def main(argv=None):
     p.add_argument("roster", type=Path)
     p.add_argument("--expected-ledger-sha256", required=True)
     p.add_argument("--expected-roster-sha256", required=True)
+    p.add_argument("--require-native-axis", action="store_true")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.ledger), args.expected_ledger_sha256,
-                    _read(args.roster), args.expected_roster_sha256)
+                    _read(args.roster), args.expected_roster_sha256,
+                    require_native_axis=args.require_native_axis)
     except (OSError, ValueError, csv.Error, RecursionError) as exc:
         print(json.dumps({"status": "INVALID", "reason": str(exc)}, sort_keys=True))
         return 2

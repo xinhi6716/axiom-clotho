@@ -118,3 +118,59 @@ class TestNativeExportRoster(unittest.TestCase):
             self.assertEqual(run(rows, expected+b" ", pin(rows), pin(expected))[0], 2)
             rows = ledger(counts=(1, 5, 3, 1))
             self.assertEqual(run(rows, expected, pin(rows), pin(expected)), (1, check(rows)))
+
+    def test_frozen_native_ranges_catch_equal_length_event_swap(self):
+        events = [("V", 3, "AVERAGED"), ("V", 9, "AVERAGED"),
+                  ("I", 3, "RAW"), ("I", 9, "RAW")]
+        counts = (2, 2, 2, 2)
+        starts = (4, 10, 4, 11)
+        base_plan = plan(events, counts)
+        ordered = ledger(events, counts)
+        self.assertEqual(check(ordered, base_plan)["status"], "PASS")
+        data = json.loads(base_plan)
+        data["index_basis"] = "CHANNEL_MODE_GLOBAL"
+        for event, start in zip(data["events"], starts):
+            event["native_start_index"] = start
+        expected = json.dumps(data).encode()
+        header = HEADER.strip() + ",native_point_index\n"
+        local = [(c, e, m, i) for c, e, m in events for i in range(2)]
+
+        def native(values):
+            rows = list(zip(local, values))
+            # Transport row order does not change membership or ordinals.
+            return (header + "".join(f"{c},{e},{m},{i},{v}\n"
+                    for (c,e,m,i),v in reversed(rows))).encode()
+
+        correct = [s+i for s in starts for i in range(2)]
+        out = check(native(correct), expected)
+        self.assertEqual(out["status"], "PASS")
+        self.assertEqual(out["scope"], "PINNED_EXPORTED_ROW_WITH_NATIVE_AXIS_LEDGER_ONLY")
+        altered = correct[2:4] + correct[:2] + correct[4:]
+        self.assertEqual(sorted(altered[:4]), sorted(correct[:4]))
+        out = check(native(altered), expected)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["count_mismatches"], [])
+        self.assertEqual(out["point_index_mismatches"], [])
+        self.assertEqual(out["native_point_index_mismatches"], [
+            ["V", 3, "AVERAGED", 0, 4, 10, 1],
+            ["V", 3, "AVERAGED", 1, 5, 11, 1],
+            ["V", 9, "AVERAGED", 0, 10, 4, 1],
+            ["V", 9, "AVERAGED", 1, 11, 5, 1],
+        ])
+
+    def test_strict_native_requires_contract_and_disjoint_frozen_ranges(self):
+        csv_bytes, legacy = ledger(), plan()
+        with self.assertRaisesRegex(ValueError, "required frozen native index basis"):
+            audit(csv_bytes, pin(csv_bytes), legacy, pin(legacy), require_native_axis=True)
+        data = json.loads(legacy)
+        data["index_basis"] = "CHANNEL_MODE_GLOBAL"
+        for event, start in zip(data["events"], [0,1,0,3]):
+            event["native_start_index"] = start
+        with self.assertRaisesRegex(ValueError,"overlapping frozen native ranges"):
+            check(csv_bytes, json.dumps(data).encode())
+        data["events"][1]["native_start_index"] = 2
+        with self.assertRaisesRegex(ValueError,"unexpected export ledger header"):
+            check(csv_bytes, json.dumps(data).encode())
+        data["events"][1]["native_start_index"] = 9_999_999_999
+        with self.assertRaisesRegex(ValueError,"invalid native_start_index or native range"):
+            check(csv_bytes, json.dumps(data).encode())
