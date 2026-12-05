@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, separator
+from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, query_box_status, separator
 from tools.predict_curve_from_saved_ridge import export
 from test_audit_portable_ridge_query_support import data, encode, pin
 
@@ -131,6 +131,45 @@ class JointRidgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mask"):
             self.run_audit((artifact, changed, train, queries))
 
+    def test_nominal_membership_does_not_imply_box_membership(self):
+        a, r, t, q = data()
+        q["rows"] = [{"device_id": "x", "x": [1,1]}]
+        box = {"features":["power", "temperature"],
+               "rows":[{"device_id":"x", "bounds":[[0,2],[0,2]]}]}
+        original = self.run_audit((a,r,t,q))
+        augmented = self.run_audit((a,r,t,q), query_boxes=box)
+        self.assertNotIn("query_box_bounds", original["queries"][0])
+        row = augmented["queries"][0]
+        self.assertEqual(row["query_box_bounds"], [["0","2"],["0","2"]])
+        self.assertEqual(row["coordinates"][0]["status"], "INSIDE_PROJECTED_HULL")
+        self.assertEqual(row["coordinates"][0]["query_box_status"], "BOX_PARTLY_INSIDE_PROJECTED_HULL")
+        self.assertEqual(row["coordinates"][1]["query_box_status"], "BOX_PARTLY_INSIDE_PROJECTED_HULL")
+        self.assertEqual(row["coordinates"][2], original["queries"][0]["coordinates"][2])
+        for mutation in (
+            {**box, "features":box["features"][::-1]},
+            {**box, "rows":[]},
+            {**box, "rows":[{"device_id":"y","bounds":[[0,2],[0,2]]}]},
+            {**box, "rows":[{"device_id":"x","bounds":[[2,3],[0,2]]}]},
+        ):
+            with self.assertRaises(ValueError):
+                self.run_audit((a,r,t,q), query_boxes=mutation)
+
+    def test_polygon_and_degenerate_box_geometry(self):
+        def classify(points, rect):
+            return query_box_status(convex_hull(points), rect,
+                                    [(min(axis),max(axis)) for axis in zip(*points)])
+        tri = ((0,0),(4,0),(0,4))
+        self.assertEqual(classify(tri, ((0,2),(0,2))), "ENTIRE_BOX_INSIDE_PROJECTED_HULL")
+        self.assertEqual(classify(tri, ((3,4),(3,4))), "BOX_DISJOINT_FROM_PROJECTED_HULL")
+        self.assertEqual(classify(tri, ((2,3),(2,3))), "BOX_PARTLY_INSIDE_PROJECTED_HULL")
+        seg = ((0,0),(4,4))
+        self.assertEqual(classify(seg, ((1,1),(1,1))), "ENTIRE_BOX_INSIDE_PROJECTED_HULL")
+        self.assertEqual(classify(seg, ((0,1),(2,3))), "BOX_DISJOINT_FROM_PROJECTED_HULL")
+        # Segment intersects despite none of the box corners being on it.
+        self.assertEqual(classify(seg, ((0,3),(1,2))), "BOX_PARTLY_INSIDE_PROJECTED_HULL")
+        self.assertEqual(classify(((0,0),), ((-1,1),(-1,1))), "BOX_PARTLY_INSIDE_PROJECTED_HULL")
+        self.assertEqual(classify(((0,0),), ((1,2),(-1,1))), "BOX_DISJOINT_FROM_PROJECTED_HULL")
+
     def test_cli_enforces_exact_pins(self):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,6 +186,18 @@ class JointRidgeTests(unittest.TestCase):
             certified = subprocess.run(cmd + ["--certify-inside"], check=True,
                                        capture_output=True, text=True)
             self.assertEqual(json.loads(certified.stdout)["queries_sha256"], flags[-1])
+            nominal_rows = data()[3]["rows"]
+            boxes = {"features":["power","temperature"], "rows":[
+                {"device_id":r["device_id"],"bounds":[[x,x] for x in r["x"]]} for r in nominal_rows]}
+            box_path = Path(tmp) / "boxes"
+            box_path.write_bytes(encode(boxes))
+            box_args = ["--query-boxes", str(box_path), "--expected-query-boxes-sha256", pin(boxes)]
+            checked = subprocess.run(cmd + box_args, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(checked.stdout)["query_boxes_sha256"], pin(boxes))
+            box_path.write_bytes(encode(boxes) + b" ")
+            wrong_pin = subprocess.run(cmd + box_args, capture_output=True, text=True)
+            self.assertEqual(wrong_pin.returncode, 2)
+            self.assertIn("SHA-256 mismatch", wrong_pin.stderr)
             with Path(paths[-1]).open("ab") as f:
                 f.write(b"\n")
             second = subprocess.run(cmd, capture_output=True, text=True)

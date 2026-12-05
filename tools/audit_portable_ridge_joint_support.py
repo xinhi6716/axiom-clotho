@@ -7,19 +7,26 @@ projection does not establish full feature support or statistical coverage,
 and even full hull membership would not certify prediction accuracy.
 Optionally emit exact convex weights on at most three reported vertices
 for each supported point. They certify this projection only.
+With --query-boxes and its pin, additionally classify an independently
+frozen closed two-feature box for each nominal query as wholly supported,
+disjoint, or partially supported. Boundary contact counts as intersection.
+Box schema: {"features":["X","Y"], "rows":[{"device_id":"p",
+"bounds":[["0","1"],["-2","0"]]}]}; each nominal point must lie in its box.
+These are projected deterministic support statements, not coverage or error.
 """
 import argparse
+from itertools import product
 from fractions import Fraction
 import json
 from pathlib import Path
 
 if __package__:
     from .audit_portable_ridge_query_support import audit as audit_marginal
-    from .predict_curve_from_saved_ridge import pinned, query_number
+    from .predict_curve_from_saved_ridge import fields, items, pinned, query_number
     from .predict_curve_masked_ridge import _rows
 else:
     from audit_portable_ridge_query_support import audit as audit_marginal
-    from predict_curve_from_saved_ridge import pinned, query_number
+    from predict_curve_from_saved_ridge import fields, items, pinned, query_number
     from predict_curve_masked_ridge import _rows
 
 MAX_EDGE_CHECKS = 250_000
@@ -114,7 +121,45 @@ def convex_certificate(hull, q):
 
 
 
-def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False):
+def query_box_status(hull, spans, axes):
+    """Exact planar separating-axis test, including segments and points."""
+    corners = tuple(product(*spans))
+    if all(separator(hull, c) is None for c in corners):
+        return "ENTIRE_BOX_INSIDE_PROJECTED_HULL"
+    # Include X/Y axes of the box plus the outward normals of hull faces.
+    if any(hi < a or lo > b for (lo, hi), (a, b) in zip(spans, axes, strict=True)):
+        return "BOX_DISJOINT_FROM_PROJECTED_HULL"
+    edges = zip(hull, hull[1:] + hull[:1], strict=True) if len(hull) > 1 else ()
+    for a, b in edges:
+        dx, dy = sub(b, a)
+        normal = dy, -dx
+        low = sum(n * (lo if n >= 0 else hi)
+                  for n, (lo, hi) in zip(normal, spans, strict=True))
+        if low > dot(normal, a):
+            return "BOX_DISJOINT_FROM_PROJECTED_HULL"
+    return "BOX_PARTLY_INSIDE_PROJECTED_HULL"
+
+
+def read_query_boxes(doc, pair, frozen):
+    fields(doc, {"features", "rows"})
+    if doc["features"] != list(pair):
+        raise ValueError("query boxes do not match projected feature order")
+    found = {}
+    for row in items(doc["rows"], len(frozen), len(frozen)):
+        fields(row, {"device_id", "bounds"})
+        key = row["device_id"]
+        if type(key) is not str or key not in frozen or key in found:
+            raise ValueError("query box device missing, foreign or duplicated")
+        spans = tuple(tuple(map(query_number, items(x, 2, 2)))
+                      for x in items(row["bounds"], 2, 2))
+        if any(not lo <= value <= hi for (lo, hi), value in zip(spans, frozen[key], strict=True)):
+            raise ValueError("query box must contain its nominal projection")
+        found[key] = spans
+    return found
+
+
+def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
+          query_boxes=None):
     # Reuse the established pin, artifact, train mask, schema, identity and
     # work-limit checks instead of accepting separately supplied hull vertices.
     marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
@@ -129,6 +174,7 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
                 for device, (x, y) in training.items()}
     frozen = {row["device_id"]: tuple(query_number(row["x"][i]) for i in column)
               for row in queries["rows"]}
+    spans_by_query = None if query_boxes is None else read_query_boxes(query_boxes, pair, frozen)
     coords, hulls, boxes = [], [], []
     for i, c in enumerate(marginal["coordinates"]):
         hull = (convex_hull(x for x, y in observed.values() if y[i] is not None)
@@ -142,6 +188,8 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
     edge_checks = sum(max(1, len(hull or ())) for hull in hulls)
     if certify_inside:
         edge_checks += sum(max(1, len(hull) - 2) for hull in hulls if hull is not None)
+    if spans_by_query is not None:
+        edge_checks += 7 * sum(max(1, len(hull)) for hull in hulls if hull is not None)
     if len(frozen) * edge_checks > MAX_EDGE_CHECKS:
         raise ValueError("joint support edge comparison work limit exceeded")
 
@@ -154,6 +202,8 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
             if hull is None:
                 checks.append({**item, "status": "NO_FITTED_MODEL"})
                 continue
+            if spans_by_query is not None:
+                item["query_box_status"] = query_box_status(hull, spans_by_query[key], boxes[i])
             evidence = separator(hull, q)
             if evidence is None:
                 item["status"] = "INSIDE_PROJECTED_HULL"
@@ -174,7 +224,10 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
                   if "OUTSIDE_PROJECTED_HULL" in statuses else
                   "INSIDE_PROJECTED_HULLS_FOR_FITTED_COORDINATES"
                   if "INSIDE_PROJECTED_HULL" in statuses else "HOLD_NO_FITTED_MODEL")
-        outcomes.append({"device_id": key, "status": status, "coordinates": checks})
+        row = {"device_id": key, "status": status, "coordinates": checks}
+        if spans_by_query is not None:
+            row["query_box_bounds"] = [list(map(str, s)) for s in spans_by_query[key]]
+        outcomes.append(row)
     return {"scope": "PORTABLE_MASKED_RIDGE_TWO_FEATURE_HULL_NOT_FULL_SUPPORT",
             "features": list(pair), "fitted_coordinates": marginal["fitted_coordinates"],
             "coordinates": coords, "queries": outcomes}
@@ -188,12 +241,22 @@ def main(argv=None):
         parser.add_argument(f"--expected-{name}-sha256", required=True)
     parser.add_argument("--features", nargs=2, required=True, metavar=("X", "Y"))
     parser.add_argument("--certify-inside", action="store_true")
+    parser.add_argument("--query-boxes", type=Path)
+    parser.add_argument("--expected-query-boxes-sha256")
     args = parser.parse_args(argv)
+    if (args.query_boxes is None) != (args.expected_query_boxes_sha256 is None):
+        parser.error("--query-boxes and --expected-query-boxes-sha256 require each other")
     pins = {name + "_sha256": getattr(args, "expected_" + name + "_sha256") for name in names}
     try:
         docs = [pinned(getattr(args, name), pins[name + "_sha256"]) for name in names]
+        box_doc = None
+        if args.query_boxes is not None:
+            pins["query_boxes_sha256"] = args.expected_query_boxes_sha256
+            box_doc = pinned(args.query_boxes, pins["query_boxes_sha256"])
+            if box_doc is None:
+                raise ValueError("query box document cannot be null")
         result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
-                       certify_inside=args.certify_inside)
+                       certify_inside=args.certify_inside, query_boxes=box_doc)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))
