@@ -37,10 +37,19 @@ For admission to one frozen interpretation, the roster can include
 binding; it does not require knowing a post-run native digest beforehand.
 Quantity ordering is immaterial. Matching clock labels are declarations,
 not proof of synchronization or native point counts within one event.
+An independently planned integration duration can also be checked using the
+optional "expected_aperture_bounds_s" field in the frozen roster, e.g.
+{"CH1":{"3":["0.000004","0.000006"],"4":["1/200000","1/200000"]},
+ "CH2":{"11":["1/250000","1/250000"],"13":["0.000003","0.000005"]}}.
+Give one positive, inclusive exact [lower, upper] interval in seconds per
+expected channel/event. An absent event is reported as missing, not as a
+duration mismatch. This checks the normalized duration declaration only, not
+the native integration kernel, realized timing, or inter-channel alignment.
 """
 
 import argparse
 import csv
+from fractions import Fraction
 from hashlib import sha256
 from io import StringIO
 import json
@@ -107,10 +116,10 @@ def _manifest(raw):
     return digest, channels
 
 
-def _roster(raw, channels, *, require_channel_layout):
+def _roster(raw, channels, *, require_channel_layout, require_aperture_bounds):
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
-    if type(obj) is not dict or obj.keys() not in (
-            {"expected_events"}, {"expected_events", "expected_channel_layout"}):
+    if (type(obj) is not dict or "expected_events" not in obj
+            or obj.keys() - {"expected_events", "expected_channel_layout", "expected_aperture_bounds_s"}):
         raise ValueError("invalid frozen event roster")
     bound = "expected_channel_layout" in obj
     if require_channel_layout and not bound:
@@ -140,7 +149,28 @@ def _roster(raw, channels, *, require_channel_layout):
     if sum(len(indices) * len(channels[chan]["quantities"])
            for chan, indices in expected.items()) > MAX_ROWS:
         raise ValueError("frozen event roster exceeds sample-row capacity")
-    return expected, bound
+    apertures = None
+    if "expected_aperture_bounds_s" in obj:
+        raw_bounds = obj["expected_aperture_bounds_s"]
+        if type(raw_bounds) is not dict or raw_bounds.keys() != expected.keys():
+            raise ValueError("frozen aperture bounds must name both declared channels exactly")
+        apertures = {}
+        for chan, indices in expected.items():
+            channel_bounds = raw_bounds[chan]
+            if type(channel_bounds) is not dict or channel_bounds.keys() != {str(i) for i in indices}:
+                raise ValueError(f"frozen aperture bounds must cover the exact event roster for {chan!r}")
+            apertures[chan] = {}
+            for index in indices:
+                row = channel_bounds[str(index)]
+                if type(row) is not list or len(row) != 2:
+                    raise ValueError("expected frozen aperture [lower, upper] in seconds")
+                lower, upper = map(number, row)
+                if not 0 < lower <= upper:
+                    raise ValueError("expected positive ordered frozen aperture bounds")
+                apertures[chan][index] = lower, upper
+    elif require_aperture_bounds:
+        raise ValueError("strict aperture check requires frozen aperture bounds")
+    return expected, bound, apertures
 
 
 def _events(raw, channels, *, require_global_quantities):
@@ -184,12 +214,15 @@ def _events(raw, channels, *, require_global_quantities):
 
 
 def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha256, *,
-          roster_bytes=None, expected_roster_sha256=None, require_channel_layout=False):
+          roster_bytes=None, expected_roster_sha256=None, require_channel_layout=False,
+          require_aperture_bounds=False):
     _pin(manifest_bytes, expected_manifest_sha256, MAX_MANIFEST_BYTES, "manifest")
     _pin(csv_bytes, expected_csv_sha256, MAX_CSV_BYTES, "CSV")
     roster_requested = roster_bytes is not None or expected_roster_sha256 is not None
     if require_channel_layout and not roster_requested:
         raise ValueError("strict roster requires a frozen event roster and channel layout")
+    if require_aperture_bounds and not roster_requested:
+        raise ValueError("strict aperture check requires a frozen event roster with aperture bounds")
     if roster_requested:
         _pin(roster_bytes, expected_roster_sha256, MAX_ROSTER_BYTES, "frozen event roster")
         if expected_roster_sha256 in {expected_manifest_sha256, expected_csv_sha256}:
@@ -200,9 +233,10 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         native_digest, channels = _manifest(manifest_bytes)
         if native_digest in {expected_csv_sha256, expected_manifest_sha256, expected_roster_sha256}:
             raise ValueError("native result must not alias normalized CSV, manifest or event roster")
-        expected, layout_bound = (_roster(roster_bytes, channels,
-                                         require_channel_layout=require_channel_layout)
-                                  if roster_requested else (None, False))
+        expected, layout_bound, apertures = (
+            _roster(roster_bytes, channels, require_channel_layout=require_channel_layout,
+                    require_aperture_bounds=require_aperture_bounds)
+            if roster_requested else (None, False, None))
         counts = _events(csv_bytes, channels, require_global_quantities=not roster_requested)
     except csv.Error as exc:
         raise ValueError("malformed normalized CSV") from exc
@@ -220,9 +254,24 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
                            for index in sorted(set(indices) - found))
             unexpected.extend({"channel_id": chan, "event_index": index}
                               for index in sorted(found - set(indices)))
+    aperture_mismatches = []
+    checked_apertures = 0
+    if apertures is not None:
+        for chan, channel in sorted(channels.items()):
+            for event in channel["events"]:
+                index = event["event_index"]
+                bounds = apertures[chan].get(index)
+                if bounds is None:
+                    continue
+                checked_apertures += 1
+                declared = Fraction(event["aperture_s"])
+                if not bounds[0] <= declared <= bounds[1]:
+                    aperture_mismatches.append(
+                        {"channel_id": chan, "event_index": index, "declared_aperture_s": str(declared),
+                         "expected_aperture_bounds_s": list(map(str, bounds))})
     report = {
-        "status": ("HOLD" if incomplete or missing or unexpected or counts["CLIPPED"] or counts["INVALID"]
-                   else "PASS"),
+        "status": ("HOLD" if incomplete or missing or unexpected or aperture_mismatches
+                   or counts["CLIPPED"] or counts["INVALID"] else "PASS"),
         "scope": "DECLARED_NORMALIZED_TRACE_STRUCTURE_ONLY_NO_CLOCK_OR_PHYSICAL_VALIDATION",
         "manifest_sha256": expected_manifest_sha256,
         "csv_sha256": expected_csv_sha256,
@@ -237,6 +286,8 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
                       missing_events=missing, unexpected_events=unexpected)
     if layout_bound:
         report["frozen_channel_layout_verified"] = True
+    if apertures is not None:
+        report.update(checked_aperture_count=checked_apertures, aperture_mismatches=aperture_mismatches)
     return report
 
 
@@ -250,6 +301,8 @@ def main(argv=None):
     p.add_argument("--expected-roster-sha256")
     p.add_argument("--require-channel-layout", action="store_true",
                    help="require externally pinned expected_channel_layout in the event roster")
+    p.add_argument("--require-aperture-bounds", action="store_true",
+                   help="require externally pinned expected_aperture_bounds_s in the event roster")
     args = p.parse_args(argv)
     try:
         if (args.roster is None) != (args.expected_roster_sha256 is None):
@@ -262,7 +315,8 @@ def main(argv=None):
             out = audit(m.read(MAX_MANIFEST_BYTES+1), args.expected_manifest_sha256,
                         c.read(MAX_CSV_BYTES+1), args.expected_csv_sha256,
                         roster_bytes=roster, expected_roster_sha256=args.expected_roster_sha256,
-                        require_channel_layout=args.require_channel_layout)
+                        require_channel_layout=args.require_channel_layout,
+                        require_aperture_bounds=args.require_aperture_bounds)
     except (OSError, ValueError, RecursionError) as exc:
         out = {"status": "HOLD", "reason": str(exc)}
     print(json.dumps(out, sort_keys=True))

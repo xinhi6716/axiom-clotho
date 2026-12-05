@@ -204,6 +204,84 @@ class TraceReadback(unittest.TestCase):
                 self.assertEqual(out.returncode, 2, out.stderr)
                 self.assertIn("strict roster requires", json.loads(out.stdout)["reason"])
 
+    def test_frozen_apertures_match_exact_inclusive_per_event_bounds(self):
+        m = json.dumps(manifest()).encode()
+        roster = {"expected_events": {"CH1": [3, 4], "CH2": [11, 13]},
+                  "expected_aperture_bounds_s": {
+                      "CH1": {"3": ["0.000005", "0.000006"], "4": ["1/200000", "1/200000"]},
+                      "CH2": {"11": ["0.000003", "1/250000"], "13": ["1/250000", "0.000006"]}}}
+        r = json.dumps(roster).encode()
+
+        def go(table):
+            v = encode(table)
+            return audit(m, pin(m), v, pin(v), roster_bytes=r, expected_roster_sha256=pin(r),
+                         require_aperture_bounds=True)
+
+        clean = go(rows())
+        self.assertEqual(clean["status"], "PASS")
+        self.assertEqual(clean["checked_aperture_count"], 4)
+        self.assertEqual(clean["aperture_mismatches"], [])
+        self.assertNotIn("checked_aperture_count", checked())
+
+        # Both CH2 rows still agree with each other, the timestamps, and the
+        # event roster. Only the independently frozen event aperture detects
+        # this lower-bound breach; CH2 event 11 permits the same duration.
+        changed = rows()
+        for row in changed:
+            if row[:2] == ["CH2", "13"]:
+                row[3] = "0.000003"
+        self.assertEqual(checked(table=changed)["status"], "PASS")
+        out = go(changed)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["missing_events"], [])
+        self.assertEqual(out["incomplete_events"], [])
+        self.assertEqual(out["aperture_mismatches"], [
+            {"channel_id": "CH2", "event_index": 13, "declared_aperture_s": "3/1000000",
+             "expected_aperture_bounds_s": ["1/250000", "3/500000"]},
+        ])
+
+        missing = go([row for row in rows() if row[:2] != ["CH2", "13"]])
+        self.assertEqual(missing["status"], "HOLD")
+        self.assertEqual(missing["checked_aperture_count"], 3)
+        self.assertEqual(missing["aperture_mismatches"], [])
+        self.assertEqual(missing["missing_events"], [{"channel_id": "CH2", "event_index": 13}])
+
+    def test_frozen_aperture_schema_fails_closed_and_strict_cli_requires_it(self):
+        m, v = json.dumps(manifest()).encode(), encode(rows())
+        events = {"CH1": [3], "CH2": [11]}
+        valid = {"CH1": {"3": ["0.000004", "0.000006"]},
+                 "CH2": {"11": ["0.000003", "0.000005"]}}
+        for bounds in (None, {"CH1": valid["CH1"]}, {**valid, "CH1": {"03": [1, 1]}},
+                       {**valid, "CH1": {"3": [1, 1], "4": [1, 1]}},
+                       *({**valid, "CH1": {"3": bad}}
+                         for bad in (["0", "1"], [2, 1], ["1e-7", "0.000001"],
+                                     [True, 1], [1], "1/200000"))):
+            with self.subTest(bounds=bounds), self.assertRaises(ValueError):
+                r = json.dumps({"expected_events": events, "expected_aperture_bounds_s": bounds}).encode()
+                audit(m, pin(m), v, pin(v), roster_bytes=r, expected_roster_sha256=pin(r))
+
+        with TemporaryDirectory() as tmp:
+            mm, vv, rr = (Path(tmp)/n for n in ("manifest.json", "trace.csv", "roster.json"))
+            mm.write_bytes(m); vv.write_bytes(v)
+            cmd = [sys.executable, str(ROOT/"tools/audit_wgfmu_dual_trace_readback.py"),
+                   str(mm), str(vv), "--expected-manifest-sha256", pin(m), "--expected-csv-sha256", pin(v),
+                   "--require-aperture-bounds"]
+            r = json.dumps({"expected_events": events}).encode()
+            rr.write_bytes(r)
+            for extra in ([], ["--roster", str(rr), "--expected-roster-sha256", pin(r)]):
+                out = subprocess.run(cmd+extra, capture_output=True)
+                self.assertEqual(out.returncode, 2, out.stderr)
+                self.assertIn("strict aperture check requires", json.loads(out.stdout)["reason"])
+            full = {"CH1": [3, 4], "CH2": [11, 13]}
+            all_bounds = {"CH1": {**valid["CH1"], "4": valid["CH1"]["3"]},
+                          "CH2": {**valid["CH2"], "13": valid["CH2"]["11"]}}
+            r = json.dumps({"expected_events": full, "expected_aperture_bounds_s": all_bounds}).encode()
+            rr.write_bytes(r)
+            out = subprocess.run(cmd+["--roster", str(rr), "--expected-roster-sha256", pin(r)],
+                                 capture_output=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(json.loads(out.stdout)["checked_aperture_count"], 4)
+
     def test_equal_declared_clocks_and_times_never_assert_pairing(self):
         doc = manifest()
         doc["channels"][1]["clock_id"] = "A"
