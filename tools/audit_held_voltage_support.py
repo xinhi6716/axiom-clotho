@@ -99,7 +99,7 @@ class ExternalCohortOverlap(ValueError):
     """Declared training and external cohort device rosters overlap."""
 
 
-def audit(doc, *, external_cohort=False):
+def audit(doc, *, external_cohort=False, distinct_donors=False):
     keys = {"schema_version", "voltage_unit", "minimum_other_devices", "training", "held"}
     if type(doc) is not dict or type(doc.get("schema_version")) is not int:
         raise ValueError("expected a versioned manifest")
@@ -108,6 +108,8 @@ def audit(doc, *, external_cohort=False):
         keys.add("minimum_alternate_devices")
     if version not in (1, 2) or set(doc) != keys or doc["voltage_unit"] != "V":
         raise ValueError("expected v1 or v2 manifest with literal voltage unit V")
+    if distinct_donors and version != 2:
+        raise ValueError("distinct donor allocation requires manifest v2")
     alternate_floor = doc.get("minimum_alternate_devices")
     if version == 2 and (type(alternate_floor) is not int
                          or not 1 <= alternate_floor <= MAX_ROWS):
@@ -161,6 +163,7 @@ def audit(doc, *, external_cohort=False):
     held_keys = set()
     all_queries = 0
     paired_queries = Counter()
+    pooled_by_query = {}
     for row in held:
         if type(row) is not dict or set(row) != {"device", "slot", "voltages"}:
             raise ValueError("invalid held declaration")
@@ -187,7 +190,10 @@ def audit(doc, *, external_cohort=False):
                 pairs["both_supported"] += 1
                 per_device[device][1] += 1
                 if version == 2:
-                    paired_queries[v, device, slot] += 1
+                    query = (v, device, slot)
+                    paired_queries[query] += 1
+                    if distinct_donors:
+                        pooled_by_query[query] = p
             elif p >= floor:
                 pairs["pooled_only_supported"] += 1
             else:
@@ -207,10 +213,20 @@ def audit(doc, *, external_cohort=False):
     if version == 2:
         bins = Counter()
         informative = Counter()
+        allocated = Counter()
+        allocation_by_device = Counter()
         for key, count in alternate_counts(slot_intervals, paired_queries).items():
             if count >= alternate_floor:
                 bins["meets_floor"] += paired_queries[key]
                 informative[key[1]] += paired_queries[key]
+                if distinct_donors:
+                    # Two role pools: after each marginal meets its quota,
+                    # Hall's remaining constraint is the combined quota.
+                    if pooled_by_query[key] >= floor + alternate_floor:
+                        allocated["meets_floors"] += paired_queries[key]
+                        allocation_by_device[key[1]] += paired_queries[key]
+                    else:
+                        allocated["union_below_combined_floor"] += paired_queries[key]
             else:
                 bins["zero" if count == 0 else "below_floor"] += paired_queries[key]
         receipt.update(
@@ -224,6 +240,18 @@ def audit(doc, *, external_cohort=False):
             informative_support_by_device=completion(
                 (total, informative[device]) for device, (total, _) in per_device.items()),
         )
+        if distinct_donors:
+            receipt.update(
+                donor_allocation_mode="DISTINCT_LITERAL_IDS_PER_VOLTAGE_QUERY",
+                distinct_donor_support={
+                    "meets_floors": allocated["meets_floors"],
+                    "union_below_combined_floor": allocated["union_below_combined_floor"],
+                    "marginal_floor_not_met": all_queries - bins["meets_floor"],
+                },
+                distinct_donor_support_by_device=completion(
+                    (total, allocation_by_device[device])
+                    for device, (total, _) in per_device.items()),
+            )
     return receipt
 
 
@@ -247,6 +275,8 @@ def main():
     parser.add_argument("manifest", help="frozen outcome-free v1 or v2 JSON manifest")
     parser.add_argument("--external-cohort", action="store_true",
                         help="require disjoint training and held literal IDs across all slots")
+    parser.add_argument("--distinct-donors", action="store_true",
+                        help="v2 only: require separate literal donor IDs for each role per query")
     args = parser.parse_args()
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -257,7 +287,7 @@ def main():
         if len(raw) > MAX_BYTES:
             raise ValueError("manifest exceeds byte limit")
         receipt = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys),
-                        external_cohort=args.external_cohort)
+                        external_cohort=args.external_cohort, distinct_donors=args.distinct_donors)
     except ExternalCohortOverlap as exc:
         parser.exit(2, f"error: {exc}\n")
     except (OSError, ValueError, RecursionError):
@@ -265,6 +295,8 @@ def main():
     print(json.dumps(receipt, sort_keys=True))
     complete = (receipt["alternate_support"]["meets_floor"] if receipt["schema_version"] == 2
                 else receipt["point_support"]["both_supported"])
+    if args.distinct_donors:
+        complete = receipt["distinct_donor_support"]["meets_floors"]
     return 0 if complete == receipt["held_points"] else 1
 
 

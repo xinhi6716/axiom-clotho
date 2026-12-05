@@ -1,6 +1,7 @@
 from collections import Counter
 from fractions import Fraction
 import importlib.util
+from itertools import combinations, product
 import json
 from pathlib import Path
 from random import Random
@@ -201,6 +202,74 @@ class VoltageSupportTests(unittest.TestCase):
         self.assertEqual(MODULE.audit(doc)["alternate_support"]["below_floor"], 2)
         doc["training"] = [row for row in doc["training"] if row["slot"] == "early"]
         self.assertEqual(MODULE.audit(doc)["alternate_support"]["zero"], 2)
+
+    def test_distinct_donor_allocation_against_enumerated_role_assignments(self):
+        donors = ("donor-x", "donor-y", "donor-z")
+        for roles, m, n in product(product(range(4), repeat=3), range(1, 4), range(1, 4)):
+            same = [dev for dev, role in zip(donors, roles, strict=True) if role & 1]
+            alternate = [dev for dev, role in zip(donors, roles, strict=True) if role & 2]
+            assignments = any(not set(a).intersection(b)
+                              for a in combinations(same, m)
+                              for b in combinations(alternate, n))
+            doc = {
+                "schema_version": 2, "voltage_unit": "V",
+                "minimum_other_devices": m, "minimum_alternate_devices": n,
+                "training": [{"device": "held", "slot": slot, "intervals": [["0", "2"]]}
+                             for slot in ("same", "other")] + [
+                    {"device": dev, "slot": slot, "intervals": [["1", "1"]]}
+                    for slot, group in (("same", same), ("other", alternate)) for dev in group
+                ],
+                "held": [{"device": "held", "slot": "same",
+                          "voltages": ["1", "1.0", "1.000000000000000000001", None]}],
+            }
+            marginal = len(same) >= m and len(alternate) >= n
+            got = MODULE.audit(doc, distinct_donors=True)
+            self.assertEqual(got["distinct_donor_support"], {
+                "meets_floors": 2 * assignments,
+                "union_below_combined_floor": 2 * (marginal and not assignments),
+                "marginal_floor_not_met": 4 - 2 * marginal,
+            })
+            self.assertEqual(got["distinct_donor_support_by_device"], {
+                "full": 0, "partial": int(assignments), "none": int(not assignments),
+            })
+            self.assertEqual(got["alternate_support"]["meets_floor"], 2 * marginal)
+            self.assertEqual(got["held_points"], 4)
+
+    def test_distinct_donor_cli_changes_gate_only_when_requested(self):
+        doc = {
+            "schema_version": 2, "voltage_unit": "V",
+            "minimum_other_devices": 1, "minimum_alternate_devices": 1,
+            "training": [{"device": "donor-secret", "slot": slot, "intervals": [["0", "2"]]}
+                         for slot in ("same", "other")],
+            "held": [{"device": "held-secret", "slot": "same", "voltages": ["1"]}],
+        }
+        baseline = MODULE.audit(doc, external_cohort=True)
+        self.assertNotIn("distinct_donor_support", baseline)
+        with tempfile.TemporaryDirectory() as tmp:
+            name = Path(tmp) / "manifest.json"
+            cmd = [sys.executable, "-I", str(SCRIPT), str(name), "--external-cohort"]
+            for version, add_donor, strict, code in (
+                    (2, False, False, 0), (2, False, True, 1),
+                    (2, True, True, 0), (1, True, True, 2)):
+                doc["schema_version"] = version
+                if add_donor and len(doc["training"]) == 2:
+                    doc["training"].append({"device": "other-secret", "slot": "other",
+                                            "intervals": [["1", "2"]]})
+                if version == 1:
+                    del doc["minimum_alternate_devices"]
+                name.write_text(json.dumps(doc), encoding="utf-8")
+                got = subprocess.run(cmd + (["--distinct-donors"] if strict else []),
+                                     capture_output=True, text=True, check=False)
+                self.assertEqual(got.returncode, code, got.stderr)
+                self.assertNotIn("secret", got.stdout + got.stderr)
+                if code < 2:
+                    out = json.loads(got.stdout)
+                    self.assertEqual(out["cohort_mode"], "DISJOINT_EXTERNAL_LITERAL_DEVICE_IDS")
+                    self.assertEqual("distinct_donor_support" in out, strict)
+                    if not strict:
+                        self.assertEqual(out, baseline)
+                else:
+                    self.assertEqual(got.stdout, "")
 
     def test_v2_cli_requires_alternate_support_and_canonical_positive_floor(self):
         with tempfile.TemporaryDirectory() as tmp:
