@@ -4,6 +4,9 @@
 A report with an internally consistent digest can still claim wrong numbers.
 Replay validates every supplied query row, but evaluates the saved weights only
 for claimed rows. Unreported owners remain missing in the frozen denominator.
+To verify the entire frozen denominator against actual query files, also
+supply one --query PATH SHA256 per frozen input shard, including shards with
+no report. Query-only validation does not evaluate any missing prediction.
 CLI receipts fit the pinned delivery-coverage reader, or are not emitted.
 This does not prove who produced the report, training validity, or generalization.
 Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
@@ -13,10 +16,10 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 
 MAX_REPLAY_WORK = 1_250_000
@@ -96,13 +99,23 @@ def main(argv=None):
     parser.add_argument("--shard", nargs=4, action="append", default=[],
                         metavar=("QUERIES", "QUERY_SHA256", "REPORT", "REPORT_SHA256"),
                         help="Provide the actual pinned query and report files; repeat per available shard.")
+    parser.add_argument("--query", nargs=2, action="append", default=[],
+                        metavar=("QUERIES", "QUERY_SHA256"),
+                        help="Validate the full pinned input roster even with missing predictions; "
+                             "supply every frozen query shard when using this option.")
     a = parser.parse_args(argv)
     try:
         if len(a.shard) > MAX_SHARDS:
             raise ValueError("shard replay limit exceeded")
+        if len(a.query) > MAX_SHARDS:
+            raise ValueError("query roster verification shard limit exceeded")
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
         artifact = pinned(a.artifact, plan["artifact_sha256"])
+        if a.query:
+            verify_query_roster(plan, artifact, (
+                (pin, pinned(Path(path), pin)) for path, pin in a.query
+            ))
 
         def inputs():
             for query_path, query_pin, report_path, report_pin in a.shard:

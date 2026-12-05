@@ -48,11 +48,13 @@ class ShardReplayTests(unittest.TestCase):
         ])
         return json.loads(out)
 
-    def call(self, *shards):
+    def call(self, *shards, queries=()):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
             cmd.extend(("--shard", *sh))
+        for query in queries:
+            cmd.extend(("--query", *query))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
 
     def shard(self, i):
@@ -83,6 +85,35 @@ class ShardReplayTests(unittest.TestCase):
         empty = self.call()
         self.assertEqual(empty.returncode, 1, empty.stderr)
         self.assertEqual(json.loads(empty.stdout)["received_devices"], 0)
+
+    def test_full_pinned_query_roster_checks_unreported_shards_without_refitting(self):
+        q1 = (self.q1_path, self.q1_pin)
+        q2 = (self.q2_path, self.q2_pin)
+        s1 = self.shard(1)
+        baseline = self.call(s1)
+        full = self.call(s1, queries=[q2, q1])
+        self.assertEqual((full.returncode, full.stdout), (1, baseline.stdout), full.stderr)
+        result = json.loads(full.stdout)
+        self.assertEqual(result["expected_devices"], 3)
+        self.assertEqual(result["received_devices"], 2)
+        self.assertEqual(result["replayed_shards"], 1)
+        self.assertEqual(self.call(queries=[q1, q2]).returncode, 1)
+
+        incomplete = self.call(s1, queries=[q1])
+        self.assertEqual((incomplete.returncode, incomplete.stdout), (2, ""))
+        self.assertIn("requires every frozen query shard", incomplete.stderr)
+
+        self.plan["shards"][1]["device_ids"] = ["UNRELATED"]
+        self.roster_path, self.roster_pin = self.save("wrong-roster", self.plan)
+        self.assertEqual(self.call(s1).returncode, 1)  # No independent query evidence for shard 2.
+        wrong = self.call(s1, queries=[q1, q2])
+        self.assertEqual((wrong.returncode, wrong.stdout), (2, ""))
+        self.assertIn("query devices do not match frozen shard roster", wrong.stderr)
+
+        Path(self.q2_path).write_bytes(Path(self.q2_path).read_bytes() + b"\n")
+        badpin = self.call(s1, queries=[q1, q2])
+        self.assertEqual((badpin.returncode, badpin.stdout), (2, ""))
+        self.assertIn("external SHA-256 mismatch", badpin.stderr)
 
     def test_exact_replay_only_emits_receipts_the_coverage_cli_can_read(self):
         grid = [{"branch": "up", "voltage": str(i)} for i in range(64)]
