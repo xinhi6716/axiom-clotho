@@ -3,7 +3,9 @@
 
 A clean candidate after a dirty baseline is a change in the declaration,
 not a recovery of blind status or evidence that the new declarations are
-physically correct. No underlying trace files are opened.
+physically correct. No underlying trace files are opened. A trace's own roots
+can stay constant while its declared cross-split shared roots change, so the
+two changes are reported independently.
 """
 import argparse
 from collections import defaultdict, deque
@@ -76,6 +78,36 @@ def audit(split_raw, split_pin, baseline_raw, baseline_pin, candidate_raw, candi
                 "first_added_root": roots[(added & -added).bit_length() - 1] if added else None,
             })
 
+    def other_split_masks(split_masks):
+        splits = sorted(split_masks)
+        prefixes = [0]
+        for split in splits:
+            prefixes.append(prefixes[-1] | split_masks[split])
+        other = {}
+        suffix = 0
+        for i in range(len(splits) - 1, -1, -1):
+            split = splits[i]
+            other[split] = prefixes[i] | suffix
+            suffix |= split_masks[split]
+        return other
+
+    old_other, new_other = map(other_split_masks, (old_split_mask, new_split_mask))
+    exposure_changes = []
+    for split, trace in roster:
+        a = before[trace] & old_other[split]
+        b = after[trace] & new_other[split]
+        if a != b:
+            removed, added = a & ~b, b & ~a
+            exposure_changes.append({
+                "split": split, "trace_id": trace,
+                "baseline_shared_root_count": a.bit_count(),
+                "candidate_shared_root_count": b.bit_count(),
+                "removed_root_count": removed.bit_count(),
+                "added_root_count": added.bit_count(),
+                "first_removed_root": roots[(removed & -removed).bit_length() - 1] if removed else None,
+                "first_added_root": roots[(added & -added).bit_length() - 1] if added else None,
+            })
+
     pairs = []
     for left, right in combinations(sorted(old_split_mask), 2):
         a = old_split_mask[left] & old_split_mask[right]
@@ -105,6 +137,7 @@ def audit(split_raw, split_pin, baseline_raw, baseline_pin, candidate_raw, candi
         "added_declarations": declarations(new - old),
         "scored_traces_with_changed_root_support": changed,
         "split_pairs_with_changed_shared_roots": pairs,
+        "scored_traces_with_changed_cross_split_shared_roots": exposure_changes,
     }
 
 

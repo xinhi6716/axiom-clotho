@@ -42,6 +42,25 @@ class RevisionTests(unittest.TestCase):
             "first_added_root": "q", "removed_root_count": 1, "added_root_count": 1,
         }])
 
+    def test_other_split_revision_changes_unchanged_traces_exposure(self):
+        fixed = [("r", ""), ("q", ""), ("z", ""), ("t", "r"), ("o", "q")]
+        report = audit(fixed + [("h", "z")], fixed + [("h", "r"), ("h", "q")])
+        self.assertEqual([x["trace_id"] for x in report["scored_traces_with_changed_root_support"]], ["h"])
+        self.assertEqual(
+            [(x["trace_id"], x["baseline_shared_root_count"], x["candidate_shared_root_count"],
+              x["added_root_count"], x["first_added_root"])
+             for x in report["scored_traces_with_changed_cross_split_shared_roots"]],
+            [("h", 0, 2, 2, "q"), ("o", 0, 1, 1, "q"), ("t", 0, 1, 1, "r")],
+        )
+
+    def test_changes_within_one_split_do_not_count_as_cross_split_sharing(self):
+        splits = b"split,trace_id\ntrain,t\ntrain,u\nheld,h\n"
+        a = graph([("r", ""), ("t", "r"), ("u", ""), ("h", "")])
+        b = graph([("r", ""), ("t", "r"), ("u", "r"), ("h", "")])
+        out = revision.audit(splits, pin(splits), a, pin(a), b, pin(b))
+        self.assertEqual([x["trace_id"] for x in out["scored_traces_with_changed_root_support"]], ["u"])
+        self.assertEqual(out["scored_traces_with_changed_cross_split_shared_roots"], [])
+
     def test_diamond_edge_removal_is_not_scored_support_removal(self):
         a = [("r", ""), ("a", "r"), ("b", "r"), ("t", "a"), ("t", "b"),
              ("h", "r"), ("o", "")]
@@ -105,6 +124,19 @@ class RevisionTests(unittest.TestCase):
                         "first_added_root": min(add, default=None),
                     })
             self.assertEqual(report["split_pairs_with_changed_shared_roots"], expected)
+            shared = []
+            for k in sorted(roles):
+                p = sa[k] & set.union(*(sa[j] for j in roles if j != k))
+                q = sb[k] & set.union(*(sb[j] for j in roles if j != k))
+                if p != q:
+                    shared.append({
+                        "split": k, "trace_id": roles[k],
+                        "baseline_shared_root_count": len(p), "candidate_shared_root_count": len(q),
+                        "removed_root_count": len(p-q), "added_root_count": len(q-p),
+                        "first_removed_root": min(p-q, default=None),
+                        "first_added_root": min(q-p, default=None),
+                    })
+            self.assertEqual(report["scored_traces_with_changed_cross_split_shared_roots"], shared)
             self.assertEqual(
                 [(x["split"], x["removed_root_count"], x["added_root_count"])
                  for x in report["scored_traces_with_changed_root_support"]],
