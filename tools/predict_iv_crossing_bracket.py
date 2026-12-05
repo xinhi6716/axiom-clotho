@@ -9,7 +9,10 @@ an unavailable node. Outputs are exact rational strings in the input units.
 
 Interpolation assumes a piecewise-linear law between two adjacent nodes;
 it does not establish the physical switching voltage or exclude unsampled
-excursions. Intervals are sharp for the declared independent node boxes,
+excursions. An optional exact positive "max_voltage_gap" in the input units
+limits interpolation to adjacent samples at most that far apart, in either
+scan direction. Wider pairs retain their sampled evidence without a PWL
+estimate, even at a sampled equality. Intervals are sharp for the declared independent node boxes,
 not statistical confidence intervals. A missing or ambiguous prefix cannot
 be replaced by a later crossing.
 """
@@ -59,7 +62,7 @@ def _current(v):
     return lo, hi
 
 
-def _decode(v, y):
+def _decode(v, y, max_voltage_gap=None):
     """Oriented currents are negative before a hit and nonnegative at one."""
     for i, interval in enumerate(y):
         if interval is None:
@@ -71,6 +74,29 @@ def _decode(v, y):
             return {"state": "HOLD", "reason": "AMBIGUOUS_PREFIX", "first_unresolved_index": i}
         if i == 0:
             return {"state": "LEFT_CENSORED_SCAN", "first_hit_voltage": str(v[0])}
+        first_at_exact_node = lo == hi == 0
+        result = {
+            "scan_pair_indices": [i - 1, i],
+            "sample_voltage_scan_order": [str(v[i - 1]), str(v[i])],
+        }
+        if first_at_exact_node:
+            j = i + 1
+            while j < len(y) and y[j] == (0, 0):
+                j += 1
+            result["guaranteed_equal_threshold_run_scan_indices"] = [i, j - 1]
+        step = v[i] - v[i - 1]
+        if max_voltage_gap is not None and abs(step) > max_voltage_gap:
+            return {
+                **result,
+                "state": "SAMPLED_ONLY",
+                "reason": "MAX_VOLTAGE_GAP_EXCEEDED",
+                "voltage_gap": str(abs(step)),
+                "first_hit_voltage": str(v[i]),
+                "interpolated_voltage_interval": None,
+                "interpolated_voltage_point": None,
+                "kind": "EXACT_THRESHOLD_NODE" if first_at_exact_node else "GUARANTEED_TRIGGER_NODE",
+            }
+
         # alpha = a / (a+b), with a > 0 from the previous node and b >= 0
         # from the hit. It increases in a and decreases in b (or is constant
         # for b=0), so the resulting exact interval endpoints are attained.
@@ -78,29 +104,29 @@ def _decode(v, y):
         a_lo, a_hi = -prev_hi, -prev_lo
         alpha_lo = a_lo / (a_lo + hi)
         alpha_hi = a_hi / (a_hi + lo)
-        end1 = v[i - 1] + alpha_lo * (v[i] - v[i - 1])
-        end2 = v[i - 1] + alpha_hi * (v[i] - v[i - 1])
-        first_at_exact_node = lo == hi == 0
-        result = {
+        end1 = v[i - 1] + alpha_lo * step
+        end2 = v[i - 1] + alpha_hi * step
+        result.update({
             "state": "BRACKETED",
-            "scan_pair_indices": [i - 1, i],
-            "sample_voltage_scan_order": [str(v[i - 1]), str(v[i])],
             "interpolated_voltage_interval": list(map(str, sorted((end1, end2)))),
             "interpolated_voltage_point": str(end1) if end1 == end2 else None,
             "kind": ("EXACT_THRESHOLD_NODE" if first_at_exact_node else
                      "INTERIOR_POINT" if end1 == end2 else "ENVELOPE"),
-        }
-        if first_at_exact_node:
-            j = i + 1
-            while j < len(y) and y[j] == (0, 0):
-                j += 1
-            result["guaranteed_equal_threshold_run_scan_indices"] = [i, j - 1]
+        })
         return result
     return {"state": "RIGHT_CENSORED_SCAN", "last_nonhit_voltage": str(v[-1])}
 
 
 def decode(payload):
-    _fields(payload, ("threshold", "trigger", "branches"))
+    keys = {"threshold", "trigger", "branches"}
+    if type(payload) is dict and "max_voltage_gap" in payload:
+        _fields(payload, keys | {"max_voltage_gap"})
+        max_voltage_gap = _number(payload["max_voltage_gap"])
+        if max_voltage_gap <= 0:
+            raise ValueError("max_voltage_gap must be positive")
+    else:
+        _fields(payload, keys)
+        max_voltage_gap = None
     threshold = _number(payload["threshold"])
     trigger = payload["trigger"]
     if trigger not in ("at_or_above", "at_or_below"):
@@ -134,9 +160,12 @@ def decode(payload):
                     if trigger == "at_or_above" else (threshold - i[1], threshold - i[0])
                     for i in currents]
         out.append({"branch": name, "voltage_scan": "ASCENDING" if ascending else "DESCENDING",
-                    **_decode(voltage, oriented)})
-    return {"scope": "FIRST_SAMPLED_THRESHOLD_WITH_LOCAL_LINEAR_INTERPOLATION",
-            "trigger": trigger, "threshold": str(threshold), "branches": out}
+                    **_decode(voltage, oriented, max_voltage_gap)})
+    report = {"scope": "FIRST_SAMPLED_THRESHOLD_WITH_LOCAL_LINEAR_INTERPOLATION",
+              "trigger": trigger, "threshold": str(threshold), "branches": out}
+    if max_voltage_gap is not None:
+        report["max_voltage_gap"] = str(max_voltage_gap)
+    return report
 
 
 def main(argv=None):

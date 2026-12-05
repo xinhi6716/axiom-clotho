@@ -107,3 +107,56 @@ class ExactFractionInterchange(TestCase):
         report = decode({"threshold": "1/3", "trigger": "at_or_above", "branches": [
             {"branch": "forward", "voltage": ["0", "1/3"], "current": ["0", "2/3"]}]})
         self.assertEqual(report["branches"][0]["interpolated_voltage_point"], "1/6")
+
+
+class FrozenGap(TestCase):
+    def limited(self, curr, v=None, trigger="at_or_above", gap="0.1"):
+        return decode({**branch(curr, v, trigger), "max_voltage_gap": gap})
+
+    def test_oversized_first_pair_reports_sample_not_invented_later_crossing(self):
+        report = self.limited(["-1", "1", "-1", "1"], ["0", "1", "1.05", "1.1"])
+        row = report["branches"][0]
+        self.assertEqual(report["max_voltage_gap"], "1/10")
+        self.assertEqual(row["state"], "SAMPLED_ONLY")
+        self.assertEqual(row["reason"], "MAX_VOLTAGE_GAP_EXCEEDED")
+        self.assertEqual(row["first_hit_voltage"], "1")
+        self.assertEqual(row["voltage_gap"], "1")
+        self.assertEqual(row["scan_pair_indices"], [0, 1])
+        self.assertEqual(row["sample_voltage_scan_order"], ["0", "1"])
+        self.assertIsNone(row["interpolated_voltage_point"])
+        self.assertIsNone(row["interpolated_voltage_interval"])
+
+    def test_exact_limit_admitted_and_descending_pair_retains_sign(self):
+        row = self.limited(["1", ["-2", "-1"]], ["-1", "-1.1"], "at_or_below")["branches"][0]
+        self.assertEqual(row["interpolated_voltage_interval"], ["-21/20", "-31/30"])
+        self.assertEqual(row["state"], "BRACKETED")
+        row = self.limited(["1", ["-2", "-1"]], ["-1", "-2"], "at_or_below")["branches"][0]
+        self.assertEqual(row["state"], "SAMPLED_ONLY")
+        self.assertEqual(row["sample_voltage_scan_order"], ["-1", "-2"])
+        self.assertEqual(row["first_hit_voltage"], "-2")
+
+    def test_exact_equality_observed_but_no_first_crossing_certification(self):
+        row = self.limited(["-1", "0", ["0", "0"]])["branches"][0]
+        self.assertEqual((row["state"], row["kind"]), ("SAMPLED_ONLY", "EXACT_THRESHOLD_NODE"))
+        self.assertEqual(row["first_hit_voltage"], "1")
+        self.assertEqual(row["guaranteed_equal_threshold_run_scan_indices"], [1, 2])
+        self.assertIsNone(row["interpolated_voltage_interval"])
+        row = self.limited(["-1", ["0", "1"]])["branches"][0]
+        self.assertEqual(row["kind"], "GUARANTEED_TRIGGER_NODE")
+        self.assertNotIn("guaranteed_equal_threshold_run_scan_indices", row)
+
+    def test_gap_does_not_change_prefix_and_censoring_semantics(self):
+        for seq in (["-1", None, "1"], ["-1", ["-1", "1"], "1"], ["1", "1"], ["-1", "-1"]):
+            self.assertEqual(self.limited(seq)["branches"][0], one(seq))
+
+    def test_cli_frozen_payload_and_invalid_cap(self):
+        with TemporaryDirectory() as td:
+            path = Path(td) / "curves.json"
+            cmd = [sys.executable, str(TOOL), str(path)]
+            payload = {**branch(["-1", "1"]), "max_voltage_gap": "0.1"}
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            valid = subprocess.run(cmd, text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(valid.stdout)["branches"][0]["state"], "SAMPLED_ONLY")
+            for bad in (0.1, None, "0", "-1/2", "nan"):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    decode({**payload, "max_voltage_gap": bad})
