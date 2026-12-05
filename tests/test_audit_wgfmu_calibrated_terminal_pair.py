@@ -59,6 +59,32 @@ class TestDeskewPair(unittest.TestCase):
         self.assertEqual(out["level_a_v"],["22/25","11/10"])
         self.assertEqual(out["contrast_b_minus_a_v"],["0","0"])
 
+    def test_differential_drop_can_defeat_apparent_equal_window_pass(self):
+        p,c,t=fixture()
+        self.assertEqual(run(p,c,t)["status"],"PASS")
+        p["model"]=app.DIFFERENTIAL_MODEL
+        p["path_drop_v"]=["-1/40","1/40"]
+        p["path_drop_change_b_minus_a_v"]=["1/50","1/25"]
+        out=run(p,c,t)
+        self.assertEqual(out["status"],"FAIL")
+        self.assertEqual(out["checks"]["contrast"],"FAIL")
+        self.assertEqual(out["level_a_v"],["7/8","9/8"])
+        self.assertEqual(out["level_b_v"],["167/200","221/200"])
+        self.assertEqual(out["contrast_b_minus_a_v"],["-1/25","-1/50"])
+        del p["path_drop_change_b_minus_a_v"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+
+    def test_common_model_cannot_silently_ignore_declared_differential_bound(self):
+        p,c,t=fixture()
+        p["path_drop_change_b_minus_a_v"]=["1/50","1/25"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+        p["model"]=app.DIFFERENTIAL_MODEL
+        p["path_drop_change_b_minus_a_v"]=["1/25","1/50"]
+        with self.assertRaisesRegex(ValueError,"reversed"):
+            run(p,c,t)
+
     def test_offset_evidence_must_be_common_and_keep_full_support(self):
         p,c,t=fixture()
         c["landmarks"][0]["drive_time_s"]=["3","3"]

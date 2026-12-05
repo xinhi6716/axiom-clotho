@@ -12,7 +12,10 @@ The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
 actual instrument uses another averaging kernel, the math is not a
 replacement. A path-drop band widens both absolute means, but the *same*
-drop cancels for B−A. No sign of device state is inferred.
+drop cancels for B−A. An alternate explicitly declared model adds a hard
+bound on the B-minus-A change in path drop. The A drop and change are a
+Cartesian box independent of allowed clock translation; the same A drop
+still cancels, but the declared change remains. No device state is inferred.
 """
 import argparse
 from fractions import Fraction
@@ -35,6 +38,7 @@ else:
 MAX_BYTES = 1_500_000
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 MODEL = "DECLARED_BOXCAR_PWL_CONSTANT_CLOCK_TRANSLATION_AND_PATH_DROP"
+DIFFERENTIAL_MODEL = MODEL + "_WITH_DIFFERENTIAL_PATH_DROP"
 EXACT = re.compile(r"-?[0-9]+(?:/[1-9][0-9]*)?\Z")
 
 
@@ -88,11 +92,13 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     plan = _open(raw_plan, plan_sha)
     cal = _open(raw_calibration, calibration_sha)
     trace = _open(raw_trace, trace_sha)
-    _schema(plan, "model configuration_sha256 landmark_plan aperture_a_s aperture_b_s "
-                  "max_adjacent_gap_s path_drop_v target_a_v target_b_v max_abs_contrast_v")
+    plan_fields = ("model configuration_sha256 landmark_plan aperture_a_s aperture_b_s "
+                   "max_adjacent_gap_s path_drop_v target_a_v target_b_v max_abs_contrast_v")
+    differential = type(plan) is dict and plan.get("model") == DIFFERENTIAL_MODEL
+    _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else ""))
     _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks")
     _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples")
-    if plan["model"] != MODEL:
+    if plan["model"] not in (MODEL, DIFFERENTIAL_MODEL):
         raise ValueError("assumed measurement model was not declared")
     config = _digest(plan["configuration_sha256"])
     if cal["configuration_sha256"] != config or trace["configuration_sha256"] != config:
@@ -109,6 +115,8 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     _schema(plan["landmark_plan"], "prior_offset_s drive_support_s reference_support_s landmark_ids")
     targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
     drop = _interval(plan["path_drop_v"])
+    drift = (_interval(plan["path_drop_change_b_minus_a_v"]) if differential
+             else (Fraction(0), Fraction(0)))
     tol = number(plan["max_abs_contrast_v"])
     if number(plan["max_adjacent_gap_s"]) <= 0 or tol < 0:
         raise ValueError("invalid positive gap limit or contrast tolerance")
@@ -117,6 +125,8 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
               "plan_sha256":plan_sha, "calibration_sha256":calibration_sha, "trace_sha256":trace_sha,
               "calibration_capture_sha256":acq_cal, "measurement_capture_sha256":acq_trace,
               "clock":clock}
+    if differential:
+        result["declared_path_drop_change_b_minus_a_v"] = list(map(str, drift))
     if clock["status"] != "CONSISTENT":
         return {**result, "status":"HOLD", "reason":"NO_COMMON_LANDMARK_TRANSLATION"}
     inputs = {k:trace[k] for k in ("drive_samples","reference_samples")}
@@ -127,11 +137,13 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     if joint["status"] != "BOUNDED" or any(x["status"] != "BOUNDED" for x in levels):
         return {**result, "status":"HOLD", "reason":"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"}
     corrected = []
-    for z in levels:
+    for index, z in enumerate(levels):
         lo, hi = _interval(z["terminal_mean_v"], _derived)
-        corrected.append((lo-drop[1],hi-drop[0]))
-    contrast_bound = _interval(joint["contrast_b_minus_a_v"], _derived)
-    budget(*[q for row in corrected for q in row])
+        drift_lo, drift_hi = drift if index else (0, 0)
+        corrected.append((lo-drop[1]-drift_hi, hi-drop[0]-drift_lo))
+    jlo, jhi = _interval(joint["contrast_b_minus_a_v"], _derived)
+    contrast_bound = jlo-drift[1], jhi-drift[0]
+    budget(*contrast_bound, *[q for row in corrected for q in row])
     all_gates = [_gate(x,y) for x,y in zip(corrected,targets)]+[_gate(contrast_bound,(-tol,tol))]
     status = "FAIL" if "FAIL" in all_gates else "HOLD" if "HOLD" in all_gates else "PASS"
     return {**result, "status":status, "level_a_v":list(map(str,corrected[0])),
