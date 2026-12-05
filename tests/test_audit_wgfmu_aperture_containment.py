@@ -75,6 +75,59 @@ class ApertureContainment(unittest.TestCase):
             self.assertEqual(result["status"], expected, trial)
             self.assertEqual(span, [valid[0], valid[-1]] if valid else None, trial)
 
+    def test_strict_roster_rejects_selective_omission_or_substitution(self):
+        full = payload([35, 38], 4)
+        expected = {"event_ids":["E1","E0"]}
+        checked = audit(full, expected_roster=expected)
+        self.assertEqual(checked["status"], "FAIL")
+        self.assertEqual(checked["event_roster"], {"expected_count":2,"observed_count":2,
+                                                  "missing_event_ids":[],"unexpected_event_ids":[]})
+        full["events"].pop()
+        self.assertEqual(audit(full)["status"], "PASS")
+        withheld = audit(full, expected_roster=expected)
+        self.assertEqual(withheld["status"], "HOLD")
+        self.assertEqual(withheld["event_roster"]["missing_event_ids"], ["E1"])
+        self.assertNotIn("feasible_common_offset_s", withheld)
+        new = {**full["events"][0], "event_id":"E2"}
+        full["events"].append(new)
+        withheld = audit(full, expected_roster=expected)
+        self.assertEqual(withheld["event_roster"]["unexpected_event_ids"], ["E2"])
+        self.assertEqual(withheld["event_roster"]["missing_event_ids"], ["E1"])
+        full["events"].clear()
+        withheld = audit(full, expected_roster=expected)
+        self.assertEqual(withheld["status"], "HOLD")
+        self.assertEqual(withheld["event_roster"]["missing_event_ids"], ["E0","E1"])
+        for malformed in ([], {"event_ids":[]}, {"event_ids":["E0","E0"]},
+                          {"event_ids":["a b"]}, {"event_ids":[],"scope":"other"}):
+            with self.assertRaises(ValueError):
+                audit(full, expected_roster=malformed)
+
+    def test_strict_roster_cli_requires_independent_byte_pin(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            path, roster = Path(tmp)/"receipt.json", Path(tmp)/"roster.json"
+            raw = json.dumps(payload([35], 4)).encode()
+            pinned = b'{"event_ids":["E0","E1"]}'
+            path.write_bytes(raw)
+            roster.write_bytes(pinned)
+            cmd = [sys.executable,str(root/"tools/audit_wgfmu_aperture_containment.py"),
+                   str(path),"--expected-sha256",hashlib.sha256(raw).hexdigest(),
+                   "--event-roster",str(roster)]
+            missing_pin = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(missing_pin.returncode,2)
+            self.assertIn(b"required together",missing_pin.stderr)
+            cmd += ["--expected-event-roster-sha256",hashlib.sha256(pinned).hexdigest()]
+            omitted = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(omitted.returncode,2)
+            out = json.loads(omitted.stdout)
+            self.assertEqual(out["status"],"HOLD")
+            self.assertEqual(out["event_roster_sha256"],hashlib.sha256(pinned).hexdigest())
+            roster.write_bytes(pinned+b" ")
+            mismatch = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(mismatch.returncode,2)
+            self.assertIn(b"unpinned event roster",mismatch.stderr)
+            self.assertFalse(mismatch.stdout)
+
     def test_validation_and_byte_pin(self):
         for bad in (payload([20], 0), payload([], 1), payload([20], 1, "NOMINAL"),
                     payload([20], 1, plateau=(20, 20)), payload([20], 1, offset=(1, -1))):
