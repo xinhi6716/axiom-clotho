@@ -8,7 +8,10 @@ rows omitted by both declarations. With --bind-expected-roster, use
 split,trace_id,trace_sha256,device_namespace,device_id instead to detect
 digest or device-key drift on the same split/trace. Matching declarations
 do not verify raw bytes or physical identities, or detect omissions upstream
-of the plan.
+of the plan. An optional separately pinned device_namespace,device_id,
+isolation_group_id CSV must cover exactly the observed device keys. It
+detects aliases or clustered devices assigned across splits under a declared
+isolation group, not previously unrecognized physical relationships.
 """
 import argparse
 from collections import defaultdict
@@ -55,8 +58,46 @@ def _expected_roster(raw, pin, *, bind):
     return expected
 
 
+_GROUP_HEADER = ["device_namespace", "device_id", "isolation_group_id"]
+
+
+def _audit_isolation_groups(device_at, raw, pin):
+    declared = {}
+    for namespace, device, group in ancestry._rows(raw, pin, _GROUP_HEADER, digests.MAX_ROWS):
+        key = (namespace, device)
+        if not all(map(digests.valid_key, (namespace, device, group))) or key in declared:
+            raise ValueError("invalid isolation group key or device key mapped more than once")
+        declared[key] = group
+    observed = set(device_at.values())
+    missing = observed - declared.keys()
+    unexpected = declared.keys() - observed
+
+    def records(keys):
+        return [{"device_namespace": namespace, "device_id": device}
+                for namespace, device in sorted(keys)]
+
+    group_splits = defaultdict(lambda: defaultdict(list))
+    for (split, trace), key in device_at.items():
+        if key in declared:
+            group_splits[declared[key]][split].append(trace)
+    conflicts = [
+        {"isolation_group_id": group,
+         "trace_ids_by_split": {split: sorted(ids) for split, ids in sorted(per_split.items())}}
+        for group, per_split in sorted(group_splits.items()) if len(per_split) > 1
+    ]
+    return {
+        "isolation_group_manifest_sha256": pin,
+        "isolation_group_keys_complete": not (missing or unexpected),
+        "isolation_group_missing_device_keys": records(missing),
+        "isolation_group_unexpected_device_keys": records(unexpected),
+        "cross_split_declared_isolation_groups": conflicts,
+    }
+
+
 def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, roster_pin=None,
-          bind_roster=False):
+          bind_roster=False, groups_raw=None, groups_pin=None):
+    if (groups_raw is None) != (groups_pin is None):
+        raise ValueError("isolation group bytes and SHA-256 must be provided together")
     if (roster_raw is None) != (roster_pin is None):
         raise ValueError("expected roster bytes and SHA-256 must be provided together")
     if bind_roster and roster_raw is None:
@@ -132,6 +173,11 @@ def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, ro
             report["expected_roster_bindings_match"] = report["expected_roster_complete"] and not mismatches
             report["expected_roster_binding_mismatches"] = mismatches
             report["no_declared_conflicts"] &= report["expected_roster_bindings_match"]
+    if groups_raw is not None:
+        checks = _audit_isolation_groups(device_at, groups_raw, groups_pin)
+        report.update(checks)
+        report["no_declared_conflicts"] &= (checks["isolation_group_keys_complete"]
+                                            and not checks["cross_split_declared_isolation_groups"])
     return report
 
 
@@ -145,15 +191,22 @@ def main(argv=None):
     parser.add_argument("--expected-roster-sha256")
     parser.add_argument("--bind-expected-roster", action="store_true",
                         help="require a five-column roster binding each trace to its digest and device key")
+    parser.add_argument("--isolation-groups", type=Path,
+                        help="require complete independently mapped device isolation groups")
+    parser.add_argument("--isolation-groups-sha256")
     args = parser.parse_args(argv)
     try:
         if (args.expected_roster is None) != (args.expected_roster_sha256 is None):
             raise ValueError("expected roster and SHA-256 must be provided together")
+        if (args.isolation_groups is None) != (args.isolation_groups_sha256 is None):
+            raise ValueError("isolation group file and SHA-256 must be provided together")
         roster = None if args.expected_roster is None else digests.read_bounded(args.expected_roster)
+        groups = None if args.isolation_groups is None else digests.read_bounded(args.isolation_groups)
         report = audit(digests.read_bounded(args.digests), args.digests_sha256,
                        digests.read_bounded(args.devices), args.devices_sha256,
                        roster_raw=roster, roster_pin=args.expected_roster_sha256,
-                       bind_roster=args.bind_expected_roster)
+                       bind_roster=args.bind_expected_roster, groups_raw=groups,
+                       groups_pin=args.isolation_groups_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split provenance audit unavailable: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

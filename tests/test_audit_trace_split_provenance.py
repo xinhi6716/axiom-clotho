@@ -246,5 +246,75 @@ class ProvenanceAuditTests(unittest.TestCase):
                     self.assertEqual(json.loads(got.stdout)["no_declared_conflicts"], status == 0)
 
 
+class IsolationGroupTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [("train", "first-read", digest(b"one"), "run1", "sample4"),
+                     ("test", "next-read", digest(b"two"), "run2", "sample9")]
+        self.header = "device_namespace,device_id,isolation_group_id"
+        self.a = ("run1", "sample4", "chipA")
+        self.b = ("run2", "sample9", "chipB")
+
+    def audit(self, groups):
+        data = raw(self.header, groups)
+        return provenance.audit(*manifests(self.rows, reverse=True),
+                                groups_raw=data, groups_pin=digest(data))
+
+    def test_distinct_digests_and_keys_can_still_share_a_declared_group(self):
+        plan = raw("split,trace_id,trace_sha256,device_namespace,device_id", self.rows)
+        args = dict(roster_raw=plan, roster_pin=digest(plan), bind_roster=True)
+        baseline = provenance.audit(*manifests(self.rows), **args)
+        self.assertTrue(baseline["no_declared_conflicts"])
+        self.assertNotIn("isolation_group_keys_complete", baseline)
+        same = raw(self.header, [(*self.b[:2], "chipA"), self.a])
+        result = provenance.audit(*manifests(self.rows), **args, groups_raw=same,
+                                  groups_pin=digest(same))
+        self.assertTrue(result["expected_roster_bindings_match"])
+        self.assertTrue(result["isolation_group_keys_complete"])
+        self.assertFalse(result["no_declared_conflicts"])
+        self.assertEqual(result["cross_split_declared_isolation_groups"], [
+            {"isolation_group_id": "chipA",
+             "trace_ids_by_split": {"test": ["next-read"], "train": ["first-read"]}}])
+
+    def test_groups_can_admit_distinct_splits_or_several_aliases_in_same_split(self):
+        self.assertTrue(self.audit([self.b, self.a])["no_declared_conflicts"])
+        self.rows.append(("train", "same-chip", digest(b"three"), "run3", "sample0"))
+        output = self.audit([self.a, self.b, ("run3", "sample0", "chipA")])
+        self.assertTrue(output["no_declared_conflicts"])
+        self.assertEqual(output["cross_split_declared_isolation_groups"], [])
+
+    def test_missing_extra_duplicate_and_invalid_groups_do_not_pass(self):
+        shifted = self.audit([self.a, ("run3", "sample9", "chipB")])
+        self.assertFalse(shifted["isolation_group_keys_complete"])
+        self.assertFalse(shifted["no_declared_conflicts"])
+        self.assertEqual(shifted["isolation_group_missing_device_keys"],
+                         [{"device_namespace": "run2", "device_id": "sample9"}])
+        self.assertEqual(shifted["isolation_group_unexpected_device_keys"],
+                         [{"device_namespace": "run3", "device_id": "sample9"}])
+        for rows in ([self.a, self.b, self.a], [self.a, (*self.b[:2], "")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.audit(rows)
+
+    def test_cli_distinguishes_clean_conflict_and_invalid_pin(self):
+        d, hd, v, hv = manifests(self.rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            dp, vp, gp = [Path(tmp) / suffix for suffix in ("digests", "devices", "groups")]
+            dp.write_bytes(d)
+            vp.write_bytes(v)
+            command = [sys.executable, str(Path(provenance.__file__)), "--digests", str(dp),
+                       "--digests-sha256", hd, "--devices", str(vp), "--devices-sha256", hv,
+                       "--isolation-groups", str(gp)]
+            for group, expected in (("chipA", 1), ("chipB", 0)):
+                content = raw(self.header, [self.a, (*self.b[:2], group)])
+                gp.write_bytes(content)
+                run = subprocess.run([*command, "--isolation-groups-sha256", digest(content)],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                self.assertEqual(json.loads(run.stdout)["no_declared_conflicts"], expected == 0)
+            for options in ([], ["--isolation-groups-sha256", "0" * 64]):
+                run = subprocess.run([*command, *options], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertEqual(run.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()
