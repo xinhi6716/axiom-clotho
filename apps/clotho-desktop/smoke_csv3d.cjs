@@ -293,6 +293,16 @@ const demoDownload=async name=>{
   assert.deepEqual(excluded.sourceLines,[3,3]);
   assert.deepEqual(excluded.axisIssues,[{axis:'Y',column:2,reason:'missing'}]);
   assert.deepEqual(excluded.decodedFields,[{column:1,header:'x',value:'2'},{column:2,header:'y',value:''},{column:3,header:'z',value:'4'}]);
+  // A focused but unplotted record lies between displayed records, not before the plot.
+  assert.equal(t('pointPrev').disabled,false);
+  assert.equal(t('pointNext').textContent,'下一點');
+  t('pointNext').click();
+  assert.equal(t('pointRow').value,'3');
+  assert.equal((await recordDownload(3)).plotStatus,'displayed');
+  jump('2');
+  t('pointPrev').click();
+  assert.equal(t('pointRow').value,'1');
+  assert.equal((await recordDownload(1)).plotStatus,'displayed');
   jump('2e0');assert.match(t('pointInfo').textContent,/不是檔案行號/);
   assert.equal(previewFocus(),undefined);
   noRecord();
@@ -820,6 +830,14 @@ const demoDownload=async name=>{
   assert.equal(sampledRecord.plotStatus,'sampled-out');
   assert.equal(sampledRecord.record,omittedRecord);
   assert.deepEqual(sampledRecord.axisIssues,[]);
+  const displayedOrdinals=(await view()).points.map(point=>point.record);
+  const right=displayedOrdinals.findIndex(record=>record>omittedRecord);
+  assert.ok(right>0);
+  t('pointNext').click();
+  assert.equal(t('pointRow').value,String(displayedOrdinals[right]));
+  jump(String(omittedRecord));
+  t('pointPrev').click();
+  assert.equal(t('pointRow').value,String(displayedOrdinals[right-1]));
   jump('12002');assert.match(t('pointInfo').textContent,/顯示點 12000 \/ 12000/);
   assert.match(t('pointInfo').textContent,/資料列 12002/);
   assert.match(txt(previewFocus()),/12002 · 來源第 12003 行/);

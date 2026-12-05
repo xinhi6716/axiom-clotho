@@ -798,12 +798,19 @@ $('compareDelta').onchange=updateRowComparison;
 $('compareChanged').onchange=()=>{compareStart=0;updateRowComparison();};
 $('comparePrev').onclick=()=>{if(!$('comparePrev').disabled){compareStart-=previewPageSize;updateRowComparison();}};
 $('compareNext').onclick=()=>{if(!$('compareNext').disabled){compareStart+=previewPageSize;updateRowComparison();}};
+function displayedNeighbors(points){
+  // A sampled-out or axis-excluded source row is still a position in the
+  // original order, even though there is no corresponding point to highlight.
+  const i=sourceFocus<0?0:lowerBound(points,sourceFocus,p=>p.k);
+  return {prev:i-1,next:i+(points[i]?.k===sourceFocus?1:0)};
+}
 function updateInspector(){
   const points=graph?.points??[];
+  const {prev,next}=displayedNeighbors(points);
   $('pointJump').disabled=$('sourceLineJump').disabled=!dataset?.data.length;
-  $('pointPrev').disabled=inspected<=0;
-  $('pointNext').disabled=inspected>=points.length-1;
-  $('pointNext').textContent=inspected<0?'查看第一點':'下一點';
+  $('pointPrev').disabled=prev<0;
+  $('pointNext').disabled=next>=points.length;
+  $('pointNext').textContent=sourceFocus<0?'查看第一點':'下一點';
   $('pointInfo').textContent=inspected<0?'':'顯示點 '+(inspected+1)+' / '+points.length+'\n'+describePoint(points[inspected]);
   $('pointExport').disabled=sourceFocus<0;
   updateRowComparison();
@@ -814,13 +821,14 @@ function updateInspector(){
   updateSingleNavigation();
   updatePairNavigation();
 }
-function stepInspector(delta){
-  const next=inspected+delta;
-  if(next<0||next>=(graph?.points.length??0))return;
-  inspected=next;sourceFocus=graph.points[next].k;updateInspector();schedule();
+function stepInspector(direction){
+  const points=graph?.points??[];
+  const point=points[displayedNeighbors(points)[direction]];
+  if(!point)return;
+  $('pointRow').value=String(point.k+1);focusSourceRecord(point.k);
 }
-$('pointPrev').onclick=()=>stepInspector(-1);
-$('pointNext').onclick=()=>stepInspector(1);
+$('pointPrev').onclick=()=>stepInspector('prev');
+$('pointNext').onclick=()=>stepInspector('next');
 $('excludedReason').onchange=updateExcludedNavigation;
 function navigateExcluded(direction){
   const k=excludedNavigation()[direction];
