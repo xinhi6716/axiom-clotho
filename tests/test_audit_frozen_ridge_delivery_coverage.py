@@ -151,6 +151,31 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "report presence disagrees"):
             audit(m, p, roster=r)
 
+    def test_frozen_artifact_detects_false_complete_from_uniform_support_fabrication(self):
+        r, p, q = inputs()
+        m = {**merge(r, ARTIFACT, receipts(q, r)), "roster_sha256": p["roster_sha256"]}
+        self.assertEqual(audit(m, p, roster=r, artifact=ARTIFACT)["status"], "HOLD")
+        for row in (fabricated := deepcopy(m))["curves"]:
+            row["curve"][1] = "0"
+        self.assertEqual(audit(fabricated, p, roster=r)["status"], "COMPLETE")
+        with self.assertRaisesRegex(ValueError, "support mask differs from frozen artifact"):
+            audit(fabricated, p, roster=r, artifact=ARTIFACT)
+        with self.assertRaisesRegex(ValueError, "requires frozen roster"):
+            audit(m, p, artifact=ARTIFACT)
+        arbitrary_values = deepcopy(m)
+        arbitrary_values["curves"][0]["curve"][0] = "47"
+        self.assertEqual(audit(arbitrary_values, p, roster=r, artifact=ARTIFACT),
+                         audit(m, p, roster=r, artifact=ARTIFACT))
+
+    def test_frozen_artifact_binds_literal_grid_even_when_every_delivery_is_missing(self):
+        r, p, q = inputs()
+        m = {**merge(r, ARTIFACT, []), "roster_sha256": p["roster_sha256"]}
+        expected = audit(m, p, roster=r, artifact=ARTIFACT)
+        mutated = {**m, "grid": list(reversed(m["grid"]))}
+        self.assertEqual(audit(mutated, p, roster=r), expected)
+        with self.assertRaisesRegex(ValueError, "grid differs from frozen artifact"):
+            audit(mutated, p, roster=r, artifact=ARTIFACT)
+
     def test_cli_actual_predict_merge_and_coverage(self):
         r, p, q = inputs()
         with TemporaryDirectory() as tmp:
@@ -190,6 +215,20 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
             self.assertEqual(coverage["coverage"], json.loads(got.stdout)["coverage"])
             self.assertEqual(coverage["input_verification_scope"], REPLAY_SCOPE)
             self.assertIs(coverage["frozen_roster_membership_verified"], True)
+            strict = call("audit_frozen_ridge_delivery_coverage.py", *args,
+                          "--roster", "roster", "--artifact", "artifact")
+            self.assertEqual(strict.returncode, 1, strict.stderr)
+            self.assertTrue(json.loads(strict.stdout)["frozen_artifact_grid_support_verified"])
+            self.assertNotIn("frozen_artifact_grid_support_verified", coverage)
+            unbound = call("audit_frozen_ridge_delivery_coverage.py", *args, "--artifact", "artifact")
+            self.assertEqual(unbound.returncode, 2)
+            self.assertIn(b"requires --roster", unbound.stderr)
+            (home / "artifact").write_bytes(raw(ARTIFACT) + b"\n")
+            bad_artifact = call("audit_frozen_ridge_delivery_coverage.py", *args,
+                                "--roster", "roster", "--artifact", "artifact")
+            self.assertEqual(bad_artifact.returncode, 2)
+            self.assertIn(b"SHA-256 mismatch", bad_artifact.stderr)
+            self.assertEqual(bad_artifact.stdout, b"")
             (home / "roster").write_bytes(raw(r) + b"\n")
             invalid_roster = call("audit_frozen_ridge_delivery_coverage.py", *args, "--roster", "roster")
             self.assertEqual(invalid_roster.returncode, 2)

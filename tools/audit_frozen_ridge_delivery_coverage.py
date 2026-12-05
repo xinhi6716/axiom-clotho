@@ -7,6 +7,9 @@ Provide the pinned merge or exact shard replay output and an independently froze
 Every reconciled device must have at least one explicit required coordinate.
 Pass --roster to verify the receipt's shard/device membership against the frozen
 roster bytes identified by the plan, not only its global coverage counts.
+Pass --artifact with --roster to check the same saved artifact bytes pinned
+by that roster, including the ordered grid and aligned support mask. This
+does not replay or authenticate the delivered prediction values.
 Pin the plan before inspecting predictions. Pins do not authenticate the sender
 or certify that the model was run or that its predictions are accurate.
 """
@@ -18,10 +21,10 @@ from pathlib import Path
 
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
-    from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
+    from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
-    from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, saved_number
+    from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number
 
 STATES = ("usable", "unsupported_coordinate", "missing_device")
 MERGE_SCOPE = "PORTABLE_MASKED_RIDGE_SHARD_RECONCILIATION"
@@ -123,13 +126,24 @@ def check_frozen_roster(merge, curves, roster):
             raise ValueError("receipt report presence disagrees with frozen shard membership")
 
 
+def check_frozen_artifact(merge, curves, artifact):
+    _, _, models = read_artifact(artifact)
+    # Match the merge producer's literal ordered-grid contract.
+    if merge["grid"] != artifact["grid"]:
+        raise ValueError("receipt grid differs from frozen artifact")
+    mask = tuple(model is None for model in models)
+    if any(tuple(cell is None for cell in row) != mask
+           for row in curves.values() if row is not None):
+        raise ValueError("receipt support mask differs from frozen artifact")
+
+
 def summarize(counts):
     total = counts.total()
     return {"planned": total, **{k: counts[k] for k in STATES},
             "usable_fraction": str(Fraction(counts["usable"], total))}
 
 
-def audit(merge, plan, *, roster=None):
+def audit(merge, plan, *, roster=None, artifact=None):
     """Audit parsed pin-verified documents; all requested cells contribute once."""
     grid, curves = read_merge(merge)
     fields(plan, {"roster_sha256", "required"})
@@ -137,6 +151,10 @@ def audit(merge, plan, *, roster=None):
         raise ValueError("required-use plan references a different shard roster")
     if roster is not None:
         check_frozen_roster(merge, curves, roster)
+    if artifact is not None:
+        if roster is None:
+            raise ValueError("frozen artifact requires frozen roster membership")
+        check_frozen_artifact(merge, curves, artifact)
     by_branch, by_device, seen = defaultdict(Counter), [], set()
     for row in items(plan["required"], len(curves), len(curves)):
         fields(row, {"device_id", "grid"})
@@ -175,7 +193,11 @@ def main(argv=None):
         parser.add_argument(f"--expected-{name}-sha256", required=True)
     parser.add_argument("--roster", type=Path,
                         help="verify shard membership against this plan-pinned frozen roster")
+    parser.add_argument("--artifact", type=Path,
+                        help="verify ordered grid and support against roster-pinned artifact")
     args = parser.parse_args(argv)
+    if args.artifact is not None and args.roster is None:
+        parser.error("--artifact requires --roster")
     try:
         merge = pinned(args.merge, args.expected_merge_sha256)
         plan = pinned(args.plan, args.expected_plan_sha256)
@@ -186,12 +208,19 @@ def main(argv=None):
             fields(roster, {"artifact_sha256", "shards"})
         else:
             roster = None
-        result = audit(merge, plan, roster=roster)
+        artifact = None
+        if args.artifact is not None:
+            artifact = pinned(args.artifact, roster["artifact_sha256"])
+            if artifact is None:
+                raise ValueError("expected a saved artifact object")
+        result = audit(merge, plan, roster=roster, artifact=artifact)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"Ridge delivery coverage unavailable: {exc}\n")
     result.update(merge_sha256=args.expected_merge_sha256, plan_sha256=args.expected_plan_sha256)
     if args.roster is not None:
         result["frozen_roster_membership_verified"] = True
+    if args.artifact is not None:
+        result["frozen_artifact_grid_support_verified"] = True
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["status"] == "COMPLETE" else 1
 
