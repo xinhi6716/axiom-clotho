@@ -7,8 +7,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from tools.merge_saved_curve_prediction_shards import merge
+from tools.merge_saved_curve_prediction_shards import MAX_BYTES, merge, serialize_receipt
 from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -111,6 +112,51 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
         corrupt["shards"][1]["device_ids"].append("A")
         with self.assertRaisesRegex(ValueError, "duplicate device"):
             merge(corrupt, ARTIFACT, [])
+
+    def test_receipt_budget_counts_escaped_bytes_and_final_newline(self):
+        obj = {"metadata": "±"}
+        expected = raw(obj)
+        limit = len(expected) + 1
+        target = "tools.merge_saved_curve_prediction_shards.MAX_BYTES"
+        with patch(target, limit):
+            self.assertEqual(serialize_receipt(obj), expected + b"\n")
+        with patch(target, limit - 1), self.assertRaisesRegex(ValueError, "downstream pinned byte limit"):
+            serialize_receipt(obj)
+
+    def test_two_pinned_reports_cannot_emit_oversized_downstream_receipt(self):
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            grid = [{"branch": "UP", "voltage": str(i)} for i in range(64)]
+            artifact = {**ARTIFACT, "grid": grid, "weights": [
+                {"intercept": "0", "coefficients": ["1"]}
+            ] * len(grid)}
+            (home / "artifact").write_bytes(raw(artifact))
+            a = digest(raw(artifact))
+            plan = {"artifact_sha256": a, "shards": []}
+            chosen = []
+            for n in range(2):
+                ids = [f"d{n}-{i}" for i in range(60)]
+                query_pin = digest(str(n).encode())
+                plan["shards"].append({"device_ids": ids, "queries_sha256": query_pin})
+                data = raw({"scope": "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT",
+                            "artifact_sha256": a, "queries_sha256": query_pin, "grid": grid,
+                            "curves": [{"device_id": k, "curve": ["9" * 600] * len(grid)}
+                                       for k in ids]})
+                self.assertLess(len(data), MAX_BYTES)
+                name = f"report-{n}"
+                (home / name).write_bytes(data)
+                chosen.extend(("--report", name, digest(data)))
+            plan_raw = raw(plan)
+            (home / "roster").write_bytes(plan_raw)
+            args = [sys.executable, str(TOOLS / "merge_saved_curve_prediction_shards.py"),
+                    "roster", "artifact", "--expected-roster-sha256", digest(plan_raw)]
+            one = subprocess.run([*args, *chosen[:3]], cwd=tmp, capture_output=True)
+            self.assertEqual(one.returncode, 1, one.stderr)
+            self.assertEqual(json.loads(one.stdout)["received_devices"], 60)
+            result = subprocess.run([*args, *chosen], cwd=tmp, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"downstream pinned byte limit", result.stderr)
 
     def test_actual_cli_reports_exact_bytes_order_and_hold(self):
         plan, qs = fixture()

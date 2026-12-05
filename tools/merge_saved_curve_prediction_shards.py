@@ -5,19 +5,21 @@ Pass roster.json and the fitted artifact, plus any --report PATH SHA256 pairs.
 The roster has artifact_sha256 and shards [{queries_sha256,device_ids}].
 Pins must come from a trusted external record. Passing checks establishes
 roster coverage and byte agreement, not how the pinned numbers were generated.
+The JSON receipt must fit the pinned byte limit of the downstream audit.
 Exit 0 means complete, 1 means a valid but incomplete result, and 2 means invalid.
 """
 import argparse
 import json
 from pathlib import Path
+import sys
 
 if __package__:
     from .predict_curve_from_saved_ridge import (
-        IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number,
+        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, read_artifact, saved_number,
     )
 else:
     from predict_curve_from_saved_ridge import (
-        IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number,
+        IDENT, MAX_BYTES, PIN, fields, items, match, pinned, read_artifact, saved_number,
     )
 
 MAX_SHARDS = 32
@@ -96,6 +98,22 @@ def merge(plan, artifact, reports):
     }
 
 
+def serialize_receipt(result):
+    """Prepare a complete downstream-readable JSON line without partial stdout."""
+    parts, size = [], 1  # Include the canonical final newline.
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    for part in encoder.iterencode(result):
+        # Encoded JSON is ASCII, so the character count is the UTF-8 byte size.
+        size += len(part)
+        if size > MAX_BYTES:
+            raise ValueError(
+                "merged receipt exceeds downstream pinned byte limit; "
+                "use independently frozen smaller rosters"
+            )
+        parts.append(part)
+    return "".join(parts).encode("ascii") + b"\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roster", type=Path)
@@ -110,10 +128,11 @@ def main(argv=None):
         read_roster(plan)
         result = merge(plan, pinned(a.artifact, plan["artifact_sha256"]),
                        ((pin, pinned(Path(path), pin)) for path, pin in a.report))
+        result["roster_sha256"] = a.expected_roster_sha256
+        serialized = serialize_receipt(result)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"prediction shard reconciliation unavailable: {exc}\n")
-    result["roster_sha256"] = a.expected_roster_sha256
-    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    sys.stdout.buffer.write(serialized)
     return 0 if result["status"] == "COMPLETE" else 1
 
 
