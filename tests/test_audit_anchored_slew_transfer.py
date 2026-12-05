@@ -76,6 +76,25 @@ class AnchoredSlewTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scope"):
             audit(freeze(), e)
 
+    def test_frozen_held_plan_preserves_denominator_and_coordinates(self):
+        h1, h2 = observation("h1", 1, 1, 1), observation("h2", "11/10", "-11/10", "-11/10")
+        f = {**freeze(), "held_plan": [{"capture_id": h["capture_id"], "x": h["x"]}
+                                     for h in (h1, h2)]}
+        partial = audit(f, evaluation([h1]))
+        self.assertTrue(partial["held_jointly_compatible"])  # Observed subset only.
+        self.assertEqual(partial["status"], "HOLD_HELD_PLAN_INCOMPLETE")
+        self.assertEqual(partial["held_plan"],
+                         {"expected": 2, "observed": 1, "missing_capture_ids": ["h2"]})
+        self.assertEqual(audit(f, evaluation([h1, h2]))["status"], "HOLD_HELD_CONTRADICTION")
+        self.assertEqual(audit(f, evaluation([h1, {**h2, "bias": [1, 1]}]))["status"],
+                         "HELD_COMPATIBLE_NOT_VALIDATED")
+        for changed in ({**h1, "capture_id": "unplanned"}, {**h1, "x": "9/10"}):
+            with self.assertRaisesRegex(ValueError, "differs from frozen"):
+                audit(f, evaluation([changed]))
+        for bad_plan in ([], [f["held_plan"][0]] * 2, [{"capture_id": "start", "x": 0}]):
+            with self.assertRaisesRegex(ValueError, "frozen held plan"):
+                audit({**f, "held_plan": bad_plan}, evaluation())
+
     def test_cli_binds_both_receipts(self):
         tool = Path(__file__).resolve().parents[1] / "tools" / "audit_anchored_slew_transfer.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,6 +108,18 @@ class AnchoredSlewTest(unittest.TestCase):
                    "--frozen-sha256", pins[0], "--evaluation-sha256", pins[1]]
             good = subprocess.run(cmd, capture_output=True)
             self.assertEqual(good.returncode, 0, good.stderr)
+            strict = subprocess.run(cmd + ["--require-held-plan"], capture_output=True)
+            self.assertEqual(strict.returncode, 1, strict.stderr)
+            self.assertEqual(json.loads(strict.stdout)["status"], "HOLD_FROZEN_HELD_PLAN_MISSING")
+            frozen = {**freeze(), "held_plan": [{"capture_id": "h", "x": 1},
+                                                {"capture_id": "omitted", "x": 2}]}
+            updated = json.dumps(frozen).encode()
+            fp.write_bytes(updated)
+            incomplete = subprocess.run(cmd[:-3] + [hashlib.sha256(updated).hexdigest()] + cmd[-2:],
+                                        capture_output=True)
+            self.assertEqual(incomplete.returncode, 1, incomplete.stderr)
+            self.assertEqual(json.loads(incomplete.stdout)["status"], "HOLD_HELD_PLAN_INCOMPLETE")
+            fp.write_bytes(raw[0])
             for p, original in zip((fp, ep), raw):
                 p.write_bytes(original + b" ")
                 bad = subprocess.run(cmd, capture_output=True)

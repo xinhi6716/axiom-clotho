@@ -4,7 +4,9 @@
 The declared function is L-Lipschitz in absolute coordinate distance, not
 necessarily linear or monotone. The boxes are hard marginal bounds, not
 probability intervals. Held boxes are checked jointly but never used as
-anchors for predictions. Identical scalar slew does not certify waveform
+anchors for predictions. A frozen held plan prevents silently omitting or
+moving held captures. Use --require-held-plan for strict admission.
+Identical scalar slew does not certify waveform
 identity, timebase, reference plane, or the instrument's actual response.
 Never use on stochastic SET events or across unmatched acquisition setups.
 """
@@ -66,8 +68,10 @@ def as_strings(box):
     return list(map(str, box))
 
 
-def audit(frozen, evaluation):
-    fields(frozen, "model metric scope lipschitz anchors")
+def audit(frozen, evaluation, *, require_held_plan=False):
+    base = "model metric scope lipschitz anchors"
+    has_plan = type(frozen) is dict and "held_plan" in frozen
+    fields(frozen, base + (" held_plan" if has_plan else ""))
     fields(evaluation, "scope held target_a target_b")
     if frozen["model"] != MODEL or frozen["metric"] != METRIC:
         raise ValueError("unsupported passive bias model or metric")
@@ -80,7 +84,26 @@ def audit(frozen, evaluation):
     anchors = observations(frozen["anchors"], ids)
     if not anchors or not compatible(anchors, L):
         raise ValueError("missing or jointly inconsistent frozen anchors")
+    # Freeze the denominator and each intended coordinate independently of
+    # evaluation. Missing observations are not inferred to be compatible.
+    plan = {}
+    if has_plan:
+        rows = frozen["held_plan"]
+        if type(rows) is not list or not 1 <= len(rows) <= MAX_ROWS:
+            raise ValueError("expected a bounded nonempty frozen held plan")
+        for row in rows:
+            fields(row, "capture_id x")
+            k = identifier(row["capture_id"])
+            if k in ids or k in plan:
+                raise ValueError("frozen held plan capture IDs must be unique and independent of anchors")
+            plan[k] = number(row["x"])
     held = observations(evaluation["held"], ids)
+    seen = {k: x for k, x, _, _ in held}
+    if has_plan:
+        for k, x in seen.items():
+            if k not in plan or x != plan[k]:
+                raise ValueError("held capture or coordinate differs from frozen held plan")
+    missing = sorted(plan.keys() - seen.keys())
     a = number(evaluation["target_a"])
     b = number(evaluation["target_b"])
     a0, a1 = support(anchors, a, L)
@@ -94,10 +117,14 @@ def audit(frozen, evaluation):
         hchecks.append({"capture_id": k, "anchor_support": as_strings((low, high)),
                         "compatible_individually": max(lo, low) <= min(hi, high)})
     joint = None if not held else compatible(anchors + held, L)
-    status = ("HOLD_NO_HELD_REFERENCE" if joint is None else
-              "HOLD_HELD_CONTRADICTION" if not joint else
+    status = ("HOLD_HELD_CONTRADICTION" if joint is False else
+              "HOLD_FROZEN_HELD_PLAN_MISSING" if require_held_plan and not has_plan else
+              "HOLD_HELD_PLAN_INCOMPLETE" if missing else
+              "HOLD_NO_HELD_REFERENCE" if joint is None else
               "HELD_COMPATIBLE_NOT_VALIDATED")
     return {"status": status, "model": MODEL, "metric": METRIC, "held_jointly_compatible": joint,
+            "held_plan": {"expected": len(plan) if has_plan else None, "observed": len(seen),
+                          "missing_capture_ids": missing if has_plan else None},
             "held": hchecks, "anchor_only_support": {
                 "target_a": as_strings((a0, a1)), "target_b": as_strings((b0, b1)),
                 "target_b_minus_a": as_strings(contrast)},
@@ -124,14 +151,17 @@ def main(argv=None):
     for what in ("frozen", "evaluation"):
         p.add_argument(what, type=Path)
         p.add_argument("--" + what + "-sha256", required=True)
+    p.add_argument("--require-held-plan", action="store_true",
+                   help="hold if frozen evidence lacks a predeclared held capture roster")
     args = p.parse_args(argv)
     try:
         result = audit(pinned(args.frozen, args.frozen_sha256),
-                       pinned(args.evaluation, args.evaluation_sha256))
+                       pinned(args.evaluation, args.evaluation_sha256),
+                       require_held_plan=args.require_held_plan)
     except (ValueError, OverflowError, OSError, RecursionError) as exc:
         p.exit(2, f"passive transfer unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True))
-    return int(result["held_jointly_compatible"] is not True)
+    return int(result["status"] != "HELD_COMPATIBLE_NOT_VALIDATED")
 
 
 if __name__ == "__main__":
