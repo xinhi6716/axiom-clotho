@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Audit stored t/V/I cadence and exact aliases, not physical aperture or independence."""
+import argparse
+import csv
+from fractions import Fraction
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import re
+
+if __package__:
+    from .audit_trace_phase_decimation import HEADERS, DECIMAL
+else:
+    from audit_trace_phase_decimation import HEADERS, DECIMAL
+
+MAX_BYTES = 12_000_000
+MAX_ROWS = 100_000
+MAX_TRACES = 16
+HEX = re.compile(r"[a-f0-9]{64}")
+LABEL = re.compile(r"[A-Za-z0-9._-]{1,80}")
+
+
+def parse_number(x):
+    if not DECIMAL.fullmatch(x):
+        raise ValueError("expected bounded decimal")
+    return Fraction(x)
+
+
+def summarize(raw):
+    if len(raw) > MAX_BYTES:
+        raise ValueError("trace too large")
+    rdr = csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if tuple(next(rdr, ())) not in HEADERS:
+        raise ValueError("explicit seconds, volts and amperes required")
+    canonical = sha256(b"clotho-tvi-s-v-a-fraction-v1\n")
+    previous, smallest, largest = None, None, None
+    n = 0
+    for row in rdr:
+        n += 1
+        if n > MAX_ROWS or len(row) != 3:
+            raise ValueError("invalid trace row width or count")
+        values = tuple(map(parse_number, row))
+        t = values[0]
+        if previous is not None:
+            gap = t - previous
+            if gap <= 0:
+                raise ValueError("non-increasing time; never sort or bridge timestamp resets")
+            smallest = gap if smallest is None else min(smallest, gap)
+            largest = gap if largest is None else max(largest, gap)
+        previous = t
+        canonical.update((",".join(map(str,values))+"\n").encode("ascii"))
+    if n < 2:
+        raise ValueError("need two recorded samples")
+    return ({"rows": n, "gap_count":n-1, "gap_min_s":str(smallest), "gap_max_s":str(largest),
+             "uniform_stored_gap":smallest == largest,
+             "canonical_trace_sha256":canonical.hexdigest()}, largest)
+
+
+def audit(inputs, gap_limit, nominal_resolution=None):
+    if not 1 <= len(inputs) <= MAX_TRACES or gap_limit <= 0:
+        raise ValueError("require bounded trace list and positive stored gap limit")
+    if nominal_resolution is not None and nominal_resolution <= 0:
+        raise ValueError("nominal resolution must be positive")
+    reports, groups = {}, {}
+    for name, expected, raw in inputs:
+        if not LABEL.fullmatch(name) or name in reports:
+            raise ValueError("invalid or repeated trace ID")
+        if not HEX.fullmatch(expected) or sha256(raw).hexdigest() != expected:
+            raise ValueError("pinned trace SHA-256 mismatch")
+        summary, maximum = summarize(raw)
+        canonical = summary["canonical_trace_sha256"]
+        groups.setdefault(canonical, []).append(name)
+        summary["byte_sha256"] = expected
+        summary["gap_limit_met"] = maximum <= gap_limit
+        if nominal_resolution is not None:
+            summary["largest_gap_divided_by_nominal_resolution"] = str(maximum/nominal_resolution)
+        reports[name] = summary
+    aliases = sorted(sorted(ids) for ids in groups.values() if len(ids) > 1)
+    return {"scope":"STORED_TIMESTAMP_GAPS_AND_EXACT_TVI_ALIASES_NOT_APERTURE_OR_INDEPENDENCE",
+            "status":"HOLD" if aliases or any(not r["gap_limit_met"] for r in reports.values())
+                       else "RECORDED_CADENCE_OK",
+            "declared_max_gap_s":str(gap_limit),
+            "nominal_instrument_resolution_s":None if nominal_resolution is None else str(nominal_resolution),
+            "files":len(reports),"distinct_canonical_traces":len(groups),
+            "alias_groups":aliases,"traces":reports}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--trace", nargs=3, action="append", metavar=("ID","PATH","SHA256"), required=True)
+    p.add_argument("--max-recorded-gap-s",required=True)
+    p.add_argument("--nominal-resolution-s")
+    a = p.parse_args()
+    try:
+        if len(a.trace)>MAX_TRACES:
+            raise ValueError("too many traces")
+        items=[]
+        for name,path,digest in a.trace:
+            with Path(path).open("rb") as f:
+                b=f.read(MAX_BYTES+1)
+            if len(b)>MAX_BYTES:
+                raise ValueError("trace too large")
+            items.append((name,digest,b))
+        result=audit(items,parse_number(a.max_recorded_gap_s),
+                     parse_number(a.nominal_resolution_s) if a.nominal_resolution_s is not None else None)
+    except (ValueError,OSError,csv.Error) as exc:
+        p.exit(2,f"{p.prog}: {exc}\n")
+    print(json.dumps(result,indent=2,sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
