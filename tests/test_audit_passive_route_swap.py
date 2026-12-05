@@ -34,6 +34,19 @@ def make(held_ab="0.000000003", held_ba="-0.000000003"):
             "target": pair("target", "0.000000005", "-0.000000001")}
 
 
+def with_waveform_scope(data):
+    ids = [data["frozen"]["capture_id"], *(data[pair][arm]["capture_id"]
+           for pair in ("held", "target") for arm in ("ab", "ba"))]
+    data["waveform_scope"] = {slot: {"capture_id": capture,
+                                   "x_waveform_class_sha256": "1" * 64,
+                                   "y_waveform_class_sha256": "2" * 64,
+                                   "marker_definition_sha256": "3" * 64,
+                                   "reference_plane_sha256": "4" * 64}
+                              for slot, capture in zip(
+                                  ("frozen", "held_ab", "held_ba", "target_ab", "target_ba"), ids)}
+    return data
+
+
 class PassiveRouteSwapTest(unittest.TestCase):
     def test_stable_swap_preserves_passive_contrast(self):
         out = audit(make())
@@ -112,6 +125,41 @@ class PassiveRouteSwapTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reversed"):
             audit(data)
 
+    def test_waveform_scope_is_explicit_and_strict_mode_requires_it(self):
+        self.assertEqual(audit(make())["waveform_scope_status"], "NOT_VERIFIED")
+        missing = audit(make(), require_waveform_scope=True)
+        self.assertEqual(missing["holds"], ["WAVEFORM_SCOPE_MISSING"])
+        self.assertIsNone(missing["target_conditional_y_minus_x_s"])
+        exact = audit(with_waveform_scope(make()), require_waveform_scope=True)
+        self.assertEqual(exact["waveform_scope_status"], "DECLARED_SCOPE_MATCH")
+        self.assertEqual(exact["target_conditional_order"], "Y_AFTER_X")
+
+    def test_waveform_mismatch_checks_roles_independently_on_every_arm(self):
+        for mode, field in product(("held_ab", "held_ba", "target_ab", "target_ba"),
+                                   ("x_waveform_class_sha256", "y_waveform_class_sha256",
+                                    "marker_definition_sha256", "reference_plane_sha256")):
+            with self.subTest(slot=mode, field=field):
+                data = with_waveform_scope(make())
+                data["waveform_scope"][mode][field] = "a" * 64
+                out = audit(data)
+                self.assertEqual(out["waveform_scope_status"], "DECLARATIONS_MISMATCH")
+                self.assertEqual(out["holds"], ["WAVEFORM_SCOPE_MISMATCH"])
+                self.assertIsNone(out["target_balanced_y_minus_x_s"])
+
+    def test_waveform_scope_rejects_wrong_capture_malformed_or_partial_declarations(self):
+        for which in ("wrong_capture", "bad_digest", "missing_arm"):
+            with self.subTest(which=which):
+                data = with_waveform_scope(make())
+                scope = data["waveform_scope"]
+                if which == "wrong_capture":
+                    scope["target_ba"]["capture_id"] = "held-ba"
+                elif which == "bad_digest":
+                    scope["target_ba"]["x_waveform_class_sha256"] = "Z" * 64
+                else:
+                    del scope["target_ba"]
+                with self.assertRaises(ValueError):
+                    audit(data)
+
     def test_exact_enumeration_for_asymmetric_and_signed_errors(self):
         intervals = [(a, b) for a in range(-2, 3) for b in range(a, 3)]
         for a, b in product(intervals, repeat=2):
@@ -130,6 +178,14 @@ class PassiveRouteSwapTest(unittest.TestCase):
                                     input=raw, capture_output=True)
             self.assertEqual(result.returncode, expected, result.stderr.decode())
             self.assertIn("holds", json.loads(result.stdout))
+        for expected, data in ((0, with_waveform_scope(make())), (1, make())):
+            raw = json.dumps(data).encode()
+            result = subprocess.run([sys.executable, str(script), "--require-waveform-scope",
+                                     "--sha256", hashlib.sha256(raw).hexdigest()],
+                                    input=raw, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stderr.decode())
+            self.assertEqual(json.loads(result.stdout)["waveform_scope_status"],
+                             "NOT_VERIFIED" if expected else "DECLARED_SCOPE_MATCH")
         raw = b'{"model":0,"model":1}'
         result = subprocess.run([sys.executable, str(script), "--sha256",
                                  hashlib.sha256(raw).hexdigest()],

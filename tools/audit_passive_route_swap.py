@@ -9,6 +9,11 @@ The held passive reference checks consistency, not stability,
 hardware calibration, acquisition independence, or a valid slot/capture label.
 Configuration IDs must describe the actual stimulus, signal path, loading,
 filter, marker definition and reference plane; this tool cannot observe those.
+A waveform_scope receipt can compare the independently declared, pinned
+role-waveform class, marker definition and reference-plane tokens against
+all four captures. Matching tokens are provenance checks, not a comparison
+of actual waveform bytes or evidence of physical transfer. Use
+--require-waveform-scope to block a result on legacy receipts without them.
 Never apply this algebra to two stochastic switching events.
 
 NIST describes the symmetry prerequisite in two-way time transfer (an analogy,
@@ -77,8 +82,38 @@ def support(contrasts, residuals):
     return center, (center - (a1 + b1) * half, center - (a0 + b0) * half)
 
 
-def audit(obj):
-    fields(obj, "model common_clock_id frozen held target")
+def check_waveform_scope(obj, capture_ids, required):
+    if "waveform_scope" not in obj:
+        return "NOT_VERIFIED", ["WAVEFORM_SCOPE_MISSING"] if required else []
+    scope = obj["waveform_scope"]
+    fields(scope, "frozen held_ab held_ba target_ab target_ba")
+    expected = None
+    mismatch = False
+    for slot, capture_id in zip(("frozen", "held_ab", "held_ba", "target_ab", "target_ba"),
+                                capture_ids):
+        record = scope[slot]
+        fields(record, "capture_id x_waveform_class_sha256 y_waveform_class_sha256 "
+                       "marker_definition_sha256 reference_plane_sha256")
+        if identifier(record["capture_id"]) != capture_id:
+            raise ValueError("waveform evidence capture identity does not match its pinned slot")
+        keys = tuple(record[k] for k in ("x_waveform_class_sha256", "y_waveform_class_sha256",
+                                       "marker_definition_sha256", "reference_plane_sha256"))
+        if any(type(digest) is not str or not re.fullmatch(r"[a-f0-9]{64}", digest)
+               for digest in keys):
+            raise ValueError("expected lowercase SHA-256 waveform scope digests")
+        if expected is None:
+            expected = keys
+        elif keys != expected:
+            mismatch = True
+    return ("DECLARATIONS_MISMATCH", ["WAVEFORM_SCOPE_MISMATCH"]) if mismatch else (
+        "DECLARED_SCOPE_MATCH", [])
+
+
+def audit(obj, *, require_waveform_scope=False):
+    names = "model common_clock_id frozen held target"
+    if type(obj) is dict and "waveform_scope" in obj:
+        names += " waveform_scope"
+    fields(obj, names)
     if obj["model"] != MODEL:
         raise ValueError("repeatable passive-edge model must be explicitly declared")
     clock = identifier(obj["common_clock_id"])
@@ -106,6 +141,10 @@ def audit(obj):
         raise ValueError("held and target must share exact setup and oriented route keys")
     if hold_setup != frozen_setup or hold_assignment != tuple(frozen_keys):
         raise ValueError("observed assignments do not match frozen residual-bound scope")
+    waveform_status, waveform_checks = check_waveform_scope(
+        obj, [frozen["capture_id"], obj["held"]["ab"]["capture_id"],
+              obj["held"]["ba"]["capture_id"], obj["target"]["ab"]["capture_id"],
+              obj["target"]["ba"]["capture_id"]], require_waveform_scope)
     _, (lo, hi) = support(hold, errors)
     if ref_hi < lo or ref_lo > hi:
         checks = ["HELD_REFERENCE_CONTRADICTS_RECIPROCITY_SUPPORT"]
@@ -113,8 +152,10 @@ def audit(obj):
         checks = ["HELD_REFERENCE_ONLY_PARTIALLY_COMPATIBLE"]
     else:
         checks = []
+    checks.extend(waveform_checks)
     out = {
         "scope": MODEL,
+        "waveform_scope_status": waveform_status,
         "held_y_minus_x_s": [str(lo), str(hi)],
         "target_observed_ab_y_minus_x_s": str(use[0]),
         "target_observed_ba_y_minus_x_s": str(use[1]),
@@ -134,6 +175,8 @@ def audit(obj):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sha256", required=True, help="independently pinned receipt SHA-256")
+    parser.add_argument("--require-waveform-scope", action="store_true",
+                        help="withhold correction unless capture-bound declarations match")
     args = parser.parse_args()
     try:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
@@ -142,7 +185,8 @@ def main():
         if not re.fullmatch(r"[a-f0-9]{64}", args.sha256) or (
                 hashlib.sha256(raw).hexdigest() != args.sha256):
             raise ValueError("receipt SHA-256 does not match")
-        out = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields))
+        out = audit(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields),
+                    require_waveform_scope=args.require_waveform_scope)
     except (ValueError, RecursionError) as exc:
         print(f"passive route-swap unavailable: {exc}", file=sys.stderr)
         return 2
