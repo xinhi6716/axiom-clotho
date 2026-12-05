@@ -6,6 +6,12 @@ Ancestry CSV: trace_id,parent_trace_id (empty parent explicitly declares a
 root, otherwise each row declares one edge; no implied roots). Trace IDs
 are logical keys, never opened. A clean result cannot verify provenance,
 raw-byte identity, independent devices, or omitted edges.
+
+Optional independently pinned root_trace_id,origin_split CSV declares
+exactly one owning split for each root, including unscored roots. Every
+scored descendant must be in that root's split. This strict partition
+contract is not for intentionally shared references or proof that root
+origin labels are physically correct.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -23,6 +29,7 @@ else:
 
 SPLIT_HEADER = ["split", "trace_id"]
 GRAPH_HEADER = ["trace_id", "parent_trace_id"]
+ORIGIN_HEADER = ["root_trace_id", "origin_split"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -44,7 +51,33 @@ def _rows(raw, pin, header, cap):
         yield row
 
 
-def audit(split_raw, split_pin, graph_raw, graph_pin):
+def _check_root_origins(roots, witnesses, raw, pin):
+    origins = {}
+    for root, split in _rows(raw, pin, ORIGIN_HEADER, NODE_CAP):
+        if not valid_key(root) or not SPLIT.fullmatch(split) or root in origins:
+            raise ValueError("invalid root/split origin or repeated root assignment")
+        origins[root] = split
+    declared = set(roots)
+    missing = sorted(declared - origins.keys())
+    unexpected = sorted(origins.keys() - declared)
+    violations = []
+    for i, roles in sorted(witnesses.items()):
+        root = roots[i]
+        if root not in origins:
+            continue
+        observed = {split: trace for split, trace in sorted(roles.items()) if split != origins[root]}
+        if observed:
+            violations.append({"root_trace_id": root, "origin_split": origins[root],
+                               "out_of_origin_witness_by_split": observed})
+    return {"root_origin_manifest_sha256": pin, "root_origins_complete": not (missing or unexpected),
+            "root_origin_missing_roots": missing, "root_origin_unexpected_roots": unexpected,
+            "root_origin_violations": violations,
+            "declared_root_origin_partition_holds": not (missing or unexpected or violations)}
+
+
+def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None):
+    if (origin_raw is None) != (origin_pin is None):
+        raise ValueError("root origin manifest and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -102,7 +135,7 @@ def audit(split_raw, split_pin, graph_raw, graph_pin):
             unseen ^= bit
     shared = [{"root_trace_id": roots[i], "witness_trace_by_split": dict(sorted(roles.items()))}
               for i, roles in sorted(witnesses.items()) if len(roles) > 1]
-    return {
+    report = {
         "scope": "PINNED_DECLARED_ROOT_OVERLAP_NOT_PHYSICAL_PROVENANCE",
         "split_manifest_sha256": split_pin,
         "ancestry_manifest_sha256": graph_pin,
@@ -114,6 +147,11 @@ def audit(split_raw, split_pin, graph_raw, graph_pin):
         "cross_split_roots": shared,
         "declared_ancestry_disjoint": not shared,
     }
+    if origin_raw is not None:
+        report.update(_check_root_origins(roots, witnesses, origin_raw, origin_pin))
+        report["declared_ancestry_ready"] = (report["declared_ancestry_disjoint"]
+                                             and report["declared_root_origin_partition_holds"])
+    return report
 
 
 def main(argv=None):
@@ -121,14 +159,18 @@ def main(argv=None):
     for name in ("splits", "ancestry"):
         parser.add_argument("--" + name, type=Path, required=True)
         parser.add_argument("--" + name + "-sha256", required=True)
+    parser.add_argument("--root-origins", type=Path)
+    parser.add_argument("--root-origins-sha256")
     args = parser.parse_args(argv)
     try:
+        origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
         report = audit(read_bounded(args.splits), args.splits_sha256,
-                       read_bounded(args.ancestry), args.ancestry_sha256)
+                       read_bounded(args.ancestry), args.ancestry_sha256,
+                       origin_raw=origin_raw, origin_pin=args.root_origins_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))
-    return 0 if report["declared_ancestry_disjoint"] else 1
+    return 0 if report.get("declared_ancestry_ready", report["declared_ancestry_disjoint"]) else 1
 
 
 if __name__ == "__main__":

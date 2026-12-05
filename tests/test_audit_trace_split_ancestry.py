@@ -100,3 +100,81 @@ class TraceAncestryTests(unittest.TestCase):
             self.assertEqual(got.returncode, expected, got.stderr)
             if expected < 2:
                 self.assertEqual(json.loads(got.stdout)["cross_split_root_count"], expected)
+
+
+class RootOriginTests(unittest.TestCase):
+    SETUP = args([("train", "derived2"), ("train", "derived1"),("test","eval")],
+                 [("derived1","mid"),("mid","hidden"),("derived2","hidden"),
+                  ("eval","other"),("hidden",""),("other",""),("unused","")])
+
+    def with_origins(self, rows):
+        raw, pin = manifest("root_trace_id,origin_split", rows)
+        return audit(*self.SETUP, origin_raw=raw, origin_pin=pin)
+
+    def test_unscored_held_root_can_be_used_without_cross_split_overlap(self):
+        old = audit(*self.SETUP)
+        self.assertTrue(old["declared_ancestry_disjoint"])
+        self.assertNotIn("declared_ancestry_ready", old)
+        strict = self.with_origins([("unused","test"),("hidden","test"),("other","test")])
+        self.assertTrue(strict["declared_ancestry_disjoint"])
+        self.assertTrue(strict["root_origins_complete"])
+        self.assertEqual(strict["root_origin_violations"], [
+            {"root_trace_id":"hidden","origin_split":"test",
+             "out_of_origin_witness_by_split":{"train":"derived1"}}])
+        self.assertFalse(strict["declared_ancestry_ready"])
+
+    def test_full_roster_and_exact_owner_allocation(self):
+        good = self.with_origins([("other","test"),("hidden","train"),("unused","val")])
+        self.assertTrue(good["declared_ancestry_ready"])
+        self.assertEqual(good["root_origin_violations"],[])
+        incomplete = self.with_origins([("other","test"),("hidden","train"),("mid","train")])
+        self.assertEqual(incomplete["root_origin_missing_roots"],["unused"])
+        self.assertEqual(incomplete["root_origin_unexpected_roots"],["mid"])
+        self.assertFalse(incomplete["declared_ancestry_ready"])
+        for rows in ([("hidden","train"),("hidden","test")],
+                     [("../bad","train")], [("hidden","bad split")]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.with_origins(rows)
+        raw,pin=manifest("root_trace_id,origin_split",[("hidden","train")])
+        for kw in (dict(origin_raw=raw), dict(origin_pin=pin),
+                   dict(origin_raw=raw,origin_pin="0"*64)):
+            with self.assertRaises(ValueError):
+                audit(*self.SETUP,**kw)
+
+    def test_independent_assignments_over_multi_root_graph(self):
+        from itertools import product
+        roles=[("train","a"),("test","b"),("cal","c")]
+        roots=("r","s","t")
+        for masks in product(range(1,8),repeat=len(roles)):
+            reach={n:{root for i,root in enumerate(roots) if mask & (1<<i)}
+                   for (_,n),mask in zip(roles,masks)}
+            graph=[(r,"") for r in roots]+[(x,p) for x,ps in reach.items() for p in ps]
+            for owners in (("train","test","cal"),("test","cal","train")):
+                lookup=dict(zip(roots,owners))
+                raw,pin=manifest("root_trace_id,origin_split",list(lookup.items()))
+                out=audit(*args(roles,graph),origin_raw=raw,origin_pin=pin)
+                expected={r:{s:n for s,n in roles if r in reach[n] and lookup[r]!=s} for r in roots}
+                self.assertEqual({v["root_trace_id"]:v["out_of_origin_witness_by_split"]
+                                   for v in out["root_origin_violations"]},
+                                 {r:m for r,m in expected.items() if m})
+                self.assertEqual(out["declared_ancestry_ready"], not any(expected.values()))
+
+    def test_cli_origin_mismatch_returns_one_and_bad_pin_returns_two(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as tmp:
+            ps,pg,po=[Path(tmp)/n for n in ("splits","graph","origins")]
+            x,xp,y,yp=self.SETUP
+            ps.write_bytes(x);pg.write_bytes(y)
+            command=[sys.executable,str(script),"--splits",str(ps),"--splits-sha256",xp,
+                     "--ancestry",str(pg),"--ancestry-sha256",yp,"--root-origins",str(po)]
+            for owner,status in (("train",0),("test",1),("test",2)):
+                raw,pin=manifest("root_trace_id,origin_split",
+                                 [("hidden",owner),("other","test"),("unused","test")])
+                po.write_bytes(raw)
+                r=subprocess.run([*command,"--root-origins-sha256",pin if status<2 else "0"*64],
+                                 capture_output=True,text=True)
+                self.assertEqual(r.returncode,status,r.stderr)
+                if status<2:
+                    self.assertEqual(json.loads(r.stdout)["declared_ancestry_ready"],status==0)
+                else:
+                    self.assertEqual(r.stdout,"")
