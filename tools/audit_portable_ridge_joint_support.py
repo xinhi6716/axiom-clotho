@@ -5,8 +5,11 @@ The support set at each fitted coordinate is the convex hull of training
 device pairs whose target at that coordinate was observed. Inside this
 projection does not establish full feature support or statistical coverage,
 and even full hull membership would not certify prediction accuracy.
+Optionally emit exact convex weights on at most three reported vertices
+for each supported point. They certify this projection only.
 """
 import argparse
+from fractions import Fraction
 import json
 from pathlib import Path
 
@@ -81,7 +84,37 @@ def separator(hull, q):
     return None
 
 
-def audit(artifact, report, train, queries, *, pair, train_sha256):
+def convex_certificate(hull, q):
+    """Represent a known supported point using the exact CCW fan."""
+    a = hull[0]
+    if len(hull) == 1:
+        indices, weights = (0,), (Fraction(1),)
+    elif len(hull) == 2:
+        b = hull[1]
+        axis = 0 if a[0] != b[0] else 1
+        t = Fraction(q[axis] - a[axis], b[axis] - a[axis])
+        indices, weights = (0, 1), (1 - t, t)
+    else:
+        for i in range(1, len(hull) - 1):
+            b, c = hull[i:i + 2]
+            area = cross(a, b, c)
+            t = Fraction(cross(a, q, c), area)
+            u = Fraction(cross(a, b, q), area)
+            if t >= 0 and u >= 0 and t + u <= 1:
+                indices, weights = (0, i, i + 1), (1 - t - u, t, u)
+                break
+        else:
+            raise ValueError("could not certify projected hull membership")
+    if (min(weights) < 0 or sum(weights) != 1 or
+            any(sum(w * hull[i][k] for i, w in zip(indices, weights, strict=True)) != q[k]
+                for k in range(2))):
+        raise ValueError("invalid projected membership certificate")
+    return [{"vertex_index": i, "weight": str(w)}
+            for i, w in zip(indices, weights, strict=True) if w]
+
+
+
+def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False):
     # Reuse the established pin, artifact, train mask, schema, identity and
     # work-limit checks instead of accepting separately supplied hull vertices.
     marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
@@ -106,7 +139,10 @@ def audit(artifact, report, train, queries, *, pair, train_sha256):
                        "observed_devices": c["observed_devices"], "status": c["status"],
                        "dimension": None if hull is None else min(len(hull) - 1, 2),
                        "vertices": None if hull is None else [[str(t) for t in v] for v in hull]})
-    if len(frozen) * sum(max(1, len(hull or ())) for hull in hulls) > MAX_EDGE_CHECKS:
+    edge_checks = sum(max(1, len(hull or ())) for hull in hulls)
+    if certify_inside:
+        edge_checks += sum(max(1, len(hull) - 2) for hull in hulls if hull is not None)
+    if len(frozen) * edge_checks > MAX_EDGE_CHECKS:
         raise ValueError("joint support edge comparison work limit exceeded")
 
     outcomes = []
@@ -120,7 +156,10 @@ def audit(artifact, report, train, queries, *, pair, train_sha256):
                 continue
             evidence = separator(hull, q)
             if evidence is None:
-                checks.append({**item, "status": "INSIDE_PROJECTED_HULL"})
+                item["status"] = "INSIDE_PROJECTED_HULL"
+                if certify_inside:
+                    item["convex_certificate"] = convex_certificate(hull, q)
+                checks.append(item)
                 continue
             normal, limit = evidence
             projected = dot(normal, q)
@@ -148,11 +187,13 @@ def main(argv=None):
         parser.add_argument(name, type=Path)
         parser.add_argument(f"--expected-{name}-sha256", required=True)
     parser.add_argument("--features", nargs=2, required=True, metavar=("X", "Y"))
+    parser.add_argument("--certify-inside", action="store_true")
     args = parser.parse_args(argv)
     pins = {name + "_sha256": getattr(args, "expected_" + name + "_sha256") for name in names}
     try:
         docs = [pinned(getattr(args, name), pins[name + "_sha256"]) for name in names]
-        result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"])
+        result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
+                       certify_inside=args.certify_inside)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))

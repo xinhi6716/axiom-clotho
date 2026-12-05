@@ -7,8 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from tools.audit_portable_ridge_joint_support import audit, convex_hull, separator
+from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, separator
 from tools.predict_curve_from_saved_ridge import export
 from test_audit_portable_ridge_query_support import data, encode, pin
 
@@ -34,8 +35,8 @@ def inside_simplex(points, q):
 
 
 class JointRidgeTests(unittest.TestCase):
-    def run_audit(self, docs, pair=("power", "temperature")):
-        return audit(*docs, train_sha256=pin(docs[2]), pair=pair)
+    def run_audit(self, docs, pair=("power", "temperature"), **kwargs):
+        return audit(*docs, train_sha256=pin(docs[2]), pair=pair, **kwargs)
 
     def test_per_coordinate_mask_and_one_point_of_different_status(self):
         artifact, report, train, queries = data()
@@ -75,10 +76,48 @@ class JointRidgeTests(unittest.TestCase):
                 for q in product(range(-1, 4), repeat=2):
                     w = separator(hull, q)
                     self.assertEqual(w is None, inside_simplex(points, q), (points, q))
-                    if w:
+                    if w is None:
+                        certificate = convex_certificate(hull, q)
+                        self.assertTrue(1 <= len(certificate) <= 3)
+                        weights = [Fraction(row["weight"]) for row in certificate]
+                        self.assertTrue(all(x > 0 for x in weights))
+                        self.assertEqual(sum(weights), 1)
+                        self.assertEqual(tuple(sum(x * hull[row["vertex_index"]][axis]
+                                                   for x, row in zip(weights, certificate, strict=True))
+                                               for axis in range(2)), q)
+                    else:
                         (a, b), c = w
                         self.assertEqual(c, max(a*x + b*y for x, y in points))
                         self.assertGreater(a*q[0] + b*q[1], c)
+
+    def test_fractional_interior_and_boundary_certificates(self):
+        hull = convex_hull([(0, 0), (2, 0), (2, 2), (0, 2)])
+        self.assertEqual(convex_certificate(hull, (Fraction(1, 2), Fraction(1, 4))), [
+            {"vertex_index": 0, "weight": "3/4"},
+            {"vertex_index": 1, "weight": "1/8"},
+            {"vertex_index": 2, "weight": "1/8"},
+        ])
+        self.assertEqual(convex_certificate(hull, (1, 1)), [
+            {"vertex_index": 0, "weight": "1/2"},
+            {"vertex_index": 2, "weight": "1/2"},
+        ])
+
+    def test_optional_certificates_have_same_model_mask_and_work_limit(self):
+        artifact, report, train, queries = data()
+        queries["rows"] = [{"device_id": "half", "x": ["1/2", "1/2"]}]
+        docs = artifact, report, train, queries
+        default = self.run_audit(docs)
+        certified = self.run_audit(docs, certify_inside=True)
+        checks = certified["queries"][0]["coordinates"]
+        self.assertEqual(checks[0].pop("convex_certificate"), [
+            {"vertex_index": 0, "weight": "3/4"},
+            {"vertex_index": 1, "weight": "1/4"},
+        ])
+        self.assertEqual(certified, default)
+        with patch("tools.audit_portable_ridge_joint_support.MAX_EDGE_CHECKS", 5):
+            self.assertEqual(self.run_audit(docs), default)
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                self.run_audit(docs, certify_inside=True)
 
     def test_reuses_frozen_roster_and_pin_checks(self):
         artifact, report, train, queries = data()
@@ -105,6 +144,9 @@ class JointRidgeTests(unittest.TestCase):
                    *paths, *flags, "--features", "power", "temperature"]
             first = subprocess.run(cmd, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(first.stdout)["queries_sha256"], flags[-1])
+            certified = subprocess.run(cmd + ["--certify-inside"], check=True,
+                                       capture_output=True, text=True)
+            self.assertEqual(json.loads(certified.stdout)["queries_sha256"], flags[-1])
             with Path(paths[-1]).open("ab") as f:
                 f.write(b"\n")
             second = subprocess.run(cmd, capture_output=True, text=True)
