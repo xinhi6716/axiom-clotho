@@ -316,5 +316,92 @@ class IsolationGroupTests(unittest.TestCase):
                 self.assertEqual(run.stdout, "")
 
 
+class FittedArtifactSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [("train", "a", digest(b"a"), "lot1", "unit"),
+                     ("test", "b", digest(b"b"), "lot2", "unit")]
+        self.h = digest(b"fitted")
+        self.j = digest(b"fitted alternate")
+        self.header = "split,trace_id,operation,artifact_sha256"
+        self.fit = ("train", "a", "FIT", self.h)
+        self.apply = ("test", "b", "APPLY", self.h)
+
+    def run_ledger(self, entries, **kwargs):
+        p = raw(self.header, entries)
+        return provenance.audit(*manifests(self.rows), fit_raw=p, fit_pin=digest(p),
+                                fit_split="train", **kwargs)
+
+    def test_shared_apply_is_not_held_fit(self):
+        roster = raw("split,trace_id,trace_sha256,device_namespace,device_id", self.rows)
+        kwargs = {"roster_raw": roster, "roster_pin": digest(roster), "bind_roster": True}
+        self.assertTrue(provenance.audit(*manifests(self.rows), **kwargs)["no_declared_conflicts"])
+        rows = [self.fit, self.apply, ("train", "a", "APPLY", self.h)]
+        self.assertTrue(self.run_ledger(rows, **kwargs)["no_declared_conflicts"])
+        out = self.run_ledger([*rows, ("test", "b", "FIT", self.h)], **kwargs)
+        self.assertTrue(out["expected_roster_bindings_match"])
+        self.assertFalse(out["no_declared_conflicts"])
+        self.assertEqual(out["fitted_artifacts_with_sources_outside_fit_split"], [{
+            "artifact_sha256": self.h, "rows": [{"split": "test", "trace_id": "b"}],
+        }])
+
+    def test_missing_sources_and_roster_do_not_pass(self):
+        a = ("train", "a", "NONE", "")
+        b = ("test", "b", "NONE", "")
+        both = self.run_ledger([a, b])
+        self.assertTrue(both["no_declared_conflicts"])
+        unknown = self.run_ledger([a, self.apply])
+        self.assertEqual(unknown["applied_artifacts_without_declared_fit_sources"], [{
+            "artifact_sha256": self.h, "applied_rows": [{"split": "test", "trace_id": "b"}],
+        }])
+        self.assertFalse(unknown["no_declared_conflicts"])
+        missing = self.run_ledger([self.fit, ("test", "c", "APPLY", self.h)])
+        self.assertEqual(missing["fitted_artifact_missing_trace_rows"], [{"split": "test", "trace_id": "b"}])
+        self.assertEqual(missing["fitted_artifact_unexpected_trace_rows"], [{"split": "test", "trace_id": "c"}])
+        self.assertFalse(missing["no_declared_conflicts"])
+
+    def test_malformed_and_both_orderings_of_mixed_none(self):
+        a = ("train", "a", "NONE", "")
+        for rows in ([self.fit, a], [a, self.fit], [a, a], [self.fit,self.fit],
+                     [("train", "a", "NONE", self.h)],
+                     [("train", "a", "FIT", "not-a-digest")],
+                     [("train", "a", "CHECK", self.h)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.run_ledger(rows)
+        p = raw(self.header, [self.fit, self.apply])
+        for kw in (dict(fit_raw=p), dict(fit_raw=p, fit_pin=digest(p), fit_split="missing"),
+                   dict(fit_raw=p, fit_pin="0"*64, fit_split="train")):
+            with self.assertRaises(ValueError):
+                provenance.audit(*manifests(self.rows), **kw)
+
+    def test_many_to_many_oracle(self):
+        actions = list(itertools.product(("FIT","APPLY"), (self.h, self.j)))
+        choices = [[x for i,x in enumerate(actions) if mask & (1<<i)] for mask in range(16)]
+        for a_ops, b_ops in itertools.product(choices, repeat=2):
+            rows = [(*key, *op) for key, ops in ((("train","a"), a_ops), (("test","b"), b_ops))
+                    for op in ops or [("NONE","")]]
+            ok = (not any(o=="FIT" for o,h in b_ops)
+                  and all(("FIT", h) in a_ops for o,h in a_ops+b_ops if o=="APPLY"))
+            with self.subTest(a_ops=a_ops,b_ops=b_ops):
+                self.assertEqual(self.run_ledger(rows)["no_declared_conflicts"], ok)
+
+    def test_cli_pins_are_required_and_hold_is_distinct_from_invalid(self):
+        dr, dh, dv, vh = manifests(self.rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            dp, vp, fp = [Path(tmp)/n for n in ("d.csv","v.csv","f.csv")]
+            dp.write_bytes(dr); vp.write_bytes(dv)
+            base = [sys.executable, str(Path(provenance.__file__)), "--digests", str(dp),
+                    "--digests-sha256", dh, "--devices", str(vp), "--devices-sha256", vh,
+                    "--fitted-artifacts", str(fp), "--fitted-artifacts-sha256"]
+            for rows, status in (([self.fit,self.apply],0),([self.apply],1),([self.apply],2)):
+                p = raw(self.header, rows); fp.write_bytes(p)
+                cmd = [*base, digest(p) if status!=2 else "1"*64, "--fit-split", "train"]
+                got = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(got.returncode,status,got.stderr)
+                if status == 2:
+                    self.assertEqual(got.stdout,"")
+                else:
+                    self.assertEqual(json.loads(got.stdout)["no_declared_conflicts"], status==0)
+
+
 if __name__ == "__main__":
     unittest.main()

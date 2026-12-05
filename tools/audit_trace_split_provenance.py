@@ -12,6 +12,11 @@ of the plan. An optional separately pinned device_namespace,device_id,
 isolation_group_id CSV must cover exactly the observed device keys. It
 detects aliases or clustered devices assigned across splits under a declared
 isolation group, not previously unrecognized physical relationships.
+Optionally pin a complete split,trace_id,operation,artifact_sha256 ledger
+and specify the permitted fit split. FIT records input membership, APPLY
+records artifact consumption, NONE explicitly declares neither (empty
+artifact field). An artifact can be applied on held rows after train-only
+fit. This audits declarations, never attests execution or artifact bytes.
 """
 import argparse
 from collections import defaultdict
@@ -94,8 +99,58 @@ def _audit_isolation_groups(device_at, raw, pin):
     }
 
 
+_FIT_HEADER = [*ancestry.SPLIT_HEADER, "operation", "artifact_sha256"]
+
+
+def _audit_fit_sources(roster, fit_split, raw, pin):
+    if not isinstance(fit_split, str) or fit_split not in {s for s, _ in roster}:
+        raise ValueError("fit split must identify an observed split")
+    by_trace = defaultdict(set)
+    by_fit, by_apply = defaultdict(set), defaultdict(set)
+    for split, trace, operation, artifact in ancestry._rows(
+            raw, pin, _FIT_HEADER, 2 * digests.MAX_ROWS):
+        key = split, trace
+        if not digests.SPLIT.fullmatch(split) or not digests.valid_key(trace):
+            raise ValueError("invalid fit ledger split/trace key")
+        if operation == "NONE":
+            if artifact or by_trace[key]:
+                raise ValueError("NONE requires an empty artifact and cannot mix with other rows")
+        elif operation not in {"FIT", "APPLY"} or not digests.HEX.fullmatch(artifact):
+            raise ValueError("expected FIT/APPLY with a lowercase SHA-256 artifact key")
+        elif ("NONE", "") in by_trace[key]:
+            raise ValueError("NONE cannot mix with FIT/APPLY")
+        if (operation, artifact) in by_trace[key]:
+            raise ValueError("duplicate fitted artifact ledger row")
+        by_trace[key].add((operation, artifact))
+        if operation == "FIT":
+            by_fit[artifact].add(key)
+        elif operation == "APPLY":
+            by_apply[artifact].add(key)
+
+    def record(keys):
+        return [{"split": split, "trace_id": trace} for split, trace in sorted(keys)]
+
+    missing = roster - by_trace.keys()
+    extra = by_trace.keys() - roster
+    outside = [{"artifact_sha256": artifact, "rows": record(wrong)}
+               for artifact, sources in sorted(by_fit.items())
+               if (wrong := {key for key in sources if key[0] != fit_split})]
+    no_fit = [{"artifact_sha256": artifact, "applied_rows": record(by_apply[artifact])}
+              for artifact in sorted(by_apply.keys() - by_fit.keys())]
+    return {"fitted_artifact_ledger_sha256": pin, "permitted_fit_split": fit_split,
+            "fitted_artifact_missing_trace_rows": record(missing),
+            "fitted_artifact_unexpected_trace_rows": record(extra),
+            "fitted_artifacts_with_sources_outside_fit_split": outside,
+            "applied_artifacts_without_declared_fit_sources": no_fit,
+            "declared_fitted_artifact_sources_valid": not (missing or extra or outside or no_fit)}
+
+
 def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, roster_pin=None,
-          bind_roster=False, groups_raw=None, groups_pin=None):
+          bind_roster=False, groups_raw=None, groups_pin=None,
+          fit_raw=None, fit_pin=None, fit_split=None):
+    if not (fit_raw is None and fit_pin is None and fit_split is None
+            or fit_raw is not None and fit_pin is not None and fit_split is not None):
+        raise ValueError("fitted artifact ledger bytes, SHA-256, and fit split are required together")
     if (groups_raw is None) != (groups_pin is None):
         raise ValueError("isolation group bytes and SHA-256 must be provided together")
     if (roster_raw is None) != (roster_pin is None):
@@ -178,6 +233,10 @@ def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, ro
         report.update(checks)
         report["no_declared_conflicts"] &= (checks["isolation_group_keys_complete"]
                                             and not checks["cross_split_declared_isolation_groups"])
+    if fit_raw is not None:
+        checks = _audit_fit_sources(digest_at.keys(), fit_split, fit_raw, fit_pin)
+        report.update(checks)
+        report["no_declared_conflicts"] &= checks["declared_fitted_artifact_sources_valid"]
     return report
 
 
@@ -194,6 +253,9 @@ def main(argv=None):
     parser.add_argument("--isolation-groups", type=Path,
                         help="require complete independently mapped device isolation groups")
     parser.add_argument("--isolation-groups-sha256")
+    parser.add_argument("--fitted-artifacts", type=Path)
+    parser.add_argument("--fitted-artifacts-sha256")
+    parser.add_argument("--fit-split", help="only this split may contribute to declared fitting")
     args = parser.parse_args(argv)
     try:
         if (args.expected_roster is None) != (args.expected_roster_sha256 is None):
@@ -202,11 +264,14 @@ def main(argv=None):
             raise ValueError("isolation group file and SHA-256 must be provided together")
         roster = None if args.expected_roster is None else digests.read_bounded(args.expected_roster)
         groups = None if args.isolation_groups is None else digests.read_bounded(args.isolation_groups)
+        fit_raw = (None if args.fitted_artifacts is None
+                   else digests.read_bounded(args.fitted_artifacts))
         report = audit(digests.read_bounded(args.digests), args.digests_sha256,
                        digests.read_bounded(args.devices), args.devices_sha256,
                        roster_raw=roster, roster_pin=args.expected_roster_sha256,
                        bind_roster=args.bind_expected_roster, groups_raw=groups,
-                       groups_pin=args.isolation_groups_sha256)
+                       groups_pin=args.isolation_groups_sha256,
+                       fit_raw=fit_raw, fit_pin=args.fitted_artifacts_sha256, fit_split=args.fit_split)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split provenance audit unavailable: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
