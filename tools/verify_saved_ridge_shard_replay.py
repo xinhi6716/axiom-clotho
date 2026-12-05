@@ -16,13 +16,11 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
-
-MAX_REPLAY_WORK = 1_250_000
 
 
 def verify(plan, artifact, inputs):

@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tools.merge_saved_curve_prediction_shards import MAX_BYTES, merge, serialize_receipt, verify_query_roster
+from tools.merge_saved_curve_prediction_shards import (
+    MAX_BYTES, merge, serialize_receipt, verify_aggregate_replay_budget, verify_query_roster,
+)
 from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -139,6 +141,40 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_query_roster(plan, ARTIFACT, [(docs[0][0], bad_value), docs[1]])
 
+    def test_frozen_aggregate_replay_budget_counts_missing_owners(self):
+        # 1250 owners x 125 coordinates x 8 features = exact replay boundary;
+        # one additional owner remains within the merge coordinate/byte caps.
+        artifact = {**ARTIFACT,
+                    "features": [{"name": f"x{i}", "scale": "1"} for i in range(8)],
+                    "grid": [{"branch": "UP", "voltage": str(i)} for i in range(125)],
+                    "weights": [None] * 125}
+        artifact_raw = raw(artifact)
+        plan = {"artifact_sha256": digest(artifact_raw), "shards": [
+            {"queries_sha256": digest(str(shard).encode()),
+             "device_ids": [f"d{shard}-{i}" for i in range(625)]}
+            for shard in range(2)
+        ]}
+        verify_aggregate_replay_budget(plan, artifact)
+        plan["shards"][1]["device_ids"].append("extra")
+        with self.assertRaisesRegex(ValueError, "aggregate replay work limit"):
+            verify_aggregate_replay_budget(plan, artifact)
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "artifact").write_bytes(artifact_raw)
+            (home / "roster").write_bytes(raw(plan))
+            args = [sys.executable, str(TOOLS / "merge_saved_curve_prediction_shards.py"),
+                    "roster", "artifact", "--expected-roster-sha256", digest(raw(plan))]
+            legacy = subprocess.run(args, cwd=tmp, capture_output=True)
+            self.assertEqual(legacy.returncode, 1, legacy.stderr)
+            self.assertEqual(json.loads(legacy.stdout)["expected_devices"], 1251)
+            self.assertEqual(json.loads(legacy.stdout)["received_devices"], 0)
+            strict = subprocess.run([*args, "--require-aggregate-replay-budget",
+                                     "--report", "not-present", "0" * 64],
+                                    cwd=tmp, capture_output=True)
+            self.assertEqual(strict.returncode, 2, strict.stderr)
+            self.assertFalse(strict.stdout)
+            self.assertIn(b"aggregate replay work limit", strict.stderr)
+
     def test_receipt_budget_counts_escaped_bytes_and_final_newline(self):
         obj = {"metadata": "±"}
         expected = raw(obj)
@@ -211,6 +247,8 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertEqual(json.loads(first.stdout)["status"], "COMPLETE")
             self.assertEqual(first.stdout, cli(tool, *args, *chosen[1], *chosen[0]).stdout)
+            strict = cli(tool, *args, "--require-aggregate-replay-budget", *chosen[0], *chosen[1])
+            self.assertEqual((strict.returncode, strict.stdout), (first.returncode, first.stdout))
             hold = cli(tool, *args, *chosen[1])
             self.assertEqual(hold.returncode, 1, hold.stderr)
             self.assertEqual(json.loads(hold.stdout)["status"], "HOLD")

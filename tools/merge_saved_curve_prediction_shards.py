@@ -6,6 +6,9 @@ The roster has artifact_sha256 and shards [{queries_sha256,device_ids}].
 Supply one --query PATH SHA256 for every roster shard to independently
 check the roster against pinned query bytes, even when reports are missing.
 This does not run predictions or verify prediction arithmetic.
+Use --require-aggregate-replay-budget to reject frozen cohorts too large for
+a single exact replay even when every report is valid or only partly delivered.
+This validates the structural work bound, not arithmetic or receipt byte size.
 Pins must come from a trusted external record. Passing checks establishes
 roster coverage and byte agreement, not how the pinned numbers were generated.
 The JSON receipt must fit the pinned byte limit of the downstream audit.
@@ -28,6 +31,7 @@ else:
 MAX_SHARDS = 32
 MAX_DEVICES = 2048
 MAX_CELLS = 250_000
+MAX_REPLAY_WORK = 1_250_000
 SOURCE = "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT"
 
 
@@ -50,6 +54,20 @@ def read_roster(plan):
             raise ValueError("frozen roster device limit exceeded")
         shards[key] = set(ids)
     return shards, owners
+
+
+def verify_aggregate_replay_budget(plan, artifact):
+    """Check the complete frozen cohort, not only its currently delivered rows."""
+    _, owners = read_roster(plan)
+    names, _, models = read_artifact(artifact)
+    cells = len(owners) * len(models)
+    if cells > MAX_CELLS:
+        raise ValueError("frozen roster coordinate limit exceeded")
+    if cells * len(names) > MAX_REPLAY_WORK:
+        raise ValueError(
+            "frozen roster exceeds aggregate replay work limit; "
+            "use independently frozen smaller rosters"
+        )
 
 
 def verify_query_roster(plan, artifact, inputs):
@@ -151,6 +169,8 @@ def main(argv=None):
     parser.add_argument("--report", action="append", nargs=2, metavar=("PATH", "SHA256"), default=[])
     parser.add_argument("--query", action="append", nargs=2, metavar=("PATH", "SHA256"),
                         default=[], help="Check pinned query roster; provide every frozen shard.")
+    parser.add_argument("--require-aggregate-replay-budget", action="store_true",
+                        help="Require the full frozen roster to fit one exact replay's work limit.")
     a = parser.parse_args(argv)
     try:
         if len(a.report) > MAX_SHARDS:
@@ -160,6 +180,8 @@ def main(argv=None):
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
         artifact = pinned(a.artifact, plan["artifact_sha256"])
+        if a.require_aggregate_replay_budget:
+            verify_aggregate_replay_budget(plan, artifact)
         if a.query:
             verify_query_roster(plan, artifact, (
                 (pin, pinned(Path(path), pin)) for path, pin in a.query
