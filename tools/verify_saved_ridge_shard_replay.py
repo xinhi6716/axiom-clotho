@@ -2,7 +2,8 @@
 """Replay exact saved Ridge arithmetic on pinned query bytes without refitting.
 
 A report with an internally consistent digest can still claim wrong numbers.
-Replay verifies each reported row against the frozen artifact and query input.
+Replay validates every supplied query row, but evaluates the saved weights only
+for claimed rows. Unreported owners remain missing in the frozen denominator.
 This does not prove who produced the report, training validity, or generalization.
 Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
 """
@@ -12,10 +13,10 @@ from pathlib import Path
 
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
-    from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, read_artifact
+    from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_SHARDS, merge, read_roster
-    from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, read_artifact
+    from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
 
 MAX_REPLAY_WORK = 1_250_000
 
@@ -37,25 +38,40 @@ def verify(plan, artifact, inputs):
             fields(queries, {"features", "rows"})
             ids = shards[query_pin]
             rows = items(queries["rows"], len(ids), len(ids))
-            actual_ids = set()
+            if queries["features"] != names:
+                raise ValueError("query feature order or identity does not match artifact")
+            actual = {}
             for row in rows:
                 fields(row, {"device_id", "x"})
                 k = row["device_id"]
-                if type(k) is not str or k not in ids or k in actual_ids:
+                if type(k) is not str or k not in ids or k in actual:
                     raise ValueError("query IDs do not match frozen shard owners")
-                actual_ids.add(k)
-            work += len(rows) * len(models) * len(names)
-            if work > MAX_REPLAY_WORK:
-                raise ValueError("aggregate replay work limit exceeded")
+                for value in items(row["x"], len(names), len(names)):
+                    query_number(value)
+                actual[k] = row
             fields(report, {"scope", "artifact_sha256", "queries_sha256", "grid", "curves"})
             if report["queries_sha256"] != query_pin:
                 raise ValueError("report does not cite supplied frozen query SHA-256")
-            expected = {r["device_id"]: r["curve"] for r in predict_saved(artifact, queries)["curves"]}
-            for claimed in items(report["curves"], 1, len(ids)):
+            claimed_rows = items(report["curves"], 1, len(ids))
+            selected = {}
+            for claimed in claimed_rows:
                 fields(claimed, {"device_id", "curve"})
                 key = claimed["device_id"]
-                if type(key) is not str or key not in expected:
+                if type(key) is not str or key not in actual:
                     raise ValueError("prediction ID is not in replayed query shard")
+                if key in selected:
+                    raise ValueError("duplicate prediction ID")
+                selected[key] = actual[key]
+            work += len(selected) * len(models) * len(names)
+            if work > MAX_REPLAY_WORK:
+                raise ValueError("aggregate replay work limit exceeded")
+            # Re-evaluate exactly what's claimed. An unreported row may have
+            # been omitted because the arithmetic exceeds the runtime budget;
+            # it is not evidence against distinct rows that were delivered.
+            subset = {"features": names, "rows": list(selected.values())}
+            expected = {r["device_id"]: r["curve"] for r in predict_saved(artifact, subset)["curves"]}
+            for claimed in claimed_rows:
+                key = claimed["device_id"]
                 for i, (got, want) in enumerate(zip(
                     items(claimed["curve"], len(models), len(models)), expected[key], strict=True
                 )):

@@ -141,6 +141,48 @@ class ShardReplayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("frozen shard owners", result.stderr)
 
+    def test_omitted_row_arithmetic_failure_does_not_invalidate_partial_receipt(self):
+        # A worker can successfully export some rows even when a remaining row
+        # exceeds the portable predictor's exact arithmetic bound.
+        weight = str(2**2047)
+        self.artifact["features"][0]["scale"] = "1"
+        self.artifact["weights"][0] = {"intercept": "0", "coefficients": [weight]}
+        self.a_path, self.a_pin = self.save("wide-artifact", self.artifact)
+        self.q1["rows"][0]["x"] = [1]
+        self.q1["rows"][1]["x"] = [2]
+        self.q1_path, self.q1_pin = self.save("wide-query", self.q1)
+        self.plan["artifact_sha256"] = self.a_pin
+        self.plan["shards"][0]["queries_sha256"] = self.q1_pin
+        self.roster_path, self.roster_pin = self.save("wide-roster", self.plan)
+        self.r1["artifact_sha256"] = self.a_pin
+        self.r1["queries_sha256"] = self.q1_pin
+        self.r1["curves"] = [{"device_id": "A", "curve": [weight, None]}]
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["status"], report["expected_devices"],
+                          report["received_devices"]), ("HOLD", 3, 1))
+        self.assertEqual(report["curves"][0],
+                         {"device_id": "01", "curve": None, "status": "MISSING_PREDICTION"})
+        self.assertEqual(report["curves"][1]["curve"], [weight, None])
+
+        # A claim for the out-of-budget row is still an invalid replay.
+        self.r1["curves"].append({"device_id": "01", "curve": [weight, None]})
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("arithmetic budget", result.stderr)
+
+    def test_omitted_query_must_still_have_a_well_formed_vector(self):
+        self.q1["rows"][1]["x"] = ["unknown"]
+        self.q1_path, self.q1_pin = self.save("bad-query", self.q1)
+        self.plan["shards"][0]["queries_sha256"] = self.q1_pin
+        self.roster_path, self.roster_pin = self.save("bad-roster", self.plan)
+        self.r1["queries_sha256"] = self.q1_pin
+        self.r1["curves"] = self.r1["curves"][:1]
+        result = self.call(self.shard(1))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("bounded exact query number", result.stderr)
+
     def test_enforces_global_replay_budget_not_just_per_shard(self):
         with patch.object(replay, "MAX_REPLAY_WORK", 5):
             with self.assertRaisesRegex(ValueError, "aggregate replay work"):
