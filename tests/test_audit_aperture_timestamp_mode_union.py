@@ -62,6 +62,57 @@ class ApertureModeUnion(unittest.TestCase):
                        else "HOLD_APERTURE_MAY_ESCAPE")
             self.assertEqual(got["status"],desired)
 
+    def test_shared_mode_uses_independent_reference_not_settled_window(self):
+        a = fixture(capture_id="a", settled=[-10, 10])
+        b = fixture(capture_id="b", reference_start=[-10, -10], settled=[-10, 10])
+        self.assertEqual(audit({"captures":[a,b]})["status"], "HOLD")
+        report = audit({"captures":[a,b], "mode_coupling":"SHARED_MODE"})
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(report["jointly_compatible_modes"], ["END"])
+        self.assertEqual(report["captures"][0]["possible_aperture_union"], [["-10","10"]])
+        self.assertEqual(report["captures"][0]["modes"][-1]["status"], "EXCLUDED_BY_SHARED_MODE")
+        # Shrinking a test window does not eliminate END as an admissible world.
+        a["settled"] = [10,30]
+        report = audit({"captures":[a,b], "mode_coupling":"SHARED_MODE"})
+        self.assertEqual(report["status"], "HOLD")
+        self.assertEqual(report["jointly_compatible_modes"], ["END"])
+
+    def test_shared_conflict_and_offsets_remain_independent(self):
+        a = fixture(capture_id="a", modes=["START"], settled=[10,30])
+        b = fixture(capture_id="b", modes=["END"], settled=[-10,10])
+        self.assertEqual(audit({"captures":[a,b]})["status"], "PASS")
+        plan = {"captures":[a,b], "mode_coupling":"SHARED_MODE"}
+        report = audit(plan)
+        self.assertEqual(report["status"], "HOLD")
+        self.assertEqual(report["jointly_compatible_modes"], [])
+        self.assertEqual([r["status"] for r in report["captures"]], ["HOLD_NO_COMPATIBLE_MODE"]*2)
+        b.update(modes=["START"], offset=[100,100], settled=[110,130])
+        self.assertEqual(audit(plan)["status"], "PASS")
+        with self.assertRaises(ValueError):
+            audit({**plan,"mode_coupling":True})
+
+    def test_shared_exact_oracle_for_separate_references_offsets_and_grids(self):
+        shifts = {"START":0, "MIDPOINT":2, "END":4}
+        controls = list(product([[0,1],[-1,0],[2,2]], [None,[0,0],[-1,1]],
+                                [[0,4],[-4,10]], [list(shifts),["MIDPOINT","END"]]))
+        for spec_a, spec_b in product(controls, repeat=2):
+            rows = [fixture(capture_id=id_, aperture=4, tag=i, offset=s[0],
+                            reference_start=s[1], settled=s[2], modes=s[3])
+                    for i,(id_,s) in enumerate(zip(("a","b"),(spec_a,spec_b)))]
+            worlds = []
+            for mode, shift in shifts.items():
+                starts = [[r["tag"]+off-shift for off in range(r["offset"][0],r["offset"][1]+1)
+                           if mode in r["modes"] and (r["reference_start"] is None or
+                               r["reference_start"][0] <= r["tag"]+off-shift <= r["reference_start"][1])]
+                          for r in rows]
+                worlds.extend((mode, pair) for pair in product(*starts))
+            desired = bool(worlds) and all(
+                all(r["settled"][0] <= x and x+4 <= r["settled"][1] for r,x in zip(rows,pair))
+                for _,pair in worlds)
+            out = audit({"captures":rows,"mode_coupling":"SHARED_MODE"})
+            self.assertEqual(out["jointly_compatible_modes"], sorted({m for m,_ in worlds}))
+            self.assertEqual(out["status"] == "PASS", desired)
+
     def test_invalid_choices_timestamp_uncertainty_and_duplicates(self):
         for patch in ({"modes":["START","START"]}, {"modes":["AUTO"]},
                       {"modes":[[]]}, {"offset":[2,1]}, {"aperture":0},

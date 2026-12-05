@@ -4,7 +4,10 @@
 A positive, fixed aperture and one offset interval pertain to each capture.
 Reference bounds, if present, must independently constrain physical aperture
 start in the same units; the settled window is solely a test, never evidence
-to eliminate modes. This is conditional arithmetic, not clock calibration.
+to eliminate modes. Optionally, mode_coupling="SHARED_MODE" asserts that
+all captures in this frozen plan use one independently justified convention;
+offsets still vary independently. This is not clock calibration or proof
+that the asserted coupling holds.
 """
 import argparse
 from fractions import Fraction
@@ -49,8 +52,7 @@ def capture(row):
     if (length <= 0 or any(type(m) is not str or m not in FRACTIONS for m in modes)
         or len(set(modes)) != len(modes)):
         raise ValueError("positive aperture and unique known frozen modes required")
-    mode_reports, occupied = [], []
-    all_contained = True
+    mode_reports = []
     for mode in sorted(modes):
         origin = exact(tag - FRACTIONS[mode] * length)
         lo, hi = (exact(origin + off) for off in offset)
@@ -61,24 +63,40 @@ def capture(row):
             lo, hi = max(lo, reference[0]), min(hi, reference[1])
         if lo <= hi:
             end = exact(hi + length)
-            occupied.append((lo, end))
             possible.update(compatible_start=[str(lo), str(hi)], occupied=[str(lo), str(end)])
             if settled[0] <= lo and end <= settled[1]:
                 possible["status"] = "CONTAINED"
             else:
-                all_contained = False
                 start = lo if lo < settled[0] else hi
                 possible.update(status="OUTSIDE_POSSIBLE", outside_witness={
                     "offset": str(exact(start - origin)), "aperture": [str(start), str(exact(start + length))]})
         mode_reports.append(possible)
+    return summarise(ident, mode_reports)
+
+
+def summarise(ident, reports, shared=None):
+    occupied = []
+    all_contained = True
+    for r in reports:
+        if r["occupied"] is None:
+            continue
+        if shared is not None and r["mode"] not in shared:
+            r.update(status="EXCLUDED_BY_SHARED_MODE", compatible_start=None,
+                     occupied=None, outside_witness=None)
+            continue
+        occupied.append(tuple(map(Fraction, r["occupied"])))
+        all_contained &= r["status"] == "CONTAINED"
     status = ("HOLD_NO_COMPATIBLE_MODE" if not occupied else
               "PASS_ALL_COMPATIBLE" if all_contained else "HOLD_APERTURE_MAY_ESCAPE")
     return {"capture_id": ident, "status": status, "possible_aperture_union": union(occupied),
-            "modes": mode_reports}
+            "modes": reports}
 
 
 def audit(plan):
-    fields(plan, {"captures"})
+    shared = isinstance(plan, dict) and "mode_coupling" in plan
+    fields(plan, {"captures", "mode_coupling"} if shared else {"captures"})
+    if shared and plan["mode_coupling"] != "SHARED_MODE":
+        raise ValueError("mode_coupling must be SHARED_MODE if supplied")
     output = {}
     for row in items(plan["captures"], 1, 1024):
         report = capture(row)
@@ -86,9 +104,19 @@ def audit(plan):
         if ident in output:
             raise ValueError("duplicate capture identifier")
         output[ident] = report
-    return {"scope": "FROZEN_APERTURE_MODE_UNION_NOT_PHYSICAL_CLOCK_CALIBRATION",
-            "status": "PASS" if all(r["status"] == "PASS_ALL_COMPATIBLE" for r in output.values()) else "HOLD",
-            "captures": [output[ident] for ident in sorted(output)]}
+    result = {"scope": "FROZEN_APERTURE_MODE_UNION_NOT_PHYSICAL_CLOCK_CALIBRATION"}
+    if shared:
+        compatible = set(FRACTIONS)
+        for r in output.values():
+            compatible.intersection_update(e["mode"] for e in r["modes"]
+                                           if e["compatible_start"] is not None)
+        result.update(mode_coupling="SHARED_MODE", jointly_compatible_modes=sorted(compatible))
+        for ident, r in output.items():
+            output[ident] = summarise(ident, r["modes"], compatible)
+    result.update(status="PASS" if all(r["status"] == "PASS_ALL_COMPATIBLE"
+                                      for r in output.values()) else "HOLD",
+                  captures=[output[ident] for ident in sorted(output)])
+    return result
 
 
 def main():
