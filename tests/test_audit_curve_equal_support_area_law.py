@@ -56,6 +56,38 @@ class AreaHypotheses(unittest.TestCase):
         q["rows"].reverse()
         self.assertEqual(out, predict(p, t, q))
 
+    def test_locked_coordinate_floors_gate_both_arms_and_keep_denominator(self):
+        p, t, q = fixture()
+        legacy = predict(p, t, q)
+        candidate = dict(p, min_same_diameter_devices=2, min_distinct_diameters=2)
+        out = predict(candidate, t, q)
+        self.assertEqual(legacy["observed_training_devices"], out["observed_training_devices"])
+        self.assertEqual(out["observed_distinct_diameters"], [2, 1, 2])
+        self.assertEqual(out["min_same_diameter_devices"], 2)
+        curves = {row["device_id"]: row for row in out["curves"]}
+        self.assertEqual(curves["q25"]["observed_same_diameter_devices"], [1, 2, 2])
+        self.assertEqual(curves["q25"]["area_free"], [None, None, "8"])
+        self.assertEqual(curves["q25"]["area_law"], [None, None, "6"])
+        self.assertEqual(curves["q50"]["observed_same_diameter_devices"], [2, 0, 1])
+        self.assertEqual(curves["q50"]["area_free"], ["-3", None, None])
+        self.assertEqual(curves["q50"]["area_law"], ["-4", None, None])
+        self.assertEqual(curves["q100"]["observed_same_diameter_devices"], [0, 0, 0])
+        t["rows"].reverse()
+        q["rows"].reverse()
+        self.assertEqual(out, predict(candidate, t, q))
+
+    def test_floor_validation_and_one_level_is_not_design_diversity(self):
+        p, t, q = fixture()
+        out = predict(dict(p, min_distinct_diameters=3), t, q)
+        self.assertTrue(all(row[arm] == [None] * 3 for row in out["curves"]
+                            for arm in ("area_free", "area_law")))
+        for field, value in (("min_same_diameter_devices", True),
+                             ("min_same_diameter_devices", 2049),
+                             ("min_distinct_diameters", "2"),
+                             ("min_distinct_diameters", 4)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                predict({**p, field: value}, t, q)
+
     def test_malformed_and_label_leakage(self):
         p, t, q = fixture()
         cases = [

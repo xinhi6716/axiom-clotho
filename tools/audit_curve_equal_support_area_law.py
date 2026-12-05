@@ -10,10 +10,14 @@ units, not least squares in raw amperes for p=1. Neither arm uses query labels.
 Coordinates without enough observed training devices or without any observed
 training response at the query diameter are null in both arms. This is a
 same-diameter-support comparison; no geometry extrapolation or material
-mechanism is inferred. Canonical IDs must be validated physically upstream.
+mechanism is inferred. Optional frozen floors additionally require multiple
+observed training devices at the query diameter or multiple observed diameter
+levels at the coordinate. These are support counts, not calibration or evidence
+for either law. Canonical IDs must be validated physically upstream.
 """
 
 import argparse
+from collections import Counter
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -58,7 +62,10 @@ def _parse_rows(document, width, allowed, training):
 
 
 def predict(plan, train, queries):
-    _fields(plan, {"grid", "diameter_um", "reference_diameter_um", "min_devices"})
+    required = {"grid", "diameter_um", "reference_diameter_um", "min_devices"}
+    extra = {"min_same_diameter_devices", "min_distinct_diameters"}
+    if not isinstance(plan, dict) or not required <= plan.keys() <= required | extra:
+        raise ValueError("invalid area support plan fields")
     diameters = [_positive(d) for d in _items(plan["diameter_um"], 1, 64)]
     if len(set(diameters)) != len(diameters):
         raise ValueError("duplicate exact nominal diameter")
@@ -69,6 +76,13 @@ def predict(plan, train, queries):
     minimum = plan["min_devices"]
     if type(minimum) is not int or not 1 <= minimum <= 2048:
         raise ValueError("require a positive minimum training-device count")
+    local_min = plan.get("min_same_diameter_devices", 1)
+    diversity_min = plan.get("min_distinct_diameters", 1)
+    if type(local_min) is not int or not 1 <= local_min <= 2048:
+        raise ValueError("invalid minimum same-diameter training-device count")
+    if type(diversity_min) is not int or not 1 <= diversity_min <= len(diameters):
+        raise ValueError("invalid minimum observed diameter-level count")
+    explicit_support = bool(extra & plan.keys())
     grid = []
     for p in _items(plan["grid"], 1, 512):
         _fields(p, {"branch", "voltage"})
@@ -83,7 +97,7 @@ def predict(plan, train, queries):
         raise ValueError("area baseline computation budget exceeded")
 
     counts = [0] * len(grid)
-    seen = [set() for _ in grid]
+    seen = [Counter() for _ in grid]
     zero = [Fraction() for _ in grid]
     one = zero.copy()
     # A deterministic canonical traversal also makes budget outcomes invariant
@@ -93,7 +107,7 @@ def predict(plan, train, queries):
         for j, current in enumerate(y):
             if current is not None:
                 counts[j] += 1
-                seen[j].add(d)
+                seen[j][d] += 1
                 zero[j] = _budget(zero[j] + current)
                 one[j] = _budget(one[j] + _budget(current / areas[d]))
 
@@ -102,18 +116,26 @@ def predict(plan, train, queries):
         d = held_rows[identity][0]
         free, scaled = [], []
         for count, local, s0, s1 in zip(counts, seen, zero, one, strict=True):
-            if count >= minimum and d in local:
+            if count >= minimum and local[d] >= local_min and len(local) >= diversity_min:
                 free.append(str(_budget(s0 / count)))
                 scaled.append(str(_budget((s1 / count) * areas[d])))
             else:
                 free.append(None)
                 scaled.append(None)
-        out.append({"device_id": identity, "diameter_um": str(d),
-                    "area_free": free, "area_law": scaled})
+        row = {"device_id": identity, "diameter_um": str(d),
+               "area_free": free, "area_law": scaled}
+        if explicit_support:
+            row["observed_same_diameter_devices"] = [levels[d] for levels in seen]
+        out.append(row)
 
-    return {"scope": "FIXED_NOMINAL_AREA_HYPOTHESES_ON_COMMON_TRAIN_SUPPORT",
-            "grid": [{"branch": b, "voltage": str(v)} for b, v in grid],
-            "observed_training_devices": counts, "curves": out}
+    result = {"scope": "FIXED_NOMINAL_AREA_HYPOTHESES_ON_COMMON_TRAIN_SUPPORT",
+              "grid": [{"branch": b, "voltage": str(v)} for b, v in grid],
+              "observed_training_devices": counts, "curves": out}
+    if explicit_support:
+        result.update(min_same_diameter_devices=local_min,
+                      min_distinct_diameters=diversity_min,
+                      observed_distinct_diameters=[len(levels) for levels in seen])
+    return result
 
 
 def _pinned(path, expected):
