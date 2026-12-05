@@ -192,6 +192,44 @@ class TestContrast(unittest.TestCase):
             with self.subTest(regions=regions), self.assertRaises(ValueError):
                 audit({**p, "offset_regions_s": regions})
 
+    def test_separate_caps_admit_slow_channel_without_bridging_fast_channel(self):
+        p = linear()
+        p.update(drive_samples=[[i,0] for i in range(0,13,2)],
+                 reference_samples=[[i,i] for i in range(0,13,2)],
+                 aperture_a_s=[2,4], aperture_b_s=[6,8], offset_s=[0,0])
+        p["series_burden"] = {"model": BURDEN_MODEL, "resistance_ohm": [1,1],
+                               "reference_clock_current_samples_a": [[i,i] for i in range(13)]}
+        self.assertEqual(audit(p)["reason"], "drive support or gap failure in A")
+        p["max_adjacent_gap_s"] = 2
+        expected = audit(p)
+        self.assertEqual(expected["contrast_b_minus_a_v"], ["-8","-8"])
+        del p["max_adjacent_gap_s"]
+        p["max_adjacent_gaps_s"] = {"drive":2,"reference":2,"current":1}
+        got = audit(p)
+        self.assertEqual(got.pop("evaluated_max_adjacent_gaps_s"),
+                         {"drive":"2","reference":"2","current":"1"})
+        self.assertEqual(got, expected)
+        del p["series_burden"]["reference_clock_current_samples_a"][3]
+        self.assertEqual(audit(p), {"status":"HOLD","reason":
+                                     "current swept support or gap failure in A"})
+        del p["max_adjacent_gaps_s"]
+        p["max_adjacent_gap_s"] = 2
+        self.assertEqual(audit(p)["status"], "BOUNDED")
+
+    def test_gap_cap_schema_is_exclusive_and_requires_exact_active_roles(self):
+        p = linear()
+        p["max_adjacent_gaps_s"] = {"drive":1,"reference":1}
+        with self.assertRaises(ValueError):
+            audit(p)
+        del p["max_adjacent_gap_s"]
+        del p["offset_s"]
+        p["offset_regions_s"] = [[-1,-1],[1,1]]
+        self.assertEqual(audit(p)["contrast_b_minus_a_v"], ["0","0"])
+        for caps in ({"drive":1},{"drive":1,"reference":1,"current":1},
+                     {"drive":1,"reference":0},{"drive":True,"reference":1}):
+            with self.subTest(caps=caps), self.assertRaises(ValueError):
+                audit({**p,"max_adjacent_gaps_s":caps})
+
     def test_live_cli_byte_pin(self):
         tool=Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_paired_aperture_contrast.py"
         raw=json.dumps(triangular()).encode()

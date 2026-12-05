@@ -16,7 +16,9 @@ declared reference clock. The terminal model subtracts R*I, where one
 positive, time-invariant R (ohms) is shared across both windows; its bound
 and delta form a Cartesian box. The current trace participates in the
 same offset optimization, not a separately projected voltage drop.
-Neither matching timestamps nor this audit establishes physical alignment,
+Use max_adjacent_gaps_s for independently declared per-trace gap caps if
+channels have different acquisition cadences, or max_adjacent_gap_s for
+one common cap. Neither matching timestamps nor this audit establishes physical alignment,
 wiring polarity, or that real path drop follows a resistor law.
 """
 import argparse
@@ -118,18 +120,34 @@ def _union_extrema(at, cuts_by_region):
             min((high for _, high in extrema), key=lambda pair: (-pair[0], pair[1])))
 
 
+def _gap_caps(payload):
+    roles = {"drive", "reference"}
+    if "series_burden" in payload:
+        roles.add("current")
+    if "max_adjacent_gap_s" in payload:
+        return {role: payload["max_adjacent_gap_s"] for role in roles}
+    caps = payload["max_adjacent_gaps_s"]
+    if type(caps) is not dict or caps.keys() != roles:
+        raise ValueError("per-trace gap caps must name exactly the active traces")
+    if any(number(value) <= 0 for value in caps.values()):
+        raise ValueError("per-trace gap caps must be positive")
+    return caps
+
+
 def audit(payload):
-    keys = {"drive_samples", "reference_samples", "aperture_a_s", "aperture_b_s",
-            "max_adjacent_gap_s"}
+    keys = {"drive_samples", "reference_samples", "aperture_a_s", "aperture_b_s"}
     if type(payload) is not dict:
         raise ValueError("unexpected contrast fields")
     offsets = payload.keys() & {"offset_s", "offset_regions_s"}
-    if len(offsets) != 1 or payload.keys() - offsets not in (keys, keys | {"series_burden"}):
+    gap_fields = payload.keys() & {"max_adjacent_gap_s", "max_adjacent_gaps_s"}
+    if (len(offsets) != 1 or len(gap_fields) != 1 or
+        payload.keys() - offsets - gap_fields not in (keys, keys | {"series_burden"})):
         raise ValueError("unexpected contrast fields")
     a, b = (_interval(payload[k], k, positive=True) for k in ("aperture_a_s", "aperture_b_s"))
     regions = _regions(payload)
-    cap = payload["max_adjacent_gap_s"]
-    drive, ref = (_Trace(payload[k], cap) for k in ("drive_samples","reference_samples"))
+    caps = _gap_caps(payload)
+    drive, ref = (_Trace(payload[f"{role}_samples"], caps[role])
+                  for role in ("drive", "reference"))
     current = None
     if "series_burden" in payload:
         burden = payload["series_burden"]
@@ -140,7 +158,7 @@ def audit(payload):
         resistance = _interval(burden["resistance_ohm"], "series resistance")
         if resistance[0] <= 0:
             raise ValueError("series resistance must be positive")
-        current = _Trace(burden["reference_clock_current_samples_a"], cap)
+        current = _Trace(burden["reference_clock_current_samples_a"], caps["current"])
     for name, (l,r) in zip(("A","B"), (a,b)):
         if not drive.covers(l,r):
             return {"status":"HOLD","reason":f"drive support or gap failure in {name}"}
@@ -194,6 +212,9 @@ def audit(payload):
         result = d-high,d-low
     if "offset_regions_s" in payload:
         extra["evaluated_offset_regions_s"] = [[str(lo), str(hi)] for lo, hi in regions]
+    if "max_adjacent_gaps_s" in payload:
+        extra["evaluated_max_adjacent_gaps_s"] = {role: str(number(cap))
+                                                 for role, cap in caps.items()}
     budget(d,*result)
     return {"status":"BOUNDED","scope":scope,
             "contrast_b_minus_a_v":list(map(str,result)),
