@@ -70,6 +70,47 @@ class OfflineChainTests(unittest.TestCase):
         self.assertEqual(result["selected_rows"], 3)
         self.assertEqual(result["status_rows_unknown"], 1)
 
+    def frozen_plan(self):
+        return {
+            "contract": "clotho/easyexpert-tagged-si-declared-extent-source-line-end/v1",
+            "attempt_id": "attempt-1", "result_id": "result-1", "record_id": "record-9",
+            "voltage": "V", "current": "I", "delimiter": ",", "status": "Flags",
+            "time_channel": "Ts",
+        }
+
+    def test_identical_projection_bytes_do_not_verify_wrong_frozen_channel(self):
+        augmented = (TAGGED.replace("3,3,3,3", "3,3,3,3,3")
+                     .replace("Data Name,V,I,Flags,Ts", "Data Name,V,I,Flags,Ts,Vaux")
+                     .replace("Data Unit,mV,nA,,ms", "Data Unit,mV,nA,,ms,mV")
+                     .replace('vendor raw",0', 'vendor raw",0,500')
+                     .replace("1000,,,3", "1000,,,3,1000")
+                     .replace('line",7', 'line",7,-500'))
+        raw = codecs.BOM_UTF16_LE + augmented.encode("utf-16-le")
+        self.source.write_bytes(raw)
+        self.receipt["exports"][1]["sha256"] = sha(raw)
+        legacy = self.run_audit(voltage="Vaux")
+        self.assertEqual((legacy["status"], legacy["projection_plan_status"]),
+                         ("VERIFIED", "NOT_PROVIDED"))
+        matched = self.run_audit(frozen_projection=self.frozen_plan())
+        self.assertEqual((matched["status"], matched["projection_recipe"], matched["projection_plan_status"]),
+                         ("VERIFIED", self.frozen_plan(), "MATCH"))
+        bad = self.run_audit(voltage="Vaux", frozen_projection=self.frozen_plan())
+        self.assertEqual((bad["status"], bad["projection_plan_status"]), ("CONTRADICTED", "MISMATCH"))
+        self.assertFalse(bad["ordered_projection_verified"])
+        self.assertEqual(bad["issues"], [{"stage": "projection_plan",
+                         "reason": "FROZEN_PROJECTION_MISMATCH", "fields": ["voltage"]}])
+
+    def test_projection_plan_binds_every_setting_and_identity(self):
+        changes = {"attempt_id": "attempt-2", "result_id": "result-2", "record_id": "record-2",
+                   "voltage": "OtherV", "current": "OtherI", "status": None,
+                   "time_channel": None, "delimiter": "\t", "contract": "other-release"}
+        for key, val in changes.items():
+            with self.subTest(key=key):
+                result = self.run_audit(frozen_projection={**self.frozen_plan(), key: val})
+                self.assertEqual(result["issues"][0]["fields"], [key])
+        with self.assertRaisesRegex(ValueError, "identifier"):
+            self.run_audit(frozen_projection={**self.frozen_plan(), "record_id": 1})
+
     def test_rehashed_derivative_with_same_roster_wrong_values_fails_replay(self):
         forged = OUT.replace(b"0.500,-2E-9", b"0.500,2E-9")
         self.output.write_bytes(forged)
@@ -161,3 +202,21 @@ class OfflineChainTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2)
         self.assertFalse(bad.stdout)
         self.assertIn(b"receipt SHA-256 mismatch", bad.stderr)
+        plan_path = self.dir / "projection.json"
+        plan_raw = json.dumps(self.frozen_plan()).encode()
+        plan_path.write_bytes(plan_raw)
+        base = command + [sha(raw), "--projection-plan", str(plan_path)]
+        matched = subprocess.run(base + ["--projection-plan-sha256", sha(plan_raw)],
+                                 capture_output=True, check=True)
+        self.assertEqual(json.loads(matched.stdout)["projection_plan_status"], "MATCH")
+        missing = subprocess.run(base, capture_output=True)
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn(b"plan and independent pin", missing.stderr)
+        bad_plan = subprocess.run(base + ["--projection-plan-sha256", "0" * 64], capture_output=True)
+        self.assertEqual(bad_plan.returncode, 2)
+        self.assertIn(b"projection plan SHA-256 mismatch", bad_plan.stderr)
+        plan_path.write_bytes(plan_raw[:-1] + b', "voltage": "V"}')
+        dup = subprocess.run(base + ["--projection-plan-sha256", sha(plan_path.read_bytes())],
+                             capture_output=True)
+        self.assertEqual(dup.returncode, 2)
+        self.assertFalse(dup.stdout)
