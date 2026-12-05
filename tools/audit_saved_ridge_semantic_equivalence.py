@@ -4,6 +4,8 @@
 This is a no-fit, no-data comparison, not a certificate of predictor runtime
 success: the deployed predictor has query, intermediate arithmetic, and work
 limits. Input/coordinate order is reported separately from map equality.
+Optionally replay a separately pinned finite batch on both deployed predictors.
+A blocked batch does not establish equal runtime behavior, even if both block.
 """
 
 import argparse
@@ -12,9 +14,17 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .predict_curve_from_saved_ridge import pinned, predict_saved, read_artifact
+    from .predict_curve_from_saved_ridge import (
+        IDENT, fields, items, match, pinned, predict_saved, query_number, read_artifact,
+    )
 else:
-    from predict_curve_from_saved_ridge import pinned, predict_saved, read_artifact
+    from predict_curve_from_saved_ridge import (
+        IDENT, fields, items, match, pinned, predict_saved, query_number, read_artifact,
+    )
+
+
+MAX_RUNTIME_CELLS = 8192
+ARITHMETIC_LIMIT = "exact prediction exceeded arithmetic budget"
 
 
 def indexed(artifact):
@@ -58,7 +68,7 @@ def runtime_check(artifact, names, coord_index, witness, side):
     except ValueError as exc:
         # The trusted predictor rejects over-budget intermediate values,
         # even when final simplified affine values would be representable.
-        if str(exc) != "exact prediction exceeded arithmetic budget":
+        if str(exc) != ARITHMETIC_LIMIT:
             raise
         return "PREDICTOR_ARITHMETIC_LIMIT"
     if pred != witness[side]:
@@ -93,15 +103,83 @@ def compare(left, right):
     return {**result, "status": "AFFINE_MAP_DIFFERENT", "witness": witness}
 
 
+
+def compare_runtime(left, right, result, queries):
+    """Check the finite named batch after compare validated both artifacts."""
+    fields(queries, {"features", "rows"})
+    names = items(queries["features"], 1, 12)
+    if not all(match(n, IDENT) for n in names) or len(set(names)) != len(names):
+        raise ValueError("invalid runtime query feature roster")
+    rows = items(queries["rows"], 1, 2048)
+    if len(rows) * max(len(left["grid"]), len(right["grid"])) > MAX_RUNTIME_CELLS:
+        raise ValueError("finite runtime comparison cell budget exceeded")
+    devices = set()
+    for row in rows:
+        fields(row, {"device_id", "x"})
+        device = row["device_id"]
+        if not match(device, IDENT) or device in devices:
+            raise ValueError("invalid or duplicate runtime query ID")
+        devices.add(device)
+        for value in items(row["x"], len(names), len(names)):
+            query_number(value)
+    if result["status"] == "SCHEMA_MISMATCH":
+        return {"status": "HOLD_NO_COMMON_ARTIFACT_SCHEMA", "rows": len(rows),
+                "left": None, "right": None, "differing_cells": None}
+
+    def predict(artifact):
+        ordered = [f["name"] for f in artifact["features"]]
+        if set(ordered) != set(names):
+            raise ValueError("runtime query feature set does not match artifacts")
+        indices = [names.index(n) for n in ordered]
+        request = {"features": ordered, "rows": [
+            {"device_id": r["device_id"], "x": [r["x"][i] for i in indices]}
+            for r in rows
+        ]}
+        try:
+            out = predict_saved(artifact, request)
+        except ValueError as exc:
+            if str(exc) != ARITHMETIC_LIMIT:
+                raise
+            return "PREDICTOR_ARITHMETIC_LIMIT", None
+        lex = sorted(range(len(out["grid"])), key=lambda i: (
+            out["grid"][i]["branch"], Fraction(out["grid"][i]["voltage"])))
+        return "REPLAY_CONFIRMED", [
+            [row["curve"][i] for i in lex] for row in out["curves"]
+        ]
+
+    l_status, l_values = predict(left)
+    r_status, r_values = predict(right)
+    count = None
+    if l_values is None or r_values is None:
+        status = ("HOLD_BOTH_RUNTIME_LIMIT" if l_values is None and r_values is None
+                  else "ASYMMETRIC_RUNTIME_LIMIT")
+    else:
+        count = sum(x != y for a, b in zip(l_values, r_values, strict=True)
+                    for x, y in zip(a, b, strict=True))
+        status = "DIFFERENT_ON_PINNED_BATCH" if count else "MATCH_ON_PINNED_BATCH"
+    return {"status": status, "rows": len(rows), "left": l_status,
+            "right": r_status, "differing_cells": count}
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for side in ("left", "right"):
         parser.add_argument(side, type=Path)
         parser.add_argument(f"--expected-{side}-sha256", required=True)
+    parser.add_argument("--runtime-queries", type=Path)
+    parser.add_argument("--expected-runtime-queries-sha256")
     args = parser.parse_args(argv)
+    if (args.runtime_queries is None) != (args.expected_runtime_queries_sha256 is None):
+        parser.error("--runtime-queries and its SHA-256 must be supplied together")
     try:
-        result = compare(pinned(args.left, args.expected_left_sha256),
-                         pinned(args.right, args.expected_right_sha256))
+        left = pinned(args.left, args.expected_left_sha256)
+        right = pinned(args.right, args.expected_right_sha256)
+        result = compare(left, right)
+        if args.runtime_queries is not None:
+            digest = args.expected_runtime_queries_sha256
+            result["runtime_batch"] = {
+                **compare_runtime(left, right, result, pinned(args.runtime_queries, digest)),
+                "queries_sha256": digest,
+            }
     except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
         parser.exit(2, f"saved Ridge equivalence audit unavailable: {exc}\n")
     result.update(left_sha256=args.expected_left_sha256, right_sha256=args.expected_right_sha256)
