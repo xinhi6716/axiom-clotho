@@ -154,6 +154,62 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"invalid fields"):
             run(p,c,t)
 
+    def test_frozen_route_binds_roles_and_fixture_before_any_voltage_result(self):
+        p,c,t=fixture()
+        self.assertNotIn("voltage_route",run(p,c,t))
+        route = dict(zip(app.ROUTE_FIELDS, (n*64 for n in "def")))
+        for source in (p,c,t):
+            source["voltage_route"] = dict(route)
+        out = run(p,c,t)
+        self.assertEqual(out["status"],"PASS")
+        self.assertEqual(out["voltage_route"]["expected"],route)
+        # Even with a matching generic configuration and unchanged waveform,
+        # exchanging subtraction roles invalidates the evidence transfer.
+        swapped = {**route, "drive_path_sha256":route["reference_path_sha256"],
+                   "reference_path_sha256":route["drive_path_sha256"]}
+        t["voltage_route"] = swapped
+        out = run(p,c,t)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["reason"],"FROZEN_VOLTAGE_ROUTE_MISMATCH")
+        self.assertEqual(out["voltage_route"]["mismatched_fields"],
+                         {"calibration":[], "trace":["drive_path_sha256","reference_path_sha256"]})
+        self.assertFalse({"level_a_v", "clock", "contrast_b_minus_a_v", "checks"} & out.keys())
+        # Calibration and trace agreeing with each other on a replacement
+        # fixture is insufficient if both disagree with the frozen plan.
+        c["voltage_route"] = {**route, "fixture_sha256":"8"*64}
+        t["voltage_route"] = dict(c["voltage_route"])
+        out = run(p,c,t)
+        self.assertEqual(out["voltage_route"]["mismatched_fields"],
+                         {"calibration":["fixture_sha256"], "trace":["fixture_sha256"]})
+
+    def test_voltage_route_must_be_complete_and_cannot_replace_age_gate(self):
+        p,c,t=fixture()
+        route = dict(zip(app.ROUTE_FIELDS, (n*64 for n in "def")))
+        p["voltage_route"] = dict(route)
+        c["voltage_route"] = dict(route)
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+        t["voltage_route"] = {**route, "reference_path_sha256":route["drive_path_sha256"]}
+        with self.assertRaisesRegex(ValueError,"distinct drive and reference"):
+            run(p,c,t)
+        t["voltage_route"] = {**route, "reference_path_sha256":"x"*64}
+        with self.assertRaisesRegex(ValueError,"lowercase SHA-256"):
+            run(p,c,t)
+        t["voltage_route"] = dict(route)
+        epoch="2"*64
+        p["calibration_transfer"]={"clock_epoch_sha256":epoch,"max_calibration_age_s":"5"}
+        c["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":["100","102"]}
+        t["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":["102","105"]}
+        self.assertEqual(run(p,c,t)["status"],"PASS")
+        t["capture_time"]["enclosure_s"]=["103","106"]
+        out = run(p,c,t)
+        self.assertEqual(out["reason"],"CALIBRATION_TRANSFER_AGE_NOT_CERTIFIED")
+        self.assertEqual(out["voltage_route"]["status"],"PASS")
+        self.assertNotIn("checks",out)
+        del p["voltage_route"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+
     def test_cli_three_receipts_are_independent_and_pinned(self):
         packed_files=[packed(x) for x in fixture()]
         with TemporaryDirectory() as d:

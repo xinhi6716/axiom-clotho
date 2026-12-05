@@ -12,6 +12,10 @@ requires an externally identified common clock epoch and enclosing acquisition
 times for both captures in that epoch (not trace-relative sample times).
 Age is evaluated conservatively across both complete enclosures; timestamps
 and lifetime bounds are declarations, not proof of stability.
+A frozen voltage_route optionally binds the calibration and waveform to
+one fixture and to ordered, distinct drive and reference path identities.
+This checks declared assignments and subtraction orientation, not wiring,
+electrical continuity, or the physical location of the reference plane.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -111,6 +115,27 @@ def _check_transfer(policy, cal, trace):
             "status":"PASS" if 0 <= age[0] and age[1] <= horizon else "HOLD"}
 
 
+ROUTE_FIELDS = ("fixture_sha256", "drive_path_sha256", "reference_path_sha256")
+
+
+def _voltage_route(row):
+    _schema(row, " ".join(ROUTE_FIELDS))
+    route = {field:_digest(row[field]) for field in ROUTE_FIELDS}
+    if route["drive_path_sha256"] == route["reference_path_sha256"]:
+        raise ValueError("voltage route requires distinct drive and reference paths")
+    return route
+
+
+def _check_route(expected, cal, trace):
+    expected = _voltage_route(expected)
+    mismatches = {}
+    for label, declaration in (("calibration", cal), ("trace", trace)):
+        route = _voltage_route(declaration)
+        mismatches[label] = [field for field in ROUTE_FIELDS if route[field] != expected[field]]
+    return {"status":"HOLD" if any(mismatches.values()) else "PASS",
+            "expected":expected, "mismatched_fields":mismatches}
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -121,9 +146,11 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
                    "max_adjacent_gap_s path_drop_v target_a_v target_b_v max_abs_contrast_v")
     differential = type(plan) is dict and plan.get("model") == DIFFERENTIAL_MODEL
     transfer = type(plan) is dict and "calibration_transfer" in plan
-    capture_fields = " capture_time" if transfer else ""
+    route_bound = type(plan) is dict and "voltage_route" in plan
+    route_fields = " voltage_route" if route_bound else ""
+    capture_fields = (" capture_time" if transfer else "") + route_fields
     _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else "") +
-            (" calibration_transfer" if transfer else ""))
+            (" calibration_transfer" if transfer else "") + route_fields)
     _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks" + capture_fields)
     _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples" +
             capture_fields)
@@ -151,11 +178,16 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     tol = number(plan["max_abs_contrast_v"])
     if number(plan["max_adjacent_gap_s"]) <= 0 or tol < 0:
         raise ValueError("invalid positive gap limit or contrast tolerance")
-    clock = deskew.audit({**plan["landmark_plan"], "landmarks":cal["landmarks"]})
     result = {"scope":"CONDITIONAL_ONE_CAPTURE_COMMON_OFFSET_VOLTAGE_ONLY",
               "plan_sha256":plan_sha, "calibration_sha256":calibration_sha, "trace_sha256":trace_sha,
-              "calibration_capture_sha256":acq_cal, "measurement_capture_sha256":acq_trace,
-              "clock":clock}
+              "calibration_capture_sha256":acq_cal, "measurement_capture_sha256":acq_trace}
+    if route_bound:
+        route = _check_route(plan["voltage_route"], cal["voltage_route"], trace["voltage_route"])
+        result["voltage_route"] = route
+        if route["status"] != "PASS":
+            return {**result, "status":"HOLD", "reason":"FROZEN_VOLTAGE_ROUTE_MISMATCH"}
+    clock = deskew.audit({**plan["landmark_plan"], "landmarks":cal["landmarks"]})
+    result["clock"] = clock
     if differential:
         result["declared_path_drop_change_b_minus_a_v"] = list(map(str, drift))
     if transfer:
