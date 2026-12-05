@@ -20,6 +20,10 @@ each channel. Within one channel, rows at the same event index must share
 time and aperture but may measure different quantities. Channel rows can
 be interleaved; do not infer correspondence from row number. CLIPPED and
 INVALID may keep an original value or a blank; either makes the receipt HOLD.
+Every observed channel event must contain its own full declared quantity roster:
+a quantity present only at a different event cannot satisfy that roster. HOLD
+lists the exact missing quantities without filling or pairing them. Event index
+gaps alone do not identify wholly unobserved events.
 Matching clock labels are declarations, not proof of synchronization.
 """
 
@@ -142,13 +146,20 @@ def audit(manifest_bytes, expected_manifest_sha256, csv_bytes, expected_csv_sha2
         counts = _events(csv_bytes, channels)
     except csv.Error as exc:
         raise ValueError("malformed normalized CSV") from exc
+    incomplete = [
+        {"channel_id": chan, "event_index": event["event_index"], "missing_quantities": missing}
+        for chan, channel in sorted(channels.items())
+        for event in channel["events"]
+        if (missing := sorted(set(channel["quantities"]) - event["values_si"].keys()))
+    ]
     return {
-        "status": "HOLD" if counts["CLIPPED"] or counts["INVALID"] else "PASS",
+        "status": "HOLD" if incomplete or counts["CLIPPED"] or counts["INVALID"] else "PASS",
         "scope": "DECLARED_NORMALIZED_TRACE_STRUCTURE_ONLY_NO_CLOCK_OR_PHYSICAL_VALIDATION",
         "manifest_sha256": expected_manifest_sha256,
         "csv_sha256": expected_csv_sha256,
         "declared_native_result_sha256": native_digest,
         "sample_counts": counts,
+        "incomplete_events": incomplete,
         "channels": list(channels.values()),
     }
 

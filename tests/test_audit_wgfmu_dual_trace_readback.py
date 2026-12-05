@@ -31,6 +31,7 @@ def rows():
         ["CH2", "11", "1/50000", "1/250000", "RETURN_I", "-1/500000", "OK"],
         ["CH2", "13", "0.000025", "0.000004", "RETURN_I", "-0.000002", "OK"],
         ["CH1", "4", "0.00003", "0.000005", "DRIVE_V", "0.3", "OK"],
+        ["CH2", "13", "0.000025", "0.000004", "REFERENCE_V", "-0.2", "OK"],
     ]
 
 
@@ -57,7 +58,7 @@ class TraceReadback(unittest.TestCase):
         out = checked()
         self.assertEqual(out["status"], "PASS")
         self.assertIn("NO_CLOCK_OR_PHYSICAL_VALIDATION", out["scope"])
-        self.assertEqual(out["sample_counts"], {"OK": 5, "CLIPPED": 0, "INVALID": 0})
+        self.assertEqual(out["sample_counts"], {"OK": 6, "CLIPPED": 0, "INVALID": 0})
         d, r = out["channels"]
         self.assertEqual((d["time_role"], d["clock_id"], r["time_role"], r["clock_id"]),
                          ("START", "A", "CENTER", "B"))
@@ -66,7 +67,22 @@ class TraceReadback(unittest.TestCase):
         self.assertEqual(r["events"][0]["time_s"], "1/50000")
         self.assertEqual(r["events"][0]["values_si"], {"REFERENCE_V": "1/10",
                                                       "RETURN_I": "-1/500000"})
-        self.assertEqual(r["events"][1]["values_si"], {"RETURN_I": "-1/500000"})
+        self.assertEqual(r["events"][1]["values_si"], {"RETURN_I": "-1/500000",
+                                                      "REFERENCE_V": "-1/5"})
+        self.assertEqual(out["incomplete_events"], [])
+
+    def test_channel_wide_quantity_coverage_does_not_satisfy_per_event_roster(self):
+        # Preserve both channel-wide labels, but neither return event is complete.
+        ss = [row for i, row in enumerate(rows()) if i not in (2, 5)]
+        out = checked(table=ss)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["sample_counts"], {"OK": 4, "CLIPPED": 0, "INVALID": 0})
+        self.assertEqual(out["incomplete_events"], [
+            {"channel_id": "CH2", "event_index": 11, "missing_quantities": ["RETURN_I"]},
+            {"channel_id": "CH2", "event_index": 13, "missing_quantities": ["REFERENCE_V"]},
+        ])
+        self.assertEqual(out["channels"][1]["events"][0]["values_si"], {"REFERENCE_V": "1/10"})
+        self.assertEqual(out["channels"][1]["events"][1]["values_si"], {"RETURN_I": "-1/500000"})
 
     def test_equal_declared_clocks_and_times_never_assert_pairing(self):
         doc = manifest()
@@ -86,8 +102,9 @@ class TraceReadback(unittest.TestCase):
         ss[4][-1] = "CLIPPED"
         out = checked(table=ss)
         self.assertEqual(out["status"], "HOLD")
-        self.assertEqual(out["sample_counts"], {"OK": 3, "CLIPPED": 1, "INVALID": 1})
+        self.assertEqual(out["sample_counts"], {"OK": 4, "CLIPPED": 1, "INVALID": 1})
         self.assertIsNone(out["channels"][1]["events"][0]["values_si"]["RETURN_I"])
+        self.assertEqual(out["incomplete_events"], [])
 
     def test_pins_alias_duplicate_json_and_non_native_header_fail_closed(self):
         m = json.dumps(manifest()).encode()
@@ -162,6 +179,13 @@ class TraceReadback(unittest.TestCase):
             ok = subprocess.run(command, check=False, capture_output=True)
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(json.loads(ok.stdout)["status"], "PASS")
+            s.write_bytes(encode(rows()[:-1]))
+            incomplete = subprocess.run(command[:-1] + [pin(s.read_bytes())],
+                                        check=False, capture_output=True)
+            self.assertEqual(incomplete.returncode, 2)
+            self.assertEqual(json.loads(incomplete.stdout)["incomplete_events"], [
+                {"channel_id": "CH2", "event_index": 13, "missing_quantities": ["REFERENCE_V"]},
+            ])
             s.write_bytes(s.read_bytes()+b" ")
             bad = subprocess.run(command, check=False, capture_output=True)
             self.assertEqual(bad.returncode, 2)
