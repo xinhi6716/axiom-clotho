@@ -4,6 +4,8 @@
 A complete join establishes file/identity agreement, not calibrated clocks,
 physical simultaneity, or settled apertures. Recorded skew is I-tag minus V-tag;
 it is not a correction and does not license subsequent time alignment.
+Explicit unit spelling follows the single-CSV T/V/I scan receipt's whitelist;
+keep the source unit strings verbatim and never infer a unit from a value.
 """
 import argparse
 import csv
@@ -15,9 +17,11 @@ from pathlib import Path
 import re
 
 if __package__:
+    from .prepare_tvi_csv_scan_receipt import UNITS as SCAN_UNITS
     from .audit_trace_split_digests import read_bounded
     from .audit_weighted_mean_power import unique_pairs
 else:
+    from prepare_tvi_csv_scan_receipt import UNITS as SCAN_UNITS
     from audit_trace_split_digests import read_bounded
     from audit_weighted_mean_power import unique_pairs
 
@@ -28,12 +32,12 @@ DECIMAL = re.compile(
 )
 KEYS = ("sample_id", "event_id", "trigger_id", "mode")
 HEADER = (*KEYS, "channel", "time", "time_unit", "value", "unit")
-TIME = {"s": 1, "ms": Fraction(1, 10**3), "us": Fraction(1, 10**6),
-        "µs": Fraction(1, 10**6), "ns": Fraction(1, 10**9)}
+# The scan receipt expresses units as powers of ten. Convert each prefix to
+# an exact rational scale and keep dimensions separate (no Unicode folding).
+TIME = {unit: Fraction(10) ** prefix for unit, prefix in SCAN_UNITS["time"].items()}
 VALUE = {
-    "voltage": {"V": 1, "mV": Fraction(1, 10**3)},
-    "current": {"A": 1, "mA": Fraction(1, 10**3), "uA": Fraction(1, 10**6),
-                "µA": Fraction(1, 10**6), "nA": Fraction(1, 10**9)},
+    role: {unit: Fraction(10) ** prefix for unit, prefix in SCAN_UNITS[role].items()}
+    for role in ("voltage", "current")
 }
 MAX_ROWS = 10_000
 

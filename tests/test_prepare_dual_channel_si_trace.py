@@ -1,5 +1,6 @@
 from copy import deepcopy
 from hashlib import sha256
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 from tools.prepare_dual_channel_si_trace import HEADER, normalize
+from tools.prepare_tvi_csv_scan_receipt import parse_scan
 
 
 def stream(*rows):
@@ -57,6 +59,47 @@ class DualChannel(unittest.TestCase):
                          ("1/100000000", "1/5", "11/1000000000", "1/500000", "1/1000000000"))
         self.assertEqual(sample_values(report)[1][1:4:2], ("-1/5", "-1/500000"))
         self.assertIn("NOT_PHYSICAL_SIMULTANEITY", report["scope"])
+
+    def test_scan_unit_vocabulary_gives_identical_exact_signed_si(self):
+        # Freeze the written accepted symbols independently of imported tables.
+        # Use two scan receipts for skew instead of assuming same recorder time.
+        raw_v = b"t,v,i\n1,-250.5,-31.25\n2,250.5,31.25\n"
+        raw_i = b"t,v,i\n1.5,-250.5,-31.25\n2.5,250.5,31.25\n"
+        for time_unit, v_unit, i_unit in product(
+                ("s", "ms", "us", "µs", "μs", "ns"),
+                ("V", "mV", "uV", "µV", "μV", "nV"),
+                ("A", "mA", "uA", "µA", "μA", "nA", "pA")):
+            with self.subTest(time=time_unit, voltage=v_unit, current=i_unit):
+                scan_plan = {
+                    "columns": {"time": "t", "voltage": "v", "current": "i"},
+                    "units": {"time": time_unit, "voltage": v_unit, "current": i_unit},
+                    "unit_evidence": "synthetic explicit recorder configuration",
+                    "missing_current_tokens": [],
+                }
+                expected_v = parse_scan(scan_plan, raw_v)["rows"]
+                expected_i = parse_scan(scan_plan, raw_i)["rows"]
+                v = stream(row("01", "V1", "1", time_unit, "-250.5", v_unit),
+                           row("02", "V1", "2", time_unit, "250.5", v_unit))
+                i = stream(row("02", "I1", "2.5", time_unit, "31.25", i_unit),
+                           row("01", "I1", "1.5", time_unit, "-31.25", i_unit))
+                config = plan(v, i)
+                config["current"]["orientation"] = 1
+                result = normalize(config, v, i)
+                self.assertEqual(result["status"], "MATCHED")
+                for got, ev, ei in zip(result["samples"], expected_v, expected_i, strict=True):
+                    self.assertEqual(got["voltage"], {"tag_s": ev["t_s"], "value_si": ev["v_v"],
+                                     "source_time_unit": time_unit, "source_value_unit": v_unit})
+                    self.assertEqual(got["current"], {"tag_s": ei["t_s"], "value_si": ei["i_a"],
+                                     "source_time_unit": time_unit, "source_value_unit": i_unit})
+
+    def test_new_units_do_not_permit_prefix_guessing_or_dimension_crossing(self):
+        for side, values in (("V1", ("μA", "pA", "nv")), ("I1", ("nV", "μV", "pa"))):
+            for unit in values:
+                with self.subTest(side=side, unit=unit):
+                    raw = stream(row("01", side, "1", "μs", "2", unit))
+                    v, i = (raw, self.i) if side == "V1" else (self.v, raw)
+                    with self.assertRaisesRegex(ValueError, "wrong-dimension"):
+                        normalize(plan(v, i), v, i)
 
     def test_same_tag_cannot_rescue_mismatched_trigger_mode_event_or_channel(self):
         for change in ({"trigger": "other"}, {"event": "other"}, {"mode": "point"}):
