@@ -1,3 +1,4 @@
+import codecs
 import csv
 import hashlib
 import json
@@ -35,7 +36,7 @@ class CompileQueriesTest(unittest.TestCase):
         self.model = json.dumps(ARTIFACT).encode()
         self.artifact.write_bytes(self.model)
 
-    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None, output=None):
+    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None, output=None, bom=False):
         self.csv.write_bytes(raw)
         cmd = [sys.executable, str(COMPILER), str(self.artifact), str(self.csv),
                "--expected-artifact-sha256", model_pin or digest(self.model),
@@ -44,6 +45,8 @@ class CompileQueriesTest(unittest.TestCase):
             cmd += ["--id-column", identity]
         if output is not None:
             cmd += ["--output", str(output)]
+        if bom:
+            cmd += ["--allow-utf8-bom"]
         return subprocess.run(cmd, check=False, capture_output=True)
 
     def test_end_to_end_preserves_numeric_text_and_query_identity(self):
@@ -70,6 +73,32 @@ class CompileQueriesTest(unittest.TestCase):
             {"device_id": "01", "curve": ["13/2", None]},
         ])
         self.assertEqual(report["queries_sha256"], digest(result.stdout))
+
+    def test_excel_style_utf8_signature_is_explicit_and_raw_pinned(self):
+        raw = b'"chip_id",P,p\r\n"0002",2.0e+1,1/3\r\n'
+        prefixed = codecs.BOM_UTF8 + raw
+        expected = self.compile(raw, identity="chip_id")
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        self.assertEqual(self.compile(prefixed, identity="chip_id").returncode, 2)
+        csv_result = self.compile(prefixed, identity="chip_id", bom=True)
+        self.assertEqual((csv_result.returncode, csv_result.stdout), (0, expected.stdout))
+        self.assertEqual(json.loads(csv_result.stdout)["rows"],
+                         [{"device_id": "0002", "x": ["2.0e+1", "1/3"]}])
+        bad_pin = self.compile(prefixed, identity="chip_id", bom=True, csv_pin=digest(raw))
+        self.assertEqual((bad_pin.returncode, bad_pin.stdout), (2, b""))
+        self.assertIn(b"SHA-256 mismatch", bad_pin.stderr)
+
+    def test_opt_in_keeps_inner_signatures_and_other_encodings_invalid(self):
+        header = b"device_id,P,p\n"
+        row = b"00,2,3\n"
+        for bad in (codecs.BOM_UTF8 * 2 + header + row,
+                    header + codecs.BOM_UTF8 + row,
+                    (header + row).decode().encode("utf-16"),
+                    header + b"00,2," + codecs.BOM_UTF8 + b"3\n"):
+            with self.subTest(raw=bad):
+                result = self.compile(bad, bom=True, output=self.queries)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertFalse(self.queries.exists())
 
     def test_mismatches_never_emit_false_recipe(self):
         data = b"device_id,P,p\n0001,2,3\n"

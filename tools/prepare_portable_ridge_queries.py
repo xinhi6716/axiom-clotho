@@ -4,6 +4,8 @@
 Headers are exact, case-sensitive names. Supply one identity column (default
 device_id) and exactly the artifact's features, in any column order. Preserve
 CSV record order, IDs, and exact numeric text; never infer, trim, fill, or fit.
+Excel-style UTF-8 with a file-leading BOM requires --allow-utf8-bom; the
+original bytes (including the BOM) remain covered by the CSV pin.
 Use --output to publish a query file atomically to a new path without
 overwriting a previous batch. Without it, emit query JSON on stdout; shell
 redirection can truncate an existing file before this program checks the pins.
@@ -29,12 +31,15 @@ else:
     )
 
 
-def compile_queries(artifact, raw, id_column="device_id"):
+def compile_queries(artifact, raw, id_column="device_id", *, allow_utf8_bom=False):
     names, _, models = read_artifact(artifact)
     if not match(id_column, IDENT) or id_column in names:
         raise ValueError("identity column must be a valid distinct name")
     required = {id_column, *names}
-    with io.StringIO(raw.decode("utf-8"), newline="") as stream:
+    # Decode at most the initial encoding signature. Header spelling and
+    # every subsequent byte-derived field retain their existing exact rules.
+    encoding = "utf-8-sig" if allow_utf8_bom else "utf-8"
+    with io.StringIO(raw.decode(encoding), newline="") as stream:
         records = csv.reader(stream, strict=True)
         header = next(records, None)
         if header is None or len(header) != len(required) or set(header) != required:
@@ -90,6 +95,8 @@ def main(argv=None):
     parser.add_argument("--expected-artifact-sha256", required=True)
     parser.add_argument("--expected-csv-sha256", required=True)
     parser.add_argument("--id-column", default="device_id")
+    parser.add_argument("--allow-utf8-bom", action="store_true",
+                        help="accept the optional leading UTF-8 signature without changing raw pinning")
     parser.add_argument("--output", type=Path, help="publish to a new path; refuse replacement")
     args = parser.parse_args(argv)
     try:
@@ -98,7 +105,7 @@ def main(argv=None):
         if (not match(args.expected_csv_sha256, PIN)
                 or sha256(raw).hexdigest() != args.expected_csv_sha256):
             raise ValueError("CSV SHA-256 mismatch")
-        queries = compile_queries(artifact, raw, args.id_column)
+        queries = compile_queries(artifact, raw, args.id_column, allow_utf8_bom=args.allow_utf8_bom)
         output = (json.dumps(queries, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
         if len(output) > MAX_BYTES:
             raise ValueError("query JSON exceeds predictor input byte limit")
