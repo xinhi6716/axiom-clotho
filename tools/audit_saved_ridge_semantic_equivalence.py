@@ -3,7 +3,7 @@
 
 This is a no-fit, no-data comparison, not a certificate of predictor runtime
 success: the deployed predictor has query, intermediate arithmetic, and work
-limits. Input/coordinate order is reported separately from map equality.
+limits plus a serialized receipt byte limit. Input/coordinate order is reported separately from map equality.
 Optionally replay a separately pinned finite batch on both deployed predictors.
 A blocked batch does not establish equal runtime behavior, even if both block.
 """
@@ -25,6 +25,19 @@ else:
 
 MAX_RUNTIME_CELLS = 8192
 ARITHMETIC_LIMIT = "exact prediction exceeded arithmetic budget"
+RECEIPT_LIMIT_PREFIX = "prediction receipt exceeds downstream pinned byte limit;"
+# The deployed serializer accepts only 64 lowercase hex characters per pin.
+# These fixed-width surrogates reproduce its byte budget for the reordered
+# in-memory request; never emit them or assert they identify those bytes.
+SIZE_ONLY_PINS = {"artifact_sha256": "0" * 64, "queries_sha256": "0" * 64}
+
+
+def predictor_limit(exc):
+    if str(exc) == ARITHMETIC_LIMIT:
+        return "PREDICTOR_ARITHMETIC_LIMIT"
+    if str(exc).startswith(RECEIPT_LIMIT_PREFIX):
+        return "PREDICTOR_RECEIPT_BYTE_LIMIT"
+    return None
 
 
 def indexed(artifact):
@@ -64,13 +77,14 @@ def runtime_check(artifact, names, coord_index, witness, side):
         {"device_id": "comparison-witness", "x": [witness["x_by_feature"][n] for n in names]}
     ]}
     try:
-        pred = predict_saved(artifact, query)["curves"][0]["curve"][coord_index]
+        pred = predict_saved(artifact, query, receipt_pins=SIZE_ONLY_PINS)["curves"][0]["curve"][coord_index]
     except ValueError as exc:
         # The trusted predictor rejects over-budget intermediate values,
         # even when final simplified affine values would be representable.
-        if str(exc) != ARITHMETIC_LIMIT:
+        limit = predictor_limit(exc)
+        if limit is None:
             raise
-        return "PREDICTOR_ARITHMETIC_LIMIT"
+        return limit
     if pred != witness[side]:
         raise ArithmeticError("portable predictor disagrees with exact witness")
     return "REPLAY_CONFIRMED"
@@ -136,11 +150,12 @@ def compare_runtime(left, right, result, queries):
             for r in rows
         ]}
         try:
-            out = predict_saved(artifact, request)
+            out = predict_saved(artifact, request, receipt_pins=SIZE_ONLY_PINS)
         except ValueError as exc:
-            if str(exc) != ARITHMETIC_LIMIT:
+            limit = predictor_limit(exc)
+            if limit is None:
                 raise
-            return "PREDICTOR_ARITHMETIC_LIMIT", None
+            return limit, None
         lex = sorted(range(len(out["grid"])), key=lambda i: (
             out["grid"][i]["branch"], Fraction(out["grid"][i]["voltage"])))
         return "REPLAY_CONFIRMED", [

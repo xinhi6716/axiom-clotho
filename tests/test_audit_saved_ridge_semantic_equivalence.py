@@ -154,6 +154,30 @@ class SavedRidgeEquivalenceTests(unittest.TestCase):
         self.assertEqual(hold["status"], "HOLD_NO_COMMON_ARTIFACT_SCHEMA")
         self.assertIsNone(hold["differing_cells"])
 
+    def test_finite_runtime_requires_deployable_receipt_not_just_affine_values(self):
+        big = str(2**2047)
+        a = {"format": FORMAT, "features": [{"name": "x", "scale": "1"}],
+             "grid": [{"branch": "out", "voltage": str(i)} for i in range(48)],
+             "weights": [{"intercept": big, "coefficients": ["0"]} for _ in range(48)]}
+        q = {"features": ["x"], "rows": [
+            {"device_id": f"q{i}", "x": [0]} for i in range(170)]}
+        # Exact arithmetic succeeds at every cell; its deployed receipt does not.
+        self.assertEqual(len(predict_saved(a, q)["curves"]), 170)
+        limit = "PREDICTOR_RECEIPT_BYTE_LIMIT"
+        both = audit.compare_runtime(a, a, audit.compare(a, a), q)
+        self.assertEqual((both["status"], both["left"], both["right"], both["differing_cells"]),
+                         ("HOLD_BOTH_RUNTIME_LIMIT", limit, limit, None))
+        b = copy.deepcopy(a)
+        for row in b["weights"]:
+            row["intercept"] = "0"
+        one = audit.compare_runtime(a, b, audit.compare(a, b), q)
+        self.assertEqual((one["status"], one["left"], one["right"], one["differing_cells"]),
+                         ("ASYMMETRIC_RUNTIME_LIMIT", limit, "REPLAY_CONFIRMED", None))
+        # A smaller batch still yields deployable matching results.
+        q["rows"] = q["rows"][:2]
+        small = audit.compare_runtime(a, a, audit.compare(a, a), q)
+        self.assertEqual((small["status"], small["differing_cells"]), ("MATCH_ON_PINNED_BATCH", 0))
+
     def test_runtime_batch_enforces_cell_budget_and_shared_schema(self):
         a = fixture()
         a["grid"] = [{"branch": "out", "voltage": str(i)} for i in range(512)]
