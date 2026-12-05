@@ -10,6 +10,10 @@ roster bytes identified by the plan, not only its global coverage counts.
 Pass --artifact with --roster to check the same saved artifact bytes pinned
 by that roster, including the ordered grid and aligned support mask. This
 does not replay or authenticate the delivered prediction values.
+Use --require-exact-replay with --roster, --artifact, and one --replay-shard
+QUERIES QUERY_SHA256 REPORT REPORT_SHA256 per received shard to independently
+replay the reported values and reconcile the entire pinned receipt. Missing
+predictions are still missing; unreported query files are not verified.
 Pin the plan before inspecting predictions. Pins do not authenticate the sender
 or certify that the model was run or that its predictions are accurate.
 """
@@ -21,9 +25,11 @@ from pathlib import Path
 
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
+    from .verify_saved_ridge_shard_replay import verify as replay_saved_shards
     from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_SHARDS, read_roster
+    from verify_saved_ridge_shard_replay import verify as replay_saved_shards
     from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, read_artifact, saved_number
 
 STATES = ("usable", "unsupported_coordinate", "missing_device")
@@ -137,13 +143,25 @@ def check_frozen_artifact(merge, curves, artifact):
         raise ValueError("receipt support mask differs from frozen artifact")
 
 
+def check_exact_replay(merge, roster, artifact, replay_shards):
+    # The verifier already checks frozen query ownership, exact saved
+    # arithmetic, bounds and reconciliation of all reported rows.
+    rebuilt = replay_saved_shards(roster, artifact, replay_shards)
+    rebuilt["roster_sha256"] = merge["roster_sha256"]
+    if merge["scope"] == MERGE_SCOPE:
+        del rebuilt["replayed_shards"]
+        rebuilt["scope"] = MERGE_SCOPE
+    if merge != rebuilt:
+        raise ValueError("receipt differs from exact shard replay")
+
+
 def summarize(counts):
     total = counts.total()
     return {"planned": total, **{k: counts[k] for k in STATES},
             "usable_fraction": str(Fraction(counts["usable"], total))}
 
 
-def audit(merge, plan, *, roster=None, artifact=None):
+def audit(merge, plan, *, roster=None, artifact=None, replay_shards=None):
     """Audit parsed pin-verified documents; all requested cells contribute once."""
     grid, curves = read_merge(merge)
     fields(plan, {"roster_sha256", "required"})
@@ -155,6 +173,10 @@ def audit(merge, plan, *, roster=None, artifact=None):
         if roster is None:
             raise ValueError("frozen artifact requires frozen roster membership")
         check_frozen_artifact(merge, curves, artifact)
+    if replay_shards is not None:
+        if roster is None or artifact is None:
+            raise ValueError("exact replay requires frozen roster and artifact")
+        check_exact_replay(merge, roster, artifact, replay_shards)
     by_branch, by_device, seen = defaultdict(Counter), [], set()
     for row in items(plan["required"], len(curves), len(curves)):
         fields(row, {"device_id", "grid"})
@@ -195,7 +217,15 @@ def main(argv=None):
                         help="verify shard membership against this plan-pinned frozen roster")
     parser.add_argument("--artifact", type=Path,
                         help="verify ordered grid and support against roster-pinned artifact")
+    parser.add_argument("--require-exact-replay", action="store_true",
+                        help="verify the entire receipt against supplied exact shard replays")
+    parser.add_argument("--replay-shard", nargs=4, action="append", default=[],
+                        metavar=("QUERIES", "QUERY_SHA256", "REPORT", "REPORT_SHA256"))
     args = parser.parse_args(argv)
+    if args.replay_shard and not args.require_exact_replay:
+        parser.error("--replay-shard requires --require-exact-replay")
+    if args.require_exact_replay and (args.roster is None or args.artifact is None):
+        parser.error("--require-exact-replay requires --roster and --artifact")
     if args.artifact is not None and args.roster is None:
         parser.error("--artifact requires --roster")
     try:
@@ -213,7 +243,13 @@ def main(argv=None):
             artifact = pinned(args.artifact, roster["artifact_sha256"])
             if artifact is None:
                 raise ValueError("expected a saved artifact object")
-        result = audit(merge, plan, roster=roster, artifact=artifact)
+        if len(args.replay_shard) > MAX_SHARDS:
+            raise ValueError("shard replay limit exceeded")
+        def replay_inputs():
+            for qpath, qpin, rpath, rpin in args.replay_shard:
+                yield qpin, pinned(Path(qpath), qpin), rpin, pinned(Path(rpath), rpin)
+        result = audit(merge, plan, roster=roster, artifact=artifact,
+                       replay_shards=replay_inputs() if args.require_exact_replay else None)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"Ridge delivery coverage unavailable: {exc}\n")
     result.update(merge_sha256=args.expected_merge_sha256, plan_sha256=args.expected_plan_sha256)
@@ -221,6 +257,8 @@ def main(argv=None):
         result["frozen_roster_membership_verified"] = True
     if args.artifact is not None:
         result["frozen_artifact_grid_support_verified"] = True
+    if args.require_exact_replay:
+        result["delivered_values_replayed_no_refit"] = True
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return 0 if result["status"] == "COMPLETE" else 1
 

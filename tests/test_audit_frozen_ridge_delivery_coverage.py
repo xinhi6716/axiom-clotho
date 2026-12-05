@@ -176,6 +176,34 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "grid differs from frozen artifact"):
             audit(mutated, p, roster=r, artifact=ARTIFACT)
 
+    def test_exact_replay_rejects_forged_values_and_missing_shards(self):
+        r, p, q = inputs()
+        reports = receipts(q, r)
+        received = reports[:2]
+        m = {**merge(r, ARTIFACT, received), "roster_sha256": p["roster_sha256"]}
+        replay = [(sha(raw(qq)), qq, pin, report)
+                  for qq, (pin, report) in zip(q, received)]
+        baseline = audit(m, p, roster=r, artifact=ARTIFACT)
+        self.assertEqual(audit(m, p, roster=r, artifact=ARTIFACT, replay_shards=replay), baseline)
+        advertised = {**m, "scope": REPLAY_SCOPE, "replayed_shards": 2}
+        self.assertEqual(audit(advertised, p, roster=r, artifact=ARTIFACT, replay_shards=replay)
+                         ["coverage"], baseline["coverage"])
+        forged = deepcopy(advertised)
+        forged["curves"][0]["curve"][0] = "99"
+        self.assertEqual(audit(forged, p, roster=r, artifact=ARTIFACT)["coverage"],
+                         baseline["coverage"])
+        for receipt, shards in [(forged, replay), (m, replay[:1]), (m, [])]:
+            with self.subTest(shards=len(shards), scope=receipt["scope"]), self.assertRaisesRegex(
+                    ValueError, "receipt differs from exact shard replay"):
+                audit(receipt, p, roster=r, artifact=ARTIFACT, replay_shards=shards)
+        substituted = deepcopy(replay)
+        substituted[0][3]["curves"][0]["curve"][0] = "99"
+        with self.assertRaisesRegex(ValueError, "exact prediction mismatch"):
+            audit(forged, p, roster=r, artifact=ARTIFACT, replay_shards=substituted)
+        empty = {**merge(r, ARTIFACT, []), "roster_sha256": p["roster_sha256"]}
+        self.assertEqual(audit(empty, p, roster=r, artifact=ARTIFACT, replay_shards=[])
+                         ["coverage"]["missing_device"], 4)
+
     def test_cli_actual_predict_merge_and_coverage(self):
         r, p, q = inputs()
         with TemporaryDirectory() as tmp:
@@ -220,6 +248,26 @@ class FrozenRidgeDeliveryCoverage(unittest.TestCase):
             self.assertEqual(strict.returncode, 1, strict.stderr)
             self.assertTrue(json.loads(strict.stdout)["frozen_artifact_grid_support_verified"])
             self.assertNotIn("frozen_artifact_grid_support_verified", coverage)
+            replay_args = ["--roster", "roster", "--artifact", "artifact",
+                           "--require-exact-replay", "--replay-shard", "query",
+                           sha(raw(q[0])), "pred", sha(pred.stdout)]
+            exact = call("audit_frozen_ridge_delivery_coverage.py", *args, *replay_args)
+            self.assertEqual(exact.returncode, 1, exact.stderr)
+            self.assertTrue(json.loads(exact.stdout)["delivered_values_replayed_no_refit"])
+            wrong_report_pin = call("audit_frozen_ridge_delivery_coverage.py", *args,
+                                    *replay_args[:-1], "0" * 64)
+            self.assertEqual(wrong_report_pin.returncode, 2)
+            self.assertIn(b"SHA-256 mismatch", wrong_report_pin.stderr)
+            self.assertEqual(wrong_report_pin.stdout, b"")
+            fake_receipt = json.loads(replay.stdout)
+            fake_receipt["curves"][0]["curve"][0] = "99"
+            (home / "fake").write_bytes(raw(fake_receipt))
+            forged = call("audit_frozen_ridge_delivery_coverage.py", "fake", "plan",
+                          "--expected-merge-sha256", sha(raw(fake_receipt)),
+                          "--expected-plan-sha256", sha(raw(p)), *replay_args)
+            self.assertEqual(forged.returncode, 2)
+            self.assertIn(b"receipt differs from exact shard replay", forged.stderr)
+            self.assertEqual(forged.stdout, b"")
             unbound = call("audit_frozen_ridge_delivery_coverage.py", *args, "--artifact", "artifact")
             self.assertEqual(unbound.returncode, 2)
             self.assertIn(b"requires --roster", unbound.stderr)
