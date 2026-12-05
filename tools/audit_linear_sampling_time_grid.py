@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Offline exact compatibility check for one EasyEXPERT LINEAR timing receipt."""
+"""Offline exact compatibility check for one EasyEXPERT LINEAR timing receipt.
+
+Optional attested_nominal_slots is a one-based, independently supplied
+nominal time-grid index per visible point, not the sequential export index
+or the instrument sample count. Equality proves receipt agreement only:
+this tool does not authenticate the attestation or calibrate the clock.
+"""
 import argparse
 from fractions import Fraction
 import json
@@ -171,7 +177,7 @@ def channel_aperture_spec(spec, n_points):
 
 def audit(receipt):
     required = {"mode", "hold_s", "interval_s", "integration_delay_s", "points"}
-    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup", "aperture_gate", "channel_aperture_gate"}:
+    if not isinstance(receipt, dict) or not required <= receipt.keys() <= required | {"completion", "classic_b1500_setup", "aperture_gate", "channel_aperture_gate", "attested_nominal_slots"}:
         raise ValueError("invalid receipt fields")
     if receipt["mode"] != "LINEAR":
         raise ValueError("only the LINEAR timestamp formula is supported")
@@ -187,6 +193,15 @@ def audit(receipt):
     points = receipt["points"]
     if not isinstance(points, list) or not 1 <= len(points) <= 100001:
         raise ValueError("invalid capture extent")
+    slots = slot_check = None
+    if "attested_nominal_slots" in receipt:
+        slots = receipt["attested_nominal_slots"]
+        if (not isinstance(slots, list) or len(slots) != len(points)
+                or any(type(k) is not int or not 1 <= k <= (1 << 63) - 1 for k in slots)
+                or any(a >= b for a, b in zip(slots, slots[1:]))):
+            raise ValueError("attested_nominal_slots requires one strictly increasing positive integer per point")
+        slot_check = {"status": "ATTESTED_SLOTS_COMPATIBLE", "points": len(slots),
+                      "first_mismatch": None}
     completion = None
     if "completion" in receipt:
         c = receipt["completion"]
@@ -234,6 +249,10 @@ def audit(receipt):
                      if "channel_aperture_gate" in receipt else None)
 
     def result(status, **fields):
+        if slot_check is not None:
+            fields["attested_nominal_slot_check"] = slot_check
+            if slot_check["first_mismatch"] is not None:
+                status = "INCOMPATIBLE"
         if aperture is not None:
             fields["aperture_gate"] = aperture
             if aperture["first_not_guaranteed_index"] is not None:
@@ -284,6 +303,17 @@ def audit(receipt):
         excess = t - hold - interval * (i - 1)
         lower = max(0, ceil((excess - lag_high) / interval))
         upper = floor((excess - lag_low) / interval)
+        if slots is not None:
+            attested = slots[i - 1]
+            hidden = attested - i
+            if not lower <= hidden <= upper and slot_check["first_mismatch"] is None:
+                slot_check.update(
+                    status="ATTESTED_SLOT_TIMING_MISMATCH",
+                    first_mismatch={"point_index": i, "attested_nominal_slot": attested,
+                                    "implied_integration_delay_s": str(
+                                        t - hold - interval * (attested - 1))},
+                )
+            lower, upper = max(lower, hidden), min(upper, hidden)
         gates.append((lower, upper))
     # Tighten both directions under one nondecreasing hidden-slot path.
     mins, maxes = [], []

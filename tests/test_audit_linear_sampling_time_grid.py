@@ -37,6 +37,63 @@ class SamplingAudit(unittest.TestCase):
         p = self.cli(receipt(["0.01000000000000000000001"], ("0", "0")))
         self.assertEqual(p.returncode, 1)
 
+    def test_attested_ordinal_cannot_float_to_another_nominal_slot(self):
+        d = receipt(["0.020", "0.030"], ("0", "0.005"))
+        loose = self.cli(d)
+        self.assertEqual(loose.returncode, 0)
+        legacy = json.loads(loose.stdout)
+        self.assertEqual(legacy["hidden_slot_ranges"], [[1, 2], [2, 3]])
+        self.assertNotIn("attested_nominal_slot_check", legacy)
+        d["attested_nominal_slots"] = [1, 4]
+        strict = self.cli(d)
+        self.assertEqual(strict.returncode, 1)
+        got = json.loads(strict.stdout)["attested_nominal_slot_check"]
+        self.assertEqual(got["status"], "ATTESTED_SLOT_TIMING_MISMATCH")
+        self.assertEqual(got["first_mismatch"],
+                         dict(point_index=1, attested_nominal_slot=1,
+                              implied_integration_delay_s="1/100"))
+        d["attested_nominal_slots"] = [2, 4]
+        strict = self.cli(d)
+        self.assertEqual(strict.returncode, 0)
+        got = json.loads(strict.stdout)
+        self.assertTrue(got["unique_hidden_slot_path"])
+        self.assertEqual(got["hidden_slot_ranges"], [[1, 1], [2, 2]])
+        self.assertEqual(got["hidden_slots_between_first_and_last"], [1, 1])
+        self.assertEqual(got["attested_nominal_slot_check"]["status"],
+                         "ATTESTED_SLOTS_COMPATIBLE")
+
+    def test_attested_nominal_slot_schema_and_late_mismatch(self):
+        d = receipt(["0.015", "0.020"], ("0", "0.005"))
+        for invalid in (None, "1,2", [1], [1, 2, 3], [True, 2], [1, 1],
+                        [2, 1], [0, 2], [1, 2**63]):
+            d["attested_nominal_slots"] = invalid
+            self.assertEqual(self.cli(d).returncode, 2)
+        d["attested_nominal_slots"] = [1, 4]
+        p = self.cli(d)
+        self.assertEqual(p.returncode, 1)
+        mismatch = json.loads(p.stdout)["attested_nominal_slot_check"]["first_mismatch"]
+        self.assertEqual(mismatch, dict(point_index=2, attested_nominal_slot=4,
+                                       implied_integration_delay_s="-1/200"))
+
+    def test_attested_slots_against_direct_integer_lag_oracle(self):
+        for times in itertools.combinations(range(8, 27, 2), 3):
+            for indices in itertools.combinations(range(1, 6), 3):
+                d = receipt([f"0.{t:03d}" for t in times], ("0.001", "0.006"))
+                d["attested_nominal_slots"] = list(indices)
+                out = audit(d)
+                errors = [t - (10 + (k - 1)*5)
+                          for t, k in zip(times, indices, strict=True)]
+                i = next((i for i, e in enumerate(errors, 1) if not 1 <= e <= 6), None)
+                if i is None:
+                    self.assertEqual(out["status"], "MODEL_COMPATIBLE")
+                    self.assertEqual(out["hidden_slot_ranges"],
+                                     [[k - j]*2 for j, k in enumerate(indices, 1)])
+                else:
+                    self.assertEqual(out["status"], "INCOMPATIBLE")
+                    self.assertEqual(out["attested_nominal_slot_check"]["first_mismatch"],
+                                     dict(point_index=i, attested_nominal_slot=indices[i-1],
+                                          implied_integration_delay_s=str(Fraction(errors[i-1], 1000))))
+
     def test_refuse_malformed_or_other_time_basis(self):
         d = receipt(["0.01"])
         d["points"][0]["index"] = 2
