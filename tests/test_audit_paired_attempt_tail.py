@@ -64,6 +64,26 @@ class PairedTailTest(unittest.TestCase):
         self.assertEqual(equal_limit["strictly_above_limit_attempt_ids"], ["p1"])
         self.assertFalse(run(record, "1", "0.5")["quantile_at_or_below_limit"])
 
+    def test_quantile_pass_can_hide_frozen_individual_slowdown(self):
+        raw = fixture([2] * 20, [1] * 19 + [102])
+        baseline = run(raw, "19/20", "0")
+        self.assertTrue(baseline["quantile_at_or_below_limit"])
+        self.assertNotIn("individual_slowdown_gate", baseline)
+        kwargs = {"expected_initiated_ids_sha256":
+                  initiated_roster_sha256(raw["initiated_attempt_ids"]),
+                  "quantile": "19/20", "slowdown_limit_s": "0"}
+        bounded = audit(raw, **kwargs, max_individual_slowdown_s="2")
+        self.assertEqual(bounded["initiated_attempt_pairs"], 20)
+        self.assertEqual(bounded["max_delta_pairs"], ["p19"])
+        self.assertEqual(bounded["individual_slowdown_gate"], {
+            "limit_s": "2", "all_initiated_pairs_at_or_below_limit": False,
+            "strictly_above_limit_pairs": 1, "both_tail_and_individual_limits_met": False,
+        })
+        boundary = audit(raw, **kwargs, max_individual_slowdown_s="100")
+        self.assertTrue(boundary["individual_slowdown_gate"]["both_tail_and_individual_limits_met"])
+        with self.assertRaises(ValueError):
+            audit(raw, **kwargs, max_individual_slowdown_s="-1")
+
     def test_pin_omission_and_invalid_contract(self):
         r = fixture([1, 1], [1, 1])
         for q in ("0", "2", "0.1e1", "1/0", 0.5):
@@ -89,6 +109,14 @@ class PairedTailTest(unittest.TestCase):
             for limit, code in [("0", 1), ("1", 0), ("-1", 2)]:
                 run_cli = subprocess.run(cmd + [limit], capture_output=True, check=False)
                 self.assertEqual(run_cli.returncode, code, run_cli.stderr)
+            for quantile_limit, individual, code in (("1", "0", 1), ("1", "1", 0),
+                                                       ("0", "9/2", 1), ("1", "-1", 2)):
+                proc = subprocess.run(cmd + [quantile_limit, "--max-individual-slowdown-s", individual],
+                                      capture_output=True, check=False)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                if code < 2:
+                    gate = json.loads(proc.stdout)["individual_slowdown_gate"]
+                    self.assertEqual(gate["both_tail_and_individual_limits_met"], code == 0)
 
 
 if __name__ == "__main__":
