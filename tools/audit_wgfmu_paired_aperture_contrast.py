@@ -6,7 +6,14 @@ delta obeys drive time = reference time + delta for both windows. The
 terminal waveform is D(t)-R(t-delta) under the declared signed PWL model.
 No extrapolation, missing-segment bridging, or per-window realignment.
 The result describes the model and a uniform boxcar, not the actual
-instrument kernel, interpolation error, synchronization or path drops.
+instrument kernel, interpolation error, or synchronization. An optional
+explicit model adds signed current I(t-delta) in amperes on the same
+declared reference clock. The terminal model subtracts R*I, where one
+positive, time-invariant R (ohms) is shared across both windows; its bound
+and delta form a Cartesian box. The current trace participates in the
+same offset optimization, not a separately projected voltage drop.
+Neither matching timestamps nor this audit establishes physical alignment,
+wiring polarity, or that real path drop follows a resistor law.
 """
 import argparse
 from bisect import bisect_right
@@ -64,34 +71,14 @@ class _Trace:
         return (self.integral_at(b)-self.integral_at(a))/(b-a)
 
 
-def audit(payload):
-    keys = {"drive_samples", "reference_samples", "aperture_a_s", "aperture_b_s",
-            "offset_s", "max_adjacent_gap_s"}
-    if type(payload) is not dict or payload.keys() != keys:
-        raise ValueError("unexpected contrast fields")
-    a, b = (_interval(payload[k], k, positive=True) for k in ("aperture_a_s", "aperture_b_s"))
-    lo, hi = _interval(payload["offset_s"], "offset")
-    cap = payload["max_adjacent_gap_s"]
-    drive, ref = (_Trace(payload[k], cap) for k in ("drive_samples","reference_samples"))
-    for name, (l,r) in zip(("A","B"), (a,b)):
-        if not drive.covers(l,r):
-            return {"status":"HOLD","reason":f"drive support or gap failure in {name}"}
-        if not ref.covers(l-hi,r-lo):
-            return {"status":"HOLD","reason":f"reference swept support or gap failure in {name}"}
-    d = drive.average(*b)-drive.average(*a)
-    def at(o):
-        x = ref.average(b[0]-o,b[1]-o)-ref.average(a[0]-o,a[1]-o)
-        budget(x)
-        return x
-    # Reference integrals are quadratic between these knots. Use normalized
-    # coordinates and three samples to recover each exact quadratic.
-    endpoints = set(a+b)
-    cuts = sorted({lo,hi} | {s-t for s in endpoints for t in ref.ts if lo < s-t < hi})
-    boundary_values = [(at(x),x) for x in cuts]
-    values = boundary_values.copy()
-    for left,right in zip(boundary_values,boundary_values[1:]):
-        fl,l = left
-        fr,r = right
+BURDEN_MODEL = "DECLARED_SIGNED_REFERENCE_CLOCK_CURRENT_TIMES_SHARED_RESISTANCE"
+
+
+def _extrema(at, cuts):
+    # Each boxcar contrast is piecewise quadratic in the single offset.
+    boundary_values = [(at(x), x) for x in cuts]
+    candidates = boundary_values.copy()
+    for (fl, l), (fr, r) in zip(boundary_values, boundary_values[1:]):
         fm = at((l+r)/2)
         q = 2*(fl+fr-2*fm)
         p = fr-fl-q
@@ -100,15 +87,79 @@ def audit(payload):
             if 0 < u < 1:
                 x = l+u*(r-l)
                 budget(x)
-                values.append((at(x),x))
-    low, at_low = min(values)
-    high, neg_at_high = max((value,-x) for value,x in values)
-    result = d-high,d-low
+                candidates.append((at(x), x))
+    low, at_low = min(candidates)
+    high, neg_at_high = max((value, -x) for value, x in candidates)
+    return (low, at_low), (high, -neg_at_high)
+
+
+def audit(payload):
+    keys = {"drive_samples", "reference_samples", "aperture_a_s", "aperture_b_s",
+            "offset_s", "max_adjacent_gap_s"}
+    if type(payload) is not dict or payload.keys() not in (keys, keys | {"series_burden"}):
+        raise ValueError("unexpected contrast fields")
+    a, b = (_interval(payload[k], k, positive=True) for k in ("aperture_a_s", "aperture_b_s"))
+    lo, hi = _interval(payload["offset_s"], "offset")
+    cap = payload["max_adjacent_gap_s"]
+    drive, ref = (_Trace(payload[k], cap) for k in ("drive_samples","reference_samples"))
+    current = None
+    if "series_burden" in payload:
+        burden = payload["series_burden"]
+        if (type(burden) is not dict or
+            burden.keys() != {"model", "reference_clock_current_samples_a", "resistance_ohm"} or
+            burden["model"] != BURDEN_MODEL):
+            raise ValueError("expected declared signed reference-clock series burden model")
+        resistance = _interval(burden["resistance_ohm"], "series resistance")
+        if resistance[0] <= 0:
+            raise ValueError("series resistance must be positive")
+        current = _Trace(burden["reference_clock_current_samples_a"], cap)
+    for name, (l,r) in zip(("A","B"), (a,b)):
+        if not drive.covers(l,r):
+            return {"status":"HOLD","reason":f"drive support or gap failure in {name}"}
+        if not ref.covers(l-hi,r-lo):
+            return {"status":"HOLD","reason":f"reference swept support or gap failure in {name}"}
+        if current is not None and not current.covers(l-hi,r-lo):
+            return {"status":"HOLD","reason":f"current swept support or gap failure in {name}"}
+    d = drive.average(*b)-drive.average(*a)
+
+    def difference(trace, offset):
+        x = trace.average(b[0]-offset,b[1]-offset)-trace.average(a[0]-offset,a[1]-offset)
+        budget(x)
+        return x
+
+    def knots(traces):
+        return sorted({lo,hi} | {s-t for s in a+b for trace in traces
+                                 for t in trace.ts if lo < s-t < hi})
+
+    (low, at_low), (high, at_high) = _extrema(lambda o: difference(ref, o), knots([ref]))
+    extra = {}
+    scope = "PWL_BOXCAR_SHARED_SHIFT_MODEL_ONLY"
+    if current is not None:
+        cuts = knots([ref, current])
+        # For every fixed offset the objective is affine in resistance.
+        # Both global extremes therefore occur at resistance endpoints.
+        minima, maxima = [], []
+        for r in sorted(set(resistance)):
+            def combined(o):
+                x = difference(ref, o) + r*difference(current, o)
+                budget(x)
+                return x
+            lower, upper = _extrema(combined, cuts)
+            minima.append((*lower, r))
+            maxima.append((*upper, r))
+        sum_low, at_low, r_at_low = min(minima)
+        sum_high, at_high, r_at_high = min(maxima, key=lambda x: (-x[0], x[1], x[2]))
+        result = d-sum_high, d-sum_low
+        scope = "PWL_BOXCAR_SHARED_SHIFT_AND_SIGNED_SHARED_SERIES_RESISTOR"
+        extra = {"resistance_witness_ohm":[str(r_at_high),str(r_at_low)],
+                 "reference_plus_burden_contrast_v":[str(sum_low),str(sum_high)]}
+    else:
+        result = d-high,d-low
     budget(d,*result)
-    return {"status":"BOUNDED","scope":"PWL_BOXCAR_SHARED_SHIFT_MODEL_ONLY",
+    return {"status":"BOUNDED","scope":scope,
             "contrast_b_minus_a_v":list(map(str,result)),
-            "offset_witness_s":[str(-neg_at_high),str(at_low)],
-            "drive_contrast_v":str(d),"reference_contrast_v":[str(low),str(high)]}
+            "offset_witness_s":[str(at_high),str(at_low)],
+            "drive_contrast_v":str(d),"reference_contrast_v":[str(low),str(high)],**extra}
 
 
 def main(argv=None):

@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.audit_wgfmu_paired_aperture_contrast import audit
+from tools.audit_wgfmu_paired_aperture_contrast import BURDEN_MODEL, audit
 
 
 def linear():
@@ -91,6 +91,62 @@ class TestContrast(unittest.TestCase):
             lo,hi=map(F,r["contrast_b_minus_a_v"])
             self.assertEqual([actual(w) for w in r["offset_witness_s"]],[lo,hi])
             self.assertTrue(all(lo<=actual(F(x,16))<=hi for x in range(-16,17)))
+
+    def test_same_shift_couples_signed_current_and_voltage(self):
+        p=linear()
+        p.update(drive_samples=[[i,0] for i in range(9)],
+                 reference_samples=[[i,0 if i<5 else 2*i-13] for i in range(9)],
+                 aperture_a_s=[2,3], aperture_b_s=[6,7],offset_s=[0,1])
+        self.assertEqual(audit(p)["contrast_b_minus_a_v"],["0","2"])
+        p["series_burden"]={"model":BURDEN_MODEL,"resistance_ohm":[1,2],
+                           "reference_clock_current_samples_a":
+                               [[i,0 if i<5 else f"{13-2*i}/2"] for i in range(9)]}
+        out=audit(p)
+        # Raw terminal contrast 2*offset and current contrast offset.
+        # The naive independent projection is [-2,2], not sharp [0,1].
+        self.assertEqual(out["contrast_b_minus_a_v"],["0","1"])
+        self.assertEqual(out["offset_witness_s"],["0","1"])
+        self.assertEqual(out["resistance_witness_ohm"],["1","1"])
+        p["aperture_a_s"],p["aperture_b_s"]=p["aperture_b_s"],p["aperture_a_s"]
+        self.assertEqual(audit(p)["contrast_b_minus_a_v"],["-1","0"])
+
+    def test_series_burden_has_own_swept_support_and_scope(self):
+        p=triangular()
+        p["series_burden"]={"model":BURDEN_MODEL,"resistance_ohm":[1,2],
+                           "reference_clock_current_samples_a":[[i,i] for i in range(13) if i!=4]}
+        out=audit(p)
+        self.assertEqual(out,{"status":"HOLD","reason":"current swept support or gap failure in A"})
+        for field, value in (("model","INFERRED"),("resistance_ohm",[-1,2])):
+            bad=deepcopy(p)
+            bad["series_burden"][field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                audit(bad)
+
+    def test_independent_series_burden_witnesses_and_enclosure(self):
+        rng=random.Random(6387)
+        for _ in range(32):
+            # Voltage knots are integral, current knots have a separate grid.
+            rows=[[[i,rng.randint(-4,4)] for i in range(11)] for j in range(2)]
+            current=[[F(i,2),rng.randint(-4,4)] for i in range(21)]
+            p=linear()
+            p["drive_samples"],p["reference_samples"]=rows
+            p["series_burden"]={"model":BURDEN_MODEL,"resistance_ohm":["1/3","3/2"],
+                               "reference_clock_current_samples_a":[[str(t),v] for t,v in current]}
+            result=audit(p)
+            lo,hi=map(F,result["contrast_b_minus_a_v"])
+            def actual(w,r):
+                means=[]
+                for a,b in (p["aperture_a_s"],p["aperture_b_s"]):
+                    means.append(independent_mean(rows[0],a,b)-
+                                 independent_mean(rows[1],a-w,b-w)-
+                                 r*independent_mean(current,a-w,b-w))
+                return means[1]-means[0]
+            self.assertEqual([actual(F(w),F(r)) for w,r in zip(result["offset_witness_s"],
+                             result["resistance_witness_ohm"])],[lo,hi])
+            for j in range(-16,17):
+                for r in (F(1,3),F(1),F(3,2)):
+                    self.assertLessEqual(lo,actual(F(j,16),r))
+                    self.assertGreaterEqual(hi,actual(F(j,16),r))
 
     def test_live_cli_byte_pin(self):
         tool=Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_paired_aperture_contrast.py"
