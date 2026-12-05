@@ -35,13 +35,15 @@ class CompileQueriesTest(unittest.TestCase):
         self.model = json.dumps(ARTIFACT).encode()
         self.artifact.write_bytes(self.model)
 
-    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None):
+    def compile(self, raw, *, csv_pin=None, model_pin=None, identity=None, output=None):
         self.csv.write_bytes(raw)
         cmd = [sys.executable, str(COMPILER), str(self.artifact), str(self.csv),
                "--expected-artifact-sha256", model_pin or digest(self.model),
                "--expected-csv-sha256", csv_pin or digest(raw)]
         if identity is not None:
             cmd += ["--id-column", identity]
+        if output is not None:
+            cmd += ["--output", str(output)]
         return subprocess.run(cmd, check=False, capture_output=True)
 
     def test_end_to_end_preserves_numeric_text_and_query_identity(self):
@@ -76,6 +78,37 @@ class CompileQueriesTest(unittest.TestCase):
                 result = self.compile(data, **kwargs)
                 self.assertEqual((result.returncode, result.stdout), (2, b""))
                 self.assertIn(b"SHA-256 mismatch", result.stderr)
+
+    def test_atomic_output_publishes_same_query_bytes_without_stdout(self):
+        original = b"device_id,P,p\n0001,2,3\n"
+        expected = self.compile(original).stdout
+        result = self.compile(original, output=self.queries)
+        self.assertEqual((result.returncode, result.stdout), (0, b""), result.stderr)
+        self.assertTrue(expected)
+        self.assertEqual(self.queries.read_bytes(), expected)
+        self.assertEqual(list(self.queries.parent.glob(".clotho-query-*")), [])
+
+    def test_atomic_mode_keeps_previous_batch_even_when_pins_or_path_fail(self):
+        original = b"device_id,P,p\n0001,2,3\n"
+        updated = b"device_id,P,p\n0002,4,5\n"
+        expected = self.compile(original).stdout
+        self.queries.write_bytes(expected)
+        for csv_pin in (None, "0" * 64):
+            with self.subTest(csv_pin=csv_pin):
+                result = self.compile(updated, csv_pin=csv_pin, output=self.queries)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertEqual(self.queries.read_bytes(), expected)
+        missing = self.queries.parent / "missing" / "batch.json"
+        result = self.compile(updated, output=missing)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertFalse(missing.parent.exists())
+        self.assertEqual(list(self.queries.parent.glob(".clotho-query-*")), [])
+
+    def test_invalid_batch_does_not_publish_new_name(self):
+        result = self.compile(b"device_id,P,p\na,0,NaN\n", output=self.queries)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertFalse(self.queries.exists())
+        self.assertEqual(list(self.queries.parent.glob(".clotho-query-*")), [])
 
     def test_rejects_unsafe_or_ambiguous_csv(self):
         for bad in (

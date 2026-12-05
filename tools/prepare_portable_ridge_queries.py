@@ -4,15 +4,20 @@
 Headers are exact, case-sensitive names. Supply one identity column (default
 device_id) and exactly the artifact's features, in any column order. Preserve
 CSV record order, IDs, and exact numeric text; never infer, trim, fill, or fit.
-Redirect stdout to a query file and pin that file separately for prediction.
+Use --output to publish a query file atomically to a new path without
+overwriting a previous batch. Without it, emit query JSON on stdout; shell
+redirection can truncate an existing file before this program checks the pins.
+Pin the resulting query file separately for prediction.
 """
 import argparse
 import csv
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 if __package__:
     from .predict_curve_from_saved_ridge import (
@@ -59,6 +64,25 @@ def compile_queries(artifact, raw, id_column="device_id"):
     return {"features": names, "rows": rows}
 
 
+def write_new_output(destination, output):
+    """Publish only complete bytes; fail closed if hard links are unavailable."""
+    # The temporary file and output are on the same filesystem. A hard link
+    # makes the fully written file visible without consuming an existing name,
+    # including a destination created concurrently or a dangling symlink.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".clotho-query-",
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(output)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
@@ -66,6 +90,7 @@ def main(argv=None):
     parser.add_argument("--expected-artifact-sha256", required=True)
     parser.add_argument("--expected-csv-sha256", required=True)
     parser.add_argument("--id-column", default="device_id")
+    parser.add_argument("--output", type=Path, help="publish to a new path; refuse replacement")
     args = parser.parse_args(argv)
     try:
         artifact = pinned(args.artifact, args.expected_artifact_sha256)
@@ -77,9 +102,12 @@ def main(argv=None):
         output = (json.dumps(queries, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
         if len(output) > MAX_BYTES:
             raise ValueError("query JSON exceeds predictor input byte limit")
+        if args.output is not None:
+            write_new_output(args.output, output)
     except (OSError, ValueError, ArithmeticError, RecursionError, csv.Error) as exc:
         parser.exit(2, f"portable Ridge queries unavailable: {exc}\n")
-    sys.stdout.buffer.write(output)
+    if args.output is None:
+        sys.stdout.buffer.write(output)
     return 0
 
 
