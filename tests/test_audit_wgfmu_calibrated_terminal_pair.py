@@ -210,6 +210,56 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"invalid fields"):
             run(p,c,t)
 
+    def test_frozen_regime_holds_despite_equal_route_and_valid_age(self):
+        p,c,t=fixture()
+        route = dict(zip(app.ROUTE_FIELDS, (n*64 for n in "def")))
+        regime = dict(zip(app.REGIME_FIELDS, (n*64 for n in "123")))
+        for row in (p,c,t):
+            row["voltage_route"]=dict(route)
+        epoch = "4"*64
+        p["calibration_transfer"]={"clock_epoch_sha256":epoch,"max_calibration_age_s":5}
+        c["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":[100,102]}
+        t["capture_time"]={"clock_epoch_sha256":epoch,"enclosure_s":[102,105]}
+        legacy=run(p,c,t)
+        self.assertEqual(legacy["status"],"PASS")
+        self.assertNotIn("calibration_regime",legacy)
+        for row in (p,c,t):
+            row["calibration_regime"]=dict(regime)
+        good=run(p,c,t)
+        self.assertEqual(good["status"],"PASS")
+        self.assertEqual(good["contrast_b_minus_a_v"],legacy["contrast_b_minus_a_v"])
+        self.assertEqual(good["calibration_regime"]["expected"],regime)
+        for field in app.REGIME_FIELDS:
+            with self.subTest(field=field):
+                t["calibration_regime"]={**regime,field:"5"*64}
+                out=run(p,c,t)
+                self.assertEqual(out["status"],"HOLD")
+                self.assertEqual(out["reason"],"FROZEN_CALIBRATION_REGIME_MISMATCH")
+                self.assertEqual(out["voltage_route"]["status"],"PASS")
+                self.assertEqual(out["calibration_regime"]["mismatched_fields"],
+                                 {"calibration":[],"trace":[field]})
+                self.assertFalse({"clock","level_a_v","contrast_b_minus_a_v","checks"} & out.keys())
+        c["calibration_regime"]=dict(t["calibration_regime"])
+        out=run(p,c,t)
+        self.assertEqual(out["calibration_regime"]["mismatched_fields"],
+                         {"calibration":["stimulus_chronology_sha256"],
+                          "trace":["stimulus_chronology_sha256"]})
+
+    def test_regime_binding_rejects_missing_or_malformed_receipt_descriptors(self):
+        p,c,t=fixture()
+        regime=dict(zip(app.REGIME_FIELDS, (n*64 for n in "123")))
+        p["calibration_regime"]=dict(regime)
+        c["calibration_regime"]=dict(regime)
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+        t["calibration_regime"]={**regime,"load_state_sha256":"x"*64}
+        with self.assertRaisesRegex(ValueError,"lowercase SHA-256"):
+            run(p,c,t)
+        t["calibration_regime"]=dict(regime)
+        del c["calibration_regime"]["range_state_sha256"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+
     def test_cli_three_receipts_are_independent_and_pinned(self):
         packed_files=[packed(x) for x in fixture()]
         with TemporaryDirectory() as d:

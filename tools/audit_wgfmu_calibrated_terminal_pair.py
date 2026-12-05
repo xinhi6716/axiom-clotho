@@ -16,6 +16,11 @@ A frozen voltage_route optionally binds the calibration and waveform to
 one fixture and to ordered, distinct drive and reference path identities.
 This checks declared assignments and subtraction orientation, not wiring,
 electrical continuity, or the physical location of the reference plane.
+A separate frozen calibration_regime optionally binds both captures to a
+declared path/load state, acquisition range and stimulus chronology. Equal
+route identity, age and generic configuration alone do not establish transfer
+across these operating conditions. The digests identify declared descriptors,
+not evidence that the physical captures attained those conditions.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -136,6 +141,20 @@ def _check_route(expected, cal, trace):
             "expected":expected, "mismatched_fields":mismatches}
 
 
+REGIME_FIELDS = ("load_state_sha256", "range_state_sha256", "stimulus_chronology_sha256")
+
+
+def _check_regime(expected, cal, trace):
+    for row in (expected, cal, trace):
+        _schema(row, " ".join(REGIME_FIELDS))
+        for value in row.values():
+            _digest(value)
+    mismatches = {label:[field for field in REGIME_FIELDS if observed[field] != expected[field]]
+                  for label, observed in (("calibration", cal), ("trace", trace))}
+    return {"status":"HOLD" if any(mismatches.values()) else "PASS",
+            "expected":expected, "mismatched_fields":mismatches}
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -147,10 +166,12 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     differential = type(plan) is dict and plan.get("model") == DIFFERENTIAL_MODEL
     transfer = type(plan) is dict and "calibration_transfer" in plan
     route_bound = type(plan) is dict and "voltage_route" in plan
-    route_fields = " voltage_route" if route_bound else ""
-    capture_fields = (" capture_time" if transfer else "") + route_fields
+    regime_bound = type(plan) is dict and "calibration_regime" in plan
+    bindings = (" voltage_route" if route_bound else "") + (
+        " calibration_regime" if regime_bound else "")
+    capture_fields = (" capture_time" if transfer else "") + bindings
     _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else "") +
-            (" calibration_transfer" if transfer else "") + route_fields)
+            (" calibration_transfer" if transfer else "") + bindings)
     _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks" + capture_fields)
     _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples" +
             capture_fields)
@@ -186,6 +207,12 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
         result["voltage_route"] = route
         if route["status"] != "PASS":
             return {**result, "status":"HOLD", "reason":"FROZEN_VOLTAGE_ROUTE_MISMATCH"}
+    if regime_bound:
+        regime = _check_regime(plan["calibration_regime"], cal["calibration_regime"],
+                               trace["calibration_regime"])
+        result["calibration_regime"] = regime
+        if regime["status"] != "PASS":
+            return {**result, "status":"HOLD", "reason":"FROZEN_CALIBRATION_REGIME_MISMATCH"}
     clock = deskew.audit({**plan["landmark_plan"], "landmarks":cal["landmarks"]})
     result["clock"] = clock
     if differential:
