@@ -70,3 +70,28 @@ class BuildIdentityTests(unittest.TestCase):
         (self.source / 'untracked.txt').write_text('untracked', encoding='utf-8')
         with self.assertRaisesRegex(RuntimeError, 'clean Git checkout root'):
             smoke.checked_build_identity(self.source, self.wheel, self.checkout, Receipt(self.direct_url))
+
+    def test_legacy_pypa_archive_receipt_accepts_exact_sha256(self):
+        for archive in (
+            {'hash': f'sha256={self.sha}'},
+            {'hash': f'sha256={self.sha}', 'hashes': {'sha256': self.sha}},
+            {'hash': 'sha512=' + '1'*128, 'hashes': {'sha256': self.sha, 'sha512': '1'*128}},
+        ):
+            with self.subTest(archive=archive):
+                r = Receipt(json.dumps({'url': self.wheel.as_uri(), 'archive_info': archive}))
+                out = smoke.checked_build_identity(self.source, self.wheel, self.checkout, r)
+                self.assertEqual(out['installed_local_wheel_sha256'], self.sha)
+
+    def test_legacy_fallback_is_not_a_way_around_missing_or_conflicting_evidence(self):
+        for archive, error in (
+            ({'hash': 'sha256=' + '0'*64}, 'digest differs'),
+            ({'hash': 'sha512=' + '1'*128}, 'No usable.*SHA-256'),
+            ({'hash': f'sha256={self.sha}', 'hashes': {}}, 'Conflicting'),
+            ({'hash': 'sha256=' + '0'*64, 'hashes': {'sha256': self.sha}}, 'Conflicting'),
+            ({'hash': f'sha256={self.sha}', 'hashes': None}, 'No usable'),
+            ({'hash': 'sha256=not-hex'}, 'Invalid legacy'),
+            ({'hash': 'sha256=abc'}, 'No usable.*SHA-256'),
+        ):
+            with self.subTest(archive=archive), self.assertRaisesRegex(RuntimeError, error):
+                r = Receipt(json.dumps({'url': self.wheel.as_uri(), 'archive_info': archive}))
+                smoke.checked_build_identity(self.source, self.wheel, self.checkout, r)

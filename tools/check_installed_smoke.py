@@ -33,6 +33,26 @@ def snapshot(root):
 
 
 
+def archive_sha256(archive):
+    """Use PEP 610 archive hashes, including receipts from older installers."""
+    require(type(archive) is dict, 'No usable installed local wheel provenance')
+    hashes = archive.get('hashes', {})
+    require(type(hashes) is dict, 'No usable installed local wheel provenance')
+    if 'hash' in archive:
+        legacy = archive['hash']
+        match = re.fullmatch(r'([A-Za-z0-9_]+)=([a-f0-9]+)', legacy) if type(legacy) is str else None
+        require(match is not None, 'Invalid legacy installed archive hash')
+        algorithm, digest = match.groups()
+        if 'hashes' in archive:
+            require(hashes.get(algorithm) == digest, 'Conflicting installed archive hashes')
+        else:
+            hashes = {algorithm: digest}
+    digest = hashes.get('sha256')
+    require(type(digest) is str and re.fullmatch(r'[a-f0-9]{64}', digest) is not None,
+            'No usable installed local wheel SHA-256')
+    return digest
+
+
 def checked_build_identity(source, wheel, expected_checkout, distribution):
     """Link a tested install to bytes + checkout, without attesting their derivation."""
     if wheel is None and expected_checkout is None:
@@ -69,10 +89,10 @@ def checked_build_identity(source, wheel, expected_checkout, distribution):
         raw = distribution.read_text('direct_url.json')
         direct = json.loads(raw) if raw is not None and len(raw) <= 8192 else {}
         url = urlsplit(direct['url'])
-        hashes = direct['archive_info']['hashes']
+        archive = direct['archive_info']
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
         raise RuntimeError('No usable installed local wheel provenance') from exc
-    require(url.scheme == 'file' and type(hashes) is dict and hashes.get('sha256') == sha256,
+    require(url.scheme == 'file' and archive_sha256(archive) == sha256,
             'Installed local archive digest differs from the selected wheel')
     return {
         'source_checkout_sha': checkout,
