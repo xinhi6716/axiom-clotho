@@ -48,6 +48,56 @@ class ProvenanceAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1 digest-only and 1 device-only"):
                 provenance.audit(dr, hd, changed, digest(changed))
 
+    def test_expected_roster_detects_joint_omission_and_split_relabel(self):
+        roster = raw("split,trace_id", [("train", "a.csv"), ("test", "b.csv"),
+                                       ("test", "omitted.csv")])
+        self.assertTrue(provenance.audit(*manifests(self.base))["no_declared_conflicts"])
+        out = provenance.audit(*manifests(self.base), roster_raw=roster, roster_pin=digest(roster))
+        self.assertFalse(out["no_declared_conflicts"])
+        self.assertFalse(out["expected_roster_complete"])
+        self.assertEqual(out["expected_trace_count"], 3)
+        self.assertEqual(out["missing_expected_trace_rows"], [{"split": "test", "trace_id": "omitted.csv"}])
+        self.assertEqual(out["unexpected_trace_rows"], [])
+        roster = raw("split,trace_id", [("validation", "a.csv"), ("test", "b.csv")])
+        out = provenance.audit(*manifests(self.base), roster_raw=roster, roster_pin=digest(roster))
+        self.assertFalse(out["expected_roster_complete"])
+        self.assertEqual(out["missing_expected_trace_rows"], [{"split": "validation", "trace_id": "a.csv"}])
+        self.assertEqual(out["unexpected_trace_rows"], [{"split": "train", "trace_id": "a.csv"}])
+
+    def test_expected_roster_requires_valid_independent_pin_and_unique_assignment(self):
+        roster = raw("split,trace_id", [("test", "b.csv"), ("train", "a.csv")])
+        args = manifests(self.base, reverse=True)
+        answer = provenance.audit(*args, roster_raw=roster, roster_pin=digest(roster))
+        self.assertTrue(answer["expected_roster_complete"])
+        self.assertTrue(answer["no_declared_conflicts"])
+        self.assertEqual(answer["missing_expected_trace_rows"], [])
+        for kwargs in ({"roster_raw": roster}, {"roster_pin": digest(roster)},
+                       {"roster_raw": roster, "roster_pin": "0" * 64}):
+            with self.assertRaises(ValueError):
+                provenance.audit(*args, **kwargs)
+        duplicate = roster + b"validation,a.csv\n"
+        with self.assertRaisesRegex(ValueError, "assigned more than once"):
+            provenance.audit(*args, roster_raw=duplicate, roster_pin=digest(duplicate))
+
+    def test_cli_expected_roster_incomplete_is_valid_negative_report(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = [Path(d) / f"{n}.csv" for n in ("digests", "devices", "roster")]
+            dr, dh, dv, vh = manifests(self.base)
+            roster = raw("split,trace_id", [("test", "b.csv"), ("train", "a.csv"),
+                                           ("test", "omitted.csv")])
+            for p, data in zip(paths, [dr, dv, roster]):
+                p.write_bytes(data)
+            cmd = [sys.executable, str(Path(provenance.__file__)), "--digests", str(paths[0]),
+                   "--digests-sha256", dh, "--devices", str(paths[1]), "--devices-sha256", vh,
+                   "--expected-roster", str(paths[2]), "--expected-roster-sha256", digest(roster)]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertFalse(json.loads(result.stdout)["expected_roster_complete"])
+            for bad in (cmd[:-2], [*cmd[:-1], "0" * 64]):
+                result = subprocess.run(bad, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_rejects_conflicting_attributes_for_same_logical_trace(self):
         row = ("validation", "a.csv", self.h1, "lot2", "device1")
         with self.assertRaisesRegex(ValueError, "different device keys"):
