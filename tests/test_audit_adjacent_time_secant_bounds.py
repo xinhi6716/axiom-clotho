@@ -53,6 +53,46 @@ class TestSecantBounds(unittest.TestCase):
         self.assertEqual(envelope(boxes, [F(0)] * 3, F(1), F(0))["status"],
                          "EVERY_FEASIBLE_SCHEDULE_WITHIN_CEILING")
 
+    def test_upper_gap_blocks_long_gap_only_slew_compatibility(self):
+        boxes = [(F(0), F(0)), (F(1), F(10))]
+        legacy = envelope(boxes, [0, 8], F(1), F(1))
+        self.assertEqual(legacy["status"], "BOTH_WITHIN_AND_EXCEEDING_SCHEDULES")
+        self.assertEqual(legacy["within_ceiling_schedule_s"], ["0", "8"])
+        bounded = envelope(boxes, [0, 8], F(1), F(1), max_gap=F(3))
+        self.assertEqual(bounded["status"], "EVERY_FEASIBLE_SCHEDULE_EXCEEDS_CEILING")
+        self.assertNotIn("within_ceiling_schedule_s", bounded)
+        self.assertEqual(bounded["segments"][0]["gap_s"], ["1", "3"])
+        self.assertEqual(bounded["max_adjacent_spacing_s"], "3")
+        self.assertEqual(envelope(boxes, [0, 3], F(1), F(1), max_gap=F(3))
+                         ["within_ceiling_schedule_s"], ["0", "3"])
+        for limit in (F(0), F(1, 2)):
+            with self.assertRaisesRegex(ValueError, "below minimum"):
+                envelope(boxes, [0, 8], F(1), max_gap=limit)
+
+    def test_upper_gap_oracle_and_exact_witnesses(self):
+        domain = tuple(itertools.combinations_with_replacement(range(4), 2))
+        volts = (0, 2, 3)
+        for boxes, max_gap in itertools.product(itertools.product(domain, repeat=3), (1, 2)):
+            schedules = [ts for ts in itertools.product(range(4), repeat=3)
+                         if all(lo <= t <= hi for t, (lo, hi) in zip(ts, boxes))
+                         and all(1 <= b-a <= max_gap for a, b in zip(ts, ts[1:]))]
+            if not schedules:
+                with self.assertRaisesRegex(ValueError, "no full timestamp schedule"):
+                    envelope(boxes, volts, F(1), F(1), max_gap=F(max_gap))
+                continue
+            got = envelope(boxes, volts, F(1), F(1), max_gap=F(max_gap))
+            self.assertIn(tuple(map(F, got["attaining_schedule_s"])), schedules)
+            for i, segment in enumerate(got["segments"]):
+                gaps = [(t[i+1]-t[i]) for t in schedules]
+                self.assertEqual(tuple(map(F, segment["gap_s"])), (min(gaps), max(gaps)))
+            safe = [t for t in schedules if t[1]-t[0] >= 2]
+            status = ("EVERY_FEASIBLE_SCHEDULE_WITHIN_CEILING" if len(safe) == len(schedules)
+                      else "BOTH_WITHIN_AND_EXCEEDING_SCHEDULES" if safe
+                      else "EVERY_FEASIBLE_SCHEDULE_EXCEEDS_CEILING")
+            self.assertEqual(got["status"], status)
+            if status == "BOTH_WITHIN_AND_EXCEEDING_SCHEDULES":
+                self.assertIn(tuple(map(F, got["within_ceiling_schedule_s"])), safe)
+
     def test_input_schema_and_cli(self):
         d = {"timestamp_model": "DECLARED_CARTESIAN_BOXES_WITH_MINIMUM_SPACING",
              "min_adjacent_spacing_s": ".001",
