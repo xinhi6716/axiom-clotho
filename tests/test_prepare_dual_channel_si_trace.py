@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from tools.prepare_dual_channel_si_trace import HEADER, normalize
+from tools.audit_normalized_passive_polarity_pair import validated_values
 from tools.prepare_tvi_csv_scan_receipt import parse_scan
 
 
@@ -121,6 +122,48 @@ class DualChannel(unittest.TestCase):
         self.assertEqual(second["current_minus_voltage_tag_s"], "-1/50000000")
         both = normalize(plan(stream(), stream()), stream(), stream())
         self.assertTrue(all(r["status"] == "MISSING_BOTH" for r in both["samples"]))
+
+    def test_order_uses_frozen_roster_not_file_order(self):
+        mode = "STRICT_INCREASING_WITHIN_EVENT_TRIGGER_MODE"
+        reset = stream(row("02", "I1", "0.01", "us", "2", "uA"),
+                       row("01", "I1", "11", "ns", "2", "uA"))
+        p = dict(plan(self.v, reset), tag_order=mode)
+        self.assertEqual(normalize(plan(self.v, reset), self.v, reset)["status"], "MATCHED")
+        out = normalize(p, self.v, reset)
+        self.assertEqual(out["matched_samples"], 2)
+        self.assertEqual(out["status"], "HOLD")
+        with self.assertRaisesRegex(ValueError, "HOLD cannot be used"):
+            validated_values(dict(out, plan_sha256="a"*64))
+        with self.assertRaisesRegex(ValueError, "inconsistent.*diagnostics"):
+            validated_values(dict(out, plan_sha256="a"*64, tag_order_violations=[]))
+        self.assertEqual(out["tag_order_violations"], [
+            {"role": "current", "previous_sample_id": "01", "sample_id": "02",
+             "reason": "NON_INCREASING_RECORDED_TAG"},
+        ])
+        p = dict(plan(self.v, self.i), tag_order=mode)
+        good = normalize(p, self.v, self.i)
+        self.assertEqual(good["tag_order_status"], "MATCHED_RECORDED_ORDER")
+        self.assertEqual(len(validated_values(dict(good, plan_sha256="a"*64))), 2)
+        self.assertNotIn("tag_order_status", normalize(plan(self.v, self.i), self.v, self.i))
+        p["tag_order"] = None
+        with self.assertRaisesRegex(ValueError, "unknown frozen tag order"):
+            normalize(p, self.v, self.i)
+
+    def test_order_never_compares_different_triggers_or_calls_missing_pass(self):
+        mode = "STRICT_INCREASING_WITHIN_EVENT_TRIGGER_MODE"
+        v = stream(row("01", "V1", "12", "ns", "1", "V"),
+                   row("02", "V1", "0", "ns", "1", "V", trigger="t2"))
+        i = stream(row("02", "I1", "0", "ns", "2", "uA", trigger="t2"),
+                   row("01", "I1", "11", "ns", "2", "uA"))
+        p = dict(plan(v, i), tag_order=mode)
+        p["samples"][1]["trigger_id"] = "t2"
+        self.assertEqual(normalize(p, v, i)["tag_order_status"], "MATCHED_RECORDED_ORDER")
+        i = stream()
+        p["current"]["sha256"] = sha(i)
+        out = normalize(p, v, i)
+        self.assertEqual(out["tag_order_status"], "HOLD_MISSING_SAMPLES")
+        self.assertEqual(validated_values(dict(out, plan_sha256="a"*64)), {"01": None, "02": None})
+        self.assertEqual(out["tag_order_violations"], [])
 
     def test_wrong_dimension_case_false_polarity_and_duplicate_names_reject(self):
         for unit in ("NV", "V", "na", ""):

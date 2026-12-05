@@ -6,6 +6,9 @@ physical simultaneity, or settled apertures. Recorded skew is I-tag minus V-tag;
 it is not a correction and does not license subsequent time alignment.
 Explicit unit spelling follows the single-CSV T/V/I scan receipt's whitelist;
 keep the source unit strings verbatim and never infer a unit from a value.
+If the plan attests chronological sample order, the strict tag policy
+rejects resets/ties within an event/trigger/mode without sorting the capture
+or comparing epochs across different strata. It still does not attest clocks.
 """
 import argparse
 import csv
@@ -52,7 +55,11 @@ def matches(pattern, value):
 
 
 def parse_plan(plan):
-    require_fields(plan, ("voltage", "current", "samples"))
+    base = {"voltage", "current", "samples"}
+    if type(plan) is not dict or not base <= plan.keys() <= base | {"tag_order"}:
+        raise ValueError("invalid frozen plan fields")
+    if "tag_order" in plan and plan["tag_order"] != "STRICT_INCREASING_WITHIN_EVENT_TRIGGER_MODE":
+        raise ValueError("unknown frozen tag order policy")
     for role in VALUE:
         channel = plan[role]
         require_fields(channel, ("channel", "orientation", "sha256"))
@@ -104,6 +111,26 @@ def parse_stream(raw, role, spec, roster):
     return out
 
 
+def tag_order_violations(rows):
+    previous, violations = {}, []
+    for row in rows:
+        sid = row["sample_id"]
+        stratum = tuple(row[k] for k in KEYS[1:])
+        for role in ("voltage", "current"):
+            side = row[role]
+            if side is None:
+                continue
+            tag = Fraction(side["tag_s"])
+            key = (role, *stratum)
+            if key in previous:
+                previous_sid, previous_tag = previous[key]
+                if tag <= previous_tag:
+                    violations.append({"role": role, "previous_sample_id": previous_sid,
+                                       "sample_id": sid, "reason": "NON_INCREASING_RECORDED_TAG"})
+            previous[key] = (sid, tag)
+    return violations
+
+
 def normalize(plan, voltage_raw, current_raw):
     roster = parse_plan(plan)
     v_rows = parse_stream(voltage_raw, "voltage", plan["voltage"], roster)
@@ -117,6 +144,7 @@ def normalize(plan, voltage_raw, current_raw):
                 "source_time_unit": time_unit, "source_value_unit": unit}
 
     rows = []
+    enforce_order = "tag_order" in plan
     for sid, identity in roster.items():
         v, i = v_rows.get(sid), i_rows.get(sid)
         rows.append({
@@ -127,14 +155,21 @@ def normalize(plan, voltage_raw, current_raw):
             "current_minus_voltage_tag_s": None if v is None or i is None else str(i[0] - v[0]),
         })
     matched = sum(row["status"] == "MATCHED_IDS" for row in rows)
-    return {
+    violations = tag_order_violations(rows) if enforce_order else []
+    result = {
         "scope": "FROZEN_IDS_AND_RECORDED_TAGS_NOT_PHYSICAL_SIMULTANEITY",
-        "status": "MATCHED" if matched == len(rows) else "HOLD",
+        "status": "MATCHED" if matched == len(rows) and not violations else "HOLD",
         "expected_samples": len(rows), "matched_samples": matched,
         "channels": {role: {**plan[role], "unit_si": unit}
                      for role, unit in (("voltage", "V"), ("current", "A"))},
         "samples": rows,
     }
+    if enforce_order:
+        result.update(tag_order_status=("HOLD_NONINCREASING" if violations else
+                                        "HOLD_MISSING_SAMPLES" if matched != len(rows) else
+                                        "MATCHED_RECORDED_ORDER"),
+                      tag_order_violations=violations)
+    return result
 
 
 def pinned(path, expected):

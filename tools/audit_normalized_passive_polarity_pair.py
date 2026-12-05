@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 
 if __package__:
+    from .prepare_dual_channel_si_trace import tag_order_violations
     from .predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, saved_number
 else:
+    from prepare_dual_channel_si_trace import tag_order_violations
     from predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, saved_number
 
 SCOPE = "FROZEN_IDS_AND_RECORDED_TAGS_NOT_PHYSICAL_SIMULTANEITY"
@@ -33,7 +35,10 @@ def collection(rows, key, keys):
 
 
 def validated_values(receipt):
-    fields(receipt, {"scope","status","expected_samples","matched_samples","channels","samples","plan_sha256"})
+    base = {"scope","status","expected_samples","matched_samples","channels","samples","plan_sha256"}
+    extension = {"tag_order_status", "tag_order_violations"}
+    strict_order = type(receipt) is dict and receipt.keys() == base | extension
+    fields(receipt, base | extension if strict_order else base)
     if receipt["scope"] != SCOPE:
         raise ValueError("expected signed normalized-channel receipt")
     channels = receipt["channels"]
@@ -80,8 +85,16 @@ def validated_values(receipt):
     for key,n in (("expected_samples",len(rows)),("matched_samples",matched)):
         if type(receipt[key]) is not int or receipt[key]!=n:
             raise ValueError("inconsistent normalized record counts")
-    if receipt["status"] != ("MATCHED" if matched==len(rows) else "HOLD"):
+    violations = tag_order_violations(rows.values()) if strict_order else []
+    if strict_order:
+        label = ("HOLD_NONINCREASING" if violations else "HOLD_MISSING_SAMPLES" if matched != len(rows)
+                 else "MATCHED_RECORDED_ORDER")
+        if receipt["tag_order_status"] != label or receipt["tag_order_violations"] != violations:
+            raise ValueError("inconsistent normalized tag order diagnostics")
+    if receipt["status"] != ("MATCHED" if matched==len(rows) and not violations else "HOLD"):
         raise ValueError("inconsistent normalized receipt status")
+    if violations:
+        raise ValueError("normalized tag-order HOLD cannot be used for polarity scoring")
     return data
 
 
