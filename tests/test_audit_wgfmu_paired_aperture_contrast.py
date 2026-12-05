@@ -148,6 +148,50 @@ class TestContrast(unittest.TestCase):
                     self.assertLessEqual(lo,actual(F(j,16),r))
                     self.assertGreaterEqual(hi,actual(F(j,16),r))
 
+    def test_disconnected_support_does_not_bridge_unadmitted_record_gap(self):
+        p = linear()
+        p.update(aperture_a_s=[4,5], aperture_b_s=[8,9])
+        del p["reference_samples"][4:6]
+        p["reference_samples"].append([11,"11/10"])
+        p["offset_s"] = [-2,2]
+        self.assertEqual(audit(p)["status"], "HOLD")
+        del p["offset_s"]
+        p["offset_regions_s"] = [[-2,-2],[2,2]]
+        out = audit(p)
+        self.assertEqual(out["contrast_b_minus_a_v"], ["0","0"])
+        self.assertEqual(out["evaluated_offset_regions_s"], [["-2","-2"],["2","2"]])
+        p["offset_regions_s"][1][0] = 1
+        out = audit(p)
+        self.assertEqual(out, {"status":"HOLD",
+                              "reason":"reference swept support or gap failure in A for offset region 2"})
+
+    def test_hole_extremum_is_never_used_even_with_series_burden(self):
+        p = triangular()
+        full = audit(p)
+        del p["offset_s"]
+        p["offset_regions_s"] = [[-1,"-1/2"],["1/2",1]]
+        self.assertEqual(full["contrast_b_minus_a_v"], ["1","3/2"])
+        out = audit(p)
+        self.assertEqual(out["contrast_b_minus_a_v"], ["1","11/8"])
+        self.assertEqual(out["offset_witness_s"], ["-1","-1/2"])
+        p["series_burden"] = {"model": BURDEN_MODEL, "resistance_ohm": [1,2],
+                                "reference_clock_current_samples_a": [[i,i] for i in range(13)]}
+        out = audit(p)
+        self.assertEqual(out["contrast_b_minus_a_v"], ["-9","-29/8"])
+        self.assertEqual(out["offset_witness_s"], ["-1","-1/2"])
+        self.assertEqual(out["resistance_witness_ohm"], ["2","1"])
+
+    def test_bad_region_lists_and_conflicting_fields_are_not_silently_repaired(self):
+        p = linear()
+        p["offset_regions_s"] = [[0,0]]
+        with self.assertRaises(ValueError):
+            audit(p)
+        del p["offset_s"]
+        for regions in ([], [[1,1],[0,0]], [[-1,0],[0,1]], [[-1,1],[0,1]],
+                        [[1,-1]], [[k,k] for k in range(129)]):
+            with self.subTest(regions=regions), self.assertRaises(ValueError):
+                audit({**p, "offset_regions_s": regions})
+
     def test_live_cli_byte_pin(self):
         tool=Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_paired_aperture_contrast.py"
         raw=json.dumps(triangular()).encode()

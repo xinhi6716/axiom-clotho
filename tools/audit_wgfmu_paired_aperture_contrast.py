@@ -5,6 +5,10 @@ Fixed windows A and B are in the drive-clock coordinates. A single shift
 delta obeys drive time = reference time + delta for both windows. The
 terminal waveform is D(t)-R(t-delta) under the declared signed PWL model.
 No extrapolation, missing-segment bridging, or per-window realignment.
+Supply offset_s for a closed interval, or offset_regions_s for an externally
+justified, sorted union of separated closed intervals (including points).
+Each permitted region must be fully covered, but excluded offsets need not
+be. Only the contrast extrema are returned, not its disconnected image.
 The result describes the model and a uniform boxcar, not the actual
 instrument kernel, interpolation error, or synchronization. An optional
 explicit model adds signed current I(t-delta) in amperes on the same
@@ -16,7 +20,7 @@ Neither matching timestamps nor this audit establishes physical alignment,
 wiring polarity, or that real path drop follows a resistor law.
 """
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -93,13 +97,37 @@ def _extrema(at, cuts):
     return (low, at_low), (high, -neg_at_high)
 
 
+MAX_OFFSET_REGIONS = 128
+
+
+def _regions(payload):
+    if "offset_s" in payload:
+        return [_interval(payload["offset_s"], "offset")]
+    values = payload["offset_regions_s"]
+    if type(values) is not list or not 1 <= len(values) <= MAX_OFFSET_REGIONS:
+        raise ValueError("need 1 to 128 closed offset regions")
+    regions = [_interval(value, "offset region") for value in values]
+    if any(hi >= lo for (_, hi), (lo, _) in zip(regions, regions[1:])):
+        raise ValueError("closed offset regions must be sorted and separated")
+    return regions
+
+
+def _union_extrema(at, cuts_by_region):
+    extrema = [_extrema(at, cuts) for cuts in cuts_by_region]
+    return (min(low for low, _ in extrema),
+            min((high for _, high in extrema), key=lambda pair: (-pair[0], pair[1])))
+
+
 def audit(payload):
     keys = {"drive_samples", "reference_samples", "aperture_a_s", "aperture_b_s",
-            "offset_s", "max_adjacent_gap_s"}
-    if type(payload) is not dict or payload.keys() not in (keys, keys | {"series_burden"}):
+            "max_adjacent_gap_s"}
+    if type(payload) is not dict:
+        raise ValueError("unexpected contrast fields")
+    offsets = payload.keys() & {"offset_s", "offset_regions_s"}
+    if len(offsets) != 1 or payload.keys() - offsets not in (keys, keys | {"series_burden"}):
         raise ValueError("unexpected contrast fields")
     a, b = (_interval(payload[k], k, positive=True) for k in ("aperture_a_s", "aperture_b_s"))
-    lo, hi = _interval(payload["offset_s"], "offset")
+    regions = _regions(payload)
     cap = payload["max_adjacent_gap_s"]
     drive, ref = (_Trace(payload[k], cap) for k in ("drive_samples","reference_samples"))
     current = None
@@ -116,10 +144,12 @@ def audit(payload):
     for name, (l,r) in zip(("A","B"), (a,b)):
         if not drive.covers(l,r):
             return {"status":"HOLD","reason":f"drive support or gap failure in {name}"}
-        if not ref.covers(l-hi,r-lo):
-            return {"status":"HOLD","reason":f"reference swept support or gap failure in {name}"}
-        if current is not None and not current.covers(l-hi,r-lo):
-            return {"status":"HOLD","reason":f"current swept support or gap failure in {name}"}
+        for i, (lo, hi) in enumerate(regions, 1):
+            for trace, label in ((ref, "reference"), (current, "current")):
+                if trace is not None and not trace.covers(l-hi, r-lo):
+                    suffix = f" for offset region {i}" if "offset_regions_s" in payload else ""
+                    return {"status":"HOLD","reason":
+                            f"{label} swept support or gap failure in {name}{suffix}"}
     d = drive.average(*b)-drive.average(*a)
 
     def difference(trace, offset):
@@ -128,10 +158,17 @@ def audit(payload):
         return x
 
     def knots(traces):
-        return sorted({lo,hi} | {s-t for s in a+b for trace in traces
-                                 for t in trace.ts if lo < s-t < hi})
+        out = []
+        for lo, hi in regions:
+            cuts = {lo, hi}
+            for s in a+b:
+                for trace in traces:
+                    ts = trace.ts
+                    cuts.update(s-t for t in ts[bisect_right(ts, s-hi):bisect_left(ts, s-lo)])
+            out.append(sorted(cuts))
+        return out
 
-    (low, at_low), (high, at_high) = _extrema(lambda o: difference(ref, o), knots([ref]))
+    (low, at_low), (high, at_high) = _union_extrema(lambda o: difference(ref, o), knots([ref]))
     extra = {}
     scope = "PWL_BOXCAR_SHARED_SHIFT_MODEL_ONLY"
     if current is not None:
@@ -144,7 +181,7 @@ def audit(payload):
                 x = difference(ref, o) + r*difference(current, o)
                 budget(x)
                 return x
-            lower, upper = _extrema(combined, cuts)
+            lower, upper = _union_extrema(combined, cuts)
             minima.append((*lower, r))
             maxima.append((*upper, r))
         sum_low, at_low, r_at_low = min(minima)
@@ -155,6 +192,8 @@ def audit(payload):
                  "reference_plus_burden_contrast_v":[str(sum_low),str(sum_high)]}
     else:
         result = d-high,d-low
+    if "offset_regions_s" in payload:
+        extra["evaluated_offset_regions_s"] = [[str(lo), str(hi)] for lo, hi in regions]
     budget(d,*result)
     return {"status":"BOUNDED","scope":scope,
             "contrast_b_minus_a_v":list(map(str,result)),
