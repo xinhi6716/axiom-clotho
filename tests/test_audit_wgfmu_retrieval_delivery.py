@@ -684,6 +684,8 @@ class TestRetrievalDelivery(unittest.TestCase):
                 out = run(p, r, q, n)
                 expected = [["first", 2, count]] if count in (0, 1) else []
                 self.assertEqual(out["native_return_count_lower_bound_conflicts"], expected)
+                self.assertEqual(out["native_return_count_upper_bound_conflicts"],
+                                 [["first", 4, 99]] if count == 99 else [])
                 self.assertEqual(out["native_return_count_mismatches"], [])
                 self.assertEqual(out["missing_responses"], ["first"])
                 self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW": [[0, 4]]})
@@ -701,6 +703,41 @@ class TestRetrievalDelivery(unittest.TestCase):
                 self.assertEqual(out["native_return_count_lower_bound_conflicts"], [])
                 self.assertEqual(out["verified_clipping"], [["tail", 8, 4]])
                 row[field] = saved
+
+    def test_absent_projection_clipped_ceiling_needs_qualified_invocation(self):
+        p, r, n = plan(), receipt(), native()
+        context = "a"*64
+        p.update(require_attempt_identity=True, require_call_evidence=True,
+                 require_invoked_request=True, require_native_return_count=True,
+                 require_axis_availability=True, acquisition_context_sha256=context)
+        pin = sha256(json.dumps(p).encode()).hexdigest()
+        r["responses"] = []
+        q = {"axes": [{"axis_id": "ch1:RAW", "available_length": 8}]}
+        for obj in (r, n, q):
+            obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+        tail = n["results"][0]
+        n["results"] = [tail]
+        tail.update(attempt_id="tail-attempt",
+                    invoked_request={"first_index": 4, "requested_rows": 8},
+                    native_returned_rows=5)
+        clean = run(p, r, None, n, q)
+        self.assertEqual(clean["native_return_count_upper_bound_conflicts"], [["tail", 4, 5]])
+        self.assertEqual(clean["native_return_count_lower_bound_conflicts"], [])
+        self.assertEqual(clean["verified_clipping"], [])
+        self.assertEqual(clean["uncovered_required_ranges"], {"ch1:RAW": [[0, 8]]})
+        self.assertEqual(clean["status"], "HOLD")
+
+        self.assertEqual(run(p, r, None, n)["native_return_count_upper_bound_conflicts"], [])
+        q["axes"][0]["available_length"] = 9
+        self.assertEqual(run(p, r, None, n, q)["native_return_count_upper_bound_conflicts"], [])
+        q["axes"][0]["available_length"] = 8
+        for key, wrong in (("axis_id", "wrong-axis"), ("invoked_request", {"first_index": 4, "requested_rows": 7}),
+                           ("outcome", "ERROR"), ("native_returned_rows", 4)):
+            with self.subTest(key=key):
+                saved = tail[key]
+                tail[key] = wrong
+                self.assertEqual(run(p, r, None, n, q)["native_return_count_upper_bound_conflicts"], [])
+                tail[key] = saved
 
     def test_return_count_needs_frozen_invocation_and_attempt_policy(self):
         p = plan()

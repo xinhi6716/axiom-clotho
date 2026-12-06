@@ -84,8 +84,12 @@ different counts prevent that call from contributing coverage.
 If the projection is absent, clean distinct point captures for the same
 frozen invocation and attempt can still disprove a declared smaller
 native-return count. They give a lower bound only: agreement does not
-prove cardinality, fill the missing response, or earn coverage. The
-count is a captured declaration, not a claim about hardware behavior
+prove cardinality, fill the missing response, or earn coverage. Independently,
+a successful same-attempt native result cannot be reconciled with this plan
+if its declared count exceeds the frozen request's available span, even
+when no response or point rows were projected. A declared availability
+gate must pass before using that ceiling. The count is a captured
+declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
 axis_source_sha256 per axis: a digest of an independently defined acquisition
@@ -565,6 +569,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     invocation_mismatches = []
     return_count_mismatches = []
     return_count_lower_bound_conflicts = []
+    return_count_upper_bound_conflicts = []
     needs_invoked_request = "require_invoked_request" in declared
     needs_return_count = "require_native_return_count" in declared
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
@@ -662,16 +667,20 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     response[3] == "RETRIEVED" and native_count != response[2]):
                 return_count_mismatches.append([call, response[2], native_count])
                 incompatible_native.add(call)
-            # A projection is needed for equality, but already-preserved,
-            # distinct points from this invocation are a one-sided receipt.
+            # A projection is needed for equality. Without it, the frozen
+            # span bounds the count above, and clean captured points can
+            # bound it below. Neither bound establishes delivery.
             if (needs_return_count and response is None and native_count is not None
-                    and has_points and not binding_mismatches and axis in admissible_axes
+                    and not binding_mismatches and axis in admissible_axes
                     and native_outcome == ("RANGE_CLIPPED" if expected < requested else "OK")
-                    and call not in incompatible_native and call not in inconsistent_points
+                    and call not in incompatible_native
                     and call not in inconsistent_attempts and call not in inconsistent_sources):
-                captured_lower_bound = len(points.get(call, {}))
-                if native_count < captured_lower_bound:
-                    return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
+                if native_count > expected:
+                    return_count_upper_bound_conflicts.append([call, expected, native_count])
+                if has_points and call not in inconsistent_points:
+                    captured_lower_bound = len(points.get(call, {}))
+                    if native_count < captured_lower_bound:
+                        return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -719,6 +728,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     if needs_return_count:
         details["native_return_count_mismatches"] = return_count_mismatches
         details["native_return_count_lower_bound_conflicts"] = return_count_lower_bound_conflicts
+        details["native_return_count_upper_bound_conflicts"] = return_count_upper_bound_conflicts
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_NATIVE_RETURN_COUNT_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
