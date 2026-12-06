@@ -1,5 +1,5 @@
 from hashlib import sha256
-from itertools import combinations, product
+from itertools import combinations, permutations, product
 import json
 from pathlib import Path
 import subprocess
@@ -45,6 +45,37 @@ def run(p, r, q=None, statuses=None, sizes=None):
 
 
 class TestRetrievalDelivery(unittest.TestCase):
+    def test_point_ordinal_policy_detects_swaps_that_preserve_index_multiset(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        p.update(require_call_evidence=True, require_point_ordinals=True)
+        for row in q["rows"]:
+            row["call_row_ordinal"] = row["native_index"] % 4
+        # Serializing rows in a different order is fine; the explicitly captured
+        # ordinal, not JSON order, must match the frozen placement contract.
+        q["rows"].reverse()
+        for head, tail in product(permutations(range(4)), repeat=2):
+            ledger = {"rows":[{**row, "call_row_ordinal": (
+                       head if row["call_id"] == "first" else tail)[row["call_row_ordinal"]]}
+                      for row in q["rows"]]}
+            out = run(p, r, ledger, n)
+            head_ok, tail_ok = (head == tuple(range(4)), tail == tuple(range(4)))
+            self.assertEqual(out["status"], "PASS" if head_ok and tail_ok else "HOLD")
+            self.assertEqual(out["verified_clipping"], [["tail",8,4]] if tail_ok else [])
+            self.assertFalse(out["missing_point_ranges_by_call"])
+            self.assertEqual(len(out["point_ordinal_mismatches"]),
+                             sum(i != value for perm in (head,tail) for i,value in enumerate(perm)))
+            self.assertEqual(bool(out["uncovered_required_ranges"]), not (head_ok and tail_ok))
+        q["rows"][0]["call_row_ordinal"] = 17
+        self.assertEqual(run(p,r,q,n)["point_ordinal_mismatches"], [["tail","ch1:RAW",17,7]])
+        q["rows"][0]["call_row_ordinal"] = True
+        with self.assertRaisesRegex(ValueError, "index or length"):
+            run(p,r,q,n)
+        with self.assertRaisesRegex(ValueError, "invalid returned point"):
+            run(p,r,points(),n)
+        del p["require_call_evidence"]
+        with self.assertRaisesRegex(ValueError, "need frozen call evidence"):
+            run(p,r,q,n)
+
     def test_strict_frozen_axis_availability_keeps_independent_axes_separate(self):
         p, r, q, n = plan(), receipt(), points(), native()
         p["require_axis_availability"] = True

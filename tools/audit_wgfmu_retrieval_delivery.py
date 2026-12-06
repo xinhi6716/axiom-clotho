@@ -44,6 +44,12 @@ responses and every supplied ledger to the declared acquisition digest and
 exact frozen plan digest. Distinct pins alone do not rule out swapping artifacts
 from repeated runs with identical axes and call IDs. A missing or mismatched
 binding withholds all coverage; the auditor does not attest the acquisition.
+A strict plan can require_point_ordinals=true when its adapter contract
+independently records each returned point's zero-based call_row_ordinal
+before serialization and declares contiguous ascending native-index
+placement within each call. Multiset agreement alone can miss swapped
+positions. This checks declared ordinal/index agreement, not the vendor's
+ABI, the execution order across calls, or physical sampling chronology.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -99,7 +105,7 @@ def _pinned(raw, digest):
 
 
 def _read_plan(payload):
-    flags = {"require_axis_availability", "require_call_evidence"}
+    flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -112,6 +118,8 @@ def _read_plan(payload):
     for flag in sorted(declared):
         if payload[flag] is not True:
             raise ValueError(f"{flag} must be true when present")
+    if "require_point_ordinals" in declared and "require_call_evidence" not in declared:
+        raise ValueError("point ordinals need frozen call evidence")
     axes, requests, interval_count = {}, {}, 0
     for axis in _sequence(payload["axes"], "axis", 1):
         _object(axis, {"axis_id","available_length","required_ranges"}, "axis")
@@ -191,15 +199,33 @@ def _uncovered(required, seen):
     return gaps
 
 
-def _read_points(payload):
+def _read_points(payload, needs_ordinals):
     _object(payload, {"rows"}, "point ledger")
-    out = defaultdict(Counter)
+    out, ordinals = defaultdict(Counter), defaultdict(list)
     for row in _sequence(payload["rows"], "returned point"):
-        _object(row, {"call_id","axis_id","native_index"}, "returned point")
+        fields = {"call_id","axis_id","native_index"}
+        if needs_ordinals:
+            fields.add("call_row_ordinal")
+        _object(row, fields, "returned point")
         call,axis = _id(row["call_id"]),_id(row["axis_id"])
         index = _int(row["native_index"],0,MAX_BOUND-1)
         out[call][(axis,index)] += 1
-    return out
+        if needs_ordinals:
+            ordinal = _int(row["call_row_ordinal"],0,MAX_BOUND-1)
+            ordinals[call].append((ordinal,axis,index))
+    return out, ordinals
+
+
+def _ordinal_mismatches(ordinals, observed):
+    mismatches = []
+    for call in sorted(ordinals.keys() & observed.keys()):
+        declared_axis,first,n,status = observed[call]
+        if status != "RETRIEVED":
+            continue  # existing point ledger diagnoses rows on failed calls
+        for ordinal,axis,index in sorted(ordinals[call]):
+            if axis == declared_axis and (ordinal >= n or index != first + ordinal):
+                mismatches.append([call,axis,ordinal,index])
+    return mismatches
 
 
 def _reconcile_points(points, observed):
@@ -314,7 +340,13 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     has_points = point_ledger is not None or point_ledger_sha256 is not None
     inconsistent_points = set()
     if has_points:
-        points = _read_points(evidence(point_ledger,point_ledger_sha256,"point"))
+        needs_ordinals = "require_point_ordinals" in declared
+        points, ordinals = _read_points(evidence(point_ledger,point_ledger_sha256,"point"),
+                                        needs_ordinals)
+        if needs_ordinals:
+            ordinal_mismatches = _ordinal_mismatches(ordinals, observed)
+            details["point_ordinal_mismatches"] = ordinal_mismatches
+            inconsistent_points.update(row[0] for row in ordinal_mismatches)
         details.update(_reconcile_points(points, observed))
         inconsistent_points.update(details["missing_point_ranges_by_call"])
         for key in ("duplicate_points_within_call", "point_axis_mismatches",
@@ -367,6 +399,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                  if has_points else "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_STATUS_ONLY")
     if needs_call_evidence:
         scope = scope.removesuffix("_ONLY") + "_UNDER_FROZEN_CALL_EVIDENCE_POLICY_ONLY"
+    if "require_point_ordinals" in declared:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_CALL_ROW_ORDINALS_ONLY"
     if needs_availability:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_AVAILABILITY_ONLY"
     if context is not None:
