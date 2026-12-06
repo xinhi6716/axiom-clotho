@@ -99,6 +99,10 @@ from the frozen plan, not the validity of a transfer calibration.
 Optionally freeze endpoint_acquisitions in any timing bridge from an
 independent marker-row crosswalk, assigning an acquisition ID to each of
 the two rows. Matching receipt IDs alone cannot detect a joint relabeling.
+An optional boolean report_first_marker_prefixes in the frozen plan emits,
+for each possible class, a replayable order prefix of original observed rows.
+The prefix contains the selected first-marker row and every predecessor
+required by the declared order, without asserting actual acquisition order.
 This verifies conditional evidence and does not attest instrument behavior.
 """
 
@@ -434,6 +438,7 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     timing_mode = type(plan) is dict and "latency_bridge" in plan
     rate_mode = type(plan) is dict and "rate_bridge" in plan
     quant_mode = type(plan) is dict and "quantization_bridge" in plan
+    prefix_mode = type(plan) is dict and "report_first_marker_prefixes" in plan
     if timing_mode and rate_mode:
         raise ValueError("choose either latency or rate bridge, not both")
     if sum((timing_mode, rate_mode, quant_mode)) > 1:
@@ -460,7 +465,11 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             + (" epoch_bridge_source_sha256" if bridge_mode else "")
             + (" latency_bridge" if timing_mode else "")
             + (" rate_bridge" if rate_mode else "")
-            + (" quantization_bridge" if quant_mode else ""))
+            + (" quantization_bridge" if quant_mode else "")
+            + (" report_first_marker_prefixes" if prefix_mode else ""))
+    prefix = plan.get("report_first_marker_prefixes", False)
+    if type(prefix) is not bool:
+        raise ValueError("report_first_marker_prefixes must be boolean")
     _schema(markers, "context_sha256 marker_bits")
     _schema(order, "context_sha256 precedence_source_sha256 edges"
             + (" epoch_bridge_source_sha256 bridge_edges" if bridge_mode else ""))
@@ -775,10 +784,13 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     children = {k: [] for k in rows}
     indegree = dict.fromkeys(rows, 0)
     graph_bits = dict(bits)
+    parents = {k: [] for k in rows} if prefix else None
 
     def connect(a, b):
         children[a].append(b)
         indegree[b] += 1
+        if parents is not None:
+            parents[b].append(a)
 
     groups = {}
     for k, epoch in epochs.items():
@@ -788,6 +800,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         for low, high in zip(ordered, ordered[1:]):
             barrier = (epoch, low)
             children[barrier], indegree[barrier], graph_bits[barrier] = [], 0, 0
+            if parents is not None:
+                parents[barrier] = []
             for k in bins[low]:
                 connect(k, barrier)
             for k in bins[high]:
@@ -839,6 +853,7 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                     "conflicting_strict_path": witness}
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
+    depth = dict.fromkeys(indegree, 0) if prefix else None
     mask = 0
     earliest = None
     for k, b in bits.items():
@@ -856,6 +871,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             witnesses[label] = min(k, witnesses.get(label, k))
         for nxt in children[k]:
             seen_mark[nxt] |= bool(mark) or seen_mark[k]
+            if depth is not None:
+                depth[nxt] = max(depth[nxt], depth[k]+1)
             indegree[nxt] -= 1
             if indegree[nxt] == 0:
                 queue.append(nxt)
@@ -880,6 +897,24 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         return {**report, "status": "HOLD", "reason": "MISSING_MARKER",
                 "observed_mask": mask}
     support = sorted(witnesses)
+    if parents is not None:
+        def order_prefix(witness):
+            # The reverse-reachable set is a predecessor-closed ideal in
+            # the graph, including virtual bin barriers. A topological sort
+            # of that ideal can be extended to the whole graph. The sweep
+            # assigned each vertex its longest-path depth, so sorting real
+            # rows by depth (then row ID) is deterministic and respects
+            # every path through any omitted virtual vertex.
+            seen, todo = {witness}, [witness]
+            while todo:
+                for k in parents[todo.pop()]:
+                    if k not in seen:
+                        seen.add(k)
+                        todo.append(k)
+            return sorted((k for k in seen if isinstance(k, str)),
+                          key=lambda k: (depth[k], k))
+        report["first_marker_order_prefixes"] = {
+            label: order_prefix(witnesses[label]) for label in support}
     if not epochs_mode:
         report["earliest_marked_bin"] = earliest
     return {**report, "status": "PASS" if len(support) == 1 else "HOLD",
