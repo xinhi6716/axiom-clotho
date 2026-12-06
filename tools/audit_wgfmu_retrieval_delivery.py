@@ -96,10 +96,10 @@ if the distinct-capture count does not already contradict the declaration.
 These are lower bounds only: agreement does not
 prove cardinality, fill the missing response, or earn coverage. Independently,
 a successful same-attempt native result cannot be reconciled with this plan
-if its declared count exceeds the frozen request's available span, even
-when no response or point rows were projected. For that ceiling, either
-successful status label suffices; the absence of a projection leaves the
-expected status unassigned. A declared availability gate must pass. The count is a captured
+if its declared count exceeds the frozen request's available span. A missing
+projection, an agreeing projected count, or a projected count disagreement
+does not replace that ceiling check. Either successful native status label
+suffices for the ceiling; an absent projection leaves the expected status unassigned. A declared availability gate must pass. The count is a captured
 declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -700,19 +700,21 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     response[3] == "RETRIEVED" and native_count != response[2]):
                 return_count_mismatches.append([call, response[2], native_count])
                 incompatible_native.add(call)
-            # A projection is needed for equality. Without it, the frozen
-            # span bounds the count above, and clean captured points can
-            # bound it below. Neither bound establishes delivery.
-            if (needs_return_count and response is None and native_count is not None
-                    and not (binding_mismatches.keys() - {"point"})
-                    and axis in admissible_axes and native_outcome in ("OK", "RANGE_CLIPPED")
-                    and call not in incompatible_native
-                    and call not in inconsistent_attempts and call not in inconsistent_sources):
-                if native_count > expected:
-                    return_count_upper_bound_conflicts.append([call, expected, native_count])
-                # Only count/ordinal lower bounds depend on a capture whose
-                # ledger also matches the frozen acquisition and plan. Capture
-                # binding disagreement alone cannot refute a native ceiling.
+            # Projection agreement neither proves nor refutes this independent
+            # ceiling. In particular, both reports can share an oversized
+            # value. The native row still needs the frozen axis and invocation.
+            native_bound_qualified = (
+                needs_return_count and native_count is not None
+                and not (binding_mismatches.keys() - {"point"})
+                and axis in admissible_axes and native_axis == axis
+                and invocation == [begin, requested]
+                and native_outcome in ("OK", "RANGE_CLIPPED")
+                and call not in inconsistent_attempts and call not in inconsistent_sources)
+            if native_bound_qualified and native_count > expected:
+                return_count_upper_bound_conflicts.append([call, expected, native_count])
+            # Only native-only lower/ordinal proofs use clean point capture;
+            # they never replace a present projected equality check.
+            if native_bound_qualified and response is None and call not in incompatible_native:
                 expected_success = "RANGE_CLIPPED" if expected < requested else "OK"
                 if (has_points and "point" not in binding_mismatches
                         and call not in inconsistent_points and native_outcome == expected_success):

@@ -155,6 +155,40 @@ class TestNativeOrdinalExtent(unittest.TestCase):
         self.assertEqual(report["native_return_count_mismatches"], [["tail", 4, 1]])
         self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
 
+    def test_present_projection_cannot_hide_independent_frozen_ceiling(self):
+        for projected in (4, 5, None):
+            for native in (4, 5):
+                for status in ("RANGE_CLIPPED", "OK"):
+                    for qualified in (False, True):
+                        with self.subTest(projected=projected, native=native,
+                                          status=status, qualified=qualified):
+                            report = self.run_case(
+                                15, native,
+                                alter_responses=lambda rows: rows + [{
+                                    "call_id": "tail", "axis_id": "raw", "attempt_id": "t",
+                                    "first_returned_index": 4 if projected else None,
+                                    "returned_rows": projected or 0,
+                                    "status": "RETRIEVED" if projected else "FAILED",
+                                }],
+                                alter_native=lambda row: {
+                                    **row, "outcome": status,
+                                    "invoked_request": {"first_index": 4,
+                                                        "requested_rows": 8 if qualified else 9},
+                                },
+                            )
+                            self.assertEqual(report["native_return_count_upper_bound_conflicts"],
+                                             [["tail", 4, 5]] if qualified and native == 5 else [])
+                            self.assertEqual(report["native_return_count_mismatches"],
+                                             [["tail", projected, native]]
+                                             if projected and projected != native else [])
+                            self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
+                            self.assertEqual(report["native_return_count_lower_bound_conflicts"], [])
+                            delivered = projected == native == 4 and qualified and status == "RANGE_CLIPPED"
+                            self.assertEqual(report["verified_clipping"],
+                                             [["tail", 8, 4]] if delivered else [])
+                            self.assertEqual(report["uncovered_required_ranges"],
+                                             {} if delivered else {"raw": [[4, 8]]})
+
     @staticmethod
     def freeze_attempts(plan):
         plan["require_frozen_attempt_ids"] = True
