@@ -218,6 +218,40 @@ class JointRidgeTests(unittest.TestCase):
         self.assertTrue(all("projected_witness" in result(h) for h in combinations(hulls,2)))
         self.assertEqual(result(hulls),{"status":"NO_COMMON_POINT_IN_PROJECTED_HULLS"})
 
+    def test_required_grid_blocks_fitted_only_witness_on_unfitted_score_cell(self):
+        a, r, t, q = data()
+        q["rows"] = [{"device_id":"z","x":[2,2]}]
+        box = {"features":q["features"], "rows":[{"device_id":"z","bounds":[[2,2],[2,2]]}]}
+        flags = {"query_boxes":box, "simultaneous_box_support":True}
+        legacy = self.run_audit((a,r,t,q), **flags)
+        self.assertIn("projected_witness", legacy["queries"][0]["simultaneous_projected_box_support"])
+        required = {"coordinates":[a["grid"][2], a["grid"][0]]}
+        out = self.run_audit((a,r,t,q), **flags, required_coordinates=required)
+        self.assertEqual(out["required_coordinate_indices"], [0,2])
+        self.assertEqual(out["missing_required_fitted_coordinate_indices"], [2])
+        self.assertEqual(out["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"HOLD_REQUIRED_COORDINATE_WITHOUT_FITTED_MODEL"})
+        self.assertEqual(out["queries"][0]["coordinates"], legacy["queries"][0]["coordinates"])
+
+    def test_required_subset_can_change_shared_region_without_certifying_omitted_cells(self):
+        a, r, t, q = data()
+        q["rows"] = [{"device_id":"z","x":[1,1]}]
+        box = {"features":q["features"], "rows":[{"device_id":"z","bounds":[[1,1],[1,1]]}]}
+        flags = {"query_boxes":box, "simultaneous_box_support":True}
+        out = self.run_audit((a,r,t,q), **flags, required_coordinates={"coordinates":[a["grid"][0]]})
+        self.assertEqual(out["required_coordinate_indices"], [0])
+        self.assertEqual(out["missing_required_fitted_coordinate_indices"], [])
+        self.assertEqual(out["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"ENTIRE_BOX_IN_ALL_REQUIRED_PROJECTED_HULLS",
+                          "projected_witness":["1","1"]})
+        self.assertEqual(out["queries"][0]["coordinates"][1]["status"], "OUTSIDE_PROJECTED_HULL")
+        self.assertEqual(self.run_audit((a,r,t,q), **flags)["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"NO_COMMON_POINT_IN_PROJECTED_HULLS"})
+        for rows in ([], [a["grid"][0]]*2, [{"branch":"up","voltage":0}],
+                     [{"branch":"up","voltage":"0/1"}], [{"branch":"down","voltage":"0"}]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.run_audit((a,r,t,q), **flags, required_coordinates={"coordinates":rows})
+
     def test_polygon_and_degenerate_box_geometry(self):
         def classify(points, rect):
             return query_box_status(convex_hull(points), rect,
@@ -262,6 +296,21 @@ class JointRidgeTests(unittest.TestCase):
                                           check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(simultaneous.stdout)["queries"][0]
                              ["simultaneous_projected_box_support"]["projected_witness"], ["2","2"])
+            req = {"coordinates":[data()[0]["grid"][2]]}
+            req_path = Path(tmp) / "required"
+            req_path.write_bytes(encode(req))
+            req_args = ["--required-coordinates", str(req_path), "--expected-required-coordinates-sha256", pin(req)]
+            strict = subprocess.run(cmd + box_args + ["--simultaneous-box-support"] + req_args,
+                                    check=True, capture_output=True, text=True)
+            payload = json.loads(strict.stdout)
+            self.assertEqual(payload["required_coordinates_sha256"], pin(req))
+            self.assertEqual(payload["missing_required_fitted_coordinate_indices"], [2])
+            self.assertEqual(payload["queries"][0]["simultaneous_projected_box_support"],
+                             {"status":"HOLD_REQUIRED_COORDINATE_WITHOUT_FITTED_MODEL"})
+            for more in (box_args + req_args, box_args + ["--simultaneous-box-support"] + req_args[:-1] + ["0"*64]):
+                bad = subprocess.run(cmd + more, capture_output=True, text=True)
+                self.assertEqual(bad.returncode, 2)
+                self.assertFalse(bad.stdout)
             no_boxes = subprocess.run(cmd + ["--simultaneous-box-support"],
                                       capture_output=True, text=True)
             self.assertEqual(no_boxes.returncode, 2)

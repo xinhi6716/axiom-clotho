@@ -17,6 +17,11 @@ With --simultaneous-box-support, distinguish a single query in all fitted
 projected hulls from different queries satisfying each hull separately.
 Unfitted coordinates are not certified, and a shared point can use
 different training-device mixtures at different fitted coordinates.
+With --required-coordinates and its pin, check simultaneous support only at
+the independently frozen score-critical grid roster. Any required coordinate
+without a fitted model yields HOLD and no projected witness. The roster is
+{"coordinates":[{"branch":"up","voltage":"1/2"}]}, with exact artifact
+branch/voltage spellings and no duplicates. No omitted coordinate is certified.
 """
 import argparse
 from itertools import product
@@ -210,13 +215,33 @@ def read_query_boxes(doc, pair, frozen):
     return found
 
 
+def required_indices(doc, grid):
+    fields(doc, {"coordinates"})
+    lookup = {(c["branch"], c["voltage"]): i for i, c in enumerate(grid)}
+    found = set()
+    for row in items(doc["coordinates"], 1, len(grid)):
+        fields(row, {"branch", "voltage"})
+        key = row["branch"], row["voltage"]
+        if any(type(v) is not str for v in key) or key not in lookup:
+            raise ValueError("required coordinate must match the exact artifact branch and voltage")
+        index = lookup[key]
+        if index in found:
+            raise ValueError("duplicate required coordinate")
+        found.add(index)
+    return sorted(found)
+
+
 def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
-          query_boxes=None, simultaneous_box_support=False):
+          query_boxes=None, simultaneous_box_support=False, required_coordinates=None):
+    if required_coordinates is not None and not simultaneous_box_support:
+        raise ValueError("required coordinates require simultaneous box support")
     if simultaneous_box_support and query_boxes is None:
         raise ValueError("simultaneous box support requires pinned query boxes")
     # Reuse the established pin, artifact, train mask, schema, identity and
     # work-limit checks instead of accepting separately supplied hull vertices.
     marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
+    required = (None if required_coordinates is None
+                else required_indices(required_coordinates, artifact["grid"]))
     names = queries["features"]
     if (len(pair) != 2 or pair[0] == pair[1]
             or any(name not in names for name in pair)):
@@ -245,8 +270,11 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
     if spans_by_query is not None:
         edge_checks += 7 * sum(max(1, len(hull)) for hull in hulls if hull is not None)
     constraints = []
-    if simultaneous_box_support:
-        constraints = [c for hull in hulls if hull is not None for c in halfspaces(hull)]
+    missing = [] if required is None else [i for i in required if hulls[i] is None]
+    support_indices = range(m) if required is None else required
+    if simultaneous_box_support and not missing:
+        constraints = [c for i in support_indices if hulls[i] is not None
+                       for c in halfspaces(hulls[i])]
         # A nonempty convex intersection gains at most one vertex per cut.
         n = len(constraints)
         edge_checks += 2 * (4 * n + n * (n - 1) // 2)
@@ -288,12 +316,26 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
         if spans_by_query is not None:
             row["query_box_bounds"] = [list(map(str, s)) for s in spans_by_query[key]]
         if simultaneous_box_support:
-            row["simultaneous_projected_box_support"] = simultaneous_box_status(
-                spans_by_query[key], constraints, checks)
+            if missing:
+                joint = {"status": "HOLD_REQUIRED_COORDINATE_WITHOUT_FITTED_MODEL"}
+            else:
+                joint = simultaneous_box_status(
+                    spans_by_query[key], constraints, [checks[i] for i in support_indices])
+                if required is not None:
+                    joint["status"] = {
+                        "ENTIRE_BOX_IN_ALL_FITTED_PROJECTED_HULLS": "ENTIRE_BOX_IN_ALL_REQUIRED_PROJECTED_HULLS",
+                        "SOME_COMMON_POINT_IN_FITTED_PROJECTED_HULLS": "SOME_COMMON_POINT_IN_REQUIRED_PROJECTED_HULLS",
+                        "NO_COMMON_POINT_IN_PROJECTED_HULLS": "NO_COMMON_POINT_IN_REQUIRED_PROJECTED_HULLS",
+                    }[joint["status"]]
+            row["simultaneous_projected_box_support"] = joint
         outcomes.append(row)
-    return {"scope": "PORTABLE_MASKED_RIDGE_TWO_FEATURE_HULL_NOT_FULL_SUPPORT",
-            "features": list(pair), "fitted_coordinates": marginal["fitted_coordinates"],
-            "coordinates": coords, "queries": outcomes}
+    result = {"scope": "PORTABLE_MASKED_RIDGE_TWO_FEATURE_HULL_NOT_FULL_SUPPORT",
+              "features": list(pair), "fitted_coordinates": marginal["fitted_coordinates"],
+              "coordinates": coords, "queries": outcomes}
+    if required is not None:
+        result["required_coordinate_indices"] = required
+        result["missing_required_fitted_coordinate_indices"] = missing
+    return result
 
 
 def main(argv=None):
@@ -307,7 +349,13 @@ def main(argv=None):
     parser.add_argument("--query-boxes", type=Path)
     parser.add_argument("--expected-query-boxes-sha256")
     parser.add_argument("--simultaneous-box-support", action="store_true")
+    parser.add_argument("--required-coordinates", type=Path)
+    parser.add_argument("--expected-required-coordinates-sha256")
     args = parser.parse_args(argv)
+    if (args.required_coordinates is None) != (args.expected_required_coordinates_sha256 is None):
+        parser.error("--required-coordinates and --expected-required-coordinates-sha256 require each other")
+    if args.required_coordinates is not None and not args.simultaneous_box_support:
+        parser.error("--required-coordinates requires --simultaneous-box-support")
     if args.simultaneous_box_support and args.query_boxes is None:
         parser.error("--simultaneous-box-support requires --query-boxes")
     if (args.query_boxes is None) != (args.expected_query_boxes_sha256 is None):
@@ -321,9 +369,15 @@ def main(argv=None):
             box_doc = pinned(args.query_boxes, pins["query_boxes_sha256"])
             if box_doc is None:
                 raise ValueError("query box document cannot be null")
+        required_doc = None
+        if args.required_coordinates is not None:
+            pins["required_coordinates_sha256"] = args.expected_required_coordinates_sha256
+            required_doc = pinned(args.required_coordinates, pins["required_coordinates_sha256"])
+            if required_doc is None:
+                raise ValueError("required coordinate roster cannot be null")
         result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
                        certify_inside=args.certify_inside, query_boxes=box_doc,
-                       simultaneous_box_support=args.simultaneous_box_support)
+                       simultaneous_box_support=args.simultaneous_box_support, required_coordinates=required_doc)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))
