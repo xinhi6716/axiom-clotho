@@ -7,7 +7,8 @@ An optional row_epochs map makes bin ordinals local to each epoch. No order
 between different epochs is implied; cross-epoch edges may only come from
 bridge_edges under an independently pinned receipt and matching frozen bridge
 source, or from an optional latency certificate joining two independently
-pinned receipts. That certificate holds host-receipt ticks and nonnegative
+pinned receipts, or a separately declared simultaneous acquisition anchor
+and independently bounded local effective rates. The latency certificate holds host-receipt ticks and nonnegative
 per-route delays to the same acquisition-start event in the same tick unit.
 Any common additive host clock origin cancels. The entire exact difference
 interval must exclude zero to order the pair; a tie never implies SAME_ROW.
@@ -24,6 +25,21 @@ or fraction), not JSON floats. Named clock identity presumes a common clock
 scale with no unmodeled offset or rate drift over this particular pair.
 The bounds must already cover all non-common delays; the CLI checks their
 declared join and arithmetic, not how they were calibrated.
+
+Optional plan.rate_bridge freezes endpoint_order, acquisition_anchor_sha256
+and effective_rates_sha256. Use --acquisition-anchor and --effective-rates
+for the independent receipts. Both identify the context, anchor_id,
+reference_unit and exact two endpoint rows. The acquisition receipt declares
+anchor_relation=EXACT_SIMULTANEOUS_ACQUISITION_ANCHOR and provides local
+anchor_tick and acquisition_tick. Both receipts bind acquisition-start
+semantics, identity, clock epoch and local tick unit for each row. The
+effective-rates receipt adds positive min_rate/max_rate (local ticks per
+reference unit) and max_elapsed_ticks. These are independently justified
+hard bounds on the effective average rate across each particular comparison
+span; bounds are combined without assuming shared rate error. An exact
+common physical anchor and unambiguous local ticks are declared, not inferred.
+Clock reset, quantization and transport ambiguity must already be ruled out.
+Rate and latency alternatives cannot be combined in one plan.
 
 The observation lists marker bits by row identity; the separate precedence
 receipt supplies declared before/after edges. This checks bytes and declared
@@ -115,8 +131,49 @@ def _latency_interval(host, latency, names):
     return b[0]-a[1], b[1]-a[0]
 
 
+_RATE_ROLE = "event_semantics acquisition_id clock_epoch tick_unit"
+
+
+def _rate_interval(anchor, rates, names, epochs):
+    for receipt, extras in ((anchor, " anchor_relation"), (rates, "")):
+        _schema(receipt, "context_sha256 anchor_id reference_unit endpoints" + extras)
+        for key in ("anchor_id", "reference_unit"):
+            _frozen_name(receipt[key])
+        if type(receipt["endpoints"]) is not dict or set(receipt["endpoints"]) != set(names):
+            raise ValueError("rate endpoint roster must match the frozen ordered pair")
+    if anchor["anchor_relation"] != "EXACT_SIMULTANEOUS_ACQUISITION_ANCHOR":
+        raise ValueError("rate bridge requires a declared exact simultaneous acquisition anchor")
+    elapsed = []
+    for row in names:
+        event, bound = anchor["endpoints"][row], rates["endpoints"][row]
+        _schema(event, _RATE_ROLE + " anchor_tick acquisition_tick")
+        _schema(bound, _RATE_ROLE + " min_rate max_rate max_elapsed_ticks")
+        for endpoint in (event, bound):
+            if endpoint["event_semantics"] != "ACQUISITION_START":
+                raise ValueError("rate endpoints must target acquisition start")
+            for key in ("acquisition_id", "clock_epoch", "tick_unit"):
+                _frozen_name(endpoint[key])
+        if any(event[k] != bound[k] for k in _RATE_ROLE.split()):
+            raise ValueError("rate endpoint acquisition/clock/unit identities differ")
+        if event["clock_epoch"] != epochs[row]:
+            raise ValueError("rate endpoint clock epoch differs from frozen row epoch")
+        min_rate, max_rate, max_span = map(_tick, (bound["min_rate"], bound["max_rate"],
+                                                  bound["max_elapsed_ticks"]))
+        if not 0 < min_rate <= max_rate or max_span < 0:
+            raise ValueError("invalid positive effective-rate or nonnegative span bound")
+        x = _tick(event["acquisition_tick"]) - _tick(event["anchor_tick"])
+        if not 0 <= x <= max_span:
+            raise ValueError("acquisition is outside the forward rate support span")
+        elapsed.append((x / max_rate, x / min_rate, event["acquisition_id"]))
+    a, b = elapsed
+    if a[2] == b[2]:
+        raise ValueError("rate endpoints must have distinct acquisition identities")
+    return b[0]-a[1], b[1]-a[0]
+
+
 def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, precedence_sha,
-          *, host_receipts_raw=None, latency_bounds_raw=None):
+          *, host_receipts_raw=None, latency_bounds_raw=None,
+          acquisition_anchor_raw=None, effective_rates_raw=None):
     pins = {_digest(p) for p in (plan_sha, markers_sha, precedence_sha)}
     if len(pins) != 3:
         raise ValueError("plan, markers and precedence need independent byte identities")
@@ -125,6 +182,13 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     epochs_mode = type(plan) is dict and "row_epochs" in plan
     bridge_mode = type(plan) is dict and "epoch_bridge_source_sha256" in plan
     timing_mode = type(plan) is dict and "latency_bridge" in plan
+    rate_mode = type(plan) is dict and "rate_bridge" in plan
+    if timing_mode and rate_mode:
+        raise ValueError("choose either latency or rate bridge, not both")
+    if rate_mode and not epochs_mode:
+        raise ValueError("a rate bridge requires explicit row epochs")
+    if rate_mode != (acquisition_anchor_raw is not None) or rate_mode != (effective_rates_raw is not None):
+        raise ValueError("rate bridge needs both frozen rate receipts, or neither")
     if timing_mode and not epochs_mode:
         raise ValueError("a latency bridge requires explicit row epochs")
     if timing_mode != (host_receipts_raw is not None) or timing_mode != (latency_bounds_raw is not None):
@@ -134,7 +198,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     _schema(plan, "context_sha256 precedence_source_sha256 strictly_ordered_bins row_bins"
             + (" row_epochs" if epochs_mode else "")
             + (" epoch_bridge_source_sha256" if bridge_mode else "")
-            + (" latency_bridge" if timing_mode else ""))
+            + (" latency_bridge" if timing_mode else "")
+            + (" rate_bridge" if rate_mode else ""))
     _schema(markers, "context_sha256 marker_bits")
     _schema(order, "context_sha256 precedence_source_sha256 edges"
             + (" epoch_bridge_source_sha256 bridge_edges" if bridge_mode else ""))
@@ -235,6 +300,44 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             "acquisition_b_minus_a": [str(lo), str(hi)],
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
+    elif rate_mode:
+        timing = plan["rate_bridge"]
+        _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256")
+        anchor_pin, rate_pin = (_digest(timing[k]) for k in (
+            "acquisition_anchor_sha256", "effective_rates_sha256"))
+        if anchor_pin == rate_pin or {anchor_pin, rate_pin} & (pins | {scope, source, bridge_source}):
+            raise ValueError("rate receipts must have independent byte identities")
+        names = timing["endpoint_order"]
+        if (type(names) is not list or len(names) != 2 or
+                _frozen_name(names[0]) == _frozen_name(names[1])):
+            raise ValueError("rate bridge needs a distinct ordered endpoint pair")
+        a, b = names
+        if any(k not in rows or k not in epochs for k in names) or epochs[a] == epochs[b]:
+            return {**report, "status": "HOLD", "reason": "PRECEDENCE_EDGE_ROLE_MISMATCH"}
+        if len(edges) + len(bridges) >= MAX_EDGES:
+            raise ValueError("invalid bounded edge roster")
+        anchor = _open(acquisition_anchor_raw, anchor_pin)
+        rates = _open(effective_rates_raw, rate_pin)
+        lo, hi = _rate_interval(anchor, rates, names, epochs)
+        if (any(_digest(r["context_sha256"]) != scope for r in (anchor, rates)) or
+                any(anchor[k] != rates[k] for k in ("anchor_id", "reference_unit"))):
+            return {**report, "status": "HOLD", "reason": "FROZEN_RATE_DOMAIN_MISMATCH"}
+        if lo > 0:
+            timing_pair = (a, b)
+        elif hi < 0:
+            timing_pair = (b, a)
+        else:
+            if hi == 0:
+                weak_conflicts.append((a, b))
+            if lo == 0:
+                weak_conflicts.append((b, a))
+        report["rate_bridge"] = {
+            "acquisition_anchor_sha256": anchor_pin, "effective_rates_sha256": rate_pin,
+            "endpoint_order": names, "anchor_id": anchor["anchor_id"],
+            "reference_unit": anchor["reference_unit"],
+            "acquisition_b_minus_a": [str(lo), str(hi)],
+            "strict_edge": list(timing_pair) if timing_pair is not None else None,
+        }
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}
@@ -289,7 +392,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         return False
 
     if any(reaches(a, b) for a, b in weak_conflicts):
-        return {**report, "status": "HOLD", "reason": "CONTRADICTS_LATENCY_ENCLOSURE"}
+        return {**report, "status": "HOLD", "reason": ("CONTRADICTS_RATE_ENCLOSURE" if rate_mode
+                                                        else "CONTRADICTS_LATENCY_ENCLOSURE")}
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
     mask = 0
@@ -336,6 +440,8 @@ def main(argv=None):
         parser.add_argument("--" + role + "-sha256", required=True)
     parser.add_argument("--host-receipts", type=Path)
     parser.add_argument("--latency-bounds", type=Path)
+    parser.add_argument("--acquisition-anchor", type=Path)
+    parser.add_argument("--effective-rates", type=Path)
     args = parser.parse_args(argv)
     try:
         entries = []
@@ -343,7 +449,7 @@ def main(argv=None):
             with getattr(args, role).open("rb") as stream:
                 entries.extend((stream.read(MAX_BYTES+1), getattr(args, role + "_sha256")))
         optional = {}
-        for role in ("host_receipts", "latency_bounds"):
+        for role in ("host_receipts", "latency_bounds", "acquisition_anchor", "effective_rates"):
             path = getattr(args, role)
             if path is not None:
                 with path.open("rb") as stream:

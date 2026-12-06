@@ -73,6 +73,39 @@ def timed(inputs, records):
 
 
 
+def rate_fixture(elapsed=(55, 54), rate_ranges=(("9", "11"), ("9", "11")),
+                 origins=(100, -50), edges=()):
+    inputs, _ = timing_fixture(edges=edges)
+    events, bounds = {}, {}
+    for i, (row, epoch) in enumerate((("r0", "x"), ("r2", "y"))):
+        role = dict(event_semantics="ACQUISITION_START", acquisition_id="acq-"+row,
+                    clock_epoch=epoch, tick_unit="tick-"+epoch)
+        events[row] = {**role, "anchor_tick": str(origins[i]),
+                       "acquisition_tick": str(origins[i]+elapsed[i])}
+        bounds[row] = {**role, "min_rate": rate_ranges[i][0], "max_rate": rate_ranges[i][1],
+                       "max_elapsed_ticks": "220"}
+    scope = dict(context_sha256=SCOPE, anchor_id="cal-anchor", reference_unit="s")
+    return inputs, [
+        {**scope, "anchor_relation": "EXACT_SIMULTANEOUS_ACQUISITION_ANCHOR", "endpoints":events},
+        {**scope, "endpoints":bounds},
+    ]
+
+
+def rate_bytes(inputs, records):
+    anchor, anchor_sha = pin(records[0])
+    bounds, bounds_sha = pin(records[1])
+    inputs[0]["rate_bridge"] = dict(endpoint_order=["r0", "r2"],
+                                   acquisition_anchor_sha256=anchor_sha,
+                                   effective_rates_sha256=bounds_sha)
+    return [v for document in inputs for v in pin(document)], anchor, bounds
+
+
+def rated(inputs, records):
+    args, anchor, bounds = rate_bytes(inputs, records)
+    return app.audit(*args, acquisition_anchor_raw=anchor, effective_rates_raw=bounds)
+
+
+
 class TestObservedPrecedence(unittest.TestCase):
     def test_equal_time_no_order_and_declared_anchor(self):
         raw = fixture()
@@ -307,6 +340,103 @@ class TestObservedPrecedence(unittest.TestCase):
                 base.append(str(path))
                 opts += ["--"+name+"-sha256", args[i*2+1]]
             for name, raw in (("host-receipts", host), ("latency-bounds", latency)):
+                (root/name).write_bytes(raw)
+                opts += ["--"+name, str(root/name)]
+            proc = subprocess.run(base+opts, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["certified_class"], "A_FIRST")
+
+    def test_rate_bridge_exact_range_refuses_skew_reversal(self):
+        out = rated(*rate_fixture())
+        self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"], ["-119/99", "1"])
+        self.assertEqual(out["possible_classes"], ["A_FIRST", "B_FIRST"])
+        for bounds, interval, label in (
+                ((("11", "11"), ("9", "9")), ["1", "1"], "A_FIRST"),
+                ((("10", "10"), ("10", "10")), ["-1/10", "-1/10"], "B_FIRST"),
+                ((("20/3", "11"), ("7", "9")), ["-9/4", "19/7"], None)):
+            out = rated(*rate_fixture(rate_ranges=bounds))
+            self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"], interval)
+            self.assertEqual(out["certified_class"], label)
+
+    def test_rate_bridge_zero_touch_no_equality_and_conflicting_order_held(self):
+        for elapsed, edge in (((9, 11), ("r2", "r0")), ((11, 9), ("r0", "r2")),
+                              ((0, 0), ("r0", "r2"))):
+            out = rated(*rate_fixture(elapsed))
+            self.assertEqual(out["possible_classes"], ["A_FIRST", "B_FIRST"])
+            self.assertIsNone(out["rate_bridge"]["strict_edge"])
+            out = rated(*rate_fixture(elapsed, edges=[edge]))
+            self.assertEqual(out["reason"], "CONTRADICTS_RATE_ENCLOSURE")
+        out = rated(*rate_fixture((9, 12), edges=[("r3", "r0")]))
+        self.assertEqual(out["reason"], "CYCLIC_PRECEDENCE")
+
+    def test_rate_bridge_rejects_missing_or_inconsistent_scope_and_support(self):
+        inputs, records = rate_fixture()
+        args, anchor, bounds = rate_bytes(inputs, records)
+        with self.assertRaisesRegex(ValueError, "both frozen"):
+            app.audit(*args, acquisition_anchor_raw=anchor)
+        with self.assertRaisesRegex(ValueError, "externally pinned"):
+            app.audit(*args, acquisition_anchor_raw=anchor+b" ", effective_rates_raw=bounds)
+        for attr, value in (("anchor_id", "other"), ("reference_unit", "day"),
+                            ("context_sha256", "d"*64)):
+            inputs, records = rate_fixture()
+            records[1][attr] = value
+            self.assertEqual(rated(inputs, records)["reason"], "FROZEN_RATE_DOMAIN_MISMATCH")
+        for side, key, bad, why in (
+                (0, "acquisition_tick", "99", "forward rate support"),
+                (1, "max_elapsed_ticks", "54", "forward rate support"),
+                (1, "min_rate", "0", "positive effective-rate"),
+                (1, "max_rate", "8", "positive effective-rate"),
+                (1, "max_rate", 12.0, "exact timing numeral"),
+                (1, "acquisition_id", "acq-r2", "identities differ"),
+                (1, "clock_epoch", "y", "identities differ"),
+                (1, "tick_unit", "seconds", "identities differ"),
+                (0, "event_semantics", "HOST_RECEIPT", "acquisition start")):
+            inputs, records = rate_fixture()
+            records[side]["endpoints"]["r0"][key] = bad
+            with self.assertRaisesRegex(ValueError, why):
+                rated(inputs, records)
+        inputs, records = rate_fixture()
+        for rec in records:
+            rec["endpoints"]["r0"]["clock_epoch"] = "y"
+        with self.assertRaisesRegex(ValueError, "frozen row epoch"):
+            rated(inputs, records)
+        inputs, records = rate_fixture()
+        records[0]["anchor_relation"] = "NAMED_BUT_NOT_SIMULTANEOUS"
+        with self.assertRaisesRegex(ValueError, "exact simultaneous"):
+            rated(inputs, records)
+        inputs, records = rate_fixture()
+        inputs[0]["latency_bridge"] = {}
+        with self.assertRaisesRegex(ValueError, "not both"):
+            rated(inputs, records)
+
+    def test_rate_certificate_exhaustive_independent_clock_rates(self):
+        inferred = naive_wrong = naive_calls = 0
+        for a, b, ra, rb in product(range(21), range(21), (9, 10, 11), (9, 10, 11)):
+            u, v = a*ra, b*rb
+            out = rated(*rate_fixture((u, v)))
+            lo, hi = map(app.Fraction, out["rate_bridge"]["acquisition_b_minus_a"])
+            self.assertTrue(lo <= b-a <= hi)
+            if out["certified_class"] is not None:
+                inferred += 1
+                self.assertEqual(out["certified_class"], "A_FIRST" if b > a else "B_FIRST")
+                self.assertNotEqual(a, b)
+            if u != v:
+                naive_calls += 1
+                naive_wrong += (v > u)-(v < u) != (b > a)-(b < a)
+        self.assertEqual((inferred, naive_calls, naive_wrong), (3266, 3892, 214))
+
+    def test_rate_bridge_cli(self):
+        with TemporaryDirectory() as tmp:
+            args, anchor, bounds = rate_bytes(*rate_fixture((0, 2)))
+            root = Path(tmp)
+            base = [sys.executable, str(TOOL)]
+            opts = []
+            for i, name in enumerate(("plan", "markers", "precedence")):
+                path = root/name
+                path.write_bytes(args[i*2])
+                base.append(str(path))
+                opts += ["--"+name+"-sha256", args[i*2+1]]
+            for name, raw in (("acquisition-anchor", anchor), ("effective-rates", bounds)):
                 (root/name).write_bytes(raw)
                 opts += ["--"+name, str(root/name)]
             proc = subprocess.run(base+opts, capture_output=True, text=True, check=False)
