@@ -11,9 +11,13 @@ supply one --query PATH SHA256 per frozen input shard, including shards with
 no report. Query-only validation does not evaluate any missing prediction.
 To check owner-to-feature assignment against independently pinned source CSVs,
 pass --source-csv QUERY_SHA256 PATH CSV_SHA256 for every frozen shard and
---query for every frozen query. Source CSVs must have device_id and the exact
-artifact feature headers. Verification compares by exact device ID and exact
-numeric value, not by order or numeric spelling. Source validation is bounded by
+--query for every frozen query. Source CSVs must have the exact artifact
+feature headers. The default identity is device_id and the default encoding
+is UTF-8; --source-csv-layout can explicitly override either for a shard.
+Verification compares by exact device ID and numeric value, not numeric
+spelling. It ignores source record order unless --require-source-record-order
+is set, which checks compiler order fidelity, not physical chronology.
+Source validation is bounded by
 the frozen shard length; only nonzero-coefficient terms on delivered rows consume the dot-product work
 budget. Supported intercept-only coordinates are still compared. The full frozen coordinate count is
 bounded separately, including null cells. This is a
@@ -128,7 +132,8 @@ def verify(plan, artifact, inputs):
     return result
 
 
-def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=()):
+def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
+                         require_source_record_order=False):
     """Validate every declared exact owner/vector against separately pinned CSV bytes."""
     shards, _ = read_roster(plan)
     by_query = {}
@@ -175,12 +180,15 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=())
             key_index = header.index(identity)
             feature_indices = [header.index(name) for name in names]
             remaining = set(expected)
+            query_order = iter(expected) if require_source_record_order else None
             for record in rows:
                 if len(record) != len(header):
                     raise ValueError("source CSV has invalid record width")
                 key = record[key_index]
                 if key not in remaining or tuple(query_number(record[i]) for i in feature_indices) != expected[key]:
                     raise ValueError("query owner/feature assignment differs from pinned source CSV")
+                if query_order is not None and key != next(query_order):
+                    raise ValueError("query record order differs from pinned source CSV")
                 remaining.remove(key)
             if remaining:
                 raise ValueError("query owner/feature assignment differs from pinned source CSV")
@@ -231,6 +239,8 @@ def main(argv=None):
                         metavar=("QUERY_SHA256", "IDENTITY_HEADER", "ENCODING"),
                         help="Override the exact identity header and UTF-8 decoder for one frozen "
                              "source; use utf-8-sig only to allow one file-leading BOM.")
+    parser.add_argument("--require-source-record-order", action="store_true",
+                        help="Check compiler record order against each independently pinned CSV.")
     parser.add_argument("--eligible-roster", nargs=2,
                         metavar=("ROSTER", "SHA256"),
                         help="Compare the complete frozen denominator with an independently pinned cohort.")
@@ -250,12 +260,15 @@ def main(argv=None):
             verify_eligible_roster(plan, pinned(Path(path), pin))
         if a.source_csv_layout and not a.source_csv:
             raise ValueError("source CSV layouts require --source-csv")
+        if a.require_source_record_order and not a.source_csv:
+            raise ValueError("source record-order verification requires --source-csv")
         query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
         if a.source_csv:
             if not a.query:
                 raise ValueError("source verification requires --query for every frozen query shard")
             verify_query_sources(plan, artifact, query_inputs, a.source_csv,
-                                 source_layouts=a.source_csv_layout)
+                                 source_layouts=a.source_csv_layout,
+                                 require_source_record_order=a.require_source_record_order)
         elif a.query:
             verify_query_roster(plan, artifact, query_inputs)
 

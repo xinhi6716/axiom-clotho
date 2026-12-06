@@ -49,7 +49,8 @@ class ShardReplayTests(unittest.TestCase):
         ])
         return json.loads(out)
 
-    def call(self, *shards, queries=(), sources=(), eligible=None, layouts=()):
+    def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
+             require_order=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -60,6 +61,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.extend(("--source-csv", *source))
         for layout in layouts:
             cmd.extend(("--source-csv-layout", *layout))
+        if require_order:
+            cmd.append("--require-source-record-order")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -210,6 +213,41 @@ class ShardReplayTests(unittest.TestCase):
         bad = self.call(s, queries=queries, sources=sources)
         self.assertEqual((bad.returncode, bad.stdout), (2, ""))
         self.assertIn("independently pinned SHA-256", bad.stderr)
+
+    def test_pinned_source_can_require_compiler_order_without_requiring_numeric_spelling(self):
+        raw = b"\xef\xbb\xbfx,chip\r\n0.75,01\r\n0.5,A\r\n"
+        compiled = compile_queries(self.artifact, raw, "chip", allow_utf8_bom=True)
+        expected = [row["device_id"] for row in compiled["rows"]]
+        self.assertEqual(expected, ["01", "A"])
+        # Existing query has exact A and 01 values with distinct numeric
+        # spellings in a different order. Recomputed reports still agree.
+        q2 = (self.q2_path, self.q2_pin)
+        q1 = (self.q1_path, self.q1_pin)
+        s2 = self.source(self.q2_pin, "ordered-second", b"device_id,x\nB,-1.0\n")
+        s1 = self.source(self.q1_pin, "pinned-first", raw)
+        layout = ((self.q1_pin, "chip", "utf-8-sig"),)
+        out = self.call(self.shard(1), self.shard(2), queries=[q1, q2], sources=[s1, s2],
+                        layouts=layout)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rejected = self.call(self.shard(1), self.shard(2), queries=[q2, q1], sources=[s1, s2],
+                             layouts=layout, require_order=True)
+        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+        self.assertIn("record order differs", rejected.stderr)
+        missing = self.call(queries=[q1, q2], require_order=True)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("requires --source-csv", missing.stderr)
+
+        self.q1["rows"].reverse()
+        self.q1_path, self.q1_pin = q1 = self.save("ordered-query", self.q1)
+        self.plan["shards"][0]["queries_sha256"] = self.q1_pin
+        self.roster_path, self.roster_pin = self.save("ordered-roster", self.plan)
+        self.r1 = self.report(*q1)
+        s1 = self.source(self.q1_pin, "pinned-first", raw)
+        accepted = self.call(self.shard(2), self.shard(1), queries=[q2, q1], sources=[s2, s1],
+                             layouts=[(self.q1_pin, "chip", "utf-8-sig")], require_order=True)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        for receipt in (out, accepted):
+            self.assertEqual(json.loads(receipt.stdout)["received_devices"], 3)
 
     def test_large_source_shard_validates_without_charging_omitted_prediction_work(self):
         ids = [f"device-{i}" for i in range(900)]
