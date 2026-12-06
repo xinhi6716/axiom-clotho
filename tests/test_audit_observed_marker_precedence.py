@@ -131,7 +131,8 @@ def bracketed(inputs, records):
                      closing_anchor_raw=closing)
 
 
-def quant_fixture(codes=(3, 2), widths=(2, 4), phases=(0, 0), edges=()):
+def quant_fixture(codes=(3, 2), widths=(2, 4), phases=(0, 0), edges=(),
+                  semantics=(app._FLOOR, app._FLOOR)):
     inputs, _ = timing_fixture(edges=edges)
     fields = dict(context_sha256=SCOPE, physical_reference_sha256="d"*64, reference_unit="s")
     events, certs = {}, {}
@@ -139,7 +140,7 @@ def quant_fixture(codes=(3, 2), widths=(2, 4), phases=(0, 0), edges=()):
         role = dict(event_semantics="ACQUISITION_START", acquisition_id="acq-"+row,
                     clock_epoch=epoch, clock_domain="clock-"+epoch)
         events[row] = dict(role, code=str(codes[i]))
-        certs[row] = dict(role, semantics="EXACT_FLOOR_LEFT_CLOSED_RIGHT_OPEN",
+        certs[row] = dict(role, semantics=semantics[i],
                           phase=str(phases[i]), width=str(widths[i]), first_code="-2", last_code="20")
     return inputs, [dict(fields, endpoints=events), dict(fields, endpoints=certs)]
 
@@ -221,6 +222,90 @@ class TestObservedPrecedence(unittest.TestCase):
             open_bad += bool(inferred and inferred != truth)
         self.assertEqual((raw, raw_bad, edge, edge_bad, closed, open_calls, open_bad),
                          (3482, 452, 3788, 242, 2472, 2976, 0))
+
+    def test_nearest_even_touching_closed_and_open_boundaries(self):
+        nearest = (app._NEAREST_EVEN,) * 2
+        even_settings = dict(codes=(2, 2), widths=(2, 4), phases=(1, 0), semantics=nearest)
+        out = quantized(*quant_fixture(**even_settings))
+        q = out["quantization_bridge"]
+        self.assertEqual(q["physical_cells"], {
+            "r0": {"bounds": ["4", "6"], "closed": [True, True]},
+            "r2": {"bounds": ["6", "10"], "closed": [True, True]}})
+        self.assertEqual(q["acquisition_b_minus_a"], {"bounds": ["0", "6"], "closed": [True, True]})
+        self.assertIsNone(q["strict_edge"])
+        self.assertIsNone(out["certified_class"])
+        wrong = quantized(*quant_fixture(**even_settings, edges=[("r2", "r0")]))
+        self.assertEqual((wrong["status"], wrong["reason"]),
+                         ("HOLD", "CONTRADICTS_QUANTIZATION_ENCLOSURE"))
+        agreed = quantized(*quant_fixture(**even_settings, edges=[("r0", "r2")]))
+        self.assertEqual(agreed["certified_class"], "A_FIRST")
+        reversed_settings = dict(codes=(2, 2), widths=(4, 2), phases=(0, 1), semantics=nearest)
+        wrong = quantized(*quant_fixture(**reversed_settings, edges=[("r0", "r2")]))
+        self.assertEqual(wrong["reason"], "CONTRADICTS_QUANTIZATION_ENCLOSURE")
+
+        odd_settings = dict(codes=(1, 1), widths=(2, 4), phases=(0, 1), semantics=nearest)
+        out = quantized(*quant_fixture(**odd_settings))
+        self.assertEqual(out["certified_class"], "A_FIRST")
+        self.assertEqual(out["quantization_bridge"]["acquisition_b_minus_a"],
+                         {"bounds": ["0", "6"], "closed": [False, False]})
+        wrong = quantized(*quant_fixture(**odd_settings, edges=[("r2", "r0")]))
+        self.assertEqual(wrong["reason"], "CYCLIC_PRECEDENCE")
+
+    def test_mixed_models_negative_codes_and_singleton_calibration_scope(self):
+        floor, nearest = app._FLOOR, app._NEAREST_EVEN
+        for types, phases, expected_cells, expected_difference, label in (
+            ((nearest, floor), (0, 1), ((True, True), (True, False)),
+             {"bounds": ["0", "4"], "closed": [True, False]}, None),
+            ((floor, nearest), (1, 0), ((True, False), (True, True)),
+             {"bounds": ["-4", "0"], "closed": [False, True]}, None),
+            ((floor, nearest), (-1, 0), ((True, False), (True, True)),
+             {"bounds": ["-2", "2"], "closed": [False, True]}, None),
+        ):
+            inputs, records = quant_fixture(codes=(-2, -2), widths=(2, 2), phases=phases, semantics=types)
+            for item in records[1]["endpoints"].values():
+                item.update(first_code="-2", last_code="-2")
+            out = quantized(inputs, records)
+            bridge = out["quantization_bridge"]
+            self.assertEqual(bridge["acquisition_b_minus_a"], expected_difference)
+            self.assertEqual(tuple(tuple(bridge["physical_cells"][row]["closed"]) for row in ("r0", "r2")),
+                             expected_cells)
+            self.assertEqual(out["certified_class"], label)
+        out = quantized(*quant_fixture(codes=(-1, -2), widths=(2, 2), phases=(0, 4),
+                                       semantics=(floor, nearest)))
+        self.assertEqual(out["quantization_bridge"]["acquisition_b_minus_a"],
+                         {"bounds": ["-1", "3"], "closed": [False, True]})
+        self.assertIsNone(out["certified_class"])
+        out = quantized(*quant_fixture(codes=(-1, -2), widths=(2, 2), phases=(0, 5),
+                                       semantics=(floor, nearest)))
+        self.assertEqual(out["quantization_bridge"]["acquisition_b_minus_a"],
+                         {"bounds": ["0", "4"], "closed": [False, True]})
+        self.assertEqual(out["certified_class"], "A_FIRST")
+
+    def test_nearest_even_frozen_replay_and_naive_open_negative_control(self):
+        def nearest(t, p, q):
+            low, rem = divmod(t-p, q)
+            return low + int(2*rem > q or (2*rem == q and low % 2 != 0))
+
+        closed = all_open = all_open_wrong = typed = typed_wrong = guessed_floor = guessed_wrong = 0
+        for qa, qb, pa, pb, ta, tb in product((2, 4), (2, 4), (0, 1), (0, 1), range(16), range(16)):
+            ka, kb = nearest(ta, pa, qa), nearest(tb, pb, qb)
+            a, b = pa+ka*qa, pb+kb*qb
+            truth = (tb>ta)-(tb<ta)
+            lower, upper = 2*(b-a)-qa-qb, 2*(b-a)+qa+qb
+            closed += lower>0 or upper<0
+            guessed_open = (lower>=0)-(upper<=0)
+            all_open += bool(guessed_open)
+            all_open_wrong += bool(guessed_open and guessed_open != truth)
+            floor = (b>=a+qa)-(b+qb<=a)
+            guessed_floor += bool(floor)
+            guessed_wrong += bool(floor and floor != truth)
+            out = quantized(*quant_fixture(codes=(ka, kb), widths=(qa, qb), phases=(pa, pb),
+                                           semantics=(app._NEAREST_EVEN,) * 2))
+            inferred = {"A_FIRST": 1, "B_FIRST": -1, None: 0}[out["certified_class"]]
+            typed += bool(inferred)
+            typed_wrong += bool(inferred and inferred != truth)
+        self.assertEqual((closed, all_open, all_open_wrong, guessed_floor, guessed_wrong, typed, typed_wrong),
+                         (2600, 3072, 8, 3016, 12, 2976, 0))
 
     def test_equal_time_no_order_and_declared_anchor(self):
         raw = fixture()

@@ -64,12 +64,14 @@ and context. Exact tight difference and witnesses use the same unknown T for
 both clocks. The digests bind declarations, not physical clock calibration.
 Optional plan.quantization_bridge freezes an ordered cross-epoch row pair
 and two separately pinned receipts for acquisition-start codes and exact
-floor-transfer certificates on one declared physical reference. Each
+typed transfer certificates on one declared physical reference. Each
 certificate is scoped to named epoch, domain, acquisition and code range;
-it must describe an exact floor with no extra uncertainty, not nominal
-resolution or presentation rounding. The physical cells are left-closed
-and right-open, hence both difference endpoints are excluded. Touching
-exclusive zero can prove strict order but is not a positive minimum lag.
+it must describe exact floor or nearest with ties to even, not nominal
+resolution or presentation rounding. Floor cells are left-closed and
+right-open; nearest-even cells are closed for even codes and open for
+odd codes. A difference endpoint is included only if both contributing
+endpoints are included. Exclusive zero can prove strict order without a
+positive minimum lag; inclusive zero cannot.
 This verifies conditional evidence and does not attest instrument behavior.
 """
 
@@ -291,6 +293,7 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None):
 
 _QUANT_ROLE = "event_semantics acquisition_id clock_epoch clock_domain"
 _FLOOR = "EXACT_FLOOR_LEFT_CLOSED_RIGHT_OPEN"
+_NEAREST_EVEN = "EXACT_NEAREST_TIES_TO_EVEN"
 _CODE = re.compile(r"-?[0-9]{1,36}\Z")
 
 
@@ -323,15 +326,22 @@ def _quantized_bins(events, certificates, names, epochs, scope):
                 raise ValueError("quantizer target role mismatch")
         if event["event_semantics"] != "ACQUISITION_START" or event["clock_epoch"] != epochs[row]:
             raise ValueError("quantizer requires acquisition start in its frozen epoch")
-        if cert["semantics"] != _FLOOR:
-            raise ValueError("quantizer requires exact floor with half-open cells")
+        semantics = cert["semantics"]
+        if semantics not in (_FLOOR, _NEAREST_EVEN):
+            raise ValueError("quantizer requires exact floor with half-open cells or exact nearest ties to even")
         n = _code(event["code"])
         if not _code(cert["first_code"]) <= n <= _code(cert["last_code"]):
             raise ValueError("quantizer code lies outside the certified scope")
         phase, width = (_tick(cert[k]) for k in ("phase", "width"))
         if width <= 0:
             raise ValueError("quantizer width must be positive")
-        bins.append((phase + n*width, phase + (n+1)*width))
+        value = phase + n*width
+        if semantics == _FLOOR:
+            bins.append(((value, value + width), (True, False)))
+        else:
+            half = width / 2
+            even = n % 2 == 0
+            bins.append(((value - half, value + half), (even, even)))
         acquisitions.add(event["acquisition_id"])
     if len(acquisitions) != 2:
         raise ValueError("quantizer endpoints require distinct acquisitions")
@@ -571,21 +581,28 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         reference = events.get("physical_reference_sha256") if type(events) is dict else None
         if _digest(reference) in pins | {scope, source, bridge_source, epin, qpin}:
             raise ValueError("quantizer physical reference must have a distinct identity")
-        ia, ib = _quantized_bins(events, certs, names, epochs, scope)
+        (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope)
         lo, hi = ib[0]-ia[1], ib[1]-ia[0]
-        # The endpoints of the difference are both excluded. Zero at an
-        # excluded boundary gives strict order, not a positive minimum gap.
-        if lo >= 0:
+        lower_closed, upper_closed = cb[0] and ca[1], cb[1] and ca[0]
+        # Zero at an excluded boundary gives strict order, not a positive
+        # minimum gap. Included zero blocks the incompatible strict path
+        # without adding a new edge or asserting simultaneity.
+        if lo > 0 or (lo == 0 and not lower_closed):
             timing_pair = (a, b)
-        elif hi <= 0:
+        elif hi < 0 or (hi == 0 and not upper_closed):
             timing_pair = (b, a)
+        elif lo == 0:
+            weak_conflicts.append((b, a))
+        elif hi == 0:
+            weak_conflicts.append((a, b))
         report["quantization_bridge"] = {
             "quantized_events_sha256": epin, "quantizer_certificates_sha256": qpin,
             "endpoint_order": names, "physical_reference_sha256": reference,
             "reference_unit": events["reference_unit"],
-            "physical_cells": {k: {"bounds": list(map(str, interval)), "closed": [True, False]}
-                               for k, interval in zip(names, (ia, ib))},
-            "acquisition_b_minus_a": {"bounds": [str(lo), str(hi)], "closed": [False, False]},
+            "physical_cells": {k: {"bounds": list(map(str, interval)), "closed": list(closed)}
+                               for k, (interval, closed) in zip(names, ((ia, ca), (ib, cb)))},
+            "acquisition_b_minus_a": {"bounds": [str(lo), str(hi)],
+                                      "closed": [lower_closed, upper_closed]},
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
@@ -642,8 +659,10 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         return False
 
     if any(reaches(a, b) for a, b in weak_conflicts):
-        return {**report, "status": "HOLD", "reason": ("CONTRADICTS_RATE_ENCLOSURE" if rate_mode
-                                                        else "CONTRADICTS_LATENCY_ENCLOSURE")}
+        reason = ("CONTRADICTS_RATE_ENCLOSURE" if rate_mode else
+                  "CONTRADICTS_QUANTIZATION_ENCLOSURE" if quant_mode else
+                  "CONTRADICTS_LATENCY_ENCLOSURE")
+        return {**report, "status": "HOLD", "reason": reason}
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
     mask = 0
