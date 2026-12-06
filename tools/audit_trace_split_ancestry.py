@@ -45,6 +45,13 @@ exact raw-root membership per scored trace, including multiple planned
 roots where appropriate. A same-device acquisition is not interchangeable
 with a different root. This compares transitive root reachability, not
 intermediate transformation versions, raw content, or physical identity.
+
+Optional independently pinned scored_trace_id,forbidden_ancestor_trace_id
+pairs forbid a declared intermediate dependency even when available raw
+roots are identical (for example an eval-informed refinement of a
+training artifact). A missing endpoint does not demonstrate exclusion.
+The audit follows declared edges; it cannot determine how a transform
+really used its inputs or attest that any dependency was recorded.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -68,6 +75,7 @@ DEVICE_HEADER = ["root_trace_id", "device_id", "device_split"]
 SCORED_DEVICE_HEADER = ["split", "device_id"]
 SCORED_TRACE_DEVICE_HEADER = ["trace_id", "device_id"]
 SCORED_TRACE_ROOT_HEADER = ["trace_id", "root_trace_id"]
+FORBIDDEN_HEADER = ["scored_trace_id", "forbidden_ancestor_trace_id"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -273,11 +281,59 @@ def _check_scored_trace_roots(roots, support, roster, raw, pin):
 
 
 
+def _check_forbidden_dependencies(parent_sets, roster, raw, pin):
+    planned = defaultdict(set)
+    for scored, forbidden in _rows(raw, pin, FORBIDDEN_HEADER, EDGE_ROW_CAP):
+        if (not valid_key(scored) or not valid_key(forbidden) or scored == forbidden
+                or forbidden in planned[scored]):
+            raise ValueError("invalid or repeated forbidden dependency pair")
+        planned[scored].add(forbidden)
+    if not planned:
+        raise ValueError("forbidden dependency policy requires a nonempty pair roster")
+
+    sorted_parents = {node: sorted(parents - {""}) for node, parents in parent_sets.items()}
+    unresolved, violations = [], []
+    for scored, blocked in sorted(planned.items()):
+        unobserved = blocked - parent_sets.keys() if scored in roster else blocked
+        for forbidden in sorted(unobserved):
+            unresolved.append({"scored_trace_id": scored, "forbidden_ancestor_trace_id": forbidden,
+                               "scored_trace_missing": scored not in roster,
+                               "forbidden_ancestor_missing": forbidden not in parent_sets})
+        targets = blocked - unobserved
+        if not targets:
+            continue
+
+        # One BFS per scored target: shortest paths first; sorting immediate
+        # parents makes the first discovery lexical among paths of equal length.
+        first_hop = {scored: None}
+        queue = deque([scored])
+        remaining = set(targets)
+        while queue and remaining:
+            node = queue.popleft()
+            for parent in sorted_parents[node]:
+                if parent not in first_hop:
+                    first_hop[parent] = node
+                    queue.append(parent)
+                    remaining.discard(parent)
+        for forbidden in sorted(targets & first_hop.keys()):
+            path = [forbidden]
+            while path[-1] != scored:
+                path.append(first_hop[path[-1]])
+            violations.append({"scored_trace_id": scored, "split": roster[scored],
+                               "forbidden_ancestor_trace_id": forbidden,
+                               "shortest_witness_path": path[::-1]})
+    return {"forbidden_dependency_policy_sha256": pin,
+            "forbidden_dependency_unresolved_pairs": unresolved,
+            "forbidden_dependency_violations": violations,
+            "declared_forbidden_dependencies_absent": not (unresolved or violations)}
+
+
 def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
           digest_raw=None, digest_pin=None, device_raw=None, device_pin=None,
           scored_device_raw=None, scored_device_pin=None,
           scored_trace_device_raw=None, scored_trace_device_pin=None,
-          scored_trace_root_raw=None, scored_trace_root_pin=None):
+          scored_trace_root_raw=None, scored_trace_root_pin=None,
+          forbidden_raw=None, forbidden_pin=None):
     if (origin_raw is None) != (origin_pin is None):
         raise ValueError("root origin manifest and SHA-256 are required together")
     if (digest_raw is None) != (digest_pin is None):
@@ -294,6 +350,8 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         raise ValueError("scored trace-device manifest requires an independently pinned root device manifest")
     if (scored_trace_root_raw is None) != (scored_trace_root_pin is None):
         raise ValueError("scored trace-root manifest and SHA-256 are required together")
+    if (forbidden_raw is None) != (forbidden_pin is None):
+        raise ValueError("forbidden dependency policy and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -379,7 +437,10 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
     if scored_trace_root_raw is not None:
         report.update(_check_scored_trace_roots(
             roots, support, roster, scored_trace_root_raw, scored_trace_root_pin))
-    if any(raw is not None for raw in (origin_raw, digest_raw, device_raw, scored_trace_root_raw)):
+    if forbidden_raw is not None:
+        report.update(_check_forbidden_dependencies(parent_sets, roster, forbidden_raw, forbidden_pin))
+    if any(raw is not None for raw in (origin_raw, digest_raw, device_raw, scored_trace_root_raw,
+                                       forbidden_raw)):
         report["declared_ancestry_ready"] = (
             report["declared_ancestry_disjoint"]
             and report.get("declared_root_origin_partition_holds", True)
@@ -388,6 +449,7 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
             and report.get("declared_scored_device_roster_matches", True)
             and report.get("declared_scored_trace_device_attribution_holds", True)
             and report.get("declared_scored_trace_root_membership_holds", True)
+            and report.get("declared_forbidden_dependencies_absent", True)
         )
     return report
 
@@ -409,6 +471,8 @@ def main(argv=None):
     parser.add_argument("--scored-trace-devices-sha256")
     parser.add_argument("--scored-trace-roots", type=Path)
     parser.add_argument("--scored-trace-roots-sha256")
+    parser.add_argument("--forbidden-dependencies", type=Path)
+    parser.add_argument("--forbidden-dependencies-sha256")
     args = parser.parse_args(argv)
     try:
         origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
@@ -426,7 +490,10 @@ def main(argv=None):
                        scored_trace_device_pin=args.scored_trace_devices_sha256,
                        scored_trace_root_raw=(None if args.scored_trace_roots is None
                                               else read_bounded(args.scored_trace_roots)),
-                       scored_trace_root_pin=args.scored_trace_roots_sha256)
+                       scored_trace_root_pin=args.scored_trace_roots_sha256,
+                       forbidden_raw=(None if args.forbidden_dependencies is None
+                                      else read_bounded(args.forbidden_dependencies)),
+                       forbidden_pin=args.forbidden_dependencies_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))

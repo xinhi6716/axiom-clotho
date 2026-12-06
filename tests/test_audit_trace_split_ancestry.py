@@ -621,3 +621,87 @@ class ScoredTraceRootTests(unittest.TestCase):
                 self.assertEqual(got.returncode, code, got.stderr)
             with self.assertRaisesRegex(ValueError, "required together"):
                 audit(*args(self.SPLITS, self.GRAPH), scored_trace_root_raw=raw)
+
+
+class ForbiddenDependenciesTests(unittest.TestCase):
+    HEADER = "scored_trace_id,forbidden_ancestor_trace_id"
+    SPLITS = [("train", "fit"), ("eval", "probe")]
+    GRAPH = [("train0", ""), ("eval0", ""), ("probe", "eval0"), ("refinement", "train0"),
+             ("a", "refinement"), ("b", "refinement"), ("fit", "a"), ("fit", "b")]
+
+    def check(self, pairs, graph=GRAPH, **kwargs):
+        raw, pin = manifest(self.HEADER, pairs)
+        return audit(*args(self.SPLITS, graph), forbidden_raw=raw, forbidden_pin=pin, **kwargs)
+
+    def test_transitive_refinement_wrong_despite_exact_raw_roots(self):
+        rr, rp = manifest("trace_id,root_trace_id", [("fit", "train0"), ("probe", "eval0")])
+        opts = dict(scored_trace_root_raw=rr, scored_trace_root_pin=rp)
+        self.assertTrue(audit(*args(self.SPLITS, self.GRAPH), **opts)["declared_ancestry_ready"])
+        out = self.check([("fit", "refinement")], graph=self.GRAPH[::-1], **opts)
+        self.assertTrue(out["declared_scored_trace_root_membership_holds"])
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["forbidden_dependency_violations"], [
+            {"scored_trace_id": "fit", "split": "train", "forbidden_ancestor_trace_id": "refinement",
+             "shortest_witness_path": ["fit", "a", "refinement"]}])
+        short = self.check([("fit", "refinement")], graph=self.GRAPH+[("fit", "refinement")])
+        self.assertEqual(short["forbidden_dependency_violations"][0]["shortest_witness_path"],
+                         ["fit", "refinement"])
+        clean = self.check([("probe", "refinement"), ("fit", "probe")])
+        self.assertTrue(clean["declared_ancestry_ready"])
+
+    def test_unresolved_or_invalid_policy_is_not_ready(self):
+        out = self.check([("a", "refinement"), ("fit", "unknown")])
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["forbidden_dependency_violations"], [])
+        self.assertEqual([(row["scored_trace_missing"], row["forbidden_ancestor_missing"])
+                          for row in out["forbidden_dependency_unresolved_pairs"]],
+                         [(True, False), (False, True)])
+        for pairs in ([], [("fit", "fit")], [("fit", "../bad")], [("fit", "a")]*2):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                self.check(pairs)
+        raw, pin = manifest(self.HEADER, [("fit", "refinement")])
+        with self.assertRaisesRegex(ValueError, "required together"):
+            audit(*args(self.SPLITS, self.GRAPH), forbidden_raw=raw)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            audit(*args(self.SPLITS, self.GRAPH), forbidden_raw=raw+b"\n", forbidden_pin=pin)
+
+    def test_exhaustive_small_dag_against_all_path_oracle(self):
+        from itertools import combinations, product
+        nodes = ("train0", "ref", "a", "fit")
+        edges = [(q, p) for p, q in combinations(nodes, 2)]
+        for mask in product((0, 1), repeat=len(edges)):
+            parents = {q: [p for on, (node, p) in zip(mask, edges) if on and node == q]
+                       for q in nodes}
+            graph = [("probe", "")] + [(q, p) for q in nodes for p in parents[q] or [""]]
+
+            def paths(node, target):
+                if node == target:
+                    return [[node]]
+                return [[node] + tail for p in parents[node] for tail in paths(p, target)]
+
+            out = self.check([("fit", t) for t in nodes[:-1]], graph)
+            expected = {t: min(paths("fit", t), key=lambda v: (len(v), v))
+                        for t in nodes[:-1] if paths("fit", t)}
+            got = {v["forbidden_ancestor_trace_id"]: v["shortest_witness_path"]
+                   for v in out["forbidden_dependency_violations"]}
+            self.assertEqual(got, expected)
+            self.assertEqual(out["declared_ancestry_ready"], not expected)
+
+    def test_cli_enforces_and_preserves_report_mode(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as directory:
+            sp, gp, p = (Path(directory) / n for n in ("s", "g", "forbidden"))
+            sr, ss, gr, gs = args(self.SPLITS, self.GRAPH)
+            sp.write_bytes(sr)
+            gp.write_bytes(gr)
+            cmd = [sys.executable, str(script), "--splits", str(sp), "--splits-sha256", ss,
+                   "--ancestry", str(gp), "--ancestry-sha256", gs]
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+            for forbidden, code, stale in (("probe", 0, False), ("refinement", 1, False),
+                                           ("unknown", 1, False), ("probe", 2, True)):
+                raw, pin = manifest(self.HEADER, [("fit", forbidden)])
+                p.write_bytes(raw)
+                out = subprocess.run([*cmd, "--forbidden-dependencies", str(p),
+                                      "--forbidden-dependencies-sha256", "0"*64 if stale else pin],
+                                     capture_output=True, text=True)
+                self.assertEqual(out.returncode, code, out.stderr)
