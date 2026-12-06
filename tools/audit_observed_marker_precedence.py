@@ -57,8 +57,11 @@ and declare rate_support=HARD_ALL_SUBSEGMENTS_IN_BRACKET. A bound only on
 the full span average is not enough. Each event is constrained from both
 anchors; an empty exact intersection invalidates the certificate. The
 tool does not establish that the clock stayed uninterrupted or that the
-declared hard bounds were calibrated. Rate and latency alternatives cannot
-be combined in one plan.
+declared hard bounds were calibrated. Plans may additionally freeze rate_clock_basis: opening_anchor_id,
+reference_unit, and endpoint_tick_units keyed by the two marker rows,
+plus closing_anchor_id exactly when bracketed. This checks independently
+declared names and units, not the physical simultaneity of either anchor.
+Rate and latency alternatives cannot be combined in one plan.
 
 The observation lists marker bits by row identity; the separate precedence
 receipt supplies declared before/after edges. This checks bytes and declared
@@ -236,7 +239,8 @@ def _shared_bracket(segments, span):
     }
 
 
-def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None, acquisition_pins=None):
+def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None,
+                   acquisition_pins=None, clock_basis=None):
     bracketed = closing is not None
     receipt_roles = [(anchor, " anchor_relation" + (" physical_event_sha256" if shared is not None else "")),
                      (rates, " closing_anchor_id rate_support" if bracketed else "")]
@@ -249,6 +253,11 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None, acqu
             _frozen_name(receipt[key])
         if type(receipt["endpoints"]) is not dict or set(receipt["endpoints"]) != set(names):
             raise ValueError("rate endpoint roster must match the frozen ordered pair")
+    if clock_basis is not None:
+        if (any(r["reference_unit"] != clock_basis["reference_unit"] for r, _ in receipt_roles)
+                or any(r["anchor_id"] != clock_basis["opening_anchor_id"] for r in (anchor, rates))
+                or (bracketed and closing["anchor_id"] != clock_basis["closing_anchor_id"])):
+            raise ValueError("rate reference unit or anchor differs from frozen clock basis")
     if anchor["anchor_relation"] != "EXACT_SIMULTANEOUS_ACQUISITION_ANCHOR":
         raise ValueError("rate bridge requires a declared exact simultaneous acquisition anchor")
     reference_span = None
@@ -298,6 +307,8 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None, acqu
                 _frozen_name(endpoint[key])
         if any(event[k] != bound[k] for k in _RATE_ROLE.split()):
             raise ValueError("rate endpoint acquisition/clock/unit identities differ")
+        if clock_basis is not None and event["tick_unit"] != clock_basis["endpoint_tick_units"][row]:
+            raise ValueError("rate endpoint tick unit differs from frozen clock basis")
         if event["clock_epoch"] != epochs[row]:
             raise ValueError("rate endpoint clock epoch differs from frozen row epoch")
         min_rate, max_rate, max_span = map(_tick, (bound["min_rate"], bound["max_rate"],
@@ -568,10 +579,12 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
         bracketed = type(timing) is dict and "closing_anchor_sha256" in timing
         shared_mode = type(timing) is dict and "shared_span_sha256" in timing
+        basis_scoped = type(timing) is dict and "rate_clock_basis" in timing
         _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256" +
                 (" closing_anchor_sha256" if bracketed else "") +
                 (" shared_span_sha256" if shared_mode else "") +
-                (" endpoint_acquisitions" if crosswalk else ""))
+                (" endpoint_acquisitions" if crosswalk else "") +
+                (" rate_clock_basis" if basis_scoped else ""))
         if shared_mode != (shared_span_raw is not None) or (shared_mode and not bracketed):
             raise ValueError("shared span requires matching frozen pin, receipt and both anchors")
         if bracketed != (closing_anchor_raw is not None):
@@ -601,8 +614,20 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         closing = _open(closing_anchor_raw, closing_pin) if bracketed else None
         shared = _open(shared_span_raw, shared_pin) if shared_mode else None
         acquisitions = _endpoint_acquisition_pins(timing, names)
+        clock_basis = timing.get("rate_clock_basis")
+        if basis_scoped:
+            _schema(clock_basis, "opening_anchor_id reference_unit endpoint_tick_units" +
+                    (" closing_anchor_id" if bracketed else ""))
+            fields = ("opening_anchor_id", "reference_unit") + (("closing_anchor_id",) if bracketed else ())
+            for key in fields:
+                _frozen_name(clock_basis[key])
+            units = clock_basis["endpoint_tick_units"]
+            if type(units) is not dict or set(units) != set(names):
+                raise ValueError("frozen rate tick-unit map must cover both marker rows")
+            for unit in units.values():
+                _frozen_name(unit)
         lo, hi, event_intervals, detail = _rate_interval(anchor, rates, names, epochs,
-                                                        closing, shared, acquisitions)
+                                                        closing, shared, acquisitions, clock_basis)
         if (any(_digest(r["context_sha256"]) != scope for r in (anchor, rates)) or
                 any(anchor[k] != rates[k] for k in ("anchor_id", "reference_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_RATE_DOMAIN_MISMATCH"}
@@ -624,6 +649,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         }
         if crosswalk:
             report["rate_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
+        if basis_scoped:
+            report["rate_bridge"]["frozen_rate_clock_basis"] = clock_basis
         if bracketed:
             report["rate_bridge"].update(
                 closing_anchor_id=closing["anchor_id"],
