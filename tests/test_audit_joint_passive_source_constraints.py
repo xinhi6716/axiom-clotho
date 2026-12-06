@@ -14,6 +14,7 @@ from tools import audit_joint_passive_source_constraints as audit
 
 IDS = (("a"*64), ("b"*64), ("c"*64))
 ROWS = ([1, 1, 0], [0, 1, 1], [1, 0, 1])
+FAMILIES = tuple(c*64 for c in "def")
 
 
 def packet(value):
@@ -34,6 +35,25 @@ def case():
     r = {"context_sha256": p["context_sha256"],
          "observations": {k: {"signed_row": list(row), "bounds": ["-1/2", "1/2"]}
                           for k, row in zip(IDS, ROWS)}}
+    return p, r
+
+
+def repeated_family_case():
+    p, r = case()
+    new_id = "1"*64
+    rows = dict(zip((*IDS, new_id), ([1, 0], [1, 0], [0, 1], [1, -1])))
+    p["primitives"] = [{"name": name, "bounds": [0, 1]} for name in "xy"]
+    p["receipt_rows"] = rows
+    p["target"] = {"signed_row": [-1, -1], "observed": -1,
+                   "independent_residual_bounds": [0, 0]}
+    p["family_fault_policy"] = {
+        "max_faulty_families": 1,
+        "receipt_families": {IDS[0]: FAMILIES[0], IDS[1]: FAMILIES[0],
+                             IDS[2]: FAMILIES[1], new_id: None},
+    }
+    bands = (["3/4", 1], ["3/4", 1], ["1/2", 1], ["-1/4", "1/4"])
+    r["observations"] = {key: {"signed_row": row, "bounds": band}
+                         for (key, row), band in zip(rows.items(), bands)}
     return p, r
 
 
@@ -128,6 +148,97 @@ class JointPassiveAudit(unittest.TestCase):
         p, r = case()
         p["primitives"] += p["primitives"]
         with self.assertRaisesRegex(ValueError, "one to four"):
+            run(p, r)
+
+    def test_fault_budget_counts_physical_families_not_retranscribed_rows(self):
+        p, r = repeated_family_case()
+        robust = run(p, r)
+        self.assertEqual(robust["status"], "HOLD")
+        self.assertEqual(robust["contrast_bounds"], ["-1/4", "1"])
+        self.assertEqual(robust["contrast_width"], "5/4")
+        self.assertEqual(robust["witness_hi"], {"x": "1/4", "y": "1/2"})
+        self.assertEqual(robust["witness_hi_dropped_family_sha256"], [FAMILIES[0]])
+        self.assertEqual(robust["family_fault_evidence"]["feasible_drop_sets"], 2)
+        self.assertEqual([branch["contrast_bounds"] for branch in
+                          robust["family_fault_evidence"]["drop_sets"]],
+                         [["-1/4", "1"], ["1/4", "1"]])
+
+        # This externally wrong grouping can certify the wrong robust claim.
+        p["family_fault_policy"]["receipt_families"][IDS[1]] = FAMILIES[2]
+        naive = run(p, r)
+        self.assertEqual(naive["status"], "PASS")
+        self.assertEqual(naive["contrast_bounds"], ["1/4", "1"])
+
+    def test_grouped_solver_matches_analytic_families(self):
+        p, r = repeated_family_case()
+        for a, b, d in product(range(5), repeat=3):
+            a, b, d = (Fraction(v, 4) for v in (a, b, d))
+            for k in IDS[:2]:
+                r["observations"][k]["bounds"] = [str(a), 1]
+            r["observations"][IDS[2]]["bounds"] = [str(b), 1]
+            r["observations"]["1"*64]["bounds"] = [str(-d), str(d)]
+            f = lambda q: q + max(0, q-d)
+            lower = min(f(a), f(b))-1
+            actual = run(p, r)
+            self.assertEqual(actual["contrast_bounds"], [str(lower), "1"])
+            self.assertEqual(actual["contrast_components"], [[str(lower), "1"]])
+            self.assertEqual(actual["direction"], "POSITIVE" if lower > 0 else None)
+
+    def test_signed_union_keeps_gaps_and_closed_touching_boundaries(self):
+        p, r = case()
+        p["primitives"] = [{"name": "x", "bounds": [-2, 2]}]
+        p["receipt_rows"] = {key: [1] for key in IDS}
+        p["target"] = {"signed_row": [1], "observed": 0,
+                       "independent_residual_bounds": [0, 0]}
+        p["family_fault_policy"] = {"max_faulty_families": 1,
+            "receipt_families": dict(zip(IDS, (*FAMILIES[:2], None)))}
+        r["observations"] = {key: {"signed_row": [1], "bounds": band}
+                             for key, band in zip(IDS, ([-2, -1], [1, 2], [-2, 2]))}
+        out = run(p, r)
+        self.assertEqual(out["contrast_components"], [["-2", "-1"], ["1", "2"]])
+        self.assertEqual(out["reason"], "DIRECTION_VARIES_BY_FAMILY")
+        r["observations"][IDS[0]]["bounds"] = [-2, 0]
+        r["observations"][IDS[1]]["bounds"] = [0, 2]
+        out = run(p, r)
+        self.assertEqual(out["contrast_components"], [["-2", "2"]])
+        self.assertEqual(out["reason"], "ZERO_NOT_EXCLUDED")
+        # A contradictory protected row cannot be removed.
+        r["observations"][IDS[2]]["bounds"] = [3, 4]
+        out = run(p, r)
+        self.assertEqual(out["reason"], "EMPTY_FEASIBLE_SET")
+        self.assertEqual(out["family_fault_evidence"]["feasible_drop_sets"], 0)
+        self.assertNotIn("direction", out)
+        self.assertNotIn("coupled_error_bounds", out)
+
+    def test_maximal_drop_sets_cover_smaller_fault_counts(self):
+        p, r = case()
+        legacy = run(p, r)
+        p["family_fault_policy"] = {"max_faulty_families": 0,
+                                    "receipt_families": dict(zip(IDS, FAMILIES))}
+        self.assertEqual(run(p, r)["contrast_bounds"], legacy["contrast_bounds"])
+        p["family_fault_policy"]["max_faulty_families"] = 2
+        out = run(p, r)
+        self.assertEqual(out["coupled_error_bounds"], ["-1", "1"])
+        self.assertEqual(out["contrast_components"], [["-3/16", "31/16"]])
+        self.assertEqual(out["family_fault_evidence"]["feasible_drop_sets"], 3)
+        self.assertTrue(all(len(x["dropped_family_sha256"]) == 2
+                            for x in out["family_fault_evidence"]["drop_sets"]))
+
+    def test_group_policy_rejects_unfrozen_roster_and_never_waives_missing_receipt(self):
+        p, r = repeated_family_case()
+        del r["observations"][IDS[0]]
+        self.assertEqual(run(p, r)["reason"], "FROZEN_RECEIPTS_MISMATCH")
+        policy = p["family_fault_policy"]
+        for limit in (True, -1, 3):
+            policy["max_faulty_families"] = limit
+            with self.assertRaisesRegex(ValueError, "family-fault budget"):
+                run(p, r)
+        policy["max_faulty_families"] = 1
+        policy["receipt_families"][IDS[0]] = IDS[1]
+        with self.assertRaisesRegex(ValueError, "family identity aliases"):
+            run(p, r)
+        del policy["receipt_families"][IDS[0]]
+        with self.assertRaisesRegex(ValueError, "family roster"):
             run(p, r)
 
     def test_cli_verifies_both_files_and_uses_distinct_exit_codes(self):

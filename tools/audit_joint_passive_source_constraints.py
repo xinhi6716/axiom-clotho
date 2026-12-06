@@ -6,6 +6,16 @@ boxes and signed receipt rows. Receipt bands intersect those boxes; there is
 no covariance model and no inference of independence between constrained
 primitives. The residual is an independently bounded additive error. All
 bounds are closed; a zero endpoint cannot certify a nonzero direction.
+An optional plan's family_fault_policy has max_faulty_families and
+receipt_families (each planned receipt digest maps to a declared family
+digest, or null for a protected row). It permits dropping every row from
+up to that many declared families as a single joint fault. The union over
+maximal drop sets suffices because removing additional constraints can
+only expand feasibility. Neither the family assignments nor the budget
+are inferred or verified to describe actual physical sources. In this mode
+vertices counts distinct points across the branch vertex lists, not the
+vertices of a convexification. contrast_components preserves exact gaps;
+contrast_bounds and contrast_width describe only the overall enclosure.
 
 A nonempty bounded polytope has vertices even when its affine dimension is
 lower than the number of coordinates. At each vertex the active normals
@@ -34,6 +44,7 @@ else:
 MAX_BYTES = 32768
 MAX_DIMENSION = 4
 MAX_RECEIPTS = 6
+MAX_FAMILY_FAULTS = 2
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
@@ -111,12 +122,92 @@ def _vertices(bands, dimension):
     return vertices
 
 
+def _fault_policy(policy, expected, forbidden):
+    _schema(policy, "max_faulty_families receipt_families")
+    limit = policy["max_faulty_families"]
+    roster = policy["receipt_families"]
+    if type(roster) is not dict or roster.keys() != expected.keys():
+        raise ValueError("family roster must name exactly the frozen receipt IDs")
+    memberships = {key: None if value is None else _digest(value)
+                   for key, value in roster.items()}
+    families = sorted({value for value in memberships.values() if value is not None})
+    if forbidden.intersection(families):
+        raise ValueError("family identity aliases a declaration or receipt role")
+    if type(limit) is not int or not 0 <= limit <= min(MAX_FAMILY_FAULTS, len(families)):
+        raise ValueError("invalid capped family-fault budget")
+    return limit, memberships, families
+
+
+def _closed_union(intervals):
+    merged = []
+    for lo, hi in sorted(intervals):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _fault_bounds(result, names, box, actual, objective, observed, residual, policy):
+    limit, memberships, families = policy
+    lower, upper, intervals, branches, vertices = [], [], [], [], set()
+    for dropped in combinations(families, limit):
+        points = _vertices(box + [actual[k] for k in sorted(actual)
+                                  if memberships[k] not in dropped], len(names))
+        branch = {"dropped_family_sha256": list(dropped), "vertices": len(points)}
+        branches.append(branch)
+        if not points:
+            continue
+        vertices.update(points)
+        scored = [(_dot(objective, point), point) for point in points]
+        lo, witness_lo = min(scored)
+        hi, witness_hi = max(scored)
+        interval = (observed-hi-residual[1], observed-lo-residual[0])
+        budget(lo, hi, *interval)
+        intervals.append(interval)
+        branch["coupled_error_bounds"] = list(map(str, (lo, hi)))
+        branch["contrast_bounds"] = list(map(str, interval))
+        lower.append((lo, witness_lo, dropped))
+        upper.append((hi, witness_hi, dropped))
+    result = {**result, "family_fault_evidence": {
+        "max_faulty_families": limit, "drop_sets": branches,
+        "feasible_drop_sets": len(intervals),
+    }}
+    if not intervals:
+        return {**result, "status": "HOLD", "reason": "EMPTY_FEASIBLE_SET"}
+    lo, witness_lo, drop_lo = min(lower)
+    hi, witness_hi, drop_hi = max(upper)
+    components = _closed_union(intervals)
+    contrast_lo, contrast_hi = components[0][0], components[-1][1]
+    width = contrast_hi-contrast_lo
+    budget(width)
+    direction = ("POSITIVE" if contrast_lo > 0 else
+                 "NEGATIVE" if contrast_hi < 0 else None)
+    if direction is None:
+        reason = ("ZERO_NOT_EXCLUDED" if any(a <= 0 <= b for a, b in components)
+                  else "DIRECTION_VARIES_BY_FAMILY")
+    else:
+        reason = "STRICT_DIRECTION_CERTIFIED"
+    return {**result, "status": "PASS" if direction else "HOLD",
+            "reason": reason, "direction": direction, "vertices": len(vertices),
+            "coupled_error_bounds": list(map(str, (lo, hi))),
+            "contrast_bounds": list(map(str, (contrast_lo, contrast_hi))),
+            "contrast_width": str(width),
+            "contrast_components": [list(map(str, component)) for component in components],
+            "witness_lo": dict(zip(names, map(str, witness_lo))),
+            "witness_hi": dict(zip(names, map(str, witness_hi))),
+            "witness_lo_dropped_family_sha256": list(drop_lo),
+            "witness_hi_dropped_family_sha256": list(drop_hi)}
+
+
 def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     if _digest(plan_sha) == _digest(receipt_sha):
         raise ValueError("plan and receipt must have distinct byte identities")
     plan = _open(plan_raw, plan_sha)
     receipt = _open(receipt_raw, receipt_sha)
-    _schema(plan, "context_sha256 primitives receipt_rows target")
+    grouped = type(plan) is dict and "family_fault_policy" in plan
+    _schema(plan, "context_sha256 primitives receipt_rows target"
+            + (" family_fault_policy" if grouped else ""))
     _schema(receipt, "context_sha256 observations")
     context = _digest(plan["context_sha256"])
     if context in {plan_sha, receipt_sha}:
@@ -152,6 +243,10 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     if forbidden.intersection(expected.keys() | actual.keys()):
         raise ValueError("receipt identity aliases a declaration role")
 
+    policy = (_fault_policy(plan["family_fault_policy"], expected,
+                            forbidden | expected.keys() | actual.keys())
+              if grouped else None)
+
     target = plan["target"]
     _schema(target, "signed_row observed independent_residual_bounds")
     objective = _vector(target["signed_row"], dimension)
@@ -167,6 +262,10 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
         return {**result, "status": "HOLD", "reason": "FROZEN_RECEIPTS_MISMATCH",
                 "context_matches": observed_context == context, "missing": missing,
                 "unexpected": unexpected, "signed_row_mismatches": changed}
+
+    if grouped:
+        return _fault_bounds(result, names, box, actual, objective, observed,
+                             (residual_lo, residual_hi), policy)
 
     points = _vertices(box + [actual[k] for k in sorted(actual)], dimension)
     if not points:
