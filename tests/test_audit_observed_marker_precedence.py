@@ -131,7 +131,97 @@ def bracketed(inputs, records):
                      closing_anchor_raw=closing)
 
 
+def quant_fixture(codes=(3, 2), widths=(2, 4), phases=(0, 0), edges=()):
+    inputs, _ = timing_fixture(edges=edges)
+    fields = dict(context_sha256=SCOPE, physical_reference_sha256="d"*64, reference_unit="s")
+    events, certs = {}, {}
+    for i, (row, epoch) in enumerate((("r0", "x"), ("r2", "y"))):
+        role = dict(event_semantics="ACQUISITION_START", acquisition_id="acq-"+row,
+                    clock_epoch=epoch, clock_domain="clock-"+epoch)
+        events[row] = dict(role, code=str(codes[i]))
+        certs[row] = dict(role, semantics="EXACT_FLOOR_LEFT_CLOSED_RIGHT_OPEN",
+                          phase=str(phases[i]), width=str(widths[i]), first_code="-2", last_code="20")
+    return inputs, [dict(fields, endpoints=events), dict(fields, endpoints=certs)]
+
+
+def quant_bytes(inputs, records):
+    eraw, epin = pin(records[0])
+    qraw, qpin = pin(records[1])
+    inputs[0]["quantization_bridge"] = dict(endpoint_order=["r0", "r2"],
+                                          quantized_events_sha256=epin,
+                                          quantizer_certificates_sha256=qpin)
+    return [v for doc in inputs for v in pin(doc)], eraw, qraw
+
+
+def quantized(inputs, records):
+    args, eraw, qraw = quant_bytes(inputs, records)
+    return app.audit(*args, quantized_events_raw=eraw, quantizer_certificates_raw=qraw)
+
+
 class TestObservedPrecedence(unittest.TestCase):
+    def test_quantized_touching_excluded_boundary_and_graph_conflict(self):
+        out = quantized(*quant_fixture())
+        q = out["quantization_bridge"]
+        self.assertEqual(q["physical_cells"], {
+            "r0": {"bounds": ["6", "8"], "closed": [True, False]},
+            "r2": {"bounds": ["8", "12"], "closed": [True, False]}})
+        self.assertEqual(q["acquisition_b_minus_a"], {"bounds": ["0", "6"], "closed": [False, False]})
+        self.assertEqual(out["certified_class"], "A_FIRST")
+        contradictory = quantized(*quant_fixture(edges=[("r2", "r0")]))
+        self.assertEqual((contradictory["status"], contradictory["reason"]), ("HOLD", "CYCLIC_PRECEDENCE"))
+        reverse = quantized(*quant_fixture(codes=(2, 3), widths=(4, 2)))
+        self.assertEqual(reverse["certified_class"], "B_FIRST")
+        overlap = quantized(*quant_fixture(codes=(3, 1)))
+        self.assertIsNone(overlap["certified_class"])
+        self.assertEqual(overlap["possible_classes"], ["A_FIRST", "B_FIRST"])
+
+    def test_quantized_rational_roles_bounds_and_missing_receipts(self):
+        inputs, records = quant_fixture(codes=(0, -1), widths=("1/3", "1/2"),
+                                        phases=("1/6", "1/6"))
+        out = quantized(inputs, records)
+        self.assertEqual(out["quantization_bridge"]["acquisition_b_minus_a"],
+                         {"bounds": ["-5/6", "0"], "closed": [False, False]})
+        args, eraw, qraw = quant_bytes(inputs, records)
+        with self.assertRaisesRegex(ValueError, "both frozen"):
+            app.audit(*args, quantized_events_raw=eraw)
+        with self.assertRaisesRegex(ValueError, "externally pinned"):
+            app.audit(*args, quantized_events_raw=eraw, quantizer_certificates_raw=qraw+b" ")
+        for side, field, value, reason in (
+            (1, "semantics", "NEAREST", "half-open"), (1, "width", "0", "positive"),
+            (1, "first_code", "1", "certified scope"), (0, "code", "0.0", "integer"),
+            (0, "clock_domain", "wrong", "target role"), (1, "acquisition_id", "wrong", "target role"),
+        ):
+            mutated = deepcopy(records)
+            mutated[side]["endpoints"]["r0"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                quantized(deepcopy(inputs), mutated)
+        mutated = deepcopy(records)
+        mutated[1]["physical_reference_sha256"] = "e"*64
+        with self.assertRaisesRegex(ValueError, "reference domain"):
+            quantized(deepcopy(inputs), mutated)
+        inputs[0]["rate_bridge"] = {}
+        with self.assertRaisesRegex(ValueError, "not multiple"):
+            quantized(inputs, records)
+
+    def test_quantized_exact_frozen_floor_replay(self):
+        raw = raw_bad = edge = edge_bad = closed = open_calls = open_bad = 0
+        for qa, qb, pa, pb, ta, tb in product((2, 4), (2, 4), (0, 1), (0, 1), range(16), range(16)):
+            ka, kb = (ta-pa)//qa, (tb-pb)//qb
+            a, b = pa+ka*qa, pb+kb*qb
+            truth = (tb>ta)-(tb<ta)
+            r, e = (kb>ka)-(kb<ka), (b>a)-(b<a)
+            raw += bool(r)
+            raw_bad += bool(r and r != truth)
+            edge += bool(e)
+            edge_bad += bool(e and e != truth)
+            closed += b>a+qa or b+qb<a
+            out = quantized(*quant_fixture(codes=(ka, kb), widths=(qa, qb), phases=(pa, pb)))
+            inferred = {"A_FIRST": 1, "B_FIRST": -1, None: 0}[out["certified_class"]]
+            open_calls += bool(inferred)
+            open_bad += bool(inferred and inferred != truth)
+        self.assertEqual((raw, raw_bad, edge, edge_bad, closed, open_calls, open_bad),
+                         (3482, 452, 3788, 242, 2472, 2976, 0))
+
     def test_equal_time_no_order_and_declared_anchor(self):
         raw = fixture()
         self.assertEqual(audit(raw)["possible_classes"], ["A_FIRST", "B_FIRST"])

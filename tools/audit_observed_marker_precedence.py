@@ -62,6 +62,15 @@ with closed positive bounds. Opening and closing receipts each declare their
 distinct physical_event_sha256, joined to the span receipt in fixed order
 and context. Exact tight difference and witnesses use the same unknown T for
 both clocks. The digests bind declarations, not physical clock calibration.
+Optional plan.quantization_bridge freezes an ordered cross-epoch row pair
+and two separately pinned receipts for acquisition-start codes and exact
+floor-transfer certificates on one declared physical reference. Each
+certificate is scoped to named epoch, domain, acquisition and code range;
+it must describe an exact floor with no extra uncertainty, not nominal
+resolution or presentation rounding. The physical cells are left-closed
+and right-open, hence both difference endpoints are excluded. Touching
+exclusive zero can prove strict order but is not a positive minimum lag.
+This verifies conditional evidence and does not attest instrument behavior.
 """
 
 import argparse
@@ -280,9 +289,59 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None):
     return b[0]-a[1], b[1]-a[0], [a[:2], b[:2]], {}
 
 
+_QUANT_ROLE = "event_semantics acquisition_id clock_epoch clock_domain"
+_FLOOR = "EXACT_FLOOR_LEFT_CLOSED_RIGHT_OPEN"
+_CODE = re.compile(r"-?[0-9]{1,36}\Z")
+
+
+def _code(value):
+    if type(value) is not str or not _CODE.fullmatch(value):
+        raise ValueError("expected bounded integer quantizer code")
+    return int(value)
+
+
+def _quantized_bins(events, certificates, names, epochs, scope):
+    for receipt in (events, certificates):
+        _schema(receipt, "context_sha256 physical_reference_sha256 reference_unit endpoints")
+        if _digest(receipt["context_sha256"]) != scope:
+            raise ValueError("quantizer evidence scope mismatch")
+        _digest(receipt["physical_reference_sha256"])
+        _frozen_name(receipt["reference_unit"])
+        if type(receipt["endpoints"]) is not dict or set(receipt["endpoints"]) != set(names):
+            raise ValueError("quantizer endpoint roster mismatch")
+    if any(events[k] != certificates[k] for k in ("physical_reference_sha256", "reference_unit")):
+        raise ValueError("quantizer evidence reference domain mismatch")
+    if events["physical_reference_sha256"] == scope:
+        raise ValueError("quantizer physical reference needs a distinct identity")
+    bins, acquisitions = [], set()
+    for row in names:
+        event, cert = (receipt["endpoints"][row] for receipt in (events, certificates))
+        _schema(event, _QUANT_ROLE + " code")
+        _schema(cert, _QUANT_ROLE + " semantics phase width first_code last_code")
+        for field in _QUANT_ROLE.split():
+            if _frozen_name(event[field]) != _frozen_name(cert[field]):
+                raise ValueError("quantizer target role mismatch")
+        if event["event_semantics"] != "ACQUISITION_START" or event["clock_epoch"] != epochs[row]:
+            raise ValueError("quantizer requires acquisition start in its frozen epoch")
+        if cert["semantics"] != _FLOOR:
+            raise ValueError("quantizer requires exact floor with half-open cells")
+        n = _code(event["code"])
+        if not _code(cert["first_code"]) <= n <= _code(cert["last_code"]):
+            raise ValueError("quantizer code lies outside the certified scope")
+        phase, width = (_tick(cert[k]) for k in ("phase", "width"))
+        if width <= 0:
+            raise ValueError("quantizer width must be positive")
+        bins.append((phase + n*width, phase + (n+1)*width))
+        acquisitions.add(event["acquisition_id"])
+    if len(acquisitions) != 2:
+        raise ValueError("quantizer endpoints require distinct acquisitions")
+    return bins
+
+
 def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, precedence_sha,
           *, host_receipts_raw=None, latency_bounds_raw=None,
-          acquisition_anchor_raw=None, effective_rates_raw=None, closing_anchor_raw=None, shared_span_raw=None):
+          acquisition_anchor_raw=None, effective_rates_raw=None, closing_anchor_raw=None, shared_span_raw=None,
+          quantized_events_raw=None, quantizer_certificates_raw=None):
     pins = {_digest(p) for p in (plan_sha, markers_sha, precedence_sha)}
     if len(pins) != 3:
         raise ValueError("plan, markers and precedence need independent byte identities")
@@ -292,8 +351,16 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     bridge_mode = type(plan) is dict and "epoch_bridge_source_sha256" in plan
     timing_mode = type(plan) is dict and "latency_bridge" in plan
     rate_mode = type(plan) is dict and "rate_bridge" in plan
+    quant_mode = type(plan) is dict and "quantization_bridge" in plan
     if timing_mode and rate_mode:
         raise ValueError("choose either latency or rate bridge, not both")
+    if sum((timing_mode, rate_mode, quant_mode)) > 1:
+        raise ValueError("choose either latency or rate bridge, or quantization, not multiple")
+    if quant_mode and not epochs_mode:
+        raise ValueError("a quantization bridge requires explicit row epochs")
+    if (quant_mode != (quantized_events_raw is not None)
+            or quant_mode != (quantizer_certificates_raw is not None)):
+        raise ValueError("quantization bridge needs both frozen quantizer receipts, or neither")
     if rate_mode and not epochs_mode:
         raise ValueError("a rate bridge requires explicit row epochs")
     if rate_mode != (acquisition_anchor_raw is not None) or rate_mode != (effective_rates_raw is not None):
@@ -310,7 +377,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             + (" row_epochs" if epochs_mode else "")
             + (" epoch_bridge_source_sha256" if bridge_mode else "")
             + (" latency_bridge" if timing_mode else "")
-            + (" rate_bridge" if rate_mode else ""))
+            + (" rate_bridge" if rate_mode else "")
+            + (" quantization_bridge" if quant_mode else ""))
     _schema(markers, "context_sha256 marker_bits")
     _schema(order, "context_sha256 precedence_source_sha256 edges"
             + (" epoch_bridge_source_sha256 bridge_edges" if bridge_mode else ""))
@@ -483,6 +551,43 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                 )
             else:
                 report["rate_bridge"]["reference_span"] = str(_tick(closing["reference_span"]))
+    if quant_mode:
+        qplan = plan["quantization_bridge"]
+        _schema(qplan, "endpoint_order quantized_events_sha256 quantizer_certificates_sha256")
+        epin, qpin = (_digest(qplan[k]) for k in ("quantized_events_sha256",
+                                                "quantizer_certificates_sha256"))
+        if epin == qpin or {epin, qpin} & (pins | {scope, source, bridge_source}):
+            raise ValueError("quantizer receipts must have independent byte identities")
+        names = qplan["endpoint_order"]
+        if (type(names) is not list or len(names) != 2 or
+                _frozen_name(names[0]) == _frozen_name(names[1])):
+            raise ValueError("quantization bridge needs a distinct ordered endpoint pair")
+        a, b = names
+        if any(k not in rows or k not in epochs for k in names) or epochs[a] == epochs[b]:
+            return {**report, "status": "HOLD", "reason": "PRECEDENCE_EDGE_ROLE_MISMATCH"}
+        if len(edges) + len(bridges) >= MAX_EDGES:
+            raise ValueError("invalid bounded edge roster")
+        events, certs = _open(quantized_events_raw, epin), _open(quantizer_certificates_raw, qpin)
+        reference = events.get("physical_reference_sha256") if type(events) is dict else None
+        if _digest(reference) in pins | {scope, source, bridge_source, epin, qpin}:
+            raise ValueError("quantizer physical reference must have a distinct identity")
+        ia, ib = _quantized_bins(events, certs, names, epochs, scope)
+        lo, hi = ib[0]-ia[1], ib[1]-ia[0]
+        # The endpoints of the difference are both excluded. Zero at an
+        # excluded boundary gives strict order, not a positive minimum gap.
+        if lo >= 0:
+            timing_pair = (a, b)
+        elif hi <= 0:
+            timing_pair = (b, a)
+        report["quantization_bridge"] = {
+            "quantized_events_sha256": epin, "quantizer_certificates_sha256": qpin,
+            "endpoint_order": names, "physical_reference_sha256": reference,
+            "reference_unit": events["reference_unit"],
+            "physical_cells": {k: {"bounds": list(map(str, interval)), "closed": [True, False]}
+                               for k, interval in zip(names, (ia, ib))},
+            "acquisition_b_minus_a": {"bounds": [str(lo), str(hi)], "closed": [False, False]},
+            "strict_edge": list(timing_pair) if timing_pair is not None else None,
+        }
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}
@@ -589,6 +694,8 @@ def main(argv=None):
     parser.add_argument("--effective-rates", type=Path)
     parser.add_argument("--closing-anchor", type=Path)
     parser.add_argument("--shared-span", type=Path)
+    parser.add_argument("--quantized-events", type=Path)
+    parser.add_argument("--quantizer-certificates", type=Path)
     args = parser.parse_args(argv)
     try:
         entries = []
@@ -597,7 +704,7 @@ def main(argv=None):
                 entries.extend((stream.read(MAX_BYTES+1), getattr(args, role + "_sha256")))
         optional = {}
         for role in ("host_receipts", "latency_bounds", "acquisition_anchor", "effective_rates",
-                     "closing_anchor", "shared_span"):
+                     "closing_anchor", "shared_span", "quantized_events", "quantizer_certificates"):
             path = getattr(args, role)
             if path is not None:
                 with path.open("rb") as stream:
