@@ -83,7 +83,11 @@ extracted point bytes cannot establish that native amount. Missing or
 different counts prevent that call from contributing coverage.
 If the projection is absent, clean distinct point captures for the same
 frozen invocation and attempt can still disprove a declared smaller
-native-return count. They give a lower bound only: agreement does not
+native-return count. When the frozen ordinal policy applies, a clean capture
+at zero-based position k can also disprove a native count below k+1 even if
+earlier captures are absent. The ordinal conflict is reported separately only
+if the distinct-capture count does not already contradict the declaration.
+These are lower bounds only: agreement does not
 prove cardinality, fill the missing response, or earn coverage. Independently,
 a successful same-attempt native result cannot be reconciled with this plan
 if its declared count exceeds the frozen request's available span, even
@@ -570,6 +574,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     return_count_mismatches = []
     return_count_lower_bound_conflicts = []
     return_count_upper_bound_conflicts = []
+    return_count_ordinal_extent_conflicts = []
     needs_invoked_request = "require_invoked_request" in declared
     needs_return_count = "require_native_return_count" in declared
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
@@ -681,6 +686,12 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     captured_lower_bound = len(points.get(call, {}))
                     if native_count < captured_lower_bound:
                         return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
+                    elif "require_point_ordinals" in declared:
+                        captured_extent = 1 + max(
+                            (ordinal for ordinal, _, _ in ordinals.get(call, ())), default=-1)
+                        if native_count < captured_extent:
+                            return_count_ordinal_extent_conflicts.append(
+                                [call, captured_extent, native_count])
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -729,6 +740,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         details["native_return_count_mismatches"] = return_count_mismatches
         details["native_return_count_lower_bound_conflicts"] = return_count_lower_bound_conflicts
         details["native_return_count_upper_bound_conflicts"] = return_count_upper_bound_conflicts
+        if "require_point_ordinals" in declared:
+            details["native_return_count_ordinal_extent_conflicts"] = return_count_ordinal_extent_conflicts
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_NATIVE_RETURN_COUNT_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
