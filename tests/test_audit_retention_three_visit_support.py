@@ -24,6 +24,20 @@ def payload(n=4, marginals=(2, 2, 2), pairs=(1, 1, 1)):
     }
 
 
+def bounded_payload(n, marginals, adjacent, bounds):
+    data = payload(n, marginals)
+    del data["pair_success_01_02_12"]
+    data["pair_success_01_12"] = list(adjacent)
+    data["pair_success_02_interval"] = {
+        "cohort_id": data["cohort_id"],
+        "visits": [data["visits"][0], data["visits"][2]],
+        "same_complete_cohort": True,
+        "lower_inclusive": bounds[0],
+        "upper_inclusive": bounds[1],
+    }
+    return data
+
+
 def observations(roster):
     return (
         tuple(sum(row[i] for row in roster) for i in range(3)),
@@ -67,6 +81,76 @@ class ThreeVisitSupportTest(unittest.TestCase):
                               for _ in range(count)]
                     self.assertEqual(len(roster), n)
                     self.assertEqual(observations(roster), (candidate[:3], candidate[3:]))
+
+    def test_bounded_ac_oracle_and_singleton_legacy_parity(self):
+        checked = 0
+        for n in range(1, 6):
+            groups = {}
+            for roster in combinations_with_replacement(PATTERNS, n):
+                margins, (ab, ac, bc) = observations(roster)
+                groups.setdefault((margins, ab, bc), set()).add((ac, roster.count((1, 1, 1))))
+            for (margins, ab, bc), ac_t_pairs in groups.items():
+                for p, q in combinations_with_replacement(range(n + 1), 2):
+                    checked += 1
+                    expected = {t for ac, t in ac_t_pairs if p <= ac <= q}
+                    data = bounded_payload(n, margins, (ab, bc), (p, q))
+                    if not expected:
+                        with self.assertRaisesRegex(ValueError, "counts conflict"):
+                            support.audit(data)
+                        continue
+                    result = support.audit(data)
+                    lower, upper = min(expected), max(expected)
+                    self.assertEqual(result["triple_success_count"],
+                                     {"lower_inclusive": lower, "upper_inclusive": upper})
+                    self.assertEqual(set(range(lower, upper + 1)), expected)
+                    for side, t in (("lower", lower), ("upper", upper)):
+                        witness = result["endpoint_witnesses"][side]
+                        self.assertTrue(all(count >= 0 for count in witness.values()))
+                        rows = [tuple(map(int, code)) for code, count in witness.items()
+                                for _ in range(count)]
+                        self.assertEqual(len(rows), n)
+                        em, (eab, eac, ebc) = observations(rows)
+                        self.assertEqual((em, eab, ebc, witness["111"]), (margins, ab, bc, t))
+                        self.assertLessEqual(p, eac)
+                        self.assertLessEqual(eac, q)
+                    self.assertEqual(result.pop("pair_success_02_interval"),
+                                     data["pair_success_02_interval"])
+                    if p == q:
+                        self.assertEqual(result, support.audit(payload(n, margins, (ab, p, bc))))
+        self.assertEqual(checked, 16913)
+
+    def test_ac_bounds_can_identify_interior_or_retain_both_parity_endpoints(self):
+        ambiguous = bounded_payload(4, (3, 2, 3), (1, 1), (2, 3))
+        self.assertEqual(support.audit(ambiguous)["triple_success_count"],
+                         {"lower_inclusive": 0, "upper_inclusive": 1})
+        clipped = bounded_payload(4, (3, 2, 3), (1, 1), (3, 4))
+        self.assertEqual(support.audit(clipped)["triple_success_count"],
+                         {"lower_inclusive": 1, "upper_inclusive": 1})
+        interior = bounded_payload(3, (2, 1, 2), (1, 1), (0, 3))
+        self.assertEqual(support.audit(interior)["triple_success_count"],
+                         {"lower_inclusive": 1, "upper_inclusive": 1})
+
+    def test_bounded_ac_rejects_wrong_scope_and_adjacent_counts(self):
+        def make():
+            return bounded_payload(4, (3, 2, 3), (1, 1), (2, 3))
+        data = make()
+        del data["pair_success_01_12"]
+        with self.assertRaisesRegex(ValueError, "choose either"):
+            support.audit(data)
+        data = make()
+        data["pair_success_01_02_12"] = [1, 2, 1]
+        with self.assertRaisesRegex(ValueError, "choose either"):
+            support.audit(data)
+        for wrong in ({"cohort_id": "other"}, {"visits": ["late", "initial"]},
+                      {"same_complete_cohort": 1}, {"upper_inclusive": True},
+                      {"upper_inclusive": 1}, {"upper_inclusive": 5}):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "AC interval"):
+                data = make()
+                data["pair_success_02_interval"].update(wrong)
+                support.audit(data)
+        for adjacent in ((0, 1), (1, 0), (3, 1)):
+            with self.assertRaisesRegex(ValueError, "incompatible adjacent"):
+                support.audit(bounded_payload(4, (3, 2, 3), adjacent, (0, 4)))
 
     def test_pairwise_feasible_but_jointly_impossible(self):
         with self.assertRaisesRegex(ValueError, "counts conflict"):
