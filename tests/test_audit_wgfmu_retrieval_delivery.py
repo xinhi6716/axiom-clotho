@@ -1,3 +1,4 @@
+from base64 import b64encode
 from hashlib import sha256
 from itertools import combinations, permutations, product
 import json
@@ -413,6 +414,65 @@ class TestRetrievalDelivery(unittest.TestCase):
             bind()
             with self.assertRaisesRegex(ValueError, reason):
                 run(p,r,q,n,manifest=mutated)
+
+    def test_strict_point_bytes_reject_stale_digest_echo_without_losing_other_calls(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        context, source, axis = "a"*64, "b"*64, "ch1:RAW"
+        p.update(require_axis_source_binding=True, require_attempt_identity=True,
+                 require_call_evidence=True, acquisition_context_sha256=context)
+        p["axes"][0]["axis_source_sha256"] = source
+        records = [b"f"] + [bytes((i, 250, 0)) for i in range(1, 8)]
+        manifest = {"acquisition_context_sha256":context, "rows": [
+            {"axis_id":axis, "native_index":i, "axis_source_sha256":source,
+             "record_sha256":sha256(body).hexdigest()} for i,body in enumerate(records)]}
+        p["point_manifest_sha256"] = sha256(json.dumps(manifest).encode()).hexdigest()
+
+        def bind():
+            pin = sha256(json.dumps(p).encode()).hexdigest()
+            for obj, field in ((r,"responses"), (q,"rows"), (n,"results")):
+                obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+                for row in obj[field]:
+                    row.update(axis_source_sha256=source, attempt_id="call:" + row["call_id"])
+
+        # Earlier mode would accept an on-paper fingerprint even when the
+        # actual record is changed outside of the label ledger.
+        bind()
+        for row, frozen in zip(q["rows"], manifest["rows"]):
+            row["record_sha256"] = frozen["record_sha256"]
+        self.assertEqual(run(p, r, q, n, manifest=manifest)["status"], "PASS")
+        p["require_point_record_bytes"] = True
+        bind()
+        out = run(p, r, q, n, manifest=manifest)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(len(out["point_record_mismatches"]), 8)
+        for row, body in zip(q["rows"], records):
+            row["record_bytes_b64"] = b64encode(body).decode()
+        out = run(p, r, q, n, manifest=manifest)
+        self.assertEqual(out["status"], "PASS")
+        self.assertTrue(out["scope"].endswith("_WITH_VERIFIED_SUPPLIED_POINT_RECORD_BYTES_ONLY"))
+        # No trusted echo is needed when the supplied bytes match the pin.
+        del q["rows"][7]["record_sha256"]
+        self.assertEqual(run(p, r, q, n, manifest=manifest)["status"], "PASS")
+        row = q["rows"][0]
+        for defect in [None, "", "Zg=", "Zh==", "Zg==\n", "É", {}, "eA==",
+                       b64encode(b"x"*4097).decode()]:
+            with self.subTest(defect=repr(defect)[:18]):
+                if defect is None:
+                    row.pop("record_bytes_b64")
+                else:
+                    row["record_bytes_b64"] = defect
+                out = run(p, r, q, n, manifest=manifest)
+                self.assertEqual(out["status"], "HOLD")
+                self.assertEqual(out["point_record_mismatches"], [["first", axis, 0]])
+                self.assertEqual(out["uncovered_required_ranges"], {axis:[[0,4]]})
+                self.assertEqual(out["verified_clipping"], [["tail",8,4]])
+        row["record_bytes_b64"] = "Zg=="
+        row["record_sha256"] = manifest["rows"][1]["record_sha256"]
+        self.assertEqual(run(p, r, q, n, manifest=manifest)["point_record_mismatches"],
+                         [["first", axis, 0]])
+        del p["point_manifest_sha256"]
+        with self.assertRaisesRegex(ValueError, "record bytes need a frozen point manifest"):
+            run(p, r, q, n)
 
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"

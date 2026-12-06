@@ -73,11 +73,18 @@ axis_source_sha256 and record_sha256 (over agreed canonical native record
 bytes, not request labels). Every point receipt then requires its observed
 record_sha256; wrong or missing content quarantines the implicated call.
 The manifest has no plan digest, because the frozen plan already hashes it.
-This is a content-identity comparison, not inspection of signal values or
-proof of native authenticity. This checks label-to-call reconciliation, not signal values, native adapter
-fidelity or physical acquisition. PASS is declaration consistency.
+This is a declaration-only digest comparison unless the plan additionally
+pins require_point_record_bytes=true. That mode requires each returned row
+to supply a nonempty, bounded opaque record as canonical standard base64
+in record_bytes_b64. The tool hashes the decoded bytes itself, checking
+against the frozen index digest and any optional record_sha256 echo. A
+malformed, missing or mismatching record quarantines its call. This checks
+supplied bytes and labels, not signal semantics, adapter fidelity or
+physical acquisition.
 """
 import argparse
+import base64
+import binascii
 from collections import Counter, defaultdict
 import hashlib
 import json
@@ -91,6 +98,7 @@ else:
 
 MAX_BYTES = 1_000_000
 MAX_ITEMS = 10_000
+MAX_RECORD_BYTES = 4096
 MAX_BOUND = 10_000_000_000
 IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -130,7 +138,7 @@ def _pinned(raw, digest):
 
 def _read_plan(payload):
     flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals",
-             "require_attempt_identity", "require_axis_source_binding"}
+             "require_attempt_identity", "require_axis_source_binding", "require_point_record_bytes"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -196,6 +204,8 @@ def _read_plan(payload):
         manifest_pin = _source_digest(payload[manifest_field])
         if manifest_pin == context or manifest_pin in assigned_sources:
             raise ValueError("point manifest must have a distinct evidence identity")
+    if "require_point_record_bytes" in declared and not has_manifest:
+        raise ValueError("point record bytes need a frozen point manifest")
     return axes, requests, declared, context, expected_sources, manifest_pin
 
 
@@ -267,7 +277,20 @@ def _read_point_manifest(raw, digest, context, axes, expected_sources):
     return records
 
 
-def _read_points(payload, needs_ordinals, manifest=None):
+def _record_bytes_digest(value):
+    """Hash only canonical, nonempty standard base64 within a fixed budget."""
+    if type(value) is not str or not 0 < len(value) <= 4 * ((MAX_RECORD_BYTES + 2) // 3):
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    if not 0 < len(raw) <= MAX_RECORD_BYTES or base64.b64encode(raw).decode("ascii") != value:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _read_points(payload, needs_ordinals, manifest=None, needs_record_bytes=False):
     _object(payload, {"rows"}, "point ledger")
     out, ordinals = defaultdict(Counter), defaultdict(list)
     record_mismatches = set()
@@ -277,6 +300,8 @@ def _read_points(payload, needs_ordinals, manifest=None):
             fields.add("call_row_ordinal")
         if manifest is not None and "record_sha256" in row:
             fields.add("record_sha256")
+        if needs_record_bytes and "record_bytes_b64" in row:
+            fields.add("record_bytes_b64")
         _object(row, fields, "returned point")
         call,axis = _id(row["call_id"]),_id(row["axis_id"])
         index = _int(row["native_index"],0,MAX_BOUND-1)
@@ -284,7 +309,12 @@ def _read_points(payload, needs_ordinals, manifest=None):
         if manifest is not None:
             seen = _source_digest(row["record_sha256"]) if "record_sha256" in row else None
             frozen = manifest.get((axis, index))
-            if frozen is None or seen != frozen:
+            if needs_record_bytes:
+                computed = _record_bytes_digest(row.get("record_bytes_b64"))
+                matches = computed is not None and computed == frozen and (seen is None or seen == computed)
+            else:
+                matches = frozen is not None and seen == frozen
+            if not matches:
                 record_mismatches.add((call, axis, index))
         if needs_ordinals:
             ordinal = _int(row["call_row_ordinal"],0,MAX_BOUND-1)
@@ -490,12 +520,14 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         details.update(missing_axis_availability=sorted(axes.keys() - availability.keys()),
                        unexpected_axis_availability=sorted(availability.keys() - axes.keys()),
                        axis_availability_mismatches=differences)
+    needs_record_bytes = "require_point_record_bytes" in declared
     has_points = point_ledger is not None or point_ledger_sha256 is not None
     inconsistent_points = set()
     if has_points:
         needs_ordinals = "require_point_ordinals" in declared
         points, ordinals, record_mismatches = _read_points(
-            evidence(point_ledger,point_ledger_sha256,"point"), needs_ordinals, manifest)
+            evidence(point_ledger,point_ledger_sha256,"point"), needs_ordinals, manifest,
+            needs_record_bytes=needs_record_bytes)
         if manifest_pin is not None:
             details["point_record_mismatches"] = record_mismatches
             inconsistent_points.update(row[0] for row in record_mismatches)
@@ -584,7 +616,9 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
-    if manifest_pin is not None:
+    if needs_record_bytes:
+        scope = scope.removesuffix("_ONLY") + "_WITH_VERIFIED_SUPPLIED_POINT_RECORD_BYTES_ONLY"
+    elif manifest_pin is not None:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_POINT_RECORD_BINDING_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
