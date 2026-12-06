@@ -96,6 +96,60 @@ class TracePhaseDecimation(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "omitted-current"):
                 audit(raw, [2], max_omitted_current_residual_a=bad)
 
+    def test_bias_timing_loss_with_exact_area_and_current_fidelity(self):
+        raw = trace([0, ".1", 1, "1.9", 4], [2]*5)
+        kwargs = dict(max_observed_gap_s="2", max_observed_voltage_step_v="3",
+                      max_omitted_current_residual_a=".1",
+                      report_local_area_distortion=True, report_local_area_variation=True,
+                      require_recorded_voltage_hold_edges=True)
+        baseline = audit(raw, [2], **kwargs)
+        self.assertEqual(audit(raw, [2], max_omitted_voltage_residual_v=None, **kwargs), baseline)
+        self.assertEqual([row["area_A_V"] for row in baseline["factors"][0]["phases"]], ["8", "8"])
+        report = audit(raw, [2], max_omitted_voltage_residual_v=".5", **kwargs)
+        factor = report["factors"][0]
+        self.assertEqual(report["full"]["omitted_voltage_residual_cap_V"], "1/2")
+        self.assertEqual(factor["max_omitted_voltage_residual_V_range"], {"min":"0", "max":"3/5"})
+        fail, good = factor["phases"]
+        self.assertEqual(fail["integral_support"], "HELD_THINNED_VOLTAGE_RESIDUAL")
+        self.assertIsNone(fail["area_A_V"])
+        self.assertEqual(fail["peak_A"], "2")
+        self.assertEqual(fail["max_omitted_current_residual_A"], "0")
+        self.assertEqual(fail["max_omitted_voltage_residual_record_ordinal"], 4)
+        self.assertEqual(fail["max_omitted_voltage_residual_chord_ordinals"], [3, 5])
+        self.assertEqual(good["integral_support"], "QUALIFIED")
+        self.assertIsNone(good["max_omitted_voltage_residual_chord_ordinals"])
+        inclusive = audit(raw, [2], max_omitted_voltage_residual_v=".6", **kwargs)
+        self.assertEqual(inclusive["factors"][0]["integral_qualified_phases"], 2)
+        withheld = audit(raw, [2], max_omitted_voltage_residual_v=".5",
+                         max_observed_gap_s="1")["factors"][0]
+        self.assertIsNone(withheld["max_omitted_voltage_residual_V_range"])
+
+    def test_voltage_residual_matches_literal_brackets_at_uneven_times(self):
+        times = (0, 1, 4, 5, 11, 12)
+        for voltage in itertools.product((-1, 0, 1), repeat=6):
+            raw = ("time_s,voltage_v,current_a\n" +
+                   "".join(f"{t},{v},{i%3}\n" for i,(t,v) in enumerate(zip(times, voltage)))).encode()
+            factors = audit(raw, [2, 3, 4], max_omitted_voltage_residual_v="1")["factors"]
+            for f in factors:
+                for row in f["phases"]:
+                    phase = row["phase"]
+                    active = {0, 5} | {i for i in range(1, 5) if i % f["factor"] == phase}
+                    cases = []
+                    for i in sorted(set(range(6))-active):
+                        lo = max(j for j in active if j < i)
+                        hi = min(j for j in active if j > i)
+                        interpolated = Fraction((times[hi]-times[i])*voltage[lo] +
+                                                (times[i]-times[lo])*voltage[hi], times[hi]-times[lo])
+                        cases.append((abs(voltage[i]-interpolated), i, lo, hi))
+                    residual, witness, left, right = max(cases, key=lambda c: c[0])
+                    self.assertEqual(Fraction(row["max_omitted_voltage_residual_V"]), residual)
+                    self.assertEqual(row["max_omitted_voltage_residual_record_ordinal"],
+                                     witness+1 if residual else None)
+                    self.assertEqual(row["max_omitted_voltage_residual_chord_ordinals"],
+                                     [left+1, right+1] if residual else None)
+                    self.assertEqual(row["integral_support"], "HELD_THINNED_VOLTAGE_RESIDUAL"
+                                     if residual > 1 else "QUALIFIED")
+
     def test_omitted_residual_against_literal_uneven_time_coordinates(self):
         times = [0, 1, 3, 5, 9, 14]
         for currents in itertools.product((-2, 0, 1), repeat=len(times)):
@@ -539,6 +593,9 @@ class TracePhaseDecimation(unittest.TestCase):
             residual = run(tr_pin, max_omitted_current_residual_a="1")
             self.assertEqual(residual.returncode, 0, residual.stderr)
             self.assertEqual(json.loads(residual.stdout)["full"]["omitted_current_residual_cap_A"], "1")
+            voltage_residual = run(tr_pin, max_omitted_voltage_residual_v=".5")
+            self.assertEqual(voltage_residual.returncode, 0, voltage_residual.stderr)
+            self.assertEqual(json.loads(voltage_residual.stdout)["full"]["omitted_voltage_residual_cap_V"], "1/2")
             local = run(tr_pin, report_local_area_distortion=True)
             self.assertEqual(local.returncode, 0, local.stderr)
             self.assertIn("absolute_chord_area_error_sum_A_V",
@@ -566,6 +623,9 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, report_local_area_variation=1),
                         run(tr_pin, report_omitted_current_residual=None),
                         run(tr_pin, max_omitted_current_residual_a=None),
+                        run(tr_pin, max_omitted_voltage_residual_v=None),
+                        run(tr_pin, max_omitted_voltage_residual_v="-1"),
+                        run(tr_pin, mutate=True, max_omitted_voltage_residual_v="1"),
                         run(tr_pin, mutate=True, max_omitted_current_residual_a="1")):
                 self.assertEqual(bad.returncode, 2)
                 self.assertEqual(bad.stdout, "")
