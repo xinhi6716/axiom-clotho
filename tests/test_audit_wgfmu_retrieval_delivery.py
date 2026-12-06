@@ -76,6 +76,41 @@ class TestRetrievalDelivery(unittest.TestCase):
         self.assertEqual(out["missing_axis_availability"], [axis1, axis2])
         self.assertEqual(out["verified_clipping"], [])
 
+    def test_frozen_call_evidence_prevents_missing_ledger_downgrade(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        size = {"axes":[{"axis_id":"ch1:RAW", "available_length":8}]}
+        for strict, require_axis, have_point, have_native, have_axis in product((False, True), repeat=5):
+            if have_axis and not require_axis:
+                continue
+            current_plan = {**p}
+            if strict:
+                current_plan["require_call_evidence"] = True
+            if require_axis:
+                current_plan["require_axis_availability"] = True
+            with self.subTest(strict=strict, require_axis=require_axis, point=have_point, native=have_native, axis=have_axis):
+                out = run(current_plan, r, q if have_point else None,
+                          n if have_native else None, size if have_axis else None)
+                expected = [name for name, have in (("point", have_point), ("native_status", have_native))
+                            if not have] if strict else []
+                allowed = not expected and (not require_axis or have_axis)
+                self.assertEqual(out["status"], "PASS" if allowed else "HOLD")
+                self.assertEqual(out["verified_clipping"], [["tail", 8, 4]] if allowed else [])
+                self.assertEqual(out["uncovered_required_ranges"], {} if allowed else {"ch1:RAW":[[0,8]]})
+                if strict:
+                    self.assertEqual(out["missing_required_call_ledgers"], expected)
+                else:
+                    self.assertNotIn("missing_required_call_ledgers", out)
+
+        for invalid in (False, 1, None, "true"):
+            with self.assertRaisesRegex(ValueError, "require_call_evidence must be true"):
+                run({**p, "require_call_evidence":invalid}, r, q, n)
+
+        q["rows"].pop()
+        out = run({**p, "require_call_evidence":True}, r, q, n)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["missing_required_call_ledgers"], [])
+        self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW":[[4,8]]})
+
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
         p, r = plan(), receipt()
