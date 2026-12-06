@@ -26,7 +26,9 @@ and max_delay. Timing numerals are exact signed strings (integer, decimal,
 or fraction), not JSON floats. Named clock identity presumes a common clock
 scale with no unmodeled offset or rate drift over this particular pair.
 The bounds must already cover all non-common delays; the CLI checks their
-declared join and arithmetic, not how they were calibrated.
+declared join and arithmetic, not how they were calibrated. An optional
+endpoint_routes map pins each row to a separately known route on the same
+plan. Matching receipt route tags alone cannot detect a joint relabeling.
 
 Optional plan.rate_bridge freezes endpoint_order, acquisition_anchor_sha256
 and effective_rates_sha256. Use --acquisition-anchor and --effective-rates
@@ -150,7 +152,7 @@ def _check_acquisition_pin(pins, row, actual):
         raise ValueError("acquisition identity differs from frozen marker-row crosswalk")
 
 
-def _latency_interval(host, latency, names, acquisition_pins=None):
+def _latency_interval(host, latency, names, acquisition_pins=None, route_pins=None):
     for receipt in (host, latency):
         _schema(receipt, "context_sha256 host_clock tick_unit endpoints")
         for field in ("host_clock", "tick_unit"):
@@ -170,6 +172,8 @@ def _latency_interval(host, latency, names, acquisition_pins=None):
         if derived[0] != derived[1]:
             raise ValueError("host and latency endpoint acquisition/route identities differ")
         _check_acquisition_pin(acquisition_pins, row, derived[0][0])
+        if route_pins is not None and derived[0][1] != route_pins[row]:
+            raise ValueError("latency route differs from frozen marker-row route crosswalk")
         lo, hi = (_tick(bound[k]) for k in ("min_delay", "max_delay"))
         if not 0 <= lo <= hi:
             raise ValueError("invalid nonnegative latency enclosure")
@@ -478,8 +482,10 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     if timing_mode:
         timing = plan["latency_bridge"]
         crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
+        routed = type(timing) is dict and "endpoint_routes" in timing
         _schema(timing, "endpoint_order host_receipts_sha256 latency_bounds_sha256"
-                + (" endpoint_acquisitions" if crosswalk else ""))
+                + (" endpoint_acquisitions" if crosswalk else "")
+                + (" endpoint_routes" if routed else ""))
         host_pin, delay_pin = (_digest(timing[k]) for k in ("host_receipts_sha256", "latency_bounds_sha256"))
         if host_pin == delay_pin or {host_pin, delay_pin} & (pins | {scope, source, bridge_source}):
             raise ValueError("timing receipts must have independent byte identities")
@@ -495,7 +501,13 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         host = _open(host_receipts_raw, host_pin)
         latency = _open(latency_bounds_raw, delay_pin)
         acquisitions = _endpoint_acquisition_pins(timing, names)
-        lo, hi = _latency_interval(host, latency, names, acquisitions)
+        routes = timing.get("endpoint_routes")
+        if routed:
+            if type(routes) is not dict or set(routes) != set(names):
+                raise ValueError("frozen route crosswalk must cover both marker rows")
+            for value in routes.values():
+                _frozen_name(value)
+        lo, hi = _latency_interval(host, latency, names, acquisitions, routes)
         if (any(_digest(r["context_sha256"]) != scope for r in (host, latency)) or
                 any(host[k] != latency[k] for k in ("host_clock", "tick_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_TIMING_DOMAIN_MISMATCH"}
@@ -518,6 +530,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         }
         if crosswalk:
             report["latency_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
+        if routed:
+            report["latency_bridge"]["frozen_endpoint_routes"] = routes
     elif rate_mode:
         timing = plan["rate_bridge"]
         crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing

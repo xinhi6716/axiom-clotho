@@ -533,6 +533,34 @@ class TestObservedPrecedence(unittest.TestCase):
                 {"before": "r1", "after": "r0", "basis": "DECLARED_WITHIN_BIN_EDGE"},
             ])
 
+    def test_frozen_route_rejects_coherently_relabelled_latency_pair(self):
+        inputs, receipt = timing_fixture(("2", "1"), (("2", "2"), ("0", "0")))
+        pins = {row: e["route_id"] for row, e in receipt[0]["endpoints"].items()}
+        for item in receipt:
+            item["endpoints"]["r2"]["route_id"] = "foreign-route"
+        self.assertEqual(timed(deepcopy(inputs), receipt)["certified_class"], "A_FIRST")
+
+        def run(routes, receipt):
+            docs = deepcopy(inputs)
+            args, host, latency = timed_bytes(docs, receipt)
+            docs[0]["latency_bridge"]["endpoint_routes"] = routes
+            args[:2] = pin(docs[0])
+            return app.audit(*args, host_receipts_raw=host, latency_bounds_raw=latency)
+
+        with self.assertRaisesRegex(ValueError, "differs from frozen marker-row route"):
+            run(pins, receipt)
+        for item in receipt:
+            item["endpoints"]["r2"]["route_id"] = pins["r2"]
+        self.assertEqual(run(pins, receipt)["latency_bridge"]["frozen_endpoint_routes"], pins)
+        for bad in (None, {}, {"r0":"x","r2":" "}, {"r0":"x","r3":"y"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run(bad, receipt)
+        # Two properly pinned acquisitions may use the same route.
+        for item in receipt:
+            item["endpoints"]["r2"]["route_id"] = pins["r0"]
+        shared = dict.fromkeys(pins, pins["r0"])
+        self.assertEqual(run(shared, receipt)["certified_class"], "A_FIRST")
+
     def test_latency_bridge_rejects_wrong_identity_domain_or_missing_bytes(self):
         a, r = timing_fixture()
         args, host, latency = timed_bytes(a, r)
