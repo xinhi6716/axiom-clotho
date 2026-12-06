@@ -16,7 +16,10 @@ Optionally pin a complete split,trace_id,operation,artifact_sha256 ledger
 and specify the permitted fit split. FIT records input membership, APPLY
 records artifact consumption, NONE explicitly declares neither (empty
 artifact field). An artifact can be applied on held rows after train-only
-fit. This audits declarations, never attests execution or artifact bytes.
+fit. Optionally pin a separate split,trace_id,artifact_sha256,trace_sha256
+plan for exact FIT membership and source digest binding. This requires
+digest identities already frozen independently of the ledger.
+It does not attest actual execution, source bytes, or artifact bytes.
 """
 import argparse
 from collections import defaultdict
@@ -100,9 +103,38 @@ def _audit_isolation_groups(device_at, raw, pin):
 
 
 _FIT_HEADER = [*ancestry.SPLIT_HEADER, "operation", "artifact_sha256"]
+_FIT_PLAN_HEADER = [*ancestry.SPLIT_HEADER, "artifact_sha256", "trace_sha256"]
 
 
-def _audit_fit_sources(roster, fit_split, raw, pin):
+def _compare_fit_source_plan(observed, digest_at, fit_split, raw, pin):
+    expected = {}
+    for split, trace, artifact, source in ancestry._rows(
+            raw, pin, _FIT_PLAN_HEADER, 2 * digests.MAX_ROWS):
+        key = (split, trace, artifact)
+        if (split != fit_split or not digests.valid_key(trace)
+                or not digests.HEX.fullmatch(artifact) or not digests.HEX.fullmatch(source)
+                or key in expected):
+            raise ValueError("invalid or duplicate frozen fit source row")
+        expected[key] = source
+    if not expected:
+        raise ValueError("fit source plan requires at least one FIT row")
+
+    def records(keys):
+        return [{"split": split, "trace_id": trace, "artifact_sha256": artifact}
+                for split, trace, artifact in sorted(keys)]
+
+    missing = records(expected.keys() - observed)
+    extra = records(observed - expected.keys())
+    drift = records(key for key in expected.keys() & observed
+                    if digest_at.get(key[:2]) != expected[key])
+    return {"fit_source_plan_sha256": pin, "fit_source_plan_missing_rows": missing,
+            "fit_source_plan_unexpected_rows": extra,
+            "fit_source_plan_trace_digest_mismatches": drift,
+            "fit_source_plan_matches": not (missing or extra or drift)}
+
+
+def _audit_fit_sources(digest_at, fit_split, raw, pin, *, plan_raw=None, plan_pin=None):
+    roster = digest_at.keys()
     if not isinstance(fit_split, str) or fit_split not in {s for s, _ in roster}:
         raise ValueError("fit split must identify an observed split")
     by_trace = defaultdict(set)
@@ -137,20 +169,28 @@ def _audit_fit_sources(roster, fit_split, raw, pin):
                if (wrong := {key for key in sources if key[0] != fit_split})]
     no_fit = [{"artifact_sha256": artifact, "applied_rows": record(by_apply[artifact])}
               for artifact in sorted(by_apply.keys() - by_fit.keys())]
-    return {"fitted_artifact_ledger_sha256": pin, "permitted_fit_split": fit_split,
+    report = {"fitted_artifact_ledger_sha256": pin, "permitted_fit_split": fit_split,
             "fitted_artifact_missing_trace_rows": record(missing),
             "fitted_artifact_unexpected_trace_rows": record(extra),
             "fitted_artifacts_with_sources_outside_fit_split": outside,
             "applied_artifacts_without_declared_fit_sources": no_fit,
             "declared_fitted_artifact_sources_valid": not (missing or extra or outside or no_fit)}
+    if plan_raw is not None:
+        observed = {(split, trace, artifact) for artifact, sources in by_fit.items()
+                    for split, trace in sources}
+        report.update(_compare_fit_source_plan(observed, digest_at, fit_split, plan_raw, plan_pin))
+        report["declared_fitted_artifact_sources_valid"] &= report["fit_source_plan_matches"]
+    return report
 
 
 def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, roster_pin=None,
           bind_roster=False, groups_raw=None, groups_pin=None,
-          fit_raw=None, fit_pin=None, fit_split=None):
+          fit_raw=None, fit_pin=None, fit_split=None, fit_plan_raw=None, fit_plan_pin=None):
     if not (fit_raw is None and fit_pin is None and fit_split is None
             or fit_raw is not None and fit_pin is not None and fit_split is not None):
         raise ValueError("fitted artifact ledger bytes, SHA-256, and fit split are required together")
+    if (fit_plan_raw is None) != (fit_plan_pin is None) or (fit_plan_raw is not None and fit_raw is None):
+        raise ValueError("fit source plan bytes and SHA-256 require a fitted artifact ledger")
     if (groups_raw is None) != (groups_pin is None):
         raise ValueError("isolation group bytes and SHA-256 must be provided together")
     if (roster_raw is None) != (roster_pin is None):
@@ -234,7 +274,8 @@ def audit(digest_raw, digest_pin, device_raw, device_pin, *, roster_raw=None, ro
         report["no_declared_conflicts"] &= (checks["isolation_group_keys_complete"]
                                             and not checks["cross_split_declared_isolation_groups"])
     if fit_raw is not None:
-        checks = _audit_fit_sources(digest_at.keys(), fit_split, fit_raw, fit_pin)
+        checks = _audit_fit_sources(digest_at, fit_split, fit_raw, fit_pin,
+                                    plan_raw=fit_plan_raw, plan_pin=fit_plan_pin)
         report.update(checks)
         report["no_declared_conflicts"] &= checks["declared_fitted_artifact_sources_valid"]
     return report
@@ -256,6 +297,9 @@ def main(argv=None):
     parser.add_argument("--fitted-artifacts", type=Path)
     parser.add_argument("--fitted-artifacts-sha256")
     parser.add_argument("--fit-split", help="only this split may contribute to declared fitting")
+    parser.add_argument("--fit-source-plan", type=Path,
+                        help="independently frozen FIT artifact/trace membership with source digests")
+    parser.add_argument("--fit-source-plan-sha256")
     args = parser.parse_args(argv)
     try:
         if (args.expected_roster is None) != (args.expected_roster_sha256 is None):
@@ -266,12 +310,15 @@ def main(argv=None):
         groups = None if args.isolation_groups is None else digests.read_bounded(args.isolation_groups)
         fit_raw = (None if args.fitted_artifacts is None
                    else digests.read_bounded(args.fitted_artifacts))
+        plan_raw = (None if args.fit_source_plan is None
+                    else digests.read_bounded(args.fit_source_plan))
         report = audit(digests.read_bounded(args.digests), args.digests_sha256,
                        digests.read_bounded(args.devices), args.devices_sha256,
                        roster_raw=roster, roster_pin=args.expected_roster_sha256,
                        bind_roster=args.bind_expected_roster, groups_raw=groups,
                        groups_pin=args.isolation_groups_sha256,
-                       fit_raw=fit_raw, fit_pin=args.fitted_artifacts_sha256, fit_split=args.fit_split)
+                       fit_raw=fit_raw, fit_pin=args.fitted_artifacts_sha256, fit_split=args.fit_split,
+                       fit_plan_raw=plan_raw, fit_plan_pin=args.fit_source_plan_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split provenance audit unavailable: {exc}\n")
     print(json.dumps(report, indent=2, sort_keys=True))

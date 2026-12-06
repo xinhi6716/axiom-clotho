@@ -384,6 +384,78 @@ class FittedArtifactSourceTests(unittest.TestCase):
             with self.subTest(a_ops=a_ops,b_ops=b_ops):
                 self.assertEqual(self.run_ledger(rows)["no_declared_conflicts"], ok)
 
+    def test_independent_source_plan_catches_label_replacement_and_omission(self):
+        self.rows.insert(1, ("train", "aa", digest(b"aa"), "lot1", "unit"))
+        fit2 = ("train", "aa", "FIT", self.h)
+        none2 = ("train", "aa", "NONE", "")
+        header = "split,trace_id,artifact_sha256,trace_sha256"
+        source = raw(header, [("train", "a", self.h, digest(b"a")),
+                              ("train", "aa", self.h, digest(b"aa"))])
+        strict = dict(fit_plan_raw=source, fit_plan_pin=digest(source))
+        clean = self.run_ledger([self.fit, fit2, self.apply], **strict)
+        self.assertTrue(clean["no_declared_conflicts"])
+        self.assertTrue(clean["fit_source_plan_matches"])
+
+        self.assertTrue(self.run_ledger([self.fit, none2, self.apply])["no_declared_conflicts"])
+        omitted = self.run_ledger([self.fit, none2, self.apply], **strict)
+        self.assertFalse(omitted["no_declared_conflicts"])
+        self.assertEqual(omitted["fit_source_plan_missing_rows"],
+                         [{"split":"train", "trace_id":"aa", "artifact_sha256":self.h}])
+
+        relabelled = [(*v[:3], self.j) for v in (self.fit, fit2, self.apply)]
+        self.assertTrue(self.run_ledger(relabelled)["no_declared_conflicts"])
+        drifted = self.run_ledger(relabelled, **strict)
+        self.assertFalse(drifted["no_declared_conflicts"])
+        self.assertEqual(len(drifted["fit_source_plan_missing_rows"]), 2)
+        self.assertEqual(len(drifted["fit_source_plan_unexpected_rows"]), 2)
+
+        self.rows[0] = (*self.rows[0][:2], digest(b"substitution"), *self.rows[0][3:])
+        mismatch = self.run_ledger([self.fit, fit2, self.apply], **strict)
+        self.assertFalse(mismatch["no_declared_conflicts"])
+        self.assertFalse(mismatch["fit_source_plan_missing_rows"])
+        self.assertEqual(mismatch["fit_source_plan_trace_digest_mismatches"],
+                         [{"split":"train", "trace_id":"a", "artifact_sha256":self.h}])
+
+    def test_plan_pin_and_context_validation(self):
+        header = "split,trace_id,artifact_sha256,trace_sha256"
+        keys = ("train", "a", self.h, digest(b"a"))
+        correct = raw(header,[keys])
+        for bad in (raw(header,[]), raw(header,[keys,keys]),
+                    raw(header,[("test",*keys[1:])]), raw(header,[(*keys[:3],"bad")])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.run_ledger([self.fit,self.apply], fit_plan_raw=bad, fit_plan_pin=digest(bad))
+        for kwargs in (dict(fit_plan_raw=correct), dict(fit_plan_pin=digest(correct)),
+                       dict(fit_plan_raw=correct,fit_plan_pin="0"*64)):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.run_ledger([self.fit,self.apply], **kwargs)
+        with self.assertRaises(ValueError):
+            provenance.audit(*manifests(self.rows), fit_plan_raw=correct, fit_plan_pin=digest(correct))
+
+    def test_exact_plan_cli_status_and_legacy(self):
+        dr, dh, dv, vh = manifests(self.rows)
+        with tempfile.TemporaryDirectory() as folder:
+            dp,vp,fp,pp = [Path(folder)/n for n in ("digest.csv","devices.csv","fit.csv","plan.csv")]
+            dp.write_bytes(dr); vp.write_bytes(dv)
+            plan = raw("split,trace_id,artifact_sha256,trace_sha256",
+                       [("train","a",self.h,digest(b"a"))])
+            pp.write_bytes(plan)
+            cli = [sys.executable,str(Path(provenance.__file__)), "--digests",str(dp),
+                   "--digests-sha256",dh,"--devices",str(vp),"--devices-sha256",vh,
+                   "--fitted-artifacts",str(fp),"--fit-split","train"]
+            for use_plan, artifact, pin, status in ((False,self.j,None,0), (True,self.h,digest(plan),0),
+                                                    (True,self.j,digest(plan),1),(True,self.h,"0"*64,2)):
+                ledger = raw(self.header,[(*t[:3],artifact) for t in (self.fit,self.apply)])
+                fp.write_bytes(ledger)
+                cmd = [*cli,"--fitted-artifacts-sha256",digest(ledger)]
+                if use_plan:
+                    cmd += ["--fit-source-plan",str(pp),"--fit-source-plan-sha256",pin]
+                result = subprocess.run(cmd,capture_output=True,text=True)
+                self.assertEqual(result.returncode,status,result.stderr)
+                if status < 2:
+                    self.assertEqual("fit_source_plan_matches" in json.loads(result.stdout),use_plan)
+                else:
+                    self.assertFalse(result.stdout)
+
     def test_cli_pins_are_required_and_hold_is_distinct_from_invalid(self):
         dr, dh, dv, vh = manifests(self.rows)
         with tempfile.TemporaryDirectory() as tmp:
