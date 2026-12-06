@@ -14,11 +14,16 @@ See Keysight B1530A User's Guide Ed.8, pp. 4-35/36 and 4-41:
 https://www.keysight.com.cn/cn/zh/assets/9018-01706/user-manuals/9018-01706.pdf#page=111
 The returned ledger must not infer first index or row count from the request
 or buffer capacity. Only verified response spans cover required ranges.
-Independent native rows, channel/mode axis, original byte integrity and
-physical acquisition require separate checks. PASS is declaration consistency.
+Optionally pin a separately preserved point ledger with JSON rows
+[{"call_id":"...", "axis_id":"...", "native_index": i}]. Each index
+must occur exactly once per retrieved call in that call's declared span.
+Preserve returned indices, never regenerate them from requested ranges or
+row order. Across distinct calls repeated requests may intentionally overlap.
+This checks label-to-call reconciliation, not signal values, native adapter
+fidelity or physical acquisition. PASS is declaration consistency.
 """
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -149,7 +154,47 @@ def _uncovered(required, seen):
     return gaps
 
 
-def audit(plan, plan_sha256, receipts, receipts_sha256):
+def _read_points(payload):
+    _object(payload, {"rows"}, "point ledger")
+    out = defaultdict(Counter)
+    for row in _sequence(payload["rows"], "returned point"):
+        _object(row, {"call_id","axis_id","native_index"}, "returned point")
+        call,axis = _id(row["call_id"]),_id(row["axis_id"])
+        index = _int(row["native_index"],0,MAX_BOUND-1)
+        out[call][(axis,index)] += 1
+    return out
+
+
+def _reconcile_points(points, observed):
+    missing = {}
+    unexpected = sorted(points.keys() - observed.keys())
+    duplicate, wrong_axis, outside = [], [], []
+    for call, indexed in sorted(points.items()):
+        for (axis,index),count in sorted(indexed.items()):
+            if count > 1:
+                duplicate.append([call,axis,index,count])
+            if call not in observed:
+                continue
+            declared_axis,first,n,status = observed[call]
+            if axis != declared_axis:
+                wrong_axis.append([call,axis,index])
+            elif status != "RETRIEVED" or not first <= index < first+n:
+                outside.append([call,axis,index])
+    for call,(axis,first,n,status) in sorted(observed.items()):
+        if status != "RETRIEVED":
+            continue
+        intervals = ((idx,idx+1) for named,idx in points.get(call,{})
+                     if named == axis and first <= idx < first+n)
+        gaps = _uncovered([(first,first+n)],intervals)
+        if gaps:
+            missing[call] = gaps
+    return {"missing_point_ranges_by_call":missing,"unexpected_point_calls":unexpected,
+            "duplicate_points_within_call":duplicate,"point_axis_mismatches":wrong_axis,
+            "points_outside_retrieved_span":outside}
+
+
+def audit(plan, plan_sha256, receipts, receipts_sha256, *,
+          point_ledger=None, point_ledger_sha256=None):
     axes, requests = _read_plan(_pinned(plan,plan_sha256))
     observed = _read_responses(_pinned(receipts,receipts_sha256))
     missing = sorted(requests.keys() - observed.keys())
@@ -173,11 +218,17 @@ def audit(plan, plan_sha256, receipts, receipts_sha256):
         missing_intervals = _uncovered(required,delivered[axis])
         if missing_intervals:
             gaps[axis]=missing_intervals
-    return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps)) else "PASS",
-            "scope":"PINNED_WGFMU_DECLARED_RETRIEVAL_RESPONSE_SPANS_ONLY",
+    details = {}
+    scope = "PINNED_WGFMU_DECLARED_RETRIEVAL_RESPONSE_SPANS_ONLY"
+    if point_ledger is not None or point_ledger_sha256 is not None:
+        points = _read_points(_pinned(point_ledger,point_ledger_sha256))
+        details = _reconcile_points(points,observed)
+        scope = "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_POINT_LABELS_ONLY"
+    return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
+            "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
             "failed_responses":failed,"response_mismatches":mismatched,
-            "verified_clipping":clipped,"uncovered_required_ranges":gaps}
+            "verified_clipping":clipped,"uncovered_required_ranges":gaps,**details}
 
 
 def _read(path):
@@ -191,10 +242,15 @@ def main(argv=None):
     p.add_argument("receipts",type=Path)
     p.add_argument("--expected-plan-sha256",required=True)
     p.add_argument("--expected-receipts-sha256",required=True)
+    p.add_argument("--point-ledger",type=Path,
+                   help="separately preserved returned indices (not regenerated from requests)")
+    p.add_argument("--expected-point-ledger-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.plan),args.expected_plan_sha256,
-                    _read(args.receipts),args.expected_receipts_sha256)
+                    _read(args.receipts),args.expected_receipts_sha256,
+                    point_ledger=_read(args.point_ledger) if args.point_ledger else None,
+                    point_ledger_sha256=args.expected_point_ledger_sha256)
     except (OSError,ValueError,RecursionError) as exc:
         print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
         return 2

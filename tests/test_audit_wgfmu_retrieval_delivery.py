@@ -23,9 +23,16 @@ def receipt(actual_tail=4, first_tail=4):
                           "returned_rows":4,"status":"RETRIEVED"}]}
 
 
-def run(p, r):
+def points():
+    return {"rows":[{"call_id":"first" if i<4 else "tail","axis_id":"ch1:RAW",
+                     "native_index":i} for i in range(8)]}
+
+
+def run(p, r, q=None):
     a,b = json.dumps(p).encode(),json.dumps(r).encode()
-    return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest())
+    c = json.dumps(q).encode() if q is not None else None
+    return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest(),
+                 point_ledger=c,point_ledger_sha256=sha256(c).hexdigest() if c else None)
 
 
 class TestRetrievalDelivery(unittest.TestCase):
@@ -83,6 +90,76 @@ class TestRetrievalDelivery(unittest.TestCase):
             actual = _uncovered((a,b),(c,d))
             expected = (set(range(*a))|set(range(*b))) - (set(range(*c))|set(range(*d)))
             self.assertEqual(set().union(*(set(range(*x)) for x in actual)),expected)
+
+    def test_pinned_point_reconciliation_not_just_equal_span_or_aggregate_axis(self):
+        q=points()
+        self.assertEqual(run(plan(),receipt(),q)["status"],"PASS")
+        q["rows"].reverse()
+        self.assertEqual(run(plan(),receipt(),q)["status"],"PASS")
+        for row in q["rows"]:
+            row["call_id"]="tail" if row["call_id"]=="first" else "first"
+        self.assertEqual(run(plan(),receipt())["status"],"PASS")
+        out=run(plan(),receipt(),q)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[0,4]],"tail":[[4,8]]})
+        self.assertEqual(len(out["points_outside_retrieved_span"]),8)
+        self.assertFalse(out["duplicate_points_within_call"])
+
+    def test_duplicate_counts_and_wrong_axis_do_not_cover_or_hide_missing_labels(self):
+        q=points()
+        q["rows"][2]["native_index"]=3
+        q["rows"][6]["axis_id"]="ch1:AVERAGED"
+        q["rows"][5]["call_id"]="unlisted"
+        out=run(plan(),receipt(),q)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["duplicate_points_within_call"],[["first","ch1:RAW",3,2]])
+        self.assertEqual(out["point_axis_mismatches"],[["tail","ch1:AVERAGED",6]])
+        self.assertEqual(out["unexpected_point_calls"],["unlisted"])
+        self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[2,3]],"tail":[[5,7]]})
+        self.assertFalse(out["uncovered_required_ranges"])
+
+    def test_overlapping_requests_are_not_duplicate_rows_within_a_request(self):
+        p,r,q=plan(),receipt(),points()
+        p["requests"][0]["requested_rows"]=5
+        r["responses"][1]["returned_rows"]=5
+        q["rows"].append({"call_id":"first","axis_id":"ch1:RAW","native_index":4})
+        self.assertEqual(run(p,r,q)["status"],"PASS")
+        r["responses"][1].update(status="FAILED",first_returned_index=None,returned_rows=0)
+        out=run(p,r,q)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(len(out["points_outside_retrieved_span"]),5)
+
+    def test_empty_point_ledger_fails_closed_and_does_not_expand_huge_ranges(self):
+        p,r=plan(),receipt()
+        n=10_000_000_000
+        p["axes"][0].update(available_length=n,required_ranges=[[0,n]])
+        p["requests"]=p["requests"][:1]
+        p["requests"][0]["requested_rows"]=n
+        r["responses"]=r["responses"][1:]
+        r["responses"][0]["returned_rows"]=n
+        out=run(p,r,{"rows":[]})
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[0,n]]})
+
+    def test_live_point_ledger_requires_verified_bytes_and_exact_rows(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
+        with TemporaryDirectory() as d:
+            cmd=[sys.executable,str(script)]
+            for i,obj in enumerate((plan(),receipt(),points())):
+                f=Path(d,str(i))
+                payload=json.dumps(obj).encode()
+                f.write_bytes(payload)
+                if i==2:
+                    cmd.append("--point-ledger")
+                cmd += [str(f),("--expected-plan-sha256","--expected-receipts-sha256",
+                                "--expected-point-ledger-sha256")[i],sha256(payload).hexdigest()]
+            result=subprocess.run(cmd,text=True,capture_output=True)
+            self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(0,"PASS"))
+            result=subprocess.run(cmd[:-2],text=True,capture_output=True)
+            self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(2,"INVALID"))
+            f.write_bytes(payload+b" ")
+            result=subprocess.run(cmd,text=True,capture_output=True)
+            self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(2,"INVALID"))
 
     def test_live_cli_rejects_wrong_pin_and_duplicate_response(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
