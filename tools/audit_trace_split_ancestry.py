@@ -39,6 +39,12 @@ scored trace must resolve to its planned device; roots of other devices
 (including the same split), unresolved roots, and substitution of a
 different target all prevent acceptance. This scope is for per-device
 scoring, not intentionally multi-device aggregate traces.
+
+An optional independently pinned trace_id,root_trace_id manifest requires
+exact raw-root membership per scored trace, including multiple planned
+roots where appropriate. A same-device acquisition is not interchangeable
+with a different root. This compares transitive root reachability, not
+intermediate transformation versions, raw content, or physical identity.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -61,6 +67,7 @@ DIGEST_HEADER = ["root_trace_id", "root_sha256"]
 DEVICE_HEADER = ["root_trace_id", "device_id", "device_split"]
 SCORED_DEVICE_HEADER = ["split", "device_id"]
 SCORED_TRACE_DEVICE_HEADER = ["trace_id", "device_id"]
+SCORED_TRACE_ROOT_HEADER = ["trace_id", "root_trace_id"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -236,10 +243,41 @@ def _check_scored_trace_devices(roots, support, roster, registry, raw, pin):
             "declared_scored_trace_device_attribution_holds": not (missing or unexpected or violations)}
 
 
+def _check_scored_trace_roots(roots, support, roster, raw, pin):
+    planned = defaultdict(set)
+    for trace, root in _rows(raw, pin, SCORED_TRACE_ROOT_HEADER, EDGE_ROW_CAP):
+        if not valid_key(trace) or not valid_key(root) or root in planned[trace]:
+            raise ValueError("invalid scored trace/root or repeated membership")
+        planned[trace].add(root)
+    root_bits = {root: 1 << i for i, root in enumerate(roots)}
+    missing = sorted(roster.keys() - planned.keys())
+    unexpected = sorted(planned.keys() - roster.keys())
+    violations = []
+    for trace in sorted(roster.keys() & planned.keys()):
+        observed = support[trace]
+        expected = sum(root_bits.get(root, 0) for root in planned[trace])
+        extras = observed & ~expected
+        absent = [root for root in planned[trace] if not observed & root_bits.get(root, 0)]
+        if absent or extras:
+            first_extra = None if not extras else roots[(extras & -extras).bit_length() - 1]
+            violations.append({"trace_id": trace, "split": roster[trace],
+                               "missing_root_count": len(absent),
+                               "first_missing_root": min(absent, default=None),
+                               "unexpected_root_count": extras.bit_count(),
+                               "first_unexpected_root": first_extra})
+    return {"scored_trace_root_manifest_sha256": pin,
+            "scored_trace_root_missing_traces": missing,
+            "scored_trace_root_unexpected_traces": unexpected,
+            "scored_trace_root_violations": violations,
+            "declared_scored_trace_root_membership_holds": not (missing or unexpected or violations)}
+
+
+
 def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
           digest_raw=None, digest_pin=None, device_raw=None, device_pin=None,
           scored_device_raw=None, scored_device_pin=None,
-          scored_trace_device_raw=None, scored_trace_device_pin=None):
+          scored_trace_device_raw=None, scored_trace_device_pin=None,
+          scored_trace_root_raw=None, scored_trace_root_pin=None):
     if (origin_raw is None) != (origin_pin is None):
         raise ValueError("root origin manifest and SHA-256 are required together")
     if (digest_raw is None) != (digest_pin is None):
@@ -254,6 +292,8 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         raise ValueError("scored trace-device manifest and SHA-256 are required together")
     if scored_trace_device_raw is not None and device_raw is None:
         raise ValueError("scored trace-device manifest requires an independently pinned root device manifest")
+    if (scored_trace_root_raw is None) != (scored_trace_root_pin is None):
+        raise ValueError("scored trace-root manifest and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -336,7 +376,10 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         if scored_trace_device_raw is not None:
             report.update(_check_scored_trace_devices(
                 roots, support, roster, registry, scored_trace_device_raw, scored_trace_device_pin))
-    if any(raw is not None for raw in (origin_raw, digest_raw, device_raw)):
+    if scored_trace_root_raw is not None:
+        report.update(_check_scored_trace_roots(
+            roots, support, roster, scored_trace_root_raw, scored_trace_root_pin))
+    if any(raw is not None for raw in (origin_raw, digest_raw, device_raw, scored_trace_root_raw)):
         report["declared_ancestry_ready"] = (
             report["declared_ancestry_disjoint"]
             and report.get("declared_root_origin_partition_holds", True)
@@ -344,6 +387,7 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
             and report.get("declared_root_device_partition_holds", True)
             and report.get("declared_scored_device_roster_matches", True)
             and report.get("declared_scored_trace_device_attribution_holds", True)
+            and report.get("declared_scored_trace_root_membership_holds", True)
         )
     return report
 
@@ -363,6 +407,8 @@ def main(argv=None):
     parser.add_argument("--scored-devices-sha256")
     parser.add_argument("--scored-trace-devices", type=Path)
     parser.add_argument("--scored-trace-devices-sha256")
+    parser.add_argument("--scored-trace-roots", type=Path)
+    parser.add_argument("--scored-trace-roots-sha256")
     args = parser.parse_args(argv)
     try:
         origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
@@ -377,7 +423,10 @@ def main(argv=None):
                        scored_device_raw=scored_device_raw, scored_device_pin=args.scored_devices_sha256,
                        scored_trace_device_raw=(None if args.scored_trace_devices is None
                                                 else read_bounded(args.scored_trace_devices)),
-                       scored_trace_device_pin=args.scored_trace_devices_sha256)
+                       scored_trace_device_pin=args.scored_trace_devices_sha256,
+                       scored_trace_root_raw=(None if args.scored_trace_roots is None
+                                              else read_bounded(args.scored_trace_roots)),
+                       scored_trace_root_pin=args.scored_trace_roots_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))

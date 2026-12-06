@@ -543,3 +543,81 @@ class ScoredTraceTargetTests(unittest.TestCase):
                    for r in out["scored_trace_device_violations"]}
             self.assertEqual(got, oracle)
             self.assertEqual(out["declared_scored_trace_device_attribution_holds"], not oracle)
+
+
+class ScoredTraceRootTests(unittest.TestCase):
+    HEADER = "trace_id,root_trace_id"
+    SPLITS = [("train", "train1"), ("eval", "eval1")]
+    GRAPH = [("a", ""), ("b", ""), ("c", ""), ("d", ""),
+             ("x", "a"), ("y", "b"), ("train1", "d"), ("eval1", "x"), ("eval1", "y")]
+    PLAN = [("train1", "d"), ("eval1", "a"), ("eval1", "b")]
+
+    def check(self, graph=GRAPH, plan=PLAN, **kwargs):
+        raw, pin = manifest(self.HEADER, plan)
+        return audit(*args(self.SPLITS, graph), scored_trace_root_raw=raw,
+                     scored_trace_root_pin=pin, **kwargs)
+
+    def test_same_device_substitution_passes_attribution_but_not_frozen_roots(self):
+        graph = [("y", "c") if r == ("y", "b") else r for r in self.GRAPH]
+        dr, dp = manifest("root_trace_id,device_id,device_split",
+                          [("a", "one", "eval"), ("b", "one", "eval"),
+                           ("c", "one", "eval"), ("d", "two", "train")])
+        tr, tp = manifest("trace_id,device_id", [("eval1", "one"), ("train1", "two")])
+        kw = dict(device_raw=dr, device_pin=dp, scored_trace_device_raw=tr, scored_trace_device_pin=tp)
+        self.assertTrue(audit(*args(self.SPLITS, graph), **kw)["declared_ancestry_ready"])
+        self.assertTrue(self.check(**kw)["declared_ancestry_ready"])
+        got = self.check(graph=graph, **kw)
+        self.assertTrue(got["declared_scored_trace_device_attribution_holds"])
+        self.assertTrue(got["declared_ancestry_disjoint"])
+        self.assertFalse(got["declared_ancestry_ready"])
+        self.assertEqual(got["scored_trace_root_violations"], [
+            {"trace_id": "eval1", "split": "eval", "missing_root_count": 1,
+             "first_missing_root": "b", "unexpected_root_count": 1, "first_unexpected_root": "c"}])
+
+    def test_plan_membership_diagnostics_and_lexical_witnesses(self):
+        from itertools import combinations, product
+        roots = ("a", "b", "c")
+        subsets = [v for n in range(1, 4) for v in combinations(roots, n)]
+        stable = [r for r in self.GRAPH if r[0] not in ("x", "y", "eval1")]
+        for want, have in product(subsets, subsets):
+            # Fan-out and reconvergence does not double-count a reachable root.
+            graph = stable + [("x", r) for r in have] + [("y", have[0]),
+                        ("eval1", "y"), ("eval1", "x")]
+            plan = [("train1", "d")] + [("eval1", r) for r in want]
+            out = self.check(graph[::-1], plan[::-1])
+            missing, unexpected = set(want) - set(have), set(have) - set(want)
+            self.assertEqual(out["declared_ancestry_ready"], not (missing or unexpected))
+            if missing or unexpected:
+                row = out["scored_trace_root_violations"][0]
+                self.assertEqual((row["missing_root_count"], row["first_missing_root"],
+                                  row["unexpected_root_count"], row["first_unexpected_root"]),
+                                 (len(missing), min(missing, default=None),
+                                  len(unexpected), min(unexpected, default=None)))
+        report = self.check(plan=[("new", "b"), ("eval1", "x"), ("eval1", "z")])
+        self.assertEqual(report["scored_trace_root_missing_traces"], ["train1"])
+        self.assertEqual(report["scored_trace_root_unexpected_traces"], ["new"])
+        self.assertEqual(report["scored_trace_root_violations"][0]["missing_root_count"], 2)
+        self.assertEqual(report["scored_trace_root_violations"][0]["first_missing_root"], "x")
+
+    def test_cli_roster_pin_status_and_legacy(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as directory:
+            sp, gp, rp = (Path(directory) / n for n in ("s.csv", "g.csv", "r.csv"))
+            sr, ss, gr, gs = args(self.SPLITS, self.GRAPH)
+            sp.write_bytes(sr)
+            gp.write_bytes(gr)
+            cmd = [sys.executable, str(script), "--splits", str(sp), "--splits-sha256", ss,
+                   "--ancestry", str(gp), "--ancestry-sha256", gs]
+            old = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(old.returncode, 0)
+            self.assertNotIn("declared_ancestry_ready", json.loads(old.stdout))
+            for plan, code, stale in ((self.PLAN, 0, False), (self.PLAN[:-1], 1, False),
+                                      (self.PLAN, 2, True), (self.PLAN+[self.PLAN[0]], 2, False)):
+                raw, pin = manifest(self.HEADER, plan)
+                rp.write_bytes(raw)
+                got = subprocess.run([*cmd, "--scored-trace-roots", str(rp),
+                                      "--scored-trace-roots-sha256", "0"*64 if stale else pin],
+                                     capture_output=True, text=True)
+                self.assertEqual(got.returncode, code, got.stderr)
+            with self.assertRaisesRegex(ValueError, "required together"):
+                audit(*args(self.SPLITS, self.GRAPH), scored_trace_root_raw=raw)
