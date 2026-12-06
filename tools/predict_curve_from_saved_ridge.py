@@ -6,7 +6,9 @@ the previously fitted report. It deliberately drops any previous query rows,
 fit counts, and input receipts. The artifact holds no split roster: the caller
 must audit group independence upstream if running a benchmark. Prediction CLI
 receipts fit the downstream pinned byte limit, or are not emitted. For large
-outputs, freeze smaller query shards before prediction.
+outputs, freeze smaller query shards before prediction. Nonzero terms consume
+the dot-product budget; all coordinates, including masked ones, consume the
+separate output-cell budget.
 """
 import argparse
 from decimal import Decimal
@@ -29,6 +31,11 @@ SOURCE = "COORDINATEWISE_MASKED_RIDGE_BASELINE_NO_CURVE_SMOOTHNESS"
 FIELDS = {"format", "features", "grid", "weights"}
 SOURCE_FIELDS = {"scope", "features", "grid", "alpha", "min_devices", "models", "curves"}
 PINS = {"plan_sha256", "train_sha256", "queries_sha256"}
+# Preserve the maximum coordinate count admitted by the former dense
+# budget with a single declared feature. Downstream cohorts have their
+# own stricter cap, independent of this standalone producer.
+MAX_PREDICTION_CELLS = 1_250_000
+MAX_PREDICTION_WORK = 1_250_000
 PIN = re.compile(r"[0-9a-f]{64}")
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
 COEF = re.compile(r"-?[0-9]{1,617}(?:/[1-9][0-9]{0,616})?")
@@ -157,8 +164,17 @@ def predict_saved(artifact, queries, *, receipt_pins=None):
     if queries["features"] != names:
         raise ValueError("query feature order or identity does not match artifact")
     data = items(queries["rows"], 1, 2048)
-    if len(data) * len(models) * len(names) > 1_250_000:
+    if len(data) * len(models) > MAX_PREDICTION_CELLS:
+        raise ValueError("prediction coordinate limit exceeded; use smaller query shards")
+    sparse_models = [
+        None if model is None else
+        (model[0], tuple((j, coefficient) for j, coefficient in enumerate(model[1]) if coefficient))
+        for model in models
+    ]
+    terms_per_row = sum(len(model[1]) for model in sparse_models if model is not None)
+    if len(data) * terms_per_row > MAX_PREDICTION_WORK:
         raise ValueError("prediction work limit exceeded")
+    used_features = sorted({j for model in sparse_models if model is not None for j, _ in model[1]})
     result = {"scope": "PORTABLE_MASKED_RIDGE_PREDICTION_NO_REFIT",
               "grid": [dict(x) for x in artifact["grid"]], "curves": []}
     bytes_used = 0
@@ -176,16 +192,19 @@ def predict_saved(artifact, queries, *, receipt_pins=None):
         k = row["device_id"]
         if not match(k, IDENT) or k in curves:
             raise ValueError("invalid or duplicate query ID")
-        xs = [query_number(v) / s for v, s in zip(items(row["x"], len(names), len(names)), scales, strict=True)]
+        raw_xs = tuple(map(query_number, items(row["x"], len(names), len(names))))
+        xs = {j: raw_xs[j] / scales[j] for j in used_features}
         ys = []
-        for model in models:
+        for model in sparse_models:
             if model is None:
                 ys.append(None)
                 continue
             intercept, weights = model
             total = Fraction(0)
-            for x, w in zip(xs, weights, strict=True):
-                total = exact(total + x * w)
+            # A skipped zero cannot change a previously checked partial sum.
+            # Keep every nonzero term in its original order.
+            for j, w in weights:
+                total = exact(total + xs[j] * w)
             ys.append(str(exact(intercept + total)))
         rendered = {"device_id": k, "curve": ys}
         if receipt_pins is not None:

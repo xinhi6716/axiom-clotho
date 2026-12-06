@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from tools import predict_curve_from_saved_ridge as saved
 from tools.predict_curve_from_saved_ridge import export, predict_saved
+from tools.verify_saved_ridge_shard_replay import verify
 from tools.predict_curve_masked_ridge import predict
 
 ROOT = Path(__file__).resolve().parents[1] / "tools"
@@ -78,6 +80,70 @@ class PortableCurve(unittest.TestCase):
         corrupted["weights"][0]["intercept"] = "2/4"
         with self.assertRaisesRegex(ValueError, "noncanonical"):
             predict_saved(corrupted, queries)
+
+    def test_single_sparse_shard_can_produce_a_full_replayable_receipt(self):
+        names = [f"f{i}" for i in range(12)]
+        grid = [{"branch": "up", "voltage": str(i)} for i in range(300)]
+        artifact = {
+            "format": saved.FORMAT, "grid": grid,
+            "features": [{"name": name, "scale": "2"} for name in names],
+            "weights": [None] * 298 + [
+                {"intercept": "3/7", "coefficients": ["0"] * 12},
+                {"intercept": "1", "coefficients": ["0"] * 11 + ["2"]},
+            ],
+        }
+        ids = [f"device-{i:03}" for i in range(400)]
+        query = {"features": names, "rows": [
+            {"device_id": k, "x": [0] * 11 + [i]} for i, k in enumerate(ids)
+        ]}
+        self.assertGreater(len(ids) * len(grid) * len(names), saved.MAX_PREDICTION_WORK)
+        apin, qpin, rpin = (c * 64 for c in "abc")
+        pins = {"artifact_sha256": apin, "queries_sha256": qpin}
+        with patch.object(saved, "MAX_PREDICTION_WORK", 400):
+            report = predict_saved(artifact, query, receipt_pins=pins)
+        for i, row in enumerate(report["curves"]):
+            self.assertEqual(row, {"device_id": ids[i], "curve": [None] * 298 + ["3/7", str(i + 1)]})
+        plan = {"artifact_sha256": apin, "shards": [{"queries_sha256": qpin, "device_ids": ids}]}
+        self.assertEqual(verify(plan, artifact, [(qpin, query, rpin, report)])["curves"],
+                         [{**row, "status": "PREDICTED"} for row in report["curves"]])
+        with patch.object(saved, "MAX_PREDICTION_WORK", 399):
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                predict_saved(artifact, query)
+        with patch.object(saved, "MAX_PREDICTION_CELLS", 119_999):
+            with self.assertRaisesRegex(ValueError, "coordinate limit"):
+                predict_saved({**artifact, "weights": [None] * 300}, query)
+
+    def test_standalone_coordinate_cap_preserves_old_one_feature_support(self):
+        width, rows = 251, 1000
+        artifact = {
+            "format": saved.FORMAT,
+            "features": [{"name": "x", "scale": "1"}],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(width)],
+            "weights": [None] * width,
+        }
+        query = {"features": ["x"], "rows": [
+            {"device_id": f"row-{i}", "x": [0]} for i in range(rows)]}
+        self.assertGreater(width * rows, 250_000)
+        out = predict_saved(artifact, query)
+        self.assertEqual(len(out["curves"]), rows)
+        self.assertEqual(out["curves"][-1]["curve"], [None] * width)
+
+    def test_sparse_does_not_skip_input_validity_or_intermediate_budget(self):
+        artifact = {
+            "format": saved.FORMAT,
+            "features": [{"name": f"f{i}", "scale": "1"} for i in range(3)],
+            "grid": [{"branch": "up", "voltage": "0"}],
+            "weights": [{"intercept": "0", "coefficients": [str(2**2047), "0", str(-2**2047)]}],
+        }
+        query = {"features": ["f0", "f1", "f2"],
+                 "rows": [{"device_id": "q", "x": [1, "not-a-number", 1]}]}
+        with self.assertRaisesRegex(ValueError, "exact query number"):
+            predict_saved(artifact, query)
+        query["rows"][0]["x"] = [1, 0, 1]
+        self.assertEqual(predict_saved(artifact, query)["curves"][0]["curve"], ["0"])
+        query["rows"][0]["x"] = [2, 0, 2]
+        with self.assertRaisesRegex(ValueError, "arithmetic budget"):
+            predict_saved(artifact, query)
 
     def test_artifact_accepts_long_exact_coefficients(self):
         artifact = export(predict(*setup()))
