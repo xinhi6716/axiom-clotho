@@ -12,7 +12,10 @@ may certify an A subtotal and combined total with signed report-minus-truth
 errors. An optional separately qualified bound on their error difference
 constrains B, without replacing either individual bound. A complementary
 subtotal from separately declared evidence can additionally constrain B on
-the same frozen roster. Jointly incompatible hard bounds are rejected. The tool does not infer outcomes
+the same frozen roster. Jointly incompatible hard bounds are rejected.
+Optional evidence sensitivity drops a specified constraint at a time, or
+drops the paired source and all constraints derived from its readings.
+Direction surviving a removal does not validate that evidence. The tool does not infer outcomes
 that are physically undefined, continuous retention, or causal effects.
 """
 
@@ -95,9 +98,8 @@ def _paired_bounds(pair, obs, strata, data):
     ra, al, ah = _counter(pair["a_subtotal"], na)
     rt, tl, th = _counter(pair["combined_total"], na+nb)
     a, b = (s["observed_success"] for s in strata)
-    al, ah = max(a, al), min(a+strata[0]["missing"], ah)
-    bl, bh = b, b+strata[1]["missing"]
     qualification = None
+    b_intervals = {}
     if "differential_error" in pair:
         diff = pair["differential_error"]
         _fields(diff, ("qualification_id", "error_lower", "error_upper"))
@@ -108,7 +110,7 @@ def _paired_bounds(pair, obs, strata, data):
         dl = _count(diff["error_lower"], -cap, cap)
         dh = _count(diff["error_upper"], dl, cap)
         # (R_T - (A+B)) - (R_A - A) = R_T - R_A - B.
-        bl, bh = max(bl, rt-ra-dh), min(bh, rt-ra-dl)
+        b_intervals["differential_error"] = (rt-ra-dh, rt-ra-dl)
 
     complementary_source = {}
     if "complementary_subtotal" in data:
@@ -124,9 +126,41 @@ def _paired_bounds(pair, obs, strata, data):
                 or extra_source in (obs["observation_source_id"], source, qualification)):
             raise ValueError("complementary subtotal must declare separate certified evidence")
         _, extra_lo, extra_hi = _counter(extra["b_subtotal"], nb)
-        bl, bh = max(bl, extra_lo), min(bh, extra_hi)
+        b_intervals["complementary_subtotal"] = (extra_lo, extra_hi)
         complementary_source["complementary_subtotal_source_id"] = extra_source
 
+    def solve(omit=()):
+        a_lo, a_hi = a, a+strata[0]["missing"]
+        b_lo, b_hi = b, b+strata[1]["missing"]
+        t_lo, t_hi = (0, na+nb) if "combined_total" in omit else (tl, th)
+        if "a_subtotal" not in omit:
+            a_lo, a_hi = max(a_lo, al), min(a_hi, ah)
+        for name, (left, right) in b_intervals.items():
+            if name not in omit:
+                b_lo, b_hi = max(b_lo, left), min(b_hi, right)
+        return _paired_support(na, nb, a, b, a_lo, a_hi, b_lo, b_hi, t_lo, t_hi)
+
+    result = solve()
+    result.update(paired_counter_source_id=source, differential_qualification_id=qualification,
+                  **complementary_source)
+    if data.get("report_evidence_sensitivity"):
+        names = ("a_subtotal", "combined_total", *b_intervals)
+        deletions = {name: (name,) for name in names}
+        deletions["paired_source"] = tuple(name for name in names
+                                          if name != "complementary_subtotal")
+        arms = {}
+        for name, omit in deletions.items():
+            other = solve(omit)
+            arms[name] = {k: other[k] for k in ("contrast_bounds", "direction",
+                                               "endpoint_witnesses")}
+            arms[name].update(
+                same_direction=other["direction"] == result["direction"],
+                same_contrast_bounds=other["contrast_bounds"] == result["contrast_bounds"])
+        result["evidence_sensitivity"] = arms
+    return result
+
+
+def _paired_support(na, nb, a, b, al, ah, bl, bh, tl, th):
     if al > ah or bl > bh or max(tl, al+bl) > min(th, ah+bh):
         raise ValueError("counts conflict: no compatible paired counters")
     at_min, at_max = max(al, tl-bh), min(ah, th-bl)
@@ -144,17 +178,21 @@ def _paired_bounds(pair, obs, strata, data):
 
     lower, lw = witness(low_pair)
     upper, uw = witness(high_pair)
-    return dict(paired_counter_source_id=source, differential_qualification_id=qualification,
-                feasible_total_success=[max(tl, al+bl), min(th, ah+bh)],
+    return dict(feasible_total_success=[max(tl, al+bl), min(th, ah+bh)],
                 feasible_stratum_success=[[at_min, at_max], [bt_min, bt_max]],
                 contrast_bounds={"lower_inclusive": str(lower), "upper_inclusive": str(upper)},
                 direction="A_GREATER" if lower > 0 else "B_GREATER" if upper < 0 else None,
-                endpoint_witnesses={"lower": lw, "upper": uw}, **complementary_source)
+                endpoint_witnesses={"lower": lw, "upper": uw})
 
 
 def audit(data):
     """Return sharp exact extrema, endpoint witnesses, and strict direction."""
-    if type(data) is not dict or set(data) not in ({"observed"}, {"observed", "aggregate"},
+    keys = set(data) if type(data) is dict else set()
+    if "report_evidence_sensitivity" in keys:
+        if "paired_counters" not in keys or type(data["report_evidence_sensitivity"]) is not bool:
+            raise ValueError("evidence sensitivity must be a boolean used with paired counters")
+        keys.remove("report_evidence_sensitivity")
+    if keys not in ({"observed"}, {"observed", "aggregate"},
                                                           {"observed", "paired_counters"},
                                                           {"observed", "paired_counters",
                                                            "complementary_subtotal"}):

@@ -145,6 +145,44 @@ class LateContrast(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only with paired counters"):
             tool.audit(data)
 
+    def test_sensitivity_distinguishes_individual_bounds_from_source_removal(self):
+        data = fixture(2, 3, 0, 0, 2, 3, None)
+        data["paired_counters"] = dict(
+            **SCOPE, source_id="by-roster-counting", independently_certified=True,
+            subtotal_stratum_id="early-pass",
+            a_subtotal=dict(reported=0, error_lower=-1, error_upper=1),
+            combined_total=dict(reported=1, error_lower=-1, error_upper=1),
+        )
+        data["complementary_subtotal"] = dict(
+            **SCOPE, source_id="other-counting", independently_certified=True,
+            subtotal_stratum_id="early-fail",
+            b_subtotal=dict(reported=3, error_lower=-1, error_upper=1),
+        )
+        legacy = tool.audit(data)
+        self.assertEqual(tool.audit(dict(data, report_evidence_sensitivity=False)), legacy)
+        out = tool.audit(dict(data, report_evidence_sensitivity=True))
+        self.assertEqual(out["direction"], "B_GREATER")
+        arms = out.pop("evidence_sensitivity")
+        self.assertEqual(out, legacy)
+        self.assertTrue(arms["a_subtotal"]["same_direction"])
+        self.assertTrue(arms["a_subtotal"]["same_contrast_bounds"])
+        self.assertTrue(arms["combined_total"]["same_direction"])
+        self.assertFalse(arms["combined_total"]["same_contrast_bounds"])
+        self.assertFalse(arms["paired_source"]["same_direction"])
+        self.assertEqual(arms["paired_source"]["contrast_bounds"],
+                         {"lower_inclusive": "-1", "upper_inclusive": "1/3"})
+        self.assertEqual(arms["paired_source"]["endpoint_witnesses"]["upper"],
+                         {"missing_success": [2, 2], "total_success": 4})
+        data["paired_counters"]["differential_error"] = dict(
+            qualification_id="checked", error_lower=-1, error_upper=-1)
+        extra_arms = tool.audit(dict(data, report_evidence_sensitivity=True))["evidence_sensitivity"]
+        self.assertEqual(extra_arms["paired_source"], arms["paired_source"])
+        self.assertIn("differential_error", extra_arms)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            tool.audit(dict(data, report_evidence_sensitivity=1))
+        with self.assertRaisesRegex(ValueError, "used with paired"):
+            tool.audit(dict(fixture(), report_evidence_sensitivity=True))
+
     def test_bad_scope_independence_counts_and_order(self):
         for name in SCOPE:
             data = fixture()
