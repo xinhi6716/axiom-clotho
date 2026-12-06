@@ -173,6 +173,47 @@ class ShardReplayTests(unittest.TestCase):
         self.assertEqual((bad.returncode, bad.stdout), (2, ""))
         self.assertIn("independently pinned SHA-256", bad.stderr)
 
+    def test_large_source_shard_validates_without_charging_omitted_prediction_work(self):
+        ids = [f"device-{i}" for i in range(900)]
+        names = [f"x{i}" for i in range(12)]
+        grid = [{"branch": "up", "voltage": str(i)} for i in range(128)]
+        self.assertGreater(len(ids) * len(names) * len(grid), replay.MAX_REPLAY_WORK)
+        self.assertLess(len(ids) * len(grid), replay.MAX_CELLS)
+        self.a_path, self.a_pin = self.save("wide-artifact", {
+            "format": "MASKED_RIDGE_BRANCH_WEIGHTS_V1",
+            "features": [{"name": name, "scale": "1"} for name in names],
+            "grid": grid,
+            "weights": [{"intercept": "1", "coefficients": ["0"] * len(names)}] * len(grid),
+        })
+        qp, qpin = self.save("large-query", {
+            "features": names, "rows": [{"device_id": k, "x": [0] * len(names)} for k in ids],
+        })
+        self.roster_path, self.roster_pin = self.save("large-roster", {
+            "artifact_sha256": self.a_pin, "shards": [{"device_ids": ids, "queries_sha256": qpin}],
+        })
+        eligible = self.save("large-eligible", {"device_ids": ids[::-1]})
+        rows = [",".join(["device_id", *names])]
+        rows.extend(k + ",0" * len(names) for k in ids[::-1])
+        source = self.source(qpin, "large-source", ("\n".join(rows) + "\n").encode())
+        rp, rpin = self.save("single-delivered", {
+            "scope": self.r1["scope"], "artifact_sha256": self.a_pin, "queries_sha256": qpin,
+            "grid": grid, "curves": [{"device_id": ids[0], "curve": ["1"] * len(grid)}],
+        })
+        for shards, received in [((), 0), (((qp, qpin, rp, rpin),), 1)]:
+            with self.subTest(received=received):
+                result = self.call(*shards, queries=[(qp, qpin)], sources=[source], eligible=eligible)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual((json.loads(result.stdout)["expected_devices"],
+                                  json.loads(result.stdout)["received_devices"]), (900, received))
+        # A bad omitted owner still fails source validation, not merely
+        # arithmetic for claimed rows.
+        rows[1] = ids[-1] + ",1" + ",0" * (len(names) - 1)
+        corrupt = self.source(qpin, "large-corrupt", ("\n".join(rows) + "\n").encode())
+        rejected = self.call((qp, qpin, rp, rpin), queries=[(qp, qpin)], sources=[corrupt],
+                             eligible=eligible)
+        self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+        self.assertIn("owner/feature assignment differs", rejected.stderr)
+
     def test_independent_eligible_roster_catches_coherent_shard_and_source_omission(self):
         eligible = self.save("independent-cohort", {"device_ids": ["B", "01", "A"]})
         q1, q2 = (self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin)

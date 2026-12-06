@@ -11,8 +11,9 @@ To check owner-to-feature assignment against independently pinned source CSVs,
 pass --source-csv QUERY_SHA256 PATH CSV_SHA256 for every frozen shard and
 --query for every frozen query. Source CSVs must have device_id and the exact
 artifact feature headers. Verification compares by exact device ID and exact
-numeric value, not by order or numeric spelling. This is a preflight on
-declared source bytes, not proof of physical identity or support in training.
+numeric value, not by order or numeric spelling. Source validation is bounded by
+the frozen shard length; only delivered rows consume prediction work. This is a
+preflight on declared source bytes, not proof of physical identity or support in training.
 Per-shard sources cannot prove the denominator is complete: dropping both
 a shard and its source leaves no trace in the supplied plan. To require exact
 cohort membership, pass --eligible-roster PATH SHA256 for an independently
@@ -26,6 +27,7 @@ Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
 """
 import argparse
 import csv
+import io
 from hashlib import sha256
 import sys
 from pathlib import Path
@@ -33,11 +35,9 @@ from pathlib import Path
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
-    from .prepare_portable_ridge_queries import compile_queries
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
     from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
-    from prepare_portable_ridge_queries import compile_queries
 
 
 def verify(plan, artifact, inputs):
@@ -117,17 +117,42 @@ def verify_query_sources(plan, artifact, queries, sources):
     if by_query.keys() != shards.keys():
         raise ValueError("source verification requires a CSV for every frozen query shard")
 
+    names, _, _ = read_artifact(artifact)
+    headers = {"device_id", *names}
+    if len(headers) != len(names) + 1:
+        raise ValueError("identity column must be a valid distinct name")
+
     def vectors(doc, count):
         fields(doc, {"features", "rows"})
+        if doc["features"] != names:
+            raise ValueError("query feature order or identity does not match artifact")
         result = {}
         for row in items(doc["rows"], count, count):
             fields(row, {"device_id", "x"})
             key = row["device_id"]
             if type(key) is not str or key in result:
                 raise ValueError("invalid or duplicate query device ID")
-            result[key] = tuple(map(query_number, items(row["x"], len(doc["features"]),
-                                                        len(doc["features"]))))
+            result[key] = tuple(map(query_number, items(row["x"], len(names), len(names))))
         return result
+
+    def compare_source(raw, expected):
+        with io.StringIO(raw.decode("utf-8"), newline="") as stream:
+            rows = csv.reader(stream, strict=True)
+            header = next(rows, None)
+            if header is None or len(header) != len(headers) or set(header) != headers:
+                raise ValueError("CSV requires exactly one identity and each exact model feature header")
+            key_index = header.index("device_id")
+            feature_indices = [header.index(name) for name in names]
+            remaining = set(expected)
+            for record in rows:
+                if len(record) != len(header):
+                    raise ValueError("source CSV has invalid record width")
+                key = record[key_index]
+                if key not in remaining or tuple(query_number(record[i]) for i in feature_indices) != expected[key]:
+                    raise ValueError("query owner/feature assignment differs from pinned source CSV")
+                remaining.remove(key)
+            if remaining:
+                raise ValueError("query owner/feature assignment differs from pinned source CSV")
 
     def checked():
         for pin, doc in queries:
@@ -137,11 +162,7 @@ def verify_query_sources(plan, artifact, queries, sources):
             raw = read_bounded(Path(path))
             if sha256(raw).hexdigest() != source_pin:
                 raise ValueError("source CSV does not match independently pinned SHA-256")
-            original = compile_queries(artifact, raw)
-            count = len(shards[pin])
-            if (type(doc) is not dict or doc.get("features") != original["features"] or
-                    vectors(doc, count) != vectors(original, count)):
-                raise ValueError("query owner/feature assignment differs from pinned source CSV")
+            compare_source(raw, vectors(doc, len(shards[pin])))
             yield pin, doc
 
     return verify_query_roster(plan, artifact, checked())
