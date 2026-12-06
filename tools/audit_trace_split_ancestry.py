@@ -59,6 +59,13 @@ trace cannot bypass its declared calibration version and reach the same raw
 inputs through a shortcut. This is a minimum declared dependency contract,
 not exact intermediate membership, a requirement that all paths traverse
 the intermediate, or verification of artifact bytes or transform behavior.
+
+An optional independently pinned scored_trace_id,mandatory_ancestor_trace_id,
+root_trace_id policy identifies a specific raw root whose every declared
+path from the scored trace must pass through the named intermediate.
+This is nonvacuous: the root must actually feed the score. Other roots
+may reach the scored trace through other routes. This cannot establish
+undeclared physical input use, graph completeness, or artifact bytes.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -84,6 +91,7 @@ SCORED_TRACE_DEVICE_HEADER = ["trace_id", "device_id"]
 SCORED_TRACE_ROOT_HEADER = ["trace_id", "root_trace_id"]
 FORBIDDEN_HEADER = ["scored_trace_id", "forbidden_ancestor_trace_id"]
 REQUIRED_HEADER = ["scored_trace_id", "required_ancestor_trace_id"]
+ROUTE_HEADER = ["scored_trace_id", "mandatory_ancestor_trace_id", "root_trace_id"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -377,12 +385,73 @@ def _check_required_dependencies(parent_sets, roster, topological, raw, pin):
 
 
 
+def _check_mandatory_routes(parent_sets, roots, support, roster, raw, pin):
+    planned = defaultdict(set)
+    for scored, via, root in _rows(raw, pin, ROUTE_HEADER, EDGE_ROW_CAP):
+        group = scored, via
+        if (not all(map(valid_key, (scored, via, root))) or len({scored, via, root}) != 3
+                or root in planned[group]):
+            raise ValueError("invalid or repeated mandatory route triple")
+        planned[group].add(root)
+    if not planned:
+        raise ValueError("mandatory route policy requires a nonempty triple roster")
+
+    root_bits = {root: 1 << i for i, root in enumerate(roots)}
+    sorted_parents = {node: sorted(parents - {""}) for node, parents in parent_sets.items()}
+    unresolved, violations = [], []
+    for (scored, via), targets in sorted(planned.items()):
+        pending = set()
+        for root in sorted(targets):
+            defects = []
+            if scored not in roster:
+                defects.append("NOT_SCORED")
+            if via not in parent_sets or via in root_bits:
+                defects.append("NOT_DECLARED_INTERMEDIATE")
+            if root not in root_bits:
+                defects.append("NOT_DECLARED_RAW_ROOT")
+            elif scored in roster and not support[scored] & root_bits[root]:
+                defects.append("RAW_ROOT_NOT_REACHED")
+            if defects:
+                unresolved.append({"scored_trace_id": scored, "mandatory_ancestor_trace_id": via,
+                                   "root_trace_id": root, "defects": defects})
+            else:
+                pending.add(root)
+        if not pending:
+            continue
+
+        # A root is dominated iff it becomes unreachable on removing via.
+        # One shortest-path search per scored/via pair; independent of the
+        # potentially exponential number of actual paths. Retain first hop
+        # and distance to keep the bounded policy's report size linear.
+        witness = {scored: (None, 0)}
+        queue = deque([scored])
+        remaining = set(pending)
+        while queue and remaining:
+            node = queue.popleft()
+            first, distance = witness[node]
+            for parent in sorted_parents[node]:
+                if parent == via or parent in witness:
+                    continue
+                witness[parent] = (parent if first is None else first, distance + 1)
+                remaining.discard(parent)
+                queue.append(parent)
+        for root in sorted(pending & witness.keys()):
+            first, distance = witness[root]
+            violations.append({"scored_trace_id": scored, "mandatory_ancestor_trace_id": via,
+                               "root_trace_id": root, "split": roster[scored],
+                               "shortest_bypass_first_hop": first, "shortest_bypass_edges": distance})
+    return {"mandatory_route_policy_sha256": pin, "mandatory_route_unresolved_triples": unresolved,
+            "mandatory_route_violations": violations,
+            "declared_mandatory_routes_hold": not (unresolved or violations)}
+
+
 def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
           digest_raw=None, digest_pin=None, device_raw=None, device_pin=None,
           scored_device_raw=None, scored_device_pin=None,
           scored_trace_device_raw=None, scored_trace_device_pin=None,
           scored_trace_root_raw=None, scored_trace_root_pin=None,
-          forbidden_raw=None, forbidden_pin=None, required_raw=None, required_pin=None):
+          forbidden_raw=None, forbidden_pin=None, required_raw=None, required_pin=None,
+          route_raw=None, route_pin=None):
     if (origin_raw is None) != (origin_pin is None):
         raise ValueError("root origin manifest and SHA-256 are required together")
     if (digest_raw is None) != (digest_pin is None):
@@ -403,6 +472,8 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         raise ValueError("forbidden dependency policy and SHA-256 are required together")
     if (required_raw is None) != (required_pin is None):
         raise ValueError("required dependency policy and SHA-256 are required together")
+    if (route_raw is None) != (route_pin is None):
+        raise ValueError("mandatory route policy and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -493,8 +564,10 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
     if required_raw is not None:
         report.update(_check_required_dependencies(
             parent_sets, roster, topological, required_raw, required_pin))
+    if route_raw is not None:
+        report.update(_check_mandatory_routes(parent_sets, roots, support, roster, route_raw, route_pin))
     if any(raw is not None for raw in (origin_raw, digest_raw, device_raw, scored_trace_root_raw,
-                                       forbidden_raw, required_raw)):
+                                       forbidden_raw, required_raw, route_raw)):
         report["declared_ancestry_ready"] = (
             report["declared_ancestry_disjoint"]
             and report.get("declared_root_origin_partition_holds", True)
@@ -505,6 +578,7 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
             and report.get("declared_scored_trace_root_membership_holds", True)
             and report.get("declared_forbidden_dependencies_absent", True)
             and report.get("declared_required_dependencies_present", True)
+            and report.get("declared_mandatory_routes_hold", True)
         )
     return report
 
@@ -530,6 +604,8 @@ def main(argv=None):
     parser.add_argument("--forbidden-dependencies-sha256")
     parser.add_argument("--required-dependencies", type=Path)
     parser.add_argument("--required-dependencies-sha256")
+    parser.add_argument("--mandatory-routes", type=Path)
+    parser.add_argument("--mandatory-routes-sha256")
     args = parser.parse_args(argv)
     try:
         origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
@@ -553,7 +629,10 @@ def main(argv=None):
                        forbidden_pin=args.forbidden_dependencies_sha256,
                        required_raw=(None if args.required_dependencies is None
                                      else read_bounded(args.required_dependencies)),
-                       required_pin=args.required_dependencies_sha256)
+                       required_pin=args.required_dependencies_sha256,
+                       route_raw=(None if args.mandatory_routes is None
+                                  else read_bounded(args.mandatory_routes)),
+                       route_pin=args.mandatory_routes_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))

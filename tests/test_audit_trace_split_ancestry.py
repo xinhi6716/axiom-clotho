@@ -797,3 +797,100 @@ class RequiredDependenciesTests(unittest.TestCase):
                                       "--required-dependencies-sha256", "0"*64 if stale else pin],
                                      capture_output=True, text=True)
                 self.assertEqual(out.returncode, code, out.stderr)
+
+
+class MandatoryRouteTests(unittest.TestCase):
+    HEADER = "scored_trace_id,mandatory_ancestor_trace_id,root_trace_id"
+    SPLITS = [("train", "fit"), ("test", "held")]
+    BASE = [("raw", ""), ("aux", ""), ("held", ""), ("cal", "raw"),
+            ("fit", "cal"), ("fit", "aux")]
+
+    def run_route(self, graph, triples):
+        manifest_raw, pin = manifest(self.HEADER, triples)
+        return audit(*args(self.SPLITS, graph), route_raw=manifest_raw, route_pin=pin)
+
+    def test_required_membership_does_not_disallow_bypass(self):
+        graph = self.BASE + [("fit", "raw")]
+        required, rp = manifest("scored_trace_id,required_ancestor_trace_id", [("fit", "cal")])
+        roots, roots_pin = manifest("trace_id,root_trace_id",
+                                    [("fit", "raw"), ("fit", "aux"), ("held", "held")])
+        route, route_pin = manifest(self.HEADER, [("fit", "cal", "raw")])
+        legacy = audit(*args(self.SPLITS, graph), required_raw=required, required_pin=rp,
+                       scored_trace_root_raw=roots, scored_trace_root_pin=roots_pin)
+        self.assertTrue(legacy["declared_ancestry_ready"])
+        fixed = audit(*args(self.SPLITS, graph), required_raw=required, required_pin=rp,
+                      scored_trace_root_raw=roots, scored_trace_root_pin=roots_pin,
+                      route_raw=route, route_pin=route_pin)
+        self.assertFalse(fixed["declared_ancestry_ready"])
+        self.assertEqual(fixed["mandatory_route_violations"], [{
+            "scored_trace_id": "fit", "mandatory_ancestor_trace_id": "cal",
+            "root_trace_id": "raw", "split": "train",
+            "shortest_bypass_first_hop": "raw", "shortest_bypass_edges": 1,
+        }])
+        self.assertTrue(self.run_route(self.BASE, [("fit", "cal", "raw")])["declared_ancestry_ready"])
+
+    def test_missing_disconnected_roles_and_no_vacuous_pass(self):
+        graph = self.BASE + [("isolated", "held"), ("dormant", "raw")]
+        got = self.run_route(graph, [("fit", "missing", "raw"), ("fit", "cal", "held"),
+                                     ("fit", "aux", "raw"), ("fit", "cal", "dormant"),
+                                     ("dormant", "cal", "raw")])
+        self.assertFalse(got["declared_ancestry_ready"])
+        self.assertEqual([x["defects"] for x in got["mandatory_route_unresolved_triples"]],
+                         [["NOT_SCORED"], ["NOT_DECLARED_INTERMEDIATE"],
+                          ["NOT_DECLARED_RAW_ROOT"], ["RAW_ROOT_NOT_REACHED"],
+                          ["NOT_DECLARED_INTERMEDIATE"]])
+        other = self.run_route(graph, [("fit", "isolated", "raw")])
+        self.assertEqual(other["mandatory_route_violations"][0]["shortest_bypass_first_hop"], "cal")
+
+    def test_independent_path_oracle(self):
+        from itertools import combinations, product
+        model = ("raw", "cal", "a", "b", "fit")
+        edges = tuple((child, par) for par, child in combinations(model, 2))
+        for choices in product((False, True), repeat=len(edges)):
+            parents = {node: [] for node in model}
+            for (child, par), include in zip(edges, choices):
+                if include:
+                    parents[child].append(par)
+            graph = [("held", "")] + [(n, p) for n in model for p in parents[n] or [""]]
+
+            def descend(n):
+                if not parents[n]:
+                    return [(n,)]
+                return [(n, *suffix) for p in parents[n] for suffix in descend(p)]
+
+            matching = [path for path in descend("fit") if path[-1] == "raw"]
+            avoid = [path for path in matching if "cal" not in path]
+            got = self.run_route(graph, [("fit", "cal", "raw")])
+            self.assertEqual(got["declared_ancestry_ready"],
+                             bool(parents["cal"] and matching and not avoid))
+            if avoid and parents["cal"]:
+                witness = min(avoid, key=lambda p: (len(p), p))
+                self.assertEqual(got["mandatory_route_violations"][0]["shortest_bypass_first_hop"],
+                                 witness[1])
+                self.assertEqual(got["mandatory_route_violations"][0]["shortest_bypass_edges"],
+                                 len(witness) - 1)
+
+    def test_invalid_manifest_and_cli_status(self):
+        cfg = args(self.SPLITS, self.BASE)
+        for triples in ([], [("fit", "cal", "raw")] * 2, [("fit", "fit", "raw")],
+                        [("fit", "../bad", "raw")], [("fit", "cal", "cal")]):
+            with self.assertRaisesRegex(ValueError, "mandatory route"):
+                self.run_route(self.BASE, triples)
+        with self.assertRaisesRegex(ValueError, "required together"):
+            audit(*cfg, route_raw=b"x")
+        root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            cmd = [sys.executable, str(root / "tools/audit_trace_split_ancestry.py")]
+            for i, label in enumerate(("splits", "ancestry")):
+                pp = dest / label
+                pp.write_bytes(cfg[2*i])
+                cmd.extend(["--"+label, str(pp), "--"+label+"-sha256", cfg[2*i+1]])
+            path = dest / "route"
+            for target, code, stale in (("raw", 0, False), ("aux", 1, False), ("raw", 2, True)):
+                raw, pin = manifest(self.HEADER, [("fit", "cal", target)])
+                path.write_bytes(raw)
+                out = subprocess.run([*cmd, "--mandatory-routes", str(path),
+                                      "--mandatory-routes-sha256", "0"*64 if stale else pin],
+                                     capture_output=True, text=True)
+                self.assertEqual(out.returncode, code, out.stderr)
