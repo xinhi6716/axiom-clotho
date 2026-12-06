@@ -54,7 +54,10 @@ bound on the B-minus-A change in path drop. The A drop and change are a
 Cartesian box independent of allowed clock translation; the same A drop
 still cancels, but the declared change remains. An optional signed pointwise
 voltage envelope for each aperture also checks every time and allowed offset:
-mean equality alone can conceal cancelling excursions. These are bounds
+mean equality alone can conceal cancelling excursions. In the constant-drop
+model an optional separate inter-aperture envelope also gates the entire
+gap, which can hide excursions outside both measurement windows. The
+two-window differential model does not bound drop in that gap. These are bounds
 under the same interpolation and constant drop assumptions, not bounds on
 unobserved between-sample transients. No device state is inferred.
 """
@@ -410,12 +413,21 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     if type(lm_plan) is not dict or lm_plan.keys() not in (deskew.PLAN, deskew.PLAN | {deskew.ORDER}):
         raise ValueError("invalid frozen landmark plan fields")
     targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
-    pointwise_limits = ()
+    pointwise_checks = ()
     if peak_bound:
         limits = plan["pointwise_terminal_voltage_limits"]
-        _schema(limits, "aperture_a_v aperture_b_v")
-        pointwise_limits = tuple(_interval(limits[key])
-                                 for key in ("aperture_a_v", "aperture_b_v"))
+        gap_limit = type(limits) is dict and "inter_aperture_gap_v" in limits
+        _schema(limits, "aperture_a_v aperture_b_v" +
+                (" inter_aperture_gap_v" if gap_limit else ""))
+        pointwise_checks = [
+            ("aperture_a", (lo_a, hi_a), _interval(limits["aperture_a_v"]), False),
+            ("aperture_b", (lo_b, hi_b), _interval(limits["aperture_b_v"]), True),
+        ]
+        if gap_limit:
+            if differential or hi_a == lo_b:
+                raise ValueError("inter-aperture gap requires constant drop and separated apertures")
+            pointwise_checks.append(("inter_aperture_gap", (hi_a, lo_b),
+                                     _interval(limits["inter_aperture_gap_v"]), False))
     drop = _interval(plan["path_drop_v"])
     drift = (_interval(plan["path_drop_change_b_minus_a_v"]) if differential
              else (Fraction(0), Fraction(0)))
@@ -477,18 +489,18 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
         parsed = [mean.arm({"samples": inputs[k], "max_adjacent_gap_s": inputs["max_adjacent_gap_s"]})
                   for k in ("drive_samples", "reference_samples")]
         peaks = {}
-        for index, ((a,b), target) in enumerate(zip(((lo_a,hi_a),(lo_b,hi_b)), pointwise_limits)):
+        for label, (a,b), target, use_drift in pointwise_checks:
             drive = mean._fragment(parsed[0], a, b)
             ref = mean._fragment(parsed[1], a-time_shift[1], b-time_shift[0])
             if drive is None or ref is None:
                 return {**result, "status":"HOLD", "reason":"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"}
             lower, upper = _pointwise_extrema(drive, ref, (a,b), time_shift)
-            drift_lo, drift_hi = drift if index else (0, 0)
+            drift_lo, drift_hi = drift if use_drift else (0, 0)
             bound = lower[0]-drop[1]-drift_hi, upper[0]-drop[0]-drift_lo
             budget(*bound)
             gate = _gate(bound, target)
             all_gates.append(gate)
-            peaks["aperture_b" if index else "aperture_a"] = {
+            peaks[label] = {
                 "enclosure_v": list(map(str,bound)), "target_v": list(map(str,target)),
                 "status": gate, "witness_drive_time_s": [str(lower[1]), str(upper[1])],
                 "witness_offset_s": [str(lower[2]), str(upper[2])],

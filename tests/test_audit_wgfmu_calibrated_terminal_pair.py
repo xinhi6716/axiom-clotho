@@ -38,6 +38,49 @@ def run(p,c,t):
 
 
 class TestDeskewPair(unittest.TestCase):
+    def test_inter_aperture_gap_is_separately_observed_without_averaging(self):
+        p, c, t = fixture()
+        p["landmark_plan"]["prior_offset_s"] = [0, 0]
+        t["reference_samples"] = [[0, 0], [10, 0]]
+        t["drive_samples"] = [[0, 1], [4, 1], [5, 3], [6, 1], [10, 1]]
+        p["pointwise_terminal_voltage_limits"] = {
+            "aperture_a_v": [1, 1], "aperture_b_v": [1, 1]}
+        self.assertEqual(run(p, c, t)["status"], "PASS")
+        p["pointwise_terminal_voltage_limits"]["inter_aperture_gap_v"] = [0, 2]
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["level_a_v"], ["1", "1"])
+        self.assertEqual(out["level_b_v"], ["1", "1"])
+        self.assertEqual(out["pointwise_terminal_voltage"]["inter_aperture_gap"], {
+            "enclosure_v": ["1", "3"], "target_v": ["0", "2"], "status": "HOLD",
+            "witness_drive_time_s": ["4", "5"], "witness_offset_s": ["0", "0"]})
+        p["pointwise_terminal_voltage_limits"]["inter_aperture_gap_v"][1] = 3
+        self.assertEqual(run(p, c, t)["status"], "PASS")
+
+    def test_gap_requires_continuous_support_and_bounded_gap_path_drop(self):
+        p, c, t = fixture()
+        p["landmark_plan"]["prior_offset_s"] = [0, 0]
+        p["max_adjacent_gap_s"] = "1"
+        t["drive_samples"] = [[2, 1], [3, 1], [4, 1], [6, 1], [7, 1], [8, 1]]
+        t["reference_samples"] = [[i, 0] for i in range(11)]
+        p["pointwise_terminal_voltage_limits"] = {
+            "aperture_a_v": [1, 1], "aperture_b_v": [1, 1]}
+        self.assertEqual(run(p, c, t)["status"], "PASS")
+        p["pointwise_terminal_voltage_limits"]["inter_aperture_gap_v"] = [0, 2]
+        out = run(p, c, t)
+        self.assertEqual((out["status"], out["reason"]),
+                         ("HOLD", "INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"))
+        p["max_adjacent_gap_s"] = 2
+        self.assertEqual(run(p, c, t)["status"], "PASS")
+        p["aperture_b_s"] = [4, 8]
+        with self.assertRaisesRegex(ValueError, "separated apertures"):
+            run(p, c, t)
+        p["aperture_b_s"] = [6, 8]
+        p["model"] = app.DIFFERENTIAL_MODEL
+        p["path_drop_change_b_minus_a_v"] = [0, 0]
+        with self.assertRaisesRegex(ValueError, "constant drop"):
+            run(p, c, t)
+
     def test_separately_identified_signed_passive_challenges_gate_transfer(self):
         p,c,t = fixture()
         ref = "d"*64
