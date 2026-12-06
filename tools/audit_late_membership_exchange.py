@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Bound late A-minus-B success rates despite one qualified early-label exchange.
+"""Bound late A-minus-B success rates despite qualified early-label exchanges.
 
 The physical roster stays fixed. An independent same-scope certificate must
-specify both stratum size and the cap on cardinality-preserving exchanges.
+specify both stratum size and a cap of zero, one or two cardinality-preserving
+exchanges. Simultaneous exchanges cannot reuse a cell, and two allowed pairings
+of the same moved cells count as one corrected membership, not two.
 An optional list restricts the qualified (recorded A, recorded B) pairs; if
 omitted, all such pairs are possible. Each late label is either a locked
 observed binary outcome or an unobserved but well-defined binary outcome.
@@ -12,7 +14,7 @@ authenticate the grouping. Output is the extrema, not a dense support.
 
 import argparse
 from fractions import Fraction
-from itertools import product
+from itertools import combinations, product
 import json
 from pathlib import Path
 
@@ -53,7 +55,7 @@ def audit(data):
     if type(membership) is not dict:
         raise ValueError("expected membership receipt object")
     msource = qualify(membership, (*mkeys, "allowed_swaps") if "allowed_swaps" in membership else mkeys)
-    budget = _count(membership["max_exchanges"], 0, 1)
+    budget = _count(membership["max_exchanges"], 0, 2)
     rows = obs["cells"]
     if type(rows) is not list or not 2 <= len(rows) <= MAX_ROWS:
         raise ValueError("expected bounded nonempty physical cell roster")
@@ -78,24 +80,52 @@ def audit(data):
     if len(by_group["A"]) != na:
         raise ValueError("recorded and certified cardinality must match an exchange model")
 
+    has_two = budget == 2 and na >= 2 and nb >= 2
+    a_order, b_order = (sorted(ids) for ids in by_group.values())
     if "allowed_swaps" in membership:
         edges, listed = membership["allowed_swaps"], set()
         if type(edges) is not list or len(edges) > MAX_EXCHANGES or (edges and budget == 0):
             raise ValueError("invalid swap restriction under the frozen budget")
-        a_ids, b_ids = map(set, by_group.values())
+        a_ids, b_ids = set(a_order), set(b_order)
         for edge in edges:
             if (type(edge) is not list or len(edge) != 2
                     or any(type(cell) is not str for cell in edge)
                     or edge[0] not in a_ids or edge[1] not in b_ids or tuple(edge) in listed):
                 raise ValueError("swaps must uniquely name (recorded A, recorded B) cells")
             listed.add(tuple(edge))
-        swaps = iter(sorted(listed))
-    elif budget:
-        if na*nb > MAX_EXCHANGES:
-            raise ValueError("unrestricted swap search exceeds work limit")
-        swaps = product(sorted(by_group["A"]), sorted(by_group["B"]))
+        singles = len(listed)
+        pair_trials = singles*(singles-1)//2 if has_two else 0
+        if singles+pair_trials > MAX_EXCHANGES:
+            raise ValueError("restricted swap search exceeds work limit")
+        ordered = sorted(listed)
+        swaps = iter(ordered)
+
+        def double_swaps():
+            if not has_two:
+                return
+            seen = set()
+            for first, second in combinations(ordered, 2):
+                i, j = first
+                k, ell = second
+                if i == k or j == ell:
+                    continue
+                key = (i, k, min(j, ell), max(j, ell))
+                if key not in seen:
+                    seen.add(key)
+                    yield first, second
     else:
-        swaps = iter(())
+        singles = na*nb if budget else 0
+        pair_trials = (na*(na-1)//2)*(nb*(nb-1)//2) if has_two else 0
+        if singles+pair_trials > MAX_EXCHANGES:
+            raise ValueError("unrestricted swap search exceeds work limit")
+        swaps = product(a_order, b_order) if budget else iter(())
+
+        def double_swaps():
+            if has_two:
+                # Every matching exists in the unconstrained graph. One
+                # canonical matching is enough per corrected membership.
+                for left, right in product(combinations(a_order, 2), combinations(b_order, 2)):
+                    yield tuple(zip(left, right))
 
     total = None
     aggregate_source = None
@@ -107,7 +137,7 @@ def audit(data):
     best_lower = best_upper = None
     count = 0
 
-    def take(edge, a, b, ma, mb):
+    def take(edges, a, b, ma, mb):
         nonlocal best_lower, best_upper, count
         count += 1
         if total is None:
@@ -119,7 +149,12 @@ def audit(data):
         def record(which):
             x, y = which
             f = Fraction(a+x, na)-Fraction(b+y, nb)
-            return f, dict(swap=edge, missing_success=[x, y], total_success=a+b+x+y)
+            witness = dict(missing_success=[x, y], total_success=a+b+x+y)
+            if budget == 2:
+                witness["swaps"] = [list(edge) for edge in edges]
+            else:
+                witness["swap"] = list(edges[0]) if edges else None
+            return f, witness
         lo, hi = record(low), record(high)
         if best_lower is None or lo[0] < best_lower[0]:
             best_lower = lo
@@ -128,12 +163,20 @@ def audit(data):
 
     a0, b0 = n_success
     ma0, mb0 = n_missing
-    take(None, a0, b0, ma0, mb0)
-    for i, j in swaps:
-        vi, vj = cell_values[i], cell_values[j]
-        ds = (vj == 1)-(vi == 1)
-        dm = (vj is None)-(vi is None)
-        take([i, j], a0+ds, b0-ds, ma0+dm, mb0-dm)
+    take((), a0, b0, ma0, mb0)
+
+    def apply(edges):
+        ds = dm = 0
+        for i, j in edges:
+            vi, vj = cell_values[i], cell_values[j]
+            ds += (vj == 1)-(vi == 1)
+            dm += (vj is None)-(vi is None)
+        take(edges, a0+ds, b0-ds, ma0+dm, mb0-dm)
+
+    for pair in swaps:
+        apply((pair,))
+    for two in double_swaps():
+        apply(two)
     lower, lw = best_lower
     upper, uw = best_upper
     return dict(scope={k: obs[k] for k in SCOPE}, membership_source_id=msource,

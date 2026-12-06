@@ -62,6 +62,42 @@ class MembershipExchange(unittest.TestCase):
                              ((i in truths[s])==is_a)) for is_a in (True,False)] == w["missing_success"]
                             for s,bits,d in rows))
 
+    def test_two_exchanges_need_distinct_cells_and_count_one_membership_once(self):
+        values = [0,0,0,1,1,1,0]
+        data = fixture(values)
+        data["observed"]["cells"][2]["recorded_stratum"] = "A"
+        m = data["membership"]
+        m.update(n_a=3, max_exchanges=2,
+                 allowed_swaps=[["0","3"],["0","4"],["1","3"]])
+        out = audit(data)
+        self.assertEqual(out["candidate_membership_count"], 5)
+        self.assertEqual(out["contrast_bounds"], {"lower_inclusive":"-3/4","upper_inclusive":"5/12"})
+        self.assertEqual(out["endpoint_witnesses"]["upper"]["swaps"], [["0","4"],["1","3"]])
+        self.assertIsNone(out["direction"])
+        m["allowed_swaps"].append(["1","4"])
+        expanded = audit(data)
+        self.assertEqual(expanded["candidate_membership_count"], 6)
+        self.assertEqual(expanded["contrast_bounds"], out["contrast_bounds"])
+        m["allowed_swaps"] = [["0","3"],["0","4"]]
+        limited = audit(data)
+        self.assertEqual(limited["candidate_membership_count"], 3)
+        self.assertEqual(limited["direction"], "B_GREATER")
+        self.assertEqual(limited["contrast_bounds"]["upper_inclusive"], "-1/6")
+        del m["allowed_swaps"]
+        self.assertEqual(audit(data)["candidate_membership_count"], 1+12+18)
+        m["max_exchanges"] = 3
+        with self.assertRaises(ValueError):
+            audit(data)
+
+    def test_counts_pair_search_work_before_combinations(self):
+        data = fixture([0]*500)
+        data["membership"]["max_exchanges"] = 2
+        with self.assertRaisesRegex(ValueError, "unrestricted swap search exceeds work limit"):
+            audit(data)
+        data["membership"]["allowed_swaps"] = [["0",str(j)] for j in range(2,500)]
+        with self.assertRaisesRegex(ValueError, "restricted swap search exceeds work limit"):
+            audit(data)
+
     def test_rejects_incoherent_membership_and_aggregate(self):
         for patch in ({"n_a":3},{"source_id":"readouts"},{"visit_id":"other"},{"max_exchanges":True},
                       {"allowed_swaps":[["2","0"]]},{"allowed_swaps":[["0","2"],["0","2"]]}):
