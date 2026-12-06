@@ -75,7 +75,12 @@ resolution or presentation rounding. Floor cells are left-closed and
 right-open; nearest-even cells are closed for even codes and open for
 odd codes. A difference endpoint is included only if both contributing
 endpoints are included. Exclusive zero can prove strict order without a
-positive minimum lag; inclusive zero cannot.
+positive minimum lag; inclusive zero cannot. A plan may separately pin the
+reference digest and unit together via reference_identity, and each row's
+clock_domain via endpoint_clock_domains. Mutual agreement of the two
+receipts alone cannot detect a jointly substituted reference or clock domain.
+A clock domain may serve two epochs. These optional pins bind declarations
+from the frozen plan, not the validity of a transfer calibration.
 Optionally freeze endpoint_acquisitions in any timing bridge from an
 independent marker-row crosswalk, assigning an acquisition ID to each of
 the two rows. Matching receipt IDs alone cannot detect a joint relabeling.
@@ -330,7 +335,8 @@ def _code(value):
     return int(value)
 
 
-def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins=None):
+def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins=None,
+                    domain_pins=None, reference_pin=None):
     for receipt in (events, certificates):
         _schema(receipt, "context_sha256 physical_reference_sha256 reference_unit endpoints")
         if _digest(receipt["context_sha256"]) != scope:
@@ -341,6 +347,8 @@ def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins
             raise ValueError("quantizer endpoint roster mismatch")
     if any(events[k] != certificates[k] for k in ("physical_reference_sha256", "reference_unit")):
         raise ValueError("quantizer evidence reference domain mismatch")
+    if reference_pin is not None and any(events[k] != v for k, v in reference_pin.items()):
+        raise ValueError("quantizer reference differs from frozen reference identity")
     if events["physical_reference_sha256"] == scope:
         raise ValueError("quantizer physical reference needs a distinct identity")
     bins, acquisitions = [], set()
@@ -353,6 +361,8 @@ def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins
                 raise ValueError("quantizer target role mismatch")
         if event["event_semantics"] != "ACQUISITION_START" or event["clock_epoch"] != epochs[row]:
             raise ValueError("quantizer requires acquisition start in its frozen epoch")
+        if domain_pins is not None and event["clock_domain"] != domain_pins[row]:
+            raise ValueError("quantizer clock domain differs from frozen marker-row crosswalk")
         semantics = cert["semantics"]
         if semantics not in (_FLOOR, _NEAREST_EVEN):
             raise ValueError("quantizer requires exact floor with half-open cells or exact nearest ties to even")
@@ -613,8 +623,12 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     if quant_mode:
         qplan = plan["quantization_bridge"]
         crosswalk = type(qplan) is dict and "endpoint_acquisitions" in qplan
+        scoped = type(qplan) is dict and "reference_identity" in qplan
+        domain_mapped = type(qplan) is dict and "endpoint_clock_domains" in qplan
         _schema(qplan, "endpoint_order quantized_events_sha256 quantizer_certificates_sha256"
-                + (" endpoint_acquisitions" if crosswalk else ""))
+                + (" endpoint_acquisitions" if crosswalk else "")
+                + (" reference_identity" if scoped else "")
+                + (" endpoint_clock_domains" if domain_mapped else ""))
         epin, qpin = (_digest(qplan[k]) for k in ("quantized_events_sha256",
                                                 "quantizer_certificates_sha256"))
         if epin == qpin or {epin, qpin} & (pins | {scope, source, bridge_source}):
@@ -633,7 +647,19 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         if _digest(reference) in pins | {scope, source, bridge_source, epin, qpin}:
             raise ValueError("quantizer physical reference must have a distinct identity")
         acquisitions = _endpoint_acquisition_pins(qplan, names)
-        (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope, acquisitions)
+        reference_identity = qplan.get("reference_identity")
+        if scoped:
+            _schema(reference_identity, "physical_reference_sha256 reference_unit")
+            _digest(reference_identity["physical_reference_sha256"])
+            _frozen_name(reference_identity["reference_unit"])
+        domains = qplan.get("endpoint_clock_domains")
+        if domain_mapped:
+            if type(domains) is not dict or set(domains) != set(names):
+                raise ValueError("frozen clock-domain crosswalk must cover both marker rows")
+            for value in domains.values():
+                _frozen_name(value)
+        (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope,
+                                               acquisitions, domains, reference_identity)
         lo, hi = ib[0]-ia[1], ib[1]-ia[0]
         lower_closed, upper_closed = cb[0] and ca[1], cb[1] and ca[0]
         # Zero at an excluded boundary gives strict order, not a positive
@@ -659,6 +685,10 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         }
         if crosswalk:
             report["quantization_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
+        if scoped:
+            report["quantization_bridge"]["frozen_reference_identity"] = reference_identity
+        if domain_mapped:
+            report["quantization_bridge"]["frozen_endpoint_clock_domains"] = domains
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}

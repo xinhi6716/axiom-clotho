@@ -231,6 +231,63 @@ class TestObservedPrecedence(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 run(records, bad)
 
+    def test_quantized_clock_and_reference_pins_detect_coherent_scope_substitution(self):
+        def run(records, **plan_pins):
+            docs, _ = quant_fixture()
+            args, eraw, qraw = quant_bytes(docs, records)
+            docs[0]["quantization_bridge"].update(plan_pins)
+            args[:2] = pin(docs[0])
+            return app.audit(*args, quantized_events_raw=eraw, quantizer_certificates_raw=qraw)
+
+        _, records = quant_fixture()
+        domains = {row: role["clock_domain"] for row, role in records[0]["endpoints"].items()}
+        reference = {k: records[0][k] for k in ("physical_reference_sha256", "reference_unit")}
+        acquisitions = {row: role["acquisition_id"] for row, role in records[0]["endpoints"].items()}
+        pins = dict(endpoint_clock_domains=domains, reference_identity=reference,
+                    endpoint_acquisitions=acquisitions)
+        result = run(records, **pins)
+        self.assertEqual(result["certified_class"], "A_FIRST")
+        self.assertEqual(result["quantization_bridge"]["frozen_endpoint_clock_domains"], domains)
+        self.assertEqual(result["quantization_bridge"]["frozen_reference_identity"], reference)
+
+        # Rebuild both receipt byte pins, but retain the separate endpoint
+        # acquisition crosswalk. A different transfer reverses the verdict.
+        substitution = deepcopy(records)
+        for receipt in substitution:
+            receipt["endpoints"]["r2"]["clock_domain"] = "clock-other"
+        substitution[1]["endpoints"]["r2"]["phase"] = "-10"
+        self.assertEqual(run(substitution, endpoint_acquisitions=acquisitions)["certified_class"],
+                         "B_FIRST")
+        with self.assertRaisesRegex(ValueError, "clock domain differs from frozen marker-row"):
+            run(substitution, **pins)
+
+        # Domain labels may also be reused under a different reference identity.
+        for field, other in (("physical_reference_sha256", "e"*64), ("reference_unit", "ms")):
+            substitution = deepcopy(records)
+            for receipt in substitution:
+                receipt[field] = other
+            substitution[1]["endpoints"]["r2"]["phase"] = "-10"
+            with self.subTest(field=field):
+                self.assertEqual(run(substitution, endpoint_clock_domains=domains)["certified_class"],
+                                 "B_FIRST")
+                with self.assertRaisesRegex(ValueError, "differs from frozen reference identity"):
+                    run(substitution, **pins)
+
+        # A physical domain may be shared across distinct epochs; an omitted
+        # or extra row, bad identity or malformed reference is not a pin.
+        common = dict.fromkeys(domains, "clock-x")
+        shared = deepcopy(records)
+        for receipt in shared:
+            receipt["endpoints"]["r2"]["clock_domain"] = "clock-x"
+        self.assertEqual(run(shared, endpoint_clock_domains=common)["certified_class"], "A_FIRST")
+        for bad in (None, {}, {"r0": "a"}, {**domains, "extra": "x"}, {**domains, "r2": False}):
+            with self.subTest(domain=bad), self.assertRaises(ValueError):
+                run(records, endpoint_clock_domains=bad)
+        for bad in (None, {}, {**reference, "reference_unit": "not a unit"},
+                    {**reference, "physical_reference_sha256": "not-a-digest"}):
+            with self.subTest(reference=bad), self.assertRaises(ValueError):
+                run(records, reference_identity=bad)
+
     def test_quantized_exact_frozen_floor_replay(self):
         raw = raw_bad = edge = edge_bad = closed = open_calls = open_bad = 0
         for qa, qb, pa, pb, ta, tb in product((2, 4), (2, 4), (0, 1), (0, 1), range(16), range(16)):
