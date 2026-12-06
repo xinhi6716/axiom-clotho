@@ -704,16 +704,18 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # span bounds the count above, and clean captured points can
             # bound it below. Neither bound establishes delivery.
             if (needs_return_count and response is None and native_count is not None
-                    and not binding_mismatches and axis in admissible_axes
-                    and native_outcome in ("OK", "RANGE_CLIPPED")
+                    and not (binding_mismatches.keys() - {"point"})
+                    and axis in admissible_axes and native_outcome in ("OK", "RANGE_CLIPPED")
                     and call not in incompatible_native
                     and call not in inconsistent_attempts and call not in inconsistent_sources):
                 if native_count > expected:
                     return_count_upper_bound_conflicts.append([call, expected, native_count])
-                # Lower-bound attribution still uses the qualified outcome
-                # consistent with the frozen range and captured points.
+                # Only count/ordinal lower bounds depend on a capture whose
+                # ledger also matches the frozen acquisition and plan. Capture
+                # binding disagreement alone cannot refute a native ceiling.
                 expected_success = "RANGE_CLIPPED" if expected < requested else "OK"
-                if has_points and call not in inconsistent_points and native_outcome == expected_success:
+                if (has_points and "point" not in binding_mismatches
+                        and call not in inconsistent_points and native_outcome == expected_success):
                     captured_lower_bound = len(points.get(call, {}))
                     if native_count < captured_lower_bound:
                         return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])

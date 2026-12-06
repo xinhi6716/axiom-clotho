@@ -23,7 +23,8 @@ class TestNativeOrdinalExtent(unittest.TestCase):
 
     def run_case(self, mask, count, *, ordered=True, alter_capture=lambda row: row,
                  alter_native=lambda row: row, alter_points=lambda obj: obj,
-                 alter_responses=lambda rows: rows, alter_plan=lambda plan: plan):
+                 alter_responses=lambda rows: rows, alter_plan=lambda plan: plan,
+                 alter_response_object=lambda obj: obj, alter_native_object=lambda obj: obj):
         plan = deepcopy(self.plan)
         if not ordered:
             del plan["require_point_ordinals"]
@@ -44,16 +45,16 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                            **({"call_row_ordinal": i} if ordered else {})})
             for i in reversed(range(4)) if mask & (1 << i)
         )
-        observed = encode({**pin, "responses": alter_responses([
+        observed = encode(alter_response_object({**pin, "responses": alter_responses([
             {**head, "first_returned_index": 0, "returned_rows": 4, "status": "RETRIEVED"},
-        ])})
+        ])}))
         captured = encode(alter_points({**pin, "rows": points}))
-        native = encode({**pin, "results": [
+        native = encode(alter_native_object({**pin, "results": [
             {**head, "outcome": "OK", "native_returned_rows": 4,
              "invoked_request": {"first_index": 0, "requested_rows": 4}},
             alter_native({**tail, "outcome": "RANGE_CLIPPED", "native_returned_rows": count,
                           "invoked_request": {"first_index": 4, "requested_rows": 8}}),
-        ]})
+        ]}))
         return audit(planned, digest(planned), observed, digest(observed),
                      point_ledger=captured, point_ledger_sha256=digest(captured),
                      native_status_ledger=native, native_status_ledger_sha256=digest(native))
@@ -124,6 +125,25 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertEqual(report["missing_responses"], ["tail"])
                         self.assertEqual(report["verified_clipping"], [])
                         self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
+                        self.assertEqual(report["status"], "HOLD")
+
+    def test_frozen_count_ceiling_does_not_use_invalid_point_ledger_binding(self):
+        for key in ("acquisition_context_sha256", "frozen_plan_sha256"):
+            for role, option in (("point", "alter_points"),
+                                 ("responses", "alter_response_object"),
+                                 ("native_status", "alter_native_object")):
+                for count in (1, 4, 5):
+                    with self.subTest(key=key, role=role, count=count):
+                        report = self.run_case(8, count, **{
+                            option: lambda obj: {**obj, key: "b" * 64},
+                        })
+                        self.assertEqual(report["evidence_context_mismatches"], {role: [key]})
+                        self.assertEqual(report["native_return_count_upper_bound_conflicts"],
+                                         [["tail", 4, 5]] if role == "point" and count == 5 else [])
+                        self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
+                        self.assertEqual(report["native_return_count_lower_bound_conflicts"], [])
+                        self.assertEqual(report["verified_clipping"], [])
+                        self.assertEqual(report["uncovered_required_ranges"], {"raw": [[0, 8]]})
                         self.assertEqual(report["status"], "HOLD")
 
     def test_existing_projection_compares_exactly_instead(self):
