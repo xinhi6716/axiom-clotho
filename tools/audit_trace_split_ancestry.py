@@ -385,7 +385,26 @@ def _check_required_dependencies(parent_sets, roster, topological, raw, pin):
 
 
 
-def _check_mandatory_routes(parent_sets, roots, support, roster, raw, pin):
+def _required_between_dominators(sorted_parents, topological, scored, via_bits):
+    """Only propagate policy-relevant dominators in the scored-to-root DAG.
+
+    Every path to a parent arrives from a scored-reachable child followed by
+    one edge. Intersect the child dominators, then include the parent itself.
+    Reverse topological order finalizes that intersection before propagation.
+    """
+    dominators = {scored: 0}
+    for node in reversed(topological):
+        if node not in dominators:
+            continue
+        common = dominators[node]
+        for parent in sorted_parents[node]:
+            bit = via_bits.get(parent, 0)
+            dominators[parent] = (dominators[parent] & common if parent in dominators
+                                  else common) | bit
+    return dominators
+
+
+def _check_mandatory_routes(parent_sets, roots, support, roster, topological, raw, pin):
     planned = defaultdict(set)
     for scored, via, root in _rows(raw, pin, ROUTE_HEADER, EDGE_ROW_CAP):
         group = scored, via
@@ -399,6 +418,7 @@ def _check_mandatory_routes(parent_sets, roots, support, roster, raw, pin):
     root_bits = {root: 1 << i for i, root in enumerate(roots)}
     sorted_parents = {node: sorted(parents - {""}) for node, parents in parent_sets.items()}
     unresolved, violations = [], []
+    valid_groups = defaultdict(dict)
     for (scored, via), targets in sorted(planned.items()):
         pending = set()
         for root in sorted(targets):
@@ -416,33 +436,42 @@ def _check_mandatory_routes(parent_sets, roots, support, roster, raw, pin):
                                    "root_trace_id": root, "defects": defects})
             else:
                 pending.add(root)
-        if not pending:
-            continue
+        if pending:
+            valid_groups[scored][via] = pending
 
-        # A root is dominated iff it becomes unreachable on removing via.
-        # One shortest-path search per scored/via pair; independent of the
-        # potentially exponential number of actual paths. Retain first hop
-        # and distance to keep the bounded policy's report size linear.
-        witness = {scored: (None, 0)}
-        queue = deque([scored])
-        remaining = set(pending)
-        while queue and remaining:
-            node = queue.popleft()
-            first, distance = witness[node]
-            for parent in sorted_parents[node]:
-                if parent == via or parent in witness:
-                    continue
-                witness[parent] = (parent if first is None else first, distance + 1)
-                remaining.discard(parent)
-                queue.append(parent)
-        for root in sorted(pending & witness.keys()):
-            first, distance = witness[root]
-            violations.append({"scored_trace_id": scored, "mandatory_ancestor_trace_id": via,
-                               "root_trace_id": root, "split": roster[scored],
-                               "shortest_bypass_first_hop": first, "shortest_bypass_edges": distance})
+    for scored, groups in valid_groups.items():
+        via_bits = {via: 1 << i for i, via in enumerate(groups)}
+        dominators = _required_between_dominators(sorted_parents, topological, scored, via_bits)
+        for via, pending in groups.items():
+            bypassed = {root for root in pending if not dominators[root] & via_bits[via]}
+            if bypassed:
+                violations.extend(_mandatory_bypass_witnesses(
+                    sorted_parents, scored, via, bypassed, roster[scored]))
     return {"mandatory_route_policy_sha256": pin, "mandatory_route_unresolved_triples": unresolved,
             "mandatory_route_violations": violations,
             "declared_mandatory_routes_hold": not (unresolved or violations)}
+
+
+def _mandatory_bypass_witnesses(sorted_parents, scored, via, targets, split):
+    # A traversal is needed only to report a witnessed violation.
+    # Keep shortest lexical first hop and distance, not whole paths.
+    witness = {scored: (None, 0)}
+    queue = deque([scored])
+    remaining = set(targets)
+    while queue and remaining:
+        node = queue.popleft()
+        first, distance = witness[node]
+        for parent in sorted_parents[node]:
+            if parent == via or parent in witness:
+                continue
+            witness[parent] = (parent if first is None else first, distance + 1)
+            remaining.discard(parent)
+            queue.append(parent)
+    return [{"scored_trace_id": scored, "mandatory_ancestor_trace_id": via,
+             "root_trace_id": root, "split": split,
+             "shortest_bypass_first_hop": witness[root][0],
+             "shortest_bypass_edges": witness[root][1]} for root in sorted(targets)]
+
 
 
 def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
@@ -565,7 +594,8 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         report.update(_check_required_dependencies(
             parent_sets, roster, topological, required_raw, required_pin))
     if route_raw is not None:
-        report.update(_check_mandatory_routes(parent_sets, roots, support, roster, route_raw, route_pin))
+        report.update(_check_mandatory_routes(
+            parent_sets, roots, support, roster, topological, route_raw, route_pin))
     if any(raw is not None for raw in (origin_raw, digest_raw, device_raw, scored_trace_root_raw,
                                        forbidden_raw, required_raw, route_raw)):
         report["declared_ancestry_ready"] = (

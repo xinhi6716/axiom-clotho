@@ -870,6 +870,26 @@ class MandatoryRouteTests(unittest.TestCase):
                 self.assertEqual(got["mandatory_route_violations"][0]["shortest_bypass_edges"],
                                  len(witness) - 1)
 
+    def test_near_cap_chain_needs_no_repeated_bypass_search(self):
+        from unittest.mock import patch
+
+        nodes = ["raw", *(f"v{i:04d}" for i in range(2045)), "fit"]
+        graph = [("held", ""), ("raw", ""), *zip(nodes[1:], nodes)]
+        triples = [("fit", via, "raw") for via in nodes[1:-1]]
+        with patch("tools.audit_trace_split_ancestry._mandatory_bypass_witnesses",
+                   side_effect=AssertionError("a passing policy needs no witness BFS")):
+            self.assertTrue(self.run_route(graph, triples)["declared_ancestry_ready"])
+
+        # A bypass near the score skips only its first declared intermediate;
+        # the other 2,044 groups still pass the same root-specific test.
+        graph.append(("fit", nodes[-3]))
+        out = self.run_route(graph, triples)
+        self.assertEqual(out["mandatory_route_violations"], [{
+            "scored_trace_id": "fit", "mandatory_ancestor_trace_id": nodes[-2],
+            "root_trace_id": "raw", "split": "train",
+            "shortest_bypass_first_hop": nodes[-3], "shortest_bypass_edges": 2045,
+        }])
+
     def test_invalid_manifest_and_cli_status(self):
         cfg = args(self.SPLITS, self.BASE)
         for triples in ([], [("fit", "cal", "raw")] * 2, [("fit", "fit", "raw")],
