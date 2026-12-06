@@ -23,6 +23,11 @@ contrast_bounds and contrast_width describe only the overall enclosure.
 Optional require_receipt_plan_binding pins a declaration of the exact plan
 bytes inside the receipt. A shared context and identical signed rows do not
 by themselves prove this receipt belongs to the chosen hard-bounds analysis.
+With target.observation_role_sha256 instead of a numeric target observation,
+the frozen plan assigns a distinct role independently of the realized value.
+This mode requires exact plan binding. The separately pinned receipt alone
+carries target_observation (the same role plus observed or observed_bounds).
+The role is an assignment, not a digest of the future observation bytes.
 
 A nonempty bounded polytope has vertices even when its affine dimension is
 lower than the number of coordinates. At each vertex the active normals
@@ -82,6 +87,13 @@ def _interval(pair):
     if lo > hi:
         raise ValueError("reversed interval")
     return lo, hi
+
+
+def _observation(row):
+    if "observed_bounds" in row:
+        return _interval(row["observed_bounds"])
+    point = number(row["observed"])
+    return point, point
 
 
 def _vector(row, dimension):
@@ -219,9 +231,15 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
             + (" require_receipt_plan_binding" if bound else ""))
     if bound and plan["require_receipt_plan_binding"] is not True:
         raise ValueError("require_receipt_plan_binding must be true when present")
+    target = plan["target"]
+    receipt_target = type(target) is dict and "observation_role_sha256" in target
+    if receipt_target and not bound:
+        raise ValueError("a receipt-sourced target requires exact plan binding")
+    has_target_observation = type(receipt) is dict and "target_observation" in receipt
     has_plan = type(receipt) is dict and "analysis_plan_sha256" in receipt
     _schema(receipt, "context_sha256 observations"
-            + (" analysis_plan_sha256" if bound and has_plan else ""))
+            + (" analysis_plan_sha256" if bound and has_plan else "")
+            + (" target_observation" if receipt_target and has_target_observation else ""))
     claimed_plan = _digest(receipt["analysis_plan_sha256"]) if has_plan else None
     context = _digest(plan["context_sha256"])
     if context in {plan_sha, receipt_sha}:
@@ -257,20 +275,20 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     if forbidden.intersection(expected.keys() | actual.keys()):
         raise ValueError("receipt identity aliases a declaration role")
 
-    policy = (_fault_policy(plan["family_fault_policy"], expected,
-                            forbidden | expected.keys() | actual.keys())
+    reserved = forbidden | expected.keys() | actual.keys()
+    has_observed_bounds = type(target) is dict and "observed_bounds" in target
+    observation_field = ("observation_role_sha256" if receipt_target else
+                         "observed_bounds" if has_observed_bounds else "observed")
+    _schema(target, "signed_row independent_residual_bounds " + observation_field)
+    target_role = _digest(target["observation_role_sha256"]) if receipt_target else None
+    if target_role in reserved:
+        raise ValueError("target observation identity aliases a calibration or declaration role")
+
+    policy = (_fault_policy(plan["family_fault_policy"], expected, reserved | {target_role})
               if grouped else None)
 
-    target = plan["target"]
-    has_observed_bounds = type(target) is dict and "observed_bounds" in target
-    _schema(target, "signed_row independent_residual_bounds "
-            + ("observed_bounds" if has_observed_bounds else "observed"))
     objective = _vector(target["signed_row"], dimension)
-    if has_observed_bounds:
-        observed = _interval(target["observed_bounds"])
-    else:
-        point = number(target["observed"])
-        observed = point, point
+    observed = None if receipt_target else _observation(target)
     residual_lo, residual_hi = _interval(target["independent_residual_bounds"])
     result = {"scope": "DECLARED_HARD_BOUNDS_ONLY", "plan_sha256": plan_sha,
               "receipt_sha256": receipt_sha, "context_sha256": context}
@@ -290,6 +308,20 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
                 "context_matches": observed_context == context, "missing": missing,
                 "unexpected": unexpected, "signed_row_mismatches": changed}
 
+    if receipt_target:
+        observation = receipt["target_observation"] if has_target_observation else None
+        if has_target_observation:
+            has_observed_bounds = type(observation) is dict and "observed_bounds" in observation
+            _schema(observation, "observation_role_sha256 "
+                    + ("observed_bounds" if has_observed_bounds else "observed"))
+            actual_role = _digest(observation["observation_role_sha256"])
+        else:
+            actual_role = None
+        if actual_role != target_role:
+            return {**result, "status": "HOLD", "reason": "FROZEN_TARGET_ROLE_NOT_CERTIFIED",
+                    "target_observation_missing": not has_target_observation}
+        result["target_observation_role_sha256"] = target_role
+        observed = _observation(observation)
     if has_observed_bounds:
         result["observed_bounds"] = list(map(str, observed))
     if grouped:

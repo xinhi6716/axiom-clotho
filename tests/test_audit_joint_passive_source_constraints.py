@@ -304,6 +304,72 @@ class JointPassiveAudit(unittest.TestCase):
         self.assertEqual(run(plan, receipt)["contrast_components"],
                          [["-23/8", "-1/8"], ["1/8", "23/8"]])
 
+    def test_frozen_plan_accepts_opposite_realized_observations_without_rewrite(self):
+        p, r = case()
+        p["require_receipt_plan_binding"] = True
+        del p["target"]["observed"]
+        role = "f"*64
+        p["target"]["observation_role_sha256"] = role
+        p_raw, plan_sha = packet(p)
+        r["analysis_plan_sha256"] = plan_sha
+
+        missing = run(p, r)
+        self.assertTrue(missing["target_observation_missing"])
+        self.assertEqual(missing["reason"], "FROZEN_TARGET_ROLE_NOT_CERTIFIED")
+        self.assertNotIn("contrast_bounds", missing)
+
+        realized = r["target_observation"] = {"observation_role_sha256": role,
+                                               "observed": "7/8"}
+        positive = audit.audit(p_raw, plan_sha, *packet(r))
+        self.assertEqual(positive["target_observation_role_sha256"], role)
+        self.assertEqual(positive["contrast_bounds"], ["1/16", "27/16"])
+        self.assertEqual(positive["direction"], "POSITIVE")
+        realized["observed"] = "-7/8"
+        negative = audit.audit(p_raw, plan_sha, *packet(r))
+        self.assertEqual(negative["contrast_bounds"], ["-27/16", "-1/16"])
+        self.assertEqual(negative["direction"], "NEGATIVE")
+        self.assertEqual(negative["plan_sha256"], positive["plan_sha256"])
+        self.assertNotEqual(negative["receipt_sha256"], positive["receipt_sha256"])
+
+        realized["observation_role_sha256"] = "8"*64
+        wrong = run(p, r)
+        self.assertEqual(wrong["reason"], "FROZEN_TARGET_ROLE_NOT_CERTIFIED")
+        self.assertFalse(wrong["target_observation_missing"])
+        self.assertNotIn("contrast_bounds", wrong)
+        realized["observation_role_sha256"] = role
+        del realized["observed"]
+        realized["observed_bounds"] = ["-1", "-13/16"]
+        self.assertEqual(run(p, r)["contrast_bounds"], ["-29/16", "0"])
+        self.assertEqual(run(p, r)["observed_bounds"], ["-1", "-13/16"])
+        self.assertEqual(run(p, r)["status"], "HOLD")
+        del r["analysis_plan_sha256"]
+        self.assertEqual(run(p, r)["reason"], "FROZEN_ANALYSIS_PLAN_BINDING_NOT_CERTIFIED")
+
+    def test_receipt_target_cannot_alias_another_role_or_coexist_with_nominal_target(self):
+        p, r = repeated_family_case()
+        p["target"]["observation_role_sha256"] = "8"*64
+        with self.assertRaisesRegex(ValueError, "requires exact plan binding"):
+            run(p, r)
+        p["require_receipt_plan_binding"] = True
+        with self.assertRaisesRegex(ValueError, "unexpected plan or receipt fields"):
+            run(p, r)
+        del p["target"]["observed"]
+        for alias in (IDS[0], p["context_sha256"], FAMILIES[0]):
+            p["target"]["observation_role_sha256"] = alias
+            r["analysis_plan_sha256"] = packet(p)[1]
+            with self.assertRaisesRegex(ValueError, "aliases"):
+                run(p, r)
+        p["target"]["observation_role_sha256"] = "8"*64
+        r["analysis_plan_sha256"] = packet(p)[1]
+        r["target_observation"] = {"observation_role_sha256": "8"*64,
+                                   "observed_bounds": ["-5/4", "-1"]}
+        robust = run(p, r)
+        self.assertEqual(robust["contrast_components"], [["-1/2", "1"]])
+        self.assertEqual(robust["reason"], "ZERO_NOT_EXCLUDED")
+        r["target_observation"]["observed"] = -1
+        with self.assertRaisesRegex(ValueError, "unexpected plan or receipt fields"):
+            run(p, r)
+
     def test_cli_verifies_both_files_and_uses_distinct_exit_codes(self):
         p, r = case()
         cli = Path(audit.__file__)
