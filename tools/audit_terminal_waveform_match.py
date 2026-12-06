@@ -6,7 +6,9 @@ coordinate. This does not align clocks, bound the analog signal between
 samples, or infer a device's internal voltage. An opt-in can certify a
 mismatch from the observed common subset even when full window coverage
 is unavailable. Only nonnegative lower bounds are used; missing support
-cannot certify a match. Exit 0 for accepted, 1 for
+cannot certify a match. Optional per-sample validity retains rejected
+timestamps as barriers: adjacent spans with a rejected endpoint cannot
+be interpolated and their duration is reported separately. Exit 0 for accepted, 1 for
 incomplete or failing the declared tolerances, and 2 for malformed input.
 """
 import argparse
@@ -46,9 +48,11 @@ def _rows(raw):
     return points
 
 
-def _span(rows, index, cap):
+def _span(rows, index, cap, valid=None):
     if index < 0 or index + 1 >= len(rows):
         return "outside", None
+    if valid is not None and not (valid[index] and valid[index + 1]):
+        return "invalid_endpoint", None
     t0, v0 = rows[index]
     t1, v1 = rows[index + 1]
     dt = t1 - t0
@@ -85,12 +89,23 @@ def _budget(*values):
 
 def audit(receipt):
     partial_key = "certify_partial_mismatch"
-    if not isinstance(receipt, dict) or receipt.keys() not in (FIELDS, FIELDS | {partial_key}):
+    validity_key = "sample_validity"
+    if (not isinstance(receipt, dict)
+            or not FIELDS <= receipt.keys() <= FIELDS | {partial_key, validity_key}):
         raise ValueError("unexpected or missing receipt fields")
     partial = partial_key in receipt
     if partial and receipt[partial_key] is not True:
         raise ValueError("partial mismatch certificate opt-in must be true")
     a, b = _rows(receipt["observed_a"]), _rows(receipt["observed_b"])
+    valid_a = valid_b = None
+    if validity_key in receipt:
+        validity = receipt[validity_key]
+        if type(validity) is not dict or validity.keys() != {"a", "b"}:
+            raise ValueError("validity requires both sample arms")
+        valid_a, valid_b = validity["a"], validity["b"]
+        for mask, rows in ((valid_a, a), (valid_b, b)):
+            if type(mask) is not list or len(mask) != len(rows) or any(type(x) is not bool for x in mask):
+                raise ValueError("validity masks must give one boolean per returned sample")
     lo, hi = _pair(receipt["window_s"])
     cap_a, cap_b = (decimal(receipt[key]) for key in ("max_gap_a_s", "max_gap_b_s"))
     tol, tol_area = (decimal(receipt[key]) for key in ("max_linf_v", "max_abs_integral_vs"))
@@ -100,13 +115,15 @@ def audit(receipt):
     ta, tb = [r[0] for r in a], [r[0] for r in b]
     cuts = sorted({lo, hi} | {t for t in ta + tb if lo < t < hi})
     cov_a = dict.fromkeys(("outside", "over_gap", "admitted"), ZERO)
+    if valid_a is not None:
+        cov_a["invalid_endpoint"] = ZERO
     cov_b = cov_a.copy()
     common = peak = area = signed = over = ZERO
     matched = []
     for left, right in zip(cuts, cuts[1:]):
         width = right - left
-        ka, va = _span(a, bisect_right(ta, left) - 1, cap_a)
-        kb, vb = _span(b, bisect_right(tb, left) - 1, cap_b)
+        ka, va = _span(a, bisect_right(ta, left) - 1, cap_a, valid_a)
+        kb, vb = _span(b, bisect_right(tb, left) - 1, cap_b, valid_b)
         cov_a[ka] += width
         cov_b[kb] += width
         if va is not None and vb is not None:

@@ -83,6 +83,28 @@ class TerminalWaveformMatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be true"):
             audit(raw)
 
+    def test_rejected_point_is_a_barrier_not_a_deleted_knot(self):
+        raw = receipt(a=((0, 0), (1, 0), (2, 0), (3, 0)),
+                      b=((0, 0), (1, 0), (2, 0), (3, 0)),
+                      window=(0, 3), caps=(3, 3), tolerances=(0, 0))
+        self.assertIs(audit(raw)["match_accepted"], True)
+        raw["sample_validity"] = {"a": [True, False, True, True], "b": [True] * 4}
+        out = audit(raw)
+        self.assertIsNone(out["match_accepted"])
+        self.assertIsNone(out["complete_window_metrics"])
+        self.assertEqual(out["coverage_a"]["invalid_endpoint_s"], "2")
+        self.assertEqual(out["coverage_a"]["admitted_s"], "1")
+        self.assertEqual(out["coverage_b"]["invalid_endpoint_s"], "0")
+        self.assertEqual(out["common_admitted_s"], "1")
+        raw["observed_a"][1][1] = "10000"  # rejected magnitude cannot drive a certificate
+        raw["certify_partial_mismatch"] = True
+        self.assertIsNone(audit(raw)["match_accepted"])
+        raw["observed_a"][-1][1] = "1"
+        self.assertIs(audit(raw)["match_accepted"], False)
+        raw["sample_validity"]["b"][0] = 1
+        with self.assertRaisesRegex(ValueError, "one boolean"):
+            audit(raw)
+
     def test_exact_exhaustive_against_root_partition(self):
         def sample_row(points, t):
             for (l, lv), (r, rv) in zip(points, points[1:]):
