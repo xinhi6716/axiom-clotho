@@ -59,7 +59,9 @@ model an optional separate inter-aperture envelope also gates the entire
 gap, which can hide excursions outside both measurement windows. The
 two-window differential model does not bound drop in that gap. Optional
 fixed-time failure certificates distinguish a violation under every allowed
-offset and drop from merely possible violations. These are bounds
+offset and drop from merely possible violations. Missing support for one
+pointwise gate prevents PASS but does not erase an independently certain
+failure of a different gate. These are bounds
 under the same interpolation and constant drop assumptions, not bounds on
 unobserved between-sample transients. No device state is inferred.
 """
@@ -509,6 +511,7 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     budget(*contrast_bound, *[q for row in corrected for q in row])
     all_gates = [_gate(x,y) for x,y in zip(corrected,targets)]+[_gate(contrast_bound,(-tol,tol))]
     if peak_bound:
+        missing_support = False
         time_shift = _interval(clock["common_offset_s"], _derived)
         parsed = [mean.arm({"samples": inputs[k], "max_adjacent_gap_s": inputs["max_adjacent_gap_s"]})
                   for k in ("drive_samples", "reference_samples")]
@@ -517,7 +520,15 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
             drive = mean._fragment(parsed[0], a, b)
             ref = mean._fragment(parsed[1], a-time_shift[1], b-time_shift[0])
             if drive is None or ref is None:
-                return {**result, "status":"HOLD", "reason":"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"}
+                missing_support = True
+                all_gates.append("HOLD")
+                peaks[label] = {
+                    "status": "HOLD", "target_v": list(map(str, target)),
+                    "reason": "INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT",
+                    "missing_arms": [arm for arm, fragment in (("drive", drive), ("reference", ref))
+                                     if fragment is None],
+                }
+                continue
             lower, upper = _pointwise_extrema(drive, ref, (a,b), time_shift)
             drift_lo, drift_hi = drift if use_drift else (0, 0)
             bound = lower[0]-drop[1]-drift_hi, upper[0]-drop[0]-drift_lo
@@ -537,6 +548,8 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
             if failure is not None:
                 peaks[label]["fixed_time_failure"] = failure
         result["pointwise_terminal_voltage"] = peaks
+        if missing_support:
+            result["reason"] = "INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"
     status = "FAIL" if "FAIL" in all_gates else "HOLD" if "HOLD" in all_gates else "PASS"
     return {**result, "status":status, "level_a_v":list(map(str,corrected[0])),
             "level_b_v":list(map(str,corrected[1])),

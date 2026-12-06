@@ -81,6 +81,37 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "constant drop"):
             run(p, c, t)
 
+    def test_missing_gap_does_not_erase_known_aperture_failures(self):
+        p, c, t = fixture()
+        p["landmark_plan"]["prior_offset_s"] = [0, 0]
+        p["max_adjacent_gap_s"] = 1
+        t["drive_samples"] = [[2, 1], [3, 1], [4, 1], [6, 1], [7, 1], [8, 1]]
+        t["reference_samples"] = [[i, 0] for i in range(11)]
+        p["pointwise_terminal_voltage_limits"] = {
+            "aperture_a_v": [1, 1], "aperture_b_v": [2, 3],
+            "inter_aperture_gap_v": [0, 2]}
+        out = run(p, c, t)
+        self.assertEqual((out["status"], out["reason"]),
+                         ("FAIL", "INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"))
+        peaks = out["pointwise_terminal_voltage"]
+        self.assertEqual(peaks["aperture_a"]["status"], "PASS")
+        self.assertEqual(peaks["aperture_b"]["status"], "FAIL")
+        self.assertEqual(peaks["inter_aperture_gap"], {
+            "status": "HOLD", "target_v": ["0", "2"],
+            "reason": "INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT", "missing_arms": ["drive"]})
+        self.assertEqual(out["level_b_v"], ["1", "1"])
+        p["pointwise_terminal_voltage_limits"]["aperture_b_v"] = [1, 1]
+        p["target_a_v"] = [2, 3]
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "FAIL")
+        self.assertEqual(out["checks"]["level_a"], "FAIL")
+        p["target_a_v"] = [1, 1]
+        t["reference_samples"] = [[i, 0] for i in (2, 3, 4, 6, 7, 8)]
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertEqual(out["pointwise_terminal_voltage"]["inter_aperture_gap"]["missing_arms"],
+                         ["drive", "reference"])
+
     def test_separately_identified_signed_passive_challenges_gate_transfer(self):
         p,c,t = fixture()
         ref = "d"*64
