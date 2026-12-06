@@ -193,6 +193,47 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a frozen roster and transfer clock"):
             run(p, c, t)
 
+    def test_passive_pair_timing_checks_observations_not_only_parent_captures(self):
+        p, c, t = fixture()
+        ref, ca, tr, epoch = (ch * 64 for ch in "def9")
+        p["calibration_transfer"] = {"clock_epoch_sha256": epoch, "max_calibration_age_s": 30}
+        timing = {"calibration_capture_minus_observation_s": [-15, 15],
+                  "trace_capture_minus_observation_s": [-15, 15],
+                  "trace_minus_calibration_observation_s": [1, 20]}
+        p["passive_reference"] = {
+            "reference_sha256": ref, "target_current_a": [-2, -1], "target_voltage_v": [1, 2],
+            "observation_roster": {
+                "calibration": {"capture_sha256": c["calibration_capture_sha256"], "observation_sha256": ca},
+                "trace": {"capture_sha256": t["measurement_capture_sha256"], "observation_sha256": tr},
+            },
+            "observation_timing": timing,
+        }
+
+        def stamp(lo, hi):
+            return {"clock_epoch_sha256": epoch, "enclosure_s": [lo, hi]}
+
+        c["capture_time"], t["capture_time"] = stamp(100, 101), stamp(111, 112)
+        for row, obs, interval in ((c, ca, (106, 108)), (t, tr, (109, 112))):
+            row["passive_reference"] = {"reference_sha256": ref, "observation_sha256": obs,
+                                        "current_a": [-2, -1], "voltage_v": [1, 2],
+                                        "observation_time": stamp(*interval)}
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "PASS")
+        self.assertEqual(out["passive_reference"]["trace_minus_calibration_observation_s"]
+                         ["enclosure"], ["1", "6"])
+        for interval, pair_status in [((107, 110), "HOLD"), ((103, 104), "FAIL")]:
+            with self.subTest(interval=interval):
+                t["passive_reference"]["observation_time"] = stamp(*interval)
+                out = run(p, c, t)
+                passive = out["passive_reference"]
+                self.assertEqual(out["reason"], "PASSIVE_REFERENCE_NOT_CERTIFIED")
+                self.assertNotIn("clock", out)
+                self.assertTrue(all(row["capture_minus_observation_s"]["status"] == "PASS"
+                                    for row in passive["captures"].values()))
+                self.assertEqual(passive["trace_minus_calibration_observation_s"]["status"], pair_status)
+        del timing["trace_minus_calibration_observation_s"]
+        self.assertEqual(run(p, c, t)["passive_reference"]["status"], "PASS")
+
     def test_common_offset_cancels_contrast_not_absolute(self):
         p,c,t=fixture()
         out=run(p,c,t)

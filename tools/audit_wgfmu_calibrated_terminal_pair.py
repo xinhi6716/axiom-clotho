@@ -36,7 +36,10 @@ when both have valid and distinct declarations. It does not attest bytes.
 An optional timing gate additionally requires those rostered observations
 to be definitely within their role-specific signed capture-minus-observation
 windows on the same declared transfer clock. A distant or ambiguously
-timed control cannot establish local transfer even if its bands agree.
+timed control cannot establish local transfer even if its bands agree. A
+separate optional observation-to-observation window checks the relative
+timing of the two passive challenges themselves; valid parent capture age
+does not establish ordering or separation of the passive observations.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -192,11 +195,18 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
         if len({digest for pair in roster.values() for digest in pair}) != 4:
             raise ValueError("passive observation roster requires four distinct identities")
     timing_targets = {}
+    pair_timing_target = None
+    observation_stamps = {}
     if timing_enabled:
         if transfer is None or not roster_enabled:
             raise ValueError("passive observation timing requires a frozen roster and transfer clock")
         timing = policy["observation_timing"]
-        _schema(timing, "calibration_capture_minus_observation_s trace_capture_minus_observation_s")
+        pair_key = "trace_minus_calibration_observation_s"
+        pair_enabled = type(timing) is dict and pair_key in timing
+        _schema(timing, "calibration_capture_minus_observation_s trace_capture_minus_observation_s"
+                + (" " + pair_key if pair_enabled else ""))
+        if pair_enabled:
+            pair_timing_target = _interval(timing[pair_key])
         for label in ("calibration", "trace"):
             timing_targets[label] = _interval(timing[f"{label}_capture_minus_observation_s"])
         _schema(transfer, "clock_epoch_sha256 max_calibration_age_s")
@@ -231,7 +241,7 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
             report["frozen_observation_matches"] = source == expected_observation
         if timing_enabled:
             cl, ch = stamp(parent_times[label])
-            ol, oh = stamp(row["observation_time"])
+            ol, oh = observation_stamps[label] = stamp(row["observation_time"])
             delta = cl - oh, ch - ol
             budget(*delta)
             target = timing_targets[label]
@@ -244,6 +254,16 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
              x.get("capture_minus_observation_s", {"status": "PASS"})["status"] == "PASS" and
              all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
     result = {"reference_sha256": reference, "captures": reports}
+    if pair_timing_target is not None:
+        cl, ch = observation_stamps["calibration"]
+        tl, th = observation_stamps["trace"]
+        pair_delta = tl - ch, th - cl
+        budget(*pair_delta)
+        pair_status = _gate(pair_delta, pair_timing_target)
+        ok &= pair_status == "PASS"
+        result["trace_minus_calibration_observation_s"] = {
+            "clock_epoch_sha256": epoch, "enclosure": list(map(str, pair_delta)),
+            "target": list(map(str, pair_timing_target)), "status": pair_status}
     if delta_enabled:
         differences = {}
         for field, band in delta_targets.items():
