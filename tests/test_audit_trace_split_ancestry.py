@@ -705,3 +705,95 @@ class ForbiddenDependenciesTests(unittest.TestCase):
                                       "--forbidden-dependencies-sha256", "0"*64 if stale else pin],
                                      capture_output=True, text=True)
                 self.assertEqual(out.returncode, code, out.stderr)
+
+
+class RequiredDependenciesTests(unittest.TestCase):
+    HEADER = "scored_trace_id,required_ancestor_trace_id"
+    SPLITS = [("train", "fit"), ("eval", "probe")]
+    GRAPH = [("train0", ""), ("eval0", ""), ("probe", "eval0"),
+             ("sealed", "train0"), ("shim", "sealed"),
+             ("other", "train0"), ("fit", "shim")]
+
+    def check(self, pairs, graph=GRAPH, **kw):
+        raw, pin = manifest(self.HEADER, pairs)
+        return audit(*args(self.SPLITS, graph), required_raw=raw, required_pin=pin, **kw)
+
+    def test_frozen_calibration_cannot_be_bypassed_despite_exact_raw_roots(self):
+        raw, pin = manifest("trace_id,root_trace_id", [("fit", "train0"), ("probe", "eval0")])
+        fr, fp = manifest("scored_trace_id,forbidden_ancestor_trace_id", [("fit", "other")])
+        prior = dict(scored_trace_root_raw=raw, scored_trace_root_pin=pin,
+                     forbidden_raw=fr, forbidden_pin=fp)
+        pairs = [("fit", "sealed")]
+        self.assertTrue(self.check(pairs, graph=self.GRAPH[::-1], **prior)["declared_ancestry_ready"])
+        bypass = self.GRAPH[:-1] + [("fit", "train0")]
+        self.assertTrue(audit(*args(self.SPLITS, bypass), **prior)["declared_ancestry_ready"])
+        out = self.check(pairs, bypass, **prior)
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["required_dependency_violations"],
+                         [{"scored_trace_id": "fit", "split": "train",
+                           "required_ancestor_trace_id": "sealed"}])
+        self.assertEqual(out["required_dependency_unresolved_pairs"], [])
+        self.assertTrue(self.check(pairs, self.GRAPH + [("fit", "train0")],
+                                   **prior)["declared_ancestry_ready"])
+        self.assertFalse(self.check(pairs, self.GRAPH + [("fit", "other")],
+                                    **prior)["declared_ancestry_ready"])
+
+    def test_unresolved_roles_and_malformed_or_unpinned_inputs(self):
+        out = self.check([("fit", "train0"), ("fit", "missing"), ("shim", "sealed")])
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["required_dependency_violations"], [])
+        self.assertEqual([(r["scored_trace_missing"], r["required_ancestor_missing"],
+                           r["required_ancestor_is_root"])
+                          for r in out["required_dependency_unresolved_pairs"]],
+                         [(False, True, False), (False, False, True), (True, False, False)])
+        for pairs in ([], [("fit", "fit")], [("fit", "../bad")], [("fit", "sealed")]*2):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                self.check(pairs)
+        raw, pin = manifest(self.HEADER, [("fit", "sealed")])
+        with self.assertRaisesRegex(ValueError, "required together"):
+            audit(*args(self.SPLITS, self.GRAPH), required_raw=raw)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            audit(*args(self.SPLITS, self.GRAPH), required_raw=raw+b"\n", required_pin=pin)
+
+    def test_small_dag_requires_strict_reachable_nonroot(self):
+        from itertools import combinations, product
+        nodes = ("train0", "sealed", "shim", "fit")
+        edges = [(q, p) for p, q in combinations(nodes, 2)]
+        for mask in product((0, 1), repeat=len(edges)):
+            parents = {q: [p for on, (node, p) in zip(mask, edges) if on and node == q]
+                       for q in nodes}
+            graph = [("probe", "")] + [(q, p) for q in nodes for p in parents[q] or [""]]
+
+            def reaches(node, target):
+                return any(p == target or reaches(p, target) for p in parents[node])
+
+            candidates = ("sealed", "shim")
+            out = self.check([("fit", t) for t in candidates], graph)
+            unresolved = {t for t in candidates if not parents[t]}
+            violations = {t for t in candidates if parents[t] and not reaches("fit", t)}
+            self.assertEqual({v["required_ancestor_trace_id"]
+                              for v in out["required_dependency_unresolved_pairs"]}, unresolved)
+            self.assertEqual({v["required_ancestor_trace_id"]
+                              for v in out["required_dependency_violations"]}, violations)
+            self.assertEqual(out["declared_ancestry_ready"], not (unresolved or violations))
+
+    def test_cli_option_rejects_disconnected_and_preserves_legacy(self):
+        script = Path(__file__).resolve().parents[1] / "tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as directory:
+            sp, gp, rp = (Path(directory) / n for n in ("splits", "ancestry", "required"))
+            sr, ss, gr, gs = args(self.SPLITS, self.GRAPH)
+            sp.write_bytes(sr)
+            gp.write_bytes(gr)
+            cmd = [sys.executable, str(script), "--splits", str(sp), "--splits-sha256", ss,
+                   "--ancestry", str(gp), "--ancestry-sha256", gs]
+            old = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(old.returncode, 0)
+            self.assertNotIn("declared_required_dependencies_present", json.loads(old.stdout))
+            for target, code, stale in (("sealed", 0, False), ("other", 1, False),
+                                        ("sealed", 2, True)):
+                raw, pin = manifest(self.HEADER, [("fit", target)])
+                rp.write_bytes(raw)
+                out = subprocess.run([*cmd, "--required-dependencies", str(rp),
+                                      "--required-dependencies-sha256", "0"*64 if stale else pin],
+                                     capture_output=True, text=True)
+                self.assertEqual(out.returncode, code, out.stderr)
