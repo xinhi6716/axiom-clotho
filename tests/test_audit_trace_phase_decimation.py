@@ -67,6 +67,35 @@ class TracePhaseDecimation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean"):
             audit(raw, [2], report_omitted_current_residual=1)
 
+    def test_residual_cap_withholds_only_failing_phase_and_keeps_witness(self):
+        raw = trace([0]*5, [4, 0, 4, 4, 4])
+        result = audit(raw, [2], max_omitted_current_residual_a="2",
+                       report_local_area_distortion=True, report_local_area_variation=True)
+        self.assertEqual(result["full"]["omitted_current_residual_cap_A"], "2")
+        self.assertEqual(result["full"]["area_A_V"], "0")
+        factor = result["factors"][0]
+        fail, at_cap = factor["phases"]
+        self.assertEqual(factor["integral_qualified_phases"], 1)
+        self.assertEqual(fail["integral_support"], "HELD_THINNED_CURRENT_RESIDUAL")
+        self.assertIsNone(fail["area_A_V"])
+        self.assertIsNone(fail["absolute_chord_area_error_max_A_V"])
+        self.assertIsNone(fail["absolute_chord_term_sum_error_max_A_V"])
+        self.assertEqual(fail["peak_A"], "4")
+        self.assertEqual(fail["max_omitted_current_residual_A"], "4")
+        self.assertEqual(fail["max_omitted_current_residual_record_ordinal"], 2)
+        self.assertEqual(at_cap["integral_support"], "QUALIFIED")
+        self.assertEqual(at_cap["area_A_V"], "0")
+        self.assertEqual(at_cap["max_omitted_current_residual_A"], "2")
+        self.assertEqual(factor["max_omitted_current_residual_A_range"], {"min":"2", "max":"4"})
+        held = audit(raw, [2], max_observed_gap_s="1",
+                     max_omitted_current_residual_a="2")["factors"][0]
+        self.assertIsNone(held["max_omitted_current_residual_A_range"])
+        self.assertTrue(all(p["integral_support"] == "HELD_THINNED_GAP"
+                            for p in held["phases"]))
+        for bad in ("0", "-1", "1/2", 2, True, [], "inf"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "omitted-current"):
+                audit(raw, [2], max_omitted_current_residual_a=bad)
+
     def test_omitted_residual_against_literal_uneven_time_coordinates(self):
         times = [0, 1, 3, 5, 9, 14]
         for currents in itertools.product((-2, 0, 1), repeat=len(times)):
@@ -507,6 +536,9 @@ class TracePhaseDecimation(unittest.TestCase):
             step = run(tr_pin, max_observed_voltage_step_v="1")
             self.assertEqual(step.returncode, 0, step.stderr)
             self.assertEqual(json.loads(step.stdout)["full"]["voltage_step_cap_v"], "1")
+            residual = run(tr_pin, max_omitted_current_residual_a="1")
+            self.assertEqual(residual.returncode, 0, residual.stderr)
+            self.assertEqual(json.loads(residual.stdout)["full"]["omitted_current_residual_cap_A"], "1")
             local = run(tr_pin, report_local_area_distortion=True)
             self.assertEqual(local.returncode, 0, local.stderr)
             self.assertIn("absolute_chord_area_error_sum_A_V",
@@ -532,7 +564,9 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, mutate=True, max_observed_voltage_step_v="1"),
                         run(tr_pin, report_local_area_distortion=None),
                         run(tr_pin, report_local_area_variation=1),
-                        run(tr_pin, report_omitted_current_residual=None)):
+                        run(tr_pin, report_omitted_current_residual=None),
+                        run(tr_pin, max_omitted_current_residual_a=None),
+                        run(tr_pin, mutate=True, max_omitted_current_residual_a="1")):
                 self.assertEqual(bad.returncode, 2)
                 self.assertEqual(bad.stdout, "")
             tr.write_bytes(raw + b" ")
