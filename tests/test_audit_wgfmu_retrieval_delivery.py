@@ -33,7 +33,7 @@ def native():
                        {"call_id":"first","axis_id":"ch1:RAW","outcome":"OK"}]}
 
 
-def run(p, r, q=None, statuses=None, sizes=None):
+def run(p, r, q=None, statuses=None, sizes=None, manifest=None):
     a,b = json.dumps(p).encode(),json.dumps(r).encode()
     c = json.dumps(q).encode() if q is not None else None
     d = json.dumps(statuses).encode() if statuses is not None else None
@@ -41,7 +41,8 @@ def run(p, r, q=None, statuses=None, sizes=None):
     return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest(),
                  point_ledger=c,point_ledger_sha256=sha256(c).hexdigest() if c else None,
                  native_status_ledger=d,native_status_ledger_sha256=sha256(d).hexdigest() if d else None,
-                 axis_availability_ledger=e,axis_availability_ledger_sha256=sha256(e).hexdigest() if e else None)
+                 axis_availability_ledger=e,axis_availability_ledger_sha256=sha256(e).hexdigest() if e else None,
+                 point_manifest=json.dumps(manifest).encode() if manifest is not None else None)
 
 
 class TestRetrievalDelivery(unittest.TestCase):
@@ -347,6 +348,71 @@ class TestRetrievalDelivery(unittest.TestCase):
         del p["require_attempt_identity"]
         with self.assertRaisesRegex(ValueError,"needs strict attempt identity"):
             run(p,r,q,n,z)
+
+    def test_pinned_snapshot_detects_retained_record_substitution(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        axis, context, source = "ch1:RAW", "a"*64, "b"*64
+        p.update(require_axis_source_binding=True, require_attempt_identity=True,
+                 require_call_evidence=True, acquisition_context_sha256=context)
+        p["axes"][0]["axis_source_sha256"] = source
+
+        def bind():
+            pin = sha256(json.dumps(p).encode()).hexdigest()
+            for obj, field in ((r, "responses"), (q, "rows"), (n, "results")):
+                obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+                for row in obj[field]:
+                    row.update(axis_source_sha256=source,
+                               attempt_id="invocation:" + row["call_id"])
+
+        bind()
+        self.assertEqual(run(p,r,q,n)["status"], "PASS")
+        # Compatible source/call/index labels alone do not compare the
+        # immutable acquisition record represented by each returned point.
+        manifest = {"acquisition_context_sha256":context, "rows":[
+            {"axis_id":axis,"native_index":i,"axis_source_sha256":source,
+             "record_sha256":sha256(f"native immutable sample={i}".encode()).hexdigest()}
+            for i in range(8)]}
+        p["point_manifest_sha256"] = sha256(json.dumps(manifest).encode()).hexdigest()
+        bind()
+        for captured, frozen in zip(q["rows"],manifest["rows"]):
+            captured["record_sha256"] = frozen["record_sha256"]
+        self.assertEqual(run(p,r,q,n,manifest=manifest)["status"], "PASS")
+        absent = run(p,r,q,n)
+        self.assertEqual(absent["status"], "HOLD")
+        self.assertTrue(absent["missing_required_point_manifest"])
+        self.assertEqual(absent["uncovered_required_ranges"], {axis:[[0,8]]})
+        self.assertFalse(absent["verified_clipping"])
+        for i in range(8):
+            row = q["rows"][i]
+            good = row.pop("record_sha256")
+            for defect in ("missing", "substituted"):
+                if defect == "substituted":
+                    row["record_sha256"] = manifest["rows"][(i+1) % 8]["record_sha256"]
+                audited = run(p,r,q,n,manifest=manifest)
+                call, lo, hi = ("first",0,4) if i < 4 else ("tail",4,8)
+                self.assertEqual(audited["status"], "HOLD")
+                self.assertEqual(audited["point_record_mismatches"], [[call,axis,i]])
+                self.assertEqual(audited["uncovered_required_ranges"], {axis:[[lo,hi]]})
+                self.assertEqual(audited["verified_clipping"], [["tail",8,4]] if i < 4 else [])
+            row["record_sha256"] = good
+        incomplete = {**manifest,"rows":manifest["rows"][:-1]}
+        with self.assertRaisesRegex(ValueError,"SHA-256 mismatch"):
+            run(p,r,q,n,manifest=incomplete)
+        p["point_manifest_sha256"] = sha256(json.dumps(incomplete).encode()).hexdigest()
+        bind()
+        out = run(p,r,q,n,manifest=incomplete)
+        self.assertEqual(out["point_record_mismatches"], [["tail",axis,7]])
+        for mutated, reason in (
+            ({**manifest,"acquisition_context_sha256":"c"*64}, "context mismatch"),
+            ({**manifest,"rows":manifest["rows"] + [manifest["rows"][0]]},
+             "duplicate manifest point"),
+            ({**manifest,"rows":[{**manifest["rows"][0],"axis_source_sha256":"c"*64}]},
+             "axis source mismatch"),
+        ):
+            p["point_manifest_sha256"] = sha256(json.dumps(mutated).encode()).hexdigest()
+            bind()
+            with self.assertRaisesRegex(ValueError, reason):
+                run(p,r,q,n,manifest=mutated)
 
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"

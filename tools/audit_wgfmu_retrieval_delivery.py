@@ -66,7 +66,15 @@ label. Matching counts, labels and attempt tokens can otherwise certify a
 whole substituted stream. Missing or wrong source claims quarantine only the
 affected call or availability axis. These are declared bindings, not proof
 that the adapter observed the correct channel or retained authentic values.
-This checks label-to-call reconciliation, not signal values, native adapter
+A source-bound plan can also pin point_manifest_sha256, an independent
+immutable acquisition snapshot of per-index record digests. The manifest
+contains acquisition_context_sha256 and rows with axis_id, native_index,
+axis_source_sha256 and record_sha256 (over agreed canonical native record
+bytes, not request labels). Every point receipt then requires its observed
+record_sha256; wrong or missing content quarantines the implicated call.
+The manifest has no plan digest, because the frozen plan already hashes it.
+This is a content-identity comparison, not inspection of signal values or
+proof of native authenticity. This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
 import argparse
@@ -126,8 +134,11 @@ def _read_plan(payload):
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
+    manifest_field = "point_manifest_sha256"
+    has_manifest = type(payload) is dict and manifest_field in payload
     _object(payload, {"axes", "requests"} | declared |
-            ({context_field} if has_context else set()), "plan")
+            ({context_field} if has_context else set()) |
+            ({manifest_field} if has_manifest else set()), "plan")
     context = payload.get(context_field)
     if has_context and (type(context) is not str or not DIGEST.fullmatch(context) or
                         "require_call_evidence" not in declared):
@@ -178,7 +189,14 @@ def _read_plan(payload):
         begin = _int(request["first_index"],0,size-1)
         count = _int(request["requested_rows"],1,MAX_BOUND)
         requests[call]=(axis,begin,count,min(count,size-begin))
-    return axes, requests, declared, context, expected_sources
+    manifest_pin = None
+    if has_manifest:
+        if not source_bound:
+            raise ValueError("point manifest needs frozen axis source binding")
+        manifest_pin = _source_digest(payload[manifest_field])
+        if manifest_pin == context or manifest_pin in assigned_sources:
+            raise ValueError("point manifest must have a distinct evidence identity")
+    return axes, requests, declared, context, expected_sources, manifest_pin
 
 
 def _read_responses(payload):
@@ -229,21 +247,49 @@ def _uncovered(required, seen):
     return gaps
 
 
-def _read_points(payload, needs_ordinals):
+def _read_point_manifest(raw, digest, context, axes, expected_sources):
+    payload = _pinned(raw, digest)
+    _object(payload, {"acquisition_context_sha256", "rows"}, "point manifest")
+    if payload["acquisition_context_sha256"] != context:
+        raise ValueError("point manifest acquisition context mismatch")
+    records = {}
+    for row in _sequence(payload["rows"], "point manifest"):
+        _object(row, {"axis_id", "native_index", "axis_source_sha256",
+                      "record_sha256"}, "manifest point")
+        axis = _id(row["axis_id"])
+        if axis not in axes or row["axis_source_sha256"] != expected_sources[axis]:
+            raise ValueError("point manifest axis source mismatch")
+        index = _int(row["native_index"], 0, axes[axis][0] - 1)
+        key = axis, index
+        if key in records:
+            raise ValueError("duplicate manifest point")
+        records[key] = _source_digest(row["record_sha256"])
+    return records
+
+
+def _read_points(payload, needs_ordinals, manifest=None):
     _object(payload, {"rows"}, "point ledger")
     out, ordinals = defaultdict(Counter), defaultdict(list)
+    record_mismatches = set()
     for row in _sequence(payload["rows"], "returned point"):
         fields = {"call_id","axis_id","native_index"}
         if needs_ordinals:
             fields.add("call_row_ordinal")
+        if manifest is not None and "record_sha256" in row:
+            fields.add("record_sha256")
         _object(row, fields, "returned point")
         call,axis = _id(row["call_id"]),_id(row["axis_id"])
         index = _int(row["native_index"],0,MAX_BOUND-1)
         out[call][(axis,index)] += 1
+        if manifest is not None:
+            seen = _source_digest(row["record_sha256"]) if "record_sha256" in row else None
+            frozen = manifest.get((axis, index))
+            if frozen is None or seen != frozen:
+                record_mismatches.add((call, axis, index))
         if needs_ordinals:
             ordinal = _int(row["call_row_ordinal"],0,MAX_BOUND-1)
             ordinals[call].append((ordinal,axis,index))
-    return out, ordinals
+    return out, ordinals, [list(row) for row in sorted(record_mismatches)]
 
 
 def _ordinal_mismatches(ordinals, observed):
@@ -375,8 +421,17 @@ def _reconcile_attempts(tokens):
 def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
           native_status_ledger=None, native_status_ledger_sha256=None,
-          axis_availability_ledger=None, axis_availability_ledger_sha256=None):
-    axes, requests, declared, context, expected_sources = _read_plan(_pinned(plan,plan_sha256))
+          axis_availability_ledger=None, axis_availability_ledger_sha256=None,
+          point_manifest=None):
+    axes, requests, declared, context, expected_sources, manifest_pin = _read_plan(
+        _pinned(plan,plan_sha256))
+    if point_manifest is not None and manifest_pin is None:
+        raise ValueError("point manifest requires a frozen plan manifest pin")
+    manifest = None
+    if manifest_pin is not None:
+        manifest = ({} if point_manifest is None else
+                    _read_point_manifest(point_manifest, manifest_pin, context,
+                                         axes, expected_sources))
     needs_availability = "require_axis_availability" in declared
     needs_call_evidence = "require_call_evidence" in declared
     binding_mismatches = {}
@@ -417,6 +472,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
         ledger = _read_native_status(evidence(native_status_ledger,native_status_ledger_sha256,"native_status"))
     details = {}
+    if manifest_pin is not None:
+        details["missing_required_point_manifest"] = point_manifest is None
     admissible_axes = set(axes)
     if axis_availability_ledger is not None or axis_availability_ledger_sha256 is not None:
         if not needs_availability:
@@ -437,8 +494,11 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     inconsistent_points = set()
     if has_points:
         needs_ordinals = "require_point_ordinals" in declared
-        points, ordinals = _read_points(evidence(point_ledger,point_ledger_sha256,"point"),
-                                        needs_ordinals)
+        points, ordinals, record_mismatches = _read_points(
+            evidence(point_ledger,point_ledger_sha256,"point"), needs_ordinals, manifest)
+        if manifest_pin is not None:
+            details["point_record_mismatches"] = record_mismatches
+            inconsistent_points.update(row[0] for row in record_mismatches)
         if needs_ordinals:
             ordinal_mismatches = _ordinal_mismatches(ordinals, observed)
             details["point_ordinal_mismatches"] = ordinal_mismatches
@@ -491,7 +551,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
         elif status == "FAILED":
             failed.append(call)
-        elif (not missing_ledgers and not binding_mismatches and axis in admissible_axes and
+        elif (not missing_ledgers and not binding_mismatches and
+              not details.get("missing_required_point_manifest") and axis in admissible_axes and
               compatible_status and call not in inconsistent_points and
               call not in inconsistent_attempts and call not in inconsistent_sources):
             if expected < requested:
@@ -523,6 +584,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
+    if manifest_pin is not None:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_POINT_RECORD_BINDING_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
@@ -550,6 +613,8 @@ def main(argv=None):
     p.add_argument("--axis-availability-ledger", type=Path,
                    help="separately preserved observed per-axis index-space lengths")
     p.add_argument("--expected-axis-availability-ledger-sha256")
+    p.add_argument("--point-manifest", type=Path,
+                   help="independent point-record snapshot pinned by the frozen plan")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.plan),args.expected_plan_sha256,
@@ -560,7 +625,8 @@ def main(argv=None):
                     native_status_ledger_sha256=args.expected_native_status_ledger_sha256,
                     axis_availability_ledger=_read(args.axis_availability_ledger)
                     if args.axis_availability_ledger else None,
-                    axis_availability_ledger_sha256=args.expected_axis_availability_ledger_sha256)
+                    axis_availability_ledger_sha256=args.expected_axis_availability_ledger_sha256,
+                    point_manifest=_read(args.point_manifest) if args.point_manifest else None)
     except (OSError,ValueError,RecursionError) as exc:
         print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
         return 2
