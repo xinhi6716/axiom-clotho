@@ -8,10 +8,11 @@ currents, route, heat history, conditioning, held values, or measurement.
 An optional frozen weight witness must reconstruct that target exactly and
 obey a worst-case bound for declared signed fit errors. Optional frozen
 common terms provide a signed loading per fit row and one hard radius
-per term. Per-row error radii then describe only the remaining residuals.
-Distinct terms and row residuals are unconstrained with respect to each
-other inside their declared bounds. The tool does not infer shared terms
-from common equipment or claim uncertain loading cancellation. The radii
+per term. Each loading has either a fixed factor or inclusive factor_lo and
+factor_hi bounds. Loading intervals, common terms, and row residuals are
+mutually unconstrained inside their declared bounds: intervals do not imply
+matched coefficients or paired endpoints. Per-row radii describe residuals
+only. The tool does not infer shared terms from common equipment. The radii
 are declared hard bounds, not standard uncertainties or benchmarks;
 this verifies the supplied witness, not existence of a better one.
 A separate capture group must supply a held passive row with the same
@@ -79,6 +80,7 @@ def _shared_bounds(terms, weights, fit_ids):
     seen = set()
     report = {}
     total = Fraction()
+    any_bounded = False
     for term in terms:
         if type(term) is not dict or term.keys() != {"term_id", "radius_v", "loadings"}:
             raise ValueError("unexpected shared error term fields")
@@ -90,23 +92,43 @@ def _shared_bounds(terms, weights, fit_ids):
             raise ValueError("invalid shared error term")
         seen.add(key)
         fit_seen = set()
-        signed = Fraction()
+        lo = hi = Fraction()
+        bounded = False
         for loading in loads:
-            if type(loading) is not dict or loading.keys() != {"fit_id", "factor"}:
-                raise ValueError("expected signed fit loading")
+            if type(loading) is not dict or loading.keys() not in (
+                {"fit_id", "factor"}, {"fit_id", "factor_lo", "factor_hi"}
+            ):
+                raise ValueError("expected one fixed or interval signed fit loading")
             row = _key(loading["fit_id"])
-            factor = number(loading["factor"])
-            if row not in fit_ids or row in fit_seen or not factor:
+            if "factor" in loading:
+                low = high = number(loading["factor"])
+            else:
+                low, high = number(loading["factor_lo"]), number(loading["factor_hi"])
+                bounded = True
+            if low > high:
+                raise ValueError("reversed shared loading interval")
+            if row not in fit_ids or row in fit_seen or (low == high == 0):
                 raise ValueError("shared loadings must name distinct fit rows and nonzero factors")
             fit_seen.add(row)
-            signed += weights.get(row, 0)*factor
-            budget(signed)
-        worst = abs(signed)*radius
+            weight = weights.get(row, 0)
+            a, b = weight * low, weight * high
+            lo += min(a, b)
+            hi += max(a, b)
+            budget(a, b, lo, hi)
+        # One common error multiplies the total signed loading. Under the
+        # declared product set both endpoints are attainable; the symmetric
+        # common term makes each term attain either sign of its worst case.
+        worst = max(abs(lo), abs(hi)) * radius
         total += worst
-        budget(worst,total)
-        report[key] = {"signed_target_loading":str(signed), "radius_v":str(radius),
-                       "worst_case_error_v":str(worst)}
-    return total, dict(sorted(report.items()))
+        budget(worst, total)
+        details = {"radius_v": str(radius), "worst_case_error_v": str(worst)}
+        if bounded:
+            details.update(signed_target_loading_lo=str(lo), signed_target_loading_hi=str(hi))
+        else:
+            details["signed_target_loading"] = str(lo)
+        report[key] = details
+        any_bounded |= bounded
+    return total, dict(sorted(report.items())), any_bounded
 
 
 def _reconstruction(payload, fit, target):
@@ -140,13 +162,14 @@ def _reconstruction(payload, fit, target):
     extra = {}
     scope = "DECLARED_CARTESIAN_HARD_BOUNDS"
     if "shared_error_terms" in payload:
-        shared, details = _shared_bounds(payload["shared_error_terms"], used, by_id.keys())
+        shared, details, bounded = _shared_bounds(payload["shared_error_terms"], used, by_id.keys())
         extra = {"row_residual_error_v":str(error) if exact else None,
                  "shared_term_error_v":str(shared) if exact else None,
                  "shared_terms": details if exact else None}
         error += shared
         budget(error)
-        scope = "DECLARED_CARTESIAN_RESIDUALS_AND_FIXED_SIGNED_COMMON_LOADINGS"
+        scope = ("DECLARED_CARTESIAN_RESIDUALS_AND_BOUNDED_SIGNED_COMMON_LOADINGS"
+                 if bounded else "DECLARED_CARTESIAN_RESIDUALS_AND_FIXED_SIGNED_COMMON_LOADINGS")
     return {"rows_with_nonzero_weight":len(used),
             "exact_target_reconstruction":exact,
             "worst_case_target_error_v":str(error) if exact else None,

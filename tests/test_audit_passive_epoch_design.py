@@ -1,4 +1,6 @@
 from copy import deepcopy
+from fractions import Fraction
+from itertools import combinations_with_replacement, product
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -121,6 +123,66 @@ class DesignTest(unittest.TestCase):
         o=audit(p)
         self.assertEqual(o["reconstruction"]["shared_term_error_v"],"1")
         self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"9/8")
+
+    def test_independent_loading_intervals_do_not_cancel_like_fixed_equal_loadings(self):
+        p=plan(1)
+        p["target"]=row("t",1,0,1)
+        p["held_passive"]=[row("h",1,0,1)]
+        p["reconstruction"]={"max_target_error_v":"1/8","weights":[
+            {"fit_id":"a","weight":-1,"max_abs_error_v":"1/16"},
+            {"fit_id":"b","weight":1,"max_abs_error_v":"1/16"}],
+            "shared_error_terms":[{"term_id":"offset","radius_v":"1/2","loadings":[
+                {"fit_id":i,"factor_lo":"3/4","factor_hi":"5/4"} for i in ("a","b")]}]}
+        out=audit(p)
+        r=out["reconstruction"]
+        self.assertEqual(out["hold_reasons"],["FROZEN_WEIGHT_ERROR_EXCEEDS_TARGET_LIMIT"])
+        self.assertEqual(r["error_scope"],"DECLARED_CARTESIAN_RESIDUALS_AND_BOUNDED_SIGNED_COMMON_LOADINGS")
+        self.assertEqual(r["shared_terms"]["offset"],{"radius_v":"1/2",
+            "signed_target_loading_lo":"-1/2","signed_target_loading_hi":"1/2",
+            "worst_case_error_v":"1/4"})
+        self.assertEqual(r["worst_case_target_error_v"],"3/8")
+        p["reconstruction"]["max_target_error_v"]="3/8"
+        self.assertEqual(audit(p)["status"],"DESIGN_READY")
+
+    def test_interval_bounds_agree_with_explicit_independent_joint_corners(self):
+        p=plan(1)
+        # (3, -1, 0) reconstructs the target; unused c is independently loaded.
+        fit_names = ("a", "b", "c")
+        weights = (3, -1, 0)
+        residuals = (Fraction("1/8"), Fraction("1/16"))
+        r1, r2 = Fraction("1/2"), Fraction("1/3")
+        ranges = [pair for pair in combinations_with_replacement(range(-2,3),2) if pair!=(0,0)]
+        fixed = {"term_id":"fixed","radius_v":str(r2),"loadings":[{"fit_id":"b","factor":-2}]}
+        for left,right in product(ranges,repeat=2):
+            uncertain = {"term_id":"box","radius_v":str(r1),"loadings":[
+                {"fit_id":name,"factor_lo":bounds[0],"factor_hi":bounds[1]}
+                for name,bounds in zip(fit_names,(left,right,(-2,2)))]}
+            p["reconstruction"]={"max_target_error_v":12,"weights":[
+                {"fit_id":n,"weight":w,"max_abs_error_v":str(e)}
+                for n,w,e in zip(fit_names,weights,residuals)],
+                "shared_error_terms":[fixed, uncertain]}
+            reconstructed = audit(p)["reconstruction"]
+            corners = [3*a-b for a,b in product(left,right)]
+            low, high = min(corners), max(corners)
+            box = reconstructed["shared_terms"]["box"]
+            self.assertEqual((box["signed_target_loading_lo"],box["signed_target_loading_hi"]),
+                             (str(low),str(high)))
+            worst = max(abs((3*a-b)*x+2*y+3*u-v) for a,b,x,y,u,v in product(
+                left,right,(-r1,r1),(-r2,r2),(-residuals[0],residuals[0]),
+                (-residuals[1],residuals[1])))
+            self.assertEqual(reconstructed["worst_case_target_error_v"],str(worst))
+
+    def test_malformed_intervals_cannot_downgrade_bounds(self):
+        p=plan(1)
+        for bad in ({"factor_lo":1}, {"factor_hi":3}, {"factor_lo":1,"factor_hi":-1},
+                    {"factor_lo":False,"factor_hi":1},{"factor_lo":0,"factor_hi":0},
+                    {"factor_lo":0,"factor_hi":1,"factor":1},
+                    {"factor_lo":"NaN","factor_hi":1}):
+            p["reconstruction"]={"max_target_error_v":0,"weights":[],
+                "shared_error_terms":[{"term_id":"box","radius_v":0,
+                                       "loadings":[{"fit_id":"a",**bad}]}]}
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                audit(p)
 
     def test_no_duplicate_term_and_no_held_loadings(self):
         p=plan(1)
