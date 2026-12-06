@@ -18,7 +18,10 @@ drops the paired source and all constraints derived from its readings.
 Direction surviving a removal does not validate that evidence. Optionally
 enumerate inclusion-minimal groups that preserve a strict full-evidence
 direction, always retaining the observed hard counts. A differential uses
-both paired readings and cannot stand on its own. The tool does not infer outcomes
+both paired readings and cannot stand on its own. The separately qualified
+one-group fault model reports the union extrema over all allowed omissions
+and does not replace the baseline, rescue incompatible baseline evidence,
+or imply probabilistic confidence. The extrema are not a dense support. The tool does not infer outcomes
 that are physically undefined, continuous retention, or causal effects.
 """
 
@@ -161,12 +164,12 @@ def _paired_bounds(pair, obs, strata, data):
                 same_direction=other["direction"] == result["direction"],
                 same_contrast_bounds=other["contrast_bounds"] == result["contrast_bounds"])
         result["evidence_sensitivity"] = arms
+    groups = {"paired_source": ("a_subtotal", "combined_total")}
+    if "differential_error" in b_intervals:
+        groups["differential_qualification"] = ("differential_error",)
+    if "complementary_subtotal" in b_intervals:
+        groups["complementary_source"] = ("complementary_subtotal",)
     if data.get("report_minimal_evidence"):
-        groups = {"paired_source": ("a_subtotal", "combined_total")}
-        if "differential_error" in b_intervals:
-            groups["differential_qualification"] = ("differential_error",)
-        if "complementary_subtotal" in b_intervals:
-            groups["complementary_source"] = ("complementary_subtotal",)
         minimal = []
         if result["direction"] is not None:
             # Small fixed lattice (at most six admissible subsets). A set
@@ -188,6 +191,44 @@ def _paired_bounds(pair, obs, strata, data):
                                                                    "direction",
                                                                    "endpoint_witnesses")}))
         result["minimal_direction_evidence"] = minimal
+    if "source_fault_model" in data:
+        model = data["source_fault_model"]
+        _fields(model, (*SCOPE, "qualification_id", "may_fail", "max_failed_groups"))
+        if any(_identity(model[key]) != obs[key] for key in SCOPE):
+            raise ValueError("source fault model must match the frozen outcome and cohort")
+        fault_id = _identity(model["qualification_id"])
+        if fault_id in (obs["observation_source_id"], source, qualification,
+                        complementary_source.get("complementary_subtotal_source_id")):
+            raise ValueError("source fault model requires separate qualification evidence")
+        _count(model["max_failed_groups"], 1, 1)
+        may_fail = model["may_fail"]
+        if (type(may_fail) is not list or not 1 <= len(may_fail) <= len(groups)
+                or any(type(g) is not str or g not in groups for g in may_fail)
+                or len(set(may_fail)) != len(may_fail)):
+            raise ValueError("source fault model needs unique, available source groups")
+        branches = []
+        for name in (None, *(g for g in groups if g in may_fail)):
+            dropped = () if name is None else groups[name]
+            if name == "paired_source":
+                # Even a still-available qualification cannot constrain a
+                # difference when the readings it refers to were withdrawn.
+                dropped += groups.get("differential_qualification", ())
+            branch = result if name is None else solve(dropped)
+            branches.append(dict(omitted_group=name,
+                                 **{k: branch[k] for k in ("contrast_bounds", "direction",
+                                                           "endpoint_witnesses")}))
+        extrema, witnesses = {}, {}
+        for side, pick in (("lower", min), ("upper", max)):
+            edge = side+"_inclusive"
+            selected = pick(branches, key=lambda branch: Fraction(branch["contrast_bounds"][edge]))
+            extrema[edge] = selected["contrast_bounds"][edge]
+            witnesses[side] = dict(omitted_group=selected["omitted_group"],
+                                   **selected["endpoint_witnesses"][side])
+        lower, upper = (Fraction(extrema[k]) for k in ("lower_inclusive", "upper_inclusive"))
+        result["source_fault_sensitivity"] = dict(
+            qualification_id=fault_id, max_failed_groups=1, contrast_bounds=extrema,
+            direction="A_GREATER" if lower > 0 else "B_GREATER" if upper < 0 else None,
+            endpoint_witnesses=witnesses, branches=branches)
     return result
 
 
@@ -226,6 +267,10 @@ def audit(data):
             if "paired_counters" not in keys or type(data[key]) is not bool:
                 raise ValueError(f"{label} must be a boolean used with paired counters")
             keys.remove(key)
+    if "source_fault_model" in keys:
+        if "paired_counters" not in keys:
+            raise ValueError("source fault model requires paired counters")
+        keys.remove("source_fault_model")
     if keys not in ({"observed"}, {"observed", "aggregate"},
                                                           {"observed", "paired_counters"},
                                                           {"observed", "paired_counters",

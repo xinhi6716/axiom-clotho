@@ -226,6 +226,45 @@ class LateContrast(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "used with paired"):
             tool.audit(dict(fixture(), report_minimal_evidence=True))
 
+    def test_predeclared_fault_budget_unions_every_branch_and_keeps_baseline(self):
+        data = fixture(2, 3, 0, 0, 2, 3, None)
+        pair = data["paired_counters"] = dict(
+            **SCOPE, source_id="paired-counting", independently_certified=True,
+            subtotal_stratum_id="early-pass",
+            a_subtotal=dict(reported=0, error_lower=-1, error_upper=1),
+            combined_total=dict(reported=1, error_lower=-1, error_upper=1),
+            differential_error=dict(qualification_id="relational-check",
+                                    error_lower=-1, error_upper=-1),
+        )
+        data["complementary_subtotal"] = dict(
+            **SCOPE, source_id="other-counting", independently_certified=True,
+            subtotal_stratum_id="early-fail",
+            b_subtotal=dict(reported=3, error_lower=-1, error_upper=1),
+        )
+        baseline = tool.audit(data)
+        model = data["source_fault_model"] = dict(
+            **SCOPE, qualification_id="fault-assessment", max_failed_groups=1,
+            may_fail=["complementary_source", "paired_source"])
+        out = tool.audit(data)
+        fault = out.pop("source_fault_sensitivity")
+        self.assertEqual(out, baseline)
+        self.assertEqual(out["direction"], "B_GREATER")
+        self.assertIsNone(fault["direction"])
+        self.assertEqual(fault["contrast_bounds"], {"lower_inclusive": "-1", "upper_inclusive": "1/3"})
+        self.assertEqual([b["omitted_group"] for b in fault["branches"]],
+                         [None, "paired_source", "complementary_source"])
+        self.assertEqual(fault["endpoint_witnesses"]["upper"],
+                         {"omitted_group": "paired_source", "missing_success": [2, 2], "total_success": 4})
+        model["may_fail"] = ["complementary_source", "differential_qualification"]
+        self.assertEqual(tool.audit(data)["source_fault_sensitivity"]["direction"], "B_GREATER")
+        for name, value in (("may_fail", []), ("may_fail", ["x"]), ("max_failed_groups", True),
+                            ("qualification_id", "other-counting"), ("visit_id", "other-visit")):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                tool.audit(dict(data, source_fault_model=dict(model, **{name: value})))
+        pair["combined_total"]["error_lower"] = pair["combined_total"]["error_upper"] = 1
+        with self.assertRaisesRegex(ValueError, "counts conflict"):
+            tool.audit(data)
+
     def test_bad_scope_independence_counts_and_order(self):
         for name in SCOPE:
             data = fixture()
