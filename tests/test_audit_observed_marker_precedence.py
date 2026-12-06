@@ -594,6 +594,39 @@ class TestObservedPrecedence(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)["certified_class"], "A_FIRST")
 
+    def test_latency_and_rate_crosswalk_bind_independent_acquisition_identity(self):
+        for bridge, fixture, encode, args_names in (
+                ("latency_bridge", timing_fixture, timed_bytes, ("host_receipts_raw", "latency_bounds_raw")),
+                ("rate_bridge", rate_fixture, rate_bytes, ("acquisition_anchor_raw", "effective_rates_raw"))):
+            with self.subTest(bridge=bridge):
+                docs, receipts = fixture()
+                pins = {row: e["acquisition_id"] for row, e in receipts[0]["endpoints"].items()}
+
+                def run(receipts, crosswalk):
+                    plan = deepcopy(docs)
+                    args, data1, data2 = encode(plan, receipts)
+                    if crosswalk is not None:
+                        plan[0][bridge]["endpoint_acquisitions"] = crosswalk
+                        args[:2] = pin(plan[0])
+                    return app.audit(*args, **dict(zip(args_names, (data1, data2))))
+
+                original = run(receipts, None)
+                fixed = run(receipts, pins)
+                self.assertEqual(fixed[bridge]["acquisition_b_minus_a"],
+                                 original[bridge]["acquisition_b_minus_a"])
+                self.assertEqual(fixed[bridge]["frozen_endpoint_acquisitions"], pins)
+                shifted = deepcopy(receipts)
+                for receipt in shifted:
+                    for row, e in receipt["endpoints"].items():
+                        e["acquisition_id"] = "wrong-" + row
+                self.assertEqual(run(shifted, None)[bridge]["acquisition_b_minus_a"],
+                                 original[bridge]["acquisition_b_minus_a"])
+                with self.assertRaisesRegex(ValueError, "differs from frozen marker-row crosswalk"):
+                    run(shifted, pins)
+                for bad in ({}, {"r0": "x", "r2": "x"}, {"r0": "", "r2": "id"}):
+                    with self.assertRaisesRegex(ValueError, "distinct acquisition|invalid timing identity"):
+                        run(receipts, bad)
+
     def test_rate_bridge_exact_range_refuses_skew_reversal(self):
         out = rated(*rate_fixture())
         self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"], ["-119/99", "1"])

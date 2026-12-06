@@ -74,7 +74,7 @@ right-open; nearest-even cells are closed for even codes and open for
 odd codes. A difference endpoint is included only if both contributing
 endpoints are included. Exclusive zero can prove strict order without a
 positive minimum lag; inclusive zero cannot.
-Optionally freeze endpoint_acquisitions in quantization_bridge from an
+Optionally freeze endpoint_acquisitions in any timing bridge from an
 independent marker-row crosswalk, assigning an acquisition ID to each of
 the two rows. Matching receipt IDs alone cannot detect a joint relabeling.
 This verifies conditional evidence and does not attest instrument behavior.
@@ -135,7 +135,22 @@ def _tick(value):
     return Fraction(value)
 
 
-def _latency_interval(host, latency, names):
+def _endpoint_acquisition_pins(timing, names):
+    if "endpoint_acquisitions" not in timing:
+        return None
+    pins = timing["endpoint_acquisitions"]
+    if (type(pins) is not dict or set(pins) != set(names)
+            or len({_frozen_name(v) for v in pins.values()}) != 2):
+        raise ValueError("frozen marker-row crosswalk needs two distinct acquisition identities")
+    return pins
+
+
+def _check_acquisition_pin(pins, row, actual):
+    if pins is not None and actual != pins[row]:
+        raise ValueError("acquisition identity differs from frozen marker-row crosswalk")
+
+
+def _latency_interval(host, latency, names, acquisition_pins=None):
     for receipt in (host, latency):
         _schema(receipt, "context_sha256 host_clock tick_unit endpoints")
         for field in ("host_clock", "tick_unit"):
@@ -154,6 +169,7 @@ def _latency_interval(host, latency, names):
             derived.append([_frozen_name(endpoint[k]) for k in ("acquisition_id", "route_id")])
         if derived[0] != derived[1]:
             raise ValueError("host and latency endpoint acquisition/route identities differ")
+        _check_acquisition_pin(acquisition_pins, row, derived[0][0])
         lo, hi = (_tick(bound[k]) for k in ("min_delay", "max_delay"))
         if not 0 <= lo <= hi:
             raise ValueError("invalid nonnegative latency enclosure")
@@ -199,7 +215,7 @@ def _shared_bracket(segments, span):
     }
 
 
-def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None):
+def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None, acquisition_pins=None):
     bracketed = closing is not None
     receipt_roles = [(anchor, " anchor_relation" + (" physical_event_sha256" if shared is not None else "")),
                      (rates, " closing_anchor_id rate_support" if bracketed else "")]
@@ -288,6 +304,7 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None):
                 hi = min(hi, reference_span - remaining / max_rate)
                 if lo > hi:
                     raise ValueError("anchor and subsegment rate enclosures are inconsistent")
+        _check_acquisition_pin(acquisition_pins, row, event["acquisition_id"])
         elapsed.append((lo, hi, event["acquisition_id"]))
     a, b = elapsed
     if a[2] == b[2]:
@@ -348,8 +365,7 @@ def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins
             half = width / 2
             even = n % 2 == 0
             bins.append(((value - half, value + half), (even, even)))
-        if acquisition_pins is not None and event["acquisition_id"] != acquisition_pins[row]:
-            raise ValueError("quantizer acquisition identity differs from frozen marker-row crosswalk")
+        _check_acquisition_pin(acquisition_pins, row, event["acquisition_id"])
         acquisitions.add(event["acquisition_id"])
     if len(acquisitions) != 2:
         raise ValueError("quantizer endpoints require distinct acquisitions")
@@ -461,7 +477,9 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     weak_conflicts = []
     if timing_mode:
         timing = plan["latency_bridge"]
-        _schema(timing, "endpoint_order host_receipts_sha256 latency_bounds_sha256")
+        crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
+        _schema(timing, "endpoint_order host_receipts_sha256 latency_bounds_sha256"
+                + (" endpoint_acquisitions" if crosswalk else ""))
         host_pin, delay_pin = (_digest(timing[k]) for k in ("host_receipts_sha256", "latency_bounds_sha256"))
         if host_pin == delay_pin or {host_pin, delay_pin} & (pins | {scope, source, bridge_source}):
             raise ValueError("timing receipts must have independent byte identities")
@@ -476,7 +494,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             raise ValueError("invalid bounded edge roster")
         host = _open(host_receipts_raw, host_pin)
         latency = _open(latency_bounds_raw, delay_pin)
-        lo, hi = _latency_interval(host, latency, names)
+        acquisitions = _endpoint_acquisition_pins(timing, names)
+        lo, hi = _latency_interval(host, latency, names, acquisitions)
         if (any(_digest(r["context_sha256"]) != scope for r in (host, latency)) or
                 any(host[k] != latency[k] for k in ("host_clock", "tick_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_TIMING_DOMAIN_MISMATCH"}
@@ -497,13 +516,17 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             "acquisition_b_minus_a": [str(lo), str(hi)],
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
+        if crosswalk:
+            report["latency_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
     elif rate_mode:
         timing = plan["rate_bridge"]
+        crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
         bracketed = type(timing) is dict and "closing_anchor_sha256" in timing
         shared_mode = type(timing) is dict and "shared_span_sha256" in timing
         _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256" +
                 (" closing_anchor_sha256" if bracketed else "") +
-                (" shared_span_sha256" if shared_mode else ""))
+                (" shared_span_sha256" if shared_mode else "") +
+                (" endpoint_acquisitions" if crosswalk else ""))
         if shared_mode != (shared_span_raw is not None) or (shared_mode and not bracketed):
             raise ValueError("shared span requires matching frozen pin, receipt and both anchors")
         if bracketed != (closing_anchor_raw is not None):
@@ -532,7 +555,9 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         rates = _open(effective_rates_raw, rate_pin)
         closing = _open(closing_anchor_raw, closing_pin) if bracketed else None
         shared = _open(shared_span_raw, shared_pin) if shared_mode else None
-        lo, hi, event_intervals, detail = _rate_interval(anchor, rates, names, epochs, closing, shared)
+        acquisitions = _endpoint_acquisition_pins(timing, names)
+        lo, hi, event_intervals, detail = _rate_interval(anchor, rates, names, epochs,
+                                                        closing, shared, acquisitions)
         if (any(_digest(r["context_sha256"]) != scope for r in (anchor, rates)) or
                 any(anchor[k] != rates[k] for k in ("anchor_id", "reference_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_RATE_DOMAIN_MISMATCH"}
@@ -552,6 +577,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             "acquisition_b_minus_a": [str(lo), str(hi)],
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
+        if crosswalk:
+            report["rate_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
         if bracketed:
             report["rate_bridge"].update(
                 closing_anchor_id=closing["anchor_id"],
@@ -591,10 +618,7 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         reference = events.get("physical_reference_sha256") if type(events) is dict else None
         if _digest(reference) in pins | {scope, source, bridge_source, epin, qpin}:
             raise ValueError("quantizer physical reference must have a distinct identity")
-        acquisitions = qplan.get("endpoint_acquisitions")
-        if crosswalk and (type(acquisitions) is not dict or set(acquisitions) != set(names)
-                          or len({_frozen_name(v) for v in acquisitions.values()}) != 2):
-            raise ValueError("frozen marker-row crosswalk needs two distinct acquisition identities")
+        acquisitions = _endpoint_acquisition_pins(qplan, names)
         (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope, acquisitions)
         lo, hi = ib[0]-ia[1], ib[1]-ia[0]
         lower_closed, upper_closed = cb[0] and ca[1], cb[1] and ca[0]
