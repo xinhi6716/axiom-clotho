@@ -13,7 +13,13 @@ pass --source-csv QUERY_SHA256 PATH CSV_SHA256 for every frozen shard and
 artifact feature headers. Verification compares by exact device ID and exact
 numeric value, not by order or numeric spelling. This is a preflight on
 declared source bytes, not proof of physical identity or support in training.
-It gates emission without changing the existing delivery receipt schema.
+Per-shard sources cannot prove the denominator is complete: dropping both
+a shard and its source leaves no trace in the supplied plan. To require exact
+cohort membership, pass --eligible-roster PATH SHA256 for an independently
+pinned JSON object {"device_ids":[...]} containing the whole eligible cohort
+and --query for every frozen shard. This checks declared membership, not the
+eligibility rule or physical identities. These preflights gate emission
+without changing the existing delivery receipt schema.
 CLI receipts fit the pinned delivery-coverage reader, or are not emitted.
 This does not prove who produced the report, training validity, or generalization.
 Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
@@ -25,12 +31,12 @@ import sys
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from .predict_curve_from_saved_ridge import PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
+    from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
     from .prepare_portable_ridge_queries import compile_queries
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from predict_curve_from_saved_ridge import PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
+    from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
     from prepare_portable_ridge_queries import compile_queries
 
 
@@ -141,6 +147,19 @@ def verify_query_sources(plan, artifact, queries, sources):
     return verify_query_roster(plan, artifact, checked())
 
 
+def verify_eligible_roster(plan, eligible):
+    """Require equality with the independent cohort, not a subset match."""
+    _, owners = read_roster(plan)
+    fields(eligible, {"device_ids"})
+    ids = set()
+    for device in items(eligible["device_ids"], 1, MAX_DEVICES):
+        if not match(device, IDENT) or device in ids:
+            raise ValueError("invalid or duplicate ID in independently pinned eligible roster")
+        ids.add(device)
+    if ids != owners.keys():
+        raise ValueError("frozen shard roster differs from independently pinned eligible cohort")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roster", type=Path)
@@ -156,6 +175,9 @@ def main(argv=None):
     parser.add_argument("--source-csv", nargs=3, action="append", default=[],
                         metavar=("QUERY_SHA256", "CSV", "CSV_SHA256"),
                         help="Compare each complete frozen query shard with its independently pinned source.")
+    parser.add_argument("--eligible-roster", nargs=2,
+                        metavar=("ROSTER", "SHA256"),
+                        help="Compare the complete frozen denominator with an independently pinned cohort.")
     a = parser.parse_args(argv)
     try:
         if len(a.shard) > MAX_SHARDS:
@@ -165,6 +187,11 @@ def main(argv=None):
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
         artifact = pinned(a.artifact, plan["artifact_sha256"])
+        if a.eligible_roster is not None:
+            if not a.query:
+                raise ValueError("eligible roster verification requires --query for every frozen shard")
+            path, pin = a.eligible_roster
+            verify_eligible_roster(plan, pinned(Path(path), pin))
         query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
         if a.source_csv:
             if not a.query:

@@ -48,7 +48,7 @@ class ShardReplayTests(unittest.TestCase):
         ])
         return json.loads(out)
 
-    def call(self, *shards, queries=(), sources=()):
+    def call(self, *shards, queries=(), sources=(), eligible=None):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -57,6 +57,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.extend(("--query", *query))
         for source in sources:
             cmd.extend(("--source-csv", *source))
+        if eligible is not None:
+            cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
 
     def shard(self, i):
@@ -170,6 +172,47 @@ class ShardReplayTests(unittest.TestCase):
         bad = self.call(s, queries=queries, sources=sources)
         self.assertEqual((bad.returncode, bad.stdout), (2, ""))
         self.assertIn("independently pinned SHA-256", bad.stderr)
+
+    def test_independent_eligible_roster_catches_coherent_shard_and_source_omission(self):
+        eligible = self.save("independent-cohort", {"device_ids": ["B", "01", "A"]})
+        q1, q2 = (self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin)
+        src1 = self.source(self.q1_pin, "src1", b"device_id,x\nA,0.5\n01,0.75\n")
+        src2 = self.source(self.q2_pin, "src2", b"device_id,x\nB,-1\n")
+        s1, s2 = self.shard(1), self.shard(2)
+        complete = self.call(s2, s1, queries=[q2, q1], sources=[src2, src1],
+                             eligible=eligible)
+        self.assertEqual(complete.returncode, 0, complete.stderr)
+        self.assertEqual(json.loads(complete.stdout)["expected_devices"], 3)
+        partial = self.call(s1, queries=[q2, q1], sources=[src2, src1], eligible=eligible)
+        self.assertEqual(partial.returncode, 1, partial.stderr)
+        self.assertEqual(json.loads(partial.stdout)["expected_devices"], 3)
+        self.plan["shards"].pop()
+        self.roster_path, self.roster_pin = self.save("coherently-omitted", self.plan)
+        self.assertEqual(json.loads(self.call(s1, queries=[q1], sources=[src1]).stdout)
+                         ["expected_devices"], 2)
+        out = self.call(s1, queries=[q1], sources=[src1], eligible=eligible)
+        self.assertEqual((out.returncode, out.stdout), (2, ""))
+        self.assertIn("differs from independently pinned eligible cohort", out.stderr)
+
+    def test_eligible_membership_is_exact_and_pin_checked_even_without_reports(self):
+        q1, q2 = (self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin)
+        ok = self.save("independent", {"device_ids": ["01", "A", "B"]})
+        self.assertEqual(self.call(queries=[q1, q2], eligible=ok).returncode, 1)
+        for qs, doc, error in [
+            ([], {"device_ids": ["01", "A", "B"]}, "requires --query"),
+            ([q1], {"device_ids": ["01", "A", "B"]}, "requires every frozen query shard"),
+            ([q1, q2], {"device_ids": ["01", "A"]}, "differs from independently pinned"),
+            ([q1, q2], {"device_ids": ["1", "A", "B"]}, "differs from independently pinned"),
+            ([q1, q2], {"device_ids": ["01", "A", "B", "A"]}, "duplicate ID"),
+        ]:
+            with self.subTest(error=error):
+                out = self.call(queries=qs, eligible=self.save("case", doc))
+                self.assertEqual((out.returncode, out.stdout), (2, ""))
+                self.assertIn(error, out.stderr)
+        Path(ok[0]).write_bytes(Path(ok[0]).read_bytes() + b"\n")
+        out = self.call(queries=[q1, q2], eligible=ok)
+        self.assertEqual((out.returncode, out.stdout), (2, ""))
+        self.assertIn("external SHA-256 mismatch", out.stderr)
 
     def test_exact_replay_only_emits_receipts_the_coverage_cli_can_read(self):
         grid = [{"branch": "up", "voltage": str(i)} for i in range(64)]
