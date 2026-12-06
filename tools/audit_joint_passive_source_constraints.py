@@ -16,6 +16,9 @@ are inferred or verified to describe actual physical sources. In this mode
 vertices counts distinct points across the branch vertex lists, not the
 vertices of a convexification. contrast_components preserves exact gaps;
 contrast_bounds and contrast_width describe only the overall enclosure.
+Optional require_receipt_plan_binding pins a declaration of the exact plan
+bytes inside the receipt. A shared context and identical signed rows do not
+by themselves prove this receipt belongs to the chosen hard-bounds analysis.
 
 A nonempty bounded polytope has vertices even when its affine dimension is
 lower than the number of coordinates. At each vertex the active normals
@@ -206,9 +209,16 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     plan = _open(plan_raw, plan_sha)
     receipt = _open(receipt_raw, receipt_sha)
     grouped = type(plan) is dict and "family_fault_policy" in plan
+    bound = type(plan) is dict and "require_receipt_plan_binding" in plan
     _schema(plan, "context_sha256 primitives receipt_rows target"
-            + (" family_fault_policy" if grouped else ""))
-    _schema(receipt, "context_sha256 observations")
+            + (" family_fault_policy" if grouped else "")
+            + (" require_receipt_plan_binding" if bound else ""))
+    if bound and plan["require_receipt_plan_binding"] is not True:
+        raise ValueError("require_receipt_plan_binding must be true when present")
+    has_plan = type(receipt) is dict and "analysis_plan_sha256" in receipt
+    _schema(receipt, "context_sha256 observations"
+            + (" analysis_plan_sha256" if bound and has_plan else ""))
+    claimed_plan = _digest(receipt["analysis_plan_sha256"]) if has_plan else None
     context = _digest(plan["context_sha256"])
     if context in {plan_sha, receipt_sha}:
         raise ValueError("context must not alias the input bytes")
@@ -254,6 +264,13 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     residual_lo, residual_hi = _interval(target["independent_residual_bounds"])
     result = {"scope": "DECLARED_HARD_BOUNDS_ONLY", "plan_sha256": plan_sha,
               "receipt_sha256": receipt_sha, "context_sha256": context}
+
+    if bound:
+        result["declared_analysis_plan_matches"] = claimed_plan == plan_sha
+        if claimed_plan != plan_sha:
+            return {**result, "status": "HOLD",
+                    "reason": "FROZEN_ANALYSIS_PLAN_BINDING_NOT_CERTIFIED",
+                    "binding_missing": not has_plan}
 
     missing = sorted(expected.keys()-actual.keys())
     unexpected = sorted(actual.keys()-expected.keys())

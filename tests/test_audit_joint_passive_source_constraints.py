@@ -241,6 +241,33 @@ class JointPassiveAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "family roster"):
             run(p, r)
 
+    def test_receipt_must_bind_exact_plan_not_just_context_and_signed_rows(self):
+        for fixture in (case, repeated_family_case):
+            plan, observed = fixture()
+            plan["require_receipt_plan_binding"] = True
+            missing = run(plan, observed)
+            self.assertTrue(missing["binding_missing"])
+            self.assertNotIn("contrast_bounds", missing)
+            observed["analysis_plan_sha256"] = packet(plan)[1]
+            matched = run(plan, observed)
+            self.assertTrue(matched["declared_analysis_plan_matches"])
+            self.assertIn("contrast_bounds", matched)
+            revised = copy.deepcopy(plan)
+            revised["target"]["observed"] = 10
+            changed = run(revised, observed)
+            self.assertEqual(changed["reason"], "FROZEN_ANALYSIS_PLAN_BINDING_NOT_CERTIFIED")
+            self.assertFalse(changed["binding_missing"])
+            self.assertNotIn("contrast_bounds", changed)
+            self.assertNotIn("family_fault_evidence", changed)
+            observed["analysis_plan_sha256"] = packet(revised)[1]
+            self.assertIn("contrast_bounds", run(revised, observed))
+            observed["analysis_plan_sha256"] = False
+            with self.assertRaisesRegex(ValueError, "lowercase SHA-256"):
+                run(revised, observed)
+            revised["require_receipt_plan_binding"] = 1
+            with self.assertRaisesRegex(ValueError, "must be true"):
+                run(revised, observed)
+
     def test_cli_verifies_both_files_and_uses_distinct_exit_codes(self):
         p, r = case()
         cli = Path(audit.__file__)
