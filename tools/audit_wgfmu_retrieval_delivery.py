@@ -22,6 +22,12 @@ row order. A missing, duplicate, wrong-axis, or out-of-span point quarantines
 its entire call from verified clipping and required-range coverage. Across
 distinct calls repeated requests may intentionally overlap; independent
 consistent calls still contribute coverage.
+Point evidence is also checked against its frozen request independently
+of the projected response. Reports distinguish points on the wrong plan
+axis, index outside the planned clipped span, and (when required) incorrect
+ordinal/index placement against the frozen span. An absent or internally
+consistent but shifted response projection cannot suppress these checks.
+Plan consistency alone cannot supply a missing response or establish delivery.
 A separately pinned native-status ledger can use {"results": [{"call_id":
 "...", "axis_id": "...", "outcome": "OK"}]}. A verified adapter preserves
 and classifies the actual status: OK, RANGE_CLIPPED, ERROR, or OTHER_WARNING.
@@ -359,6 +365,23 @@ def _ordinal_mismatches(ordinals, observed):
     return mismatches
 
 
+def _plan_point_mismatches(points, ordinals, requests):
+    """Check independently known plan roles without using projected responses."""
+    mismatches, misplaced = [], []
+    for call in sorted(points.keys() & requests.keys()):
+        planned_axis, first, _, count = requests[call]
+        for axis, index in sorted(points[call]):
+            if axis != planned_axis:
+                mismatches.append([call, axis, index, "WRONG_FROZEN_AXIS"])
+            elif not first <= index < first + count:
+                mismatches.append([call, axis, index, "OUTSIDE_FROZEN_SPAN"])
+        for ordinal, axis, index in sorted(set(ordinals.get(call, ()))):
+            if (axis == planned_axis and first <= index < first + count and
+                    (ordinal >= count or index != first + ordinal)):
+                misplaced.append([call, axis, ordinal, index])
+    return mismatches, misplaced
+
+
 def _reconcile_points(points, observed):
     missing = {}
     unexpected = sorted(points.keys() - observed.keys())
@@ -576,6 +599,12 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             ordinal_mismatches = _ordinal_mismatches(ordinals, observed)
             details["point_ordinal_mismatches"] = ordinal_mismatches
             inconsistent_points.update(row[0] for row in ordinal_mismatches)
+        plan_points, plan_ordinals = _plan_point_mismatches(points, ordinals, requests)
+        details["point_plan_mismatches"] = plan_points
+        inconsistent_points.update(row[0] for row in plan_points)
+        if needs_ordinals:
+            details["point_plan_ordinal_mismatches"] = plan_ordinals
+            inconsistent_points.update(row[0] for row in plan_ordinals)
         details.update(_reconcile_points(points, observed))
         inconsistent_points.update(details["missing_point_ranges_by_call"])
         for key in ("duplicate_points_within_call", "point_axis_mismatches",

@@ -609,6 +609,53 @@ class TestRetrievalDelivery(unittest.TestCase):
         first["axis_id"] = "ch1:RAW"
         self.assertEqual(run(p, r, q, n)["native_status_mismatches"], [])
 
+    def test_point_plan_check_survives_missing_failed_and_shifted_projection(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        p.update(require_call_evidence=True, require_point_ordinals=True)
+        for row in q["rows"]:
+            row["call_row_ordinal"] = row["native_index"] % 4
+        first_rows = [i for i in q["rows"] if i["call_id"] == "first"]
+        cases = (
+            ("missing", None),
+            ("failed", {"first_returned_index": None, "returned_rows": 0, "status": "FAILED"}),
+            ("shifted", {"first_returned_index": 1, "returned_rows": 4, "status": "RETRIEVED"}),
+            ("correct", {"first_returned_index": 0, "returned_rows": 4, "status": "RETRIEVED"}),
+        )
+        tail = r["responses"][0]
+        for label, projection in cases:
+            with self.subTest(projection=label):
+                r["responses"] = [tail]
+                if projection is not None:
+                    r["responses"].append(dict(projection, call_id="first", axis_id="ch1:RAW"))
+                for i, row in enumerate(first_rows):
+                    row["native_index"] = i + 1
+                    row["call_row_ordinal"] = i
+                out = run(p, r, q, n)
+                self.assertEqual(out["point_plan_mismatches"],
+                                 [["first", "ch1:RAW", 4, "OUTSIDE_FROZEN_SPAN"]])
+                self.assertEqual(out["point_plan_ordinal_mismatches"],
+                                 [["first", "ch1:RAW", i, i + 1] for i in range(3)])
+                self.assertEqual(out["status"], "HOLD")
+                self.assertEqual(out["verified_clipping"], [["tail", 8, 4]])
+                self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW": [[0, 4]]})
+                if label == "shifted":
+                    self.assertEqual(out["point_ordinal_mismatches"], [])
+                    self.assertEqual(out["points_outside_retrieved_span"], [])
+                first_rows[0]["axis_id"] = "ch2:RAW"
+                wrong = run(p, r, q, n)
+                self.assertIn(["first", "ch2:RAW", 1, "WRONG_FROZEN_AXIS"],
+                              wrong["point_plan_mismatches"])
+                first_rows[0]["axis_id"] = "ch1:RAW"
+
+    def test_matching_points_do_not_supply_absent_projection(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        r["responses"].pop()
+        out = run(p, r, q, n)
+        self.assertEqual(out["point_plan_mismatches"], [])
+        self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW": [[0, 4]]})
+        self.assertEqual(out["missing_responses"], ["first"])
+        self.assertEqual(out["status"], "HOLD")
+
     def test_return_count_needs_frozen_invocation_and_attempt_policy(self):
         p = plan()
         p["require_native_return_count"] = True
