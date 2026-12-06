@@ -40,6 +40,7 @@ PIN = re.compile(r"[0-9a-f]{64}")
 IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
 COEF = re.compile(r"-?[0-9]{1,617}(?:/[1-9][0-9]{0,616})?")
 QUERY_RATIONAL = re.compile(r"-?[0-9]{1,40}(?:/[1-9][0-9]{0,39})?")
+QUERY_EXPANDED_INTEGER = re.compile(r"-?[1-9][0-9]{40,71}")
 QUERY_DECIMAL = re.compile(r"-?[0-9]{1,18}(?:\.[0-9]{1,18})?(?:[eE][+-]?[0-9]{1,2})?")
 
 
@@ -76,6 +77,12 @@ def saved_number(v):
 def query_number(v):
     if match(v, QUERY_RATIONAL):
         return Fraction(v)
+    # Decimal inputs with at most 36 mantissa digits and exponent 36
+    # can become up to 72 integer digits when emitted as canonical Fraction
+    # strings (e.g. a shared-box corner). Accept that lossless spelling only
+    # when a bounded Decimal mantissa/exponent could have produced it.
+    if match(v, QUERY_EXPANDED_INTEGER) and len(v.lstrip("-").rstrip("0")) <= 36:
+        return Fraction(int(v))
     if match(v, QUERY_DECIMAL):
         v = Decimal(v)
     if type(v) is int and abs(v) < 10**40:

@@ -1,4 +1,5 @@
 from copy import deepcopy
+from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 from itertools import product
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from tools import audit_saved_ridge_shared_input_box as box
 
 from tools.audit_saved_ridge_shared_input_box import audit
-from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
+from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved, query_number
 
 
 def fixture():
@@ -61,6 +62,38 @@ class SharedInputBox(unittest.TestCase):
             self.assertEqual(Fraction(result["upper"]), max(values))
             self.assertEqual(value(result["argmin"]), min(values))
             self.assertEqual(value(result["argmax"]), max(values))
+
+    def test_large_decimal_corner_roundtrips_through_saved_prediction(self):
+        a, b = fixture()
+        a["weights"][1]["coefficients"][0] = "22"
+        b["device_boxes"][0].update(lo=["-100000e+36", 0],
+                                    hi=[Decimal("9" * 36 + "e+36"), 0])
+        row = audit(a, b)["rows"][0]
+        for key, bound, expected in (("argmin", "lower", -10**41),
+                                      ("argmax", "upper", (10**36 - 1) * 10**36)):
+            with self.subTest(corner=key):
+                self.assertEqual(row[key][0], str(expected))
+                first, second, _ = predict_saved(a, {"features": b["features"], "rows": [
+                    {"device_id": "witness", "x": row[key]}
+                ]})["curves"][0]["curve"]
+                self.assertEqual(Fraction(second) - Fraction(first), expected + 1)
+                self.assertEqual(Fraction(row[bound]), expected + 1)
+
+    def test_expanded_integer_only_admits_values_already_in_decimal_domain(self):
+        for digits in ("1" + "0" * 40, "9" * 36 + "0" * 36):
+            for sign in ("", "-"):
+                expanded = sign + digits
+                coefficient = digits.rstrip("0")
+                exponent = len(digits) - len(coefficient)
+                # Shift within the mantissa if the canonical exponent is wider.
+                excess = max(0, exponent - 36)
+                original = Decimal(sign + coefficient + "0" * excess + f"e+{exponent - excess}")
+                self.assertEqual(query_number(expanded), query_number(original))
+        for invalid in ("9" * 41, "9" * 37 + "0" * 4, "1" + "0" * 72,
+                        "0" + "1" + "0" * 40, "+" + "1" + "0" * 40,
+                        "1" + "0" * 40 + "/1"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "bounded"):
+                query_number(invalid)
 
     def test_missing_fit_is_not_zero_and_unknown_coordinate_fails(self):
         a, b = fixture()
