@@ -47,6 +47,51 @@ class TracePhaseDecimation(unittest.TestCase):
         self.assertIsNone(result["peak_fraction_range"])
         self.assertIsNone(result["normalized_absolute_area_error_range"])
 
+    def test_exact_omitted_current_witness_when_legacy_summaries_agree(self):
+        raw = trace([0]*5, [4, 0, 4, 0, 4])
+        legacy = audit(raw, [2])
+        self.assertEqual(legacy, audit(raw, [2], report_omitted_current_residual=False))
+        report = audit(raw, [2], report_omitted_current_residual=True)["factors"][0]
+        self.assertEqual(report["area_minus_full_A_V_range"], {"min": "0", "max": "0"})
+        self.assertEqual(report["peak_fraction_range"], {"min": "1", "max": "1"})
+        for phase in report["phases"]:
+            self.assertEqual(phase["max_omitted_current_residual_A"], "4")
+        self.assertEqual([row["max_omitted_current_residual_record_ordinal"]
+                          for row in report["phases"]], [2, 3])
+        held = audit(raw, [2], max_observed_gap_s="1",
+                     report_omitted_current_residual=True)["factors"][0]
+        self.assertIsNone(held["max_omitted_current_residual_A_range"])
+        for phase in held["phases"]:
+            self.assertIsNone(phase["max_omitted_current_residual_A"])
+            self.assertIsNone(phase["max_omitted_current_residual_record_ordinal"])
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            audit(raw, [2], report_omitted_current_residual=1)
+
+    def test_omitted_residual_against_literal_uneven_time_coordinates(self):
+        times = [0, 1, 3, 5, 9, 14]
+        for currents in itertools.product((-2, 0, 1), repeat=len(times)):
+            raw = ("time_s,voltage_v,current_a\n" +
+                   "".join(f"{t},0,{i}\n" for t, i in zip(times, currents))).encode()
+            report = audit(raw, [2, 3, 4], report_omitted_current_residual=True)
+            for factor in report["factors"]:
+                k = factor["factor"]
+                for row in factor["phases"]:
+                    retained = [j for j in range(len(times)) if j in (0, len(times)-1)
+                                or j % k == row["phase"]]
+                    worst, witness = Fraction(0), None
+                    for j, t in enumerate(times):
+                        if j in retained:
+                            continue
+                        l = max(r for r in retained if r < j)
+                        h = min(r for r in retained if r > j)
+                        interp = Fraction(currents[l]*(times[h]-t) +
+                                          currents[h]*(t-times[l]), times[h]-times[l])
+                        error = abs(interp - currents[j])
+                        if error > worst:
+                            worst, witness = error, j+1
+                    self.assertEqual(Fraction(row["max_omitted_current_residual_A"]), worst)
+                    self.assertEqual(row["max_omitted_current_residual_record_ordinal"], witness)
+
     def test_gap_cap_withholds_only_unsupported_path_scores(self):
         raw = trace(list(range(7)), [0, 1, 10, 3, 4, 5, 6]).replace(b"6,6,6", b"8,6,6")
         out = audit(raw, [2], max_observed_gap_s="3")
@@ -486,7 +531,8 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, max_observed_voltage_step_v=None),
                         run(tr_pin, mutate=True, max_observed_voltage_step_v="1"),
                         run(tr_pin, report_local_area_distortion=None),
-                        run(tr_pin, report_local_area_variation=1)):
+                        run(tr_pin, report_local_area_variation=1),
+                        run(tr_pin, report_omitted_current_residual=None)):
                 self.assertEqual(bad.returncode, 2)
                 self.assertEqual(bad.stdout, "")
             tr.write_bytes(raw + b" ")

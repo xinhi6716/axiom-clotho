@@ -41,6 +41,10 @@ with the sum of absolute recorded terms over the same spans. The sum and
 maximum of those absolute differences diagnose loss of opposing recorded
 terms inside a chord even if both signed diagnostics agree with the source.
 This is discrete trapezoid arithmetic, not continuous absolute integration.
+Optional frozen report_omitted_current_residual evaluates linear time chords
+only at omitted recorded timestamps. It reports the maximum absolute current
+error and earliest one-based record attaining a nonzero maximum. This is an
+observed-point diagnostic, not a bound on hidden excursions.
 """
 import argparse
 import csv
@@ -155,11 +159,28 @@ def _current_crossing_edges(rows):
         prior = i
 
 
+def _omitted_current_residual(rows, indices):
+    largest = Fraction(0)
+    witness = None
+    for start, stop in zip(indices, indices[1:]):
+        if stop == start + 1:
+            continue
+        t0, _, i0 = rows[start]
+        t1, _, i1 = rows[stop]
+        slope = (i1 - i0) / (t1 - t0)
+        for index in range(start + 1, stop):
+            time, _, current = rows[index]
+            error = abs(current - (i0 + slope * (time - t0)))
+            if error > largest:
+                largest, witness = error, index + 1
+    return largest, witness
+
+
 def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_turns=False,
           report_local_area_distortion=False, report_local_area_variation=False,
           required_path_record_ordinals=None, require_recorded_voltage_turn_edges=False,
           require_recorded_voltage_hold_edges=False, require_recorded_current_crossing_edges=False,
-          max_observed_voltage_step_v=None):
+          max_observed_voltage_step_v=None, report_omitted_current_residual=False):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -181,6 +202,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected boolean local-area-distortion policy")
     if type(report_local_area_variation) is not bool:
         raise ValueError("expected boolean local-area-variation policy")
+    if type(report_omitted_current_residual) is not bool:
+        raise ValueError("expected boolean omitted-current-residual policy")
     anchors = required_path_record_ordinals
     if anchors is not None:
         if (type(anchors) is not list or not 1 <= len(anchors) <= len(rows) - 2
@@ -228,6 +251,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         phases, signed_delta, area_scaled, peak_fraction = [], [], [], []
         local_sums, local_maxima = [], []
         variation_sums, variation_maxima = [], []
+        current_residuals = []
         anchors_retained = [0] * k
         if anchors is not None:
             for ordinal in anchors:
@@ -269,6 +293,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                        if missed_crossing_edges else "QUALIFIED")
             supported = support == "QUALIFIED"
             norm = delta = thin_area = local_sum = local_max = variation_sum = variation_max = None
+            current_residual = current_witness = None
             if supported:
                 thin_area, thin_peak, _ = path_stats(retained)
                 delta = thin_area - area
@@ -288,6 +313,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                     variation_sum, variation_max = sum(errors, Fraction(0)), max(errors)
                     variation_sums.append(variation_sum)
                     variation_maxima.append(variation_max)
+                if report_omitted_current_residual:
+                    current_residual, current_witness = _omitted_current_residual(rows, indices)
+                    current_residuals.append(current_residual)
                 if abs_terms:
                     norm = abs(delta) / abs_terms
                     area_scaled.append(norm)
@@ -322,6 +350,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                "absolute_chord_term_sum_error_max_A_V":
                                    str(variation_max) if supported else None}
                               if report_local_area_variation else {}),
+                           **({"max_omitted_current_residual_A":
+                                   str(current_residual) if current_residual is not None else None,
+                               "max_omitted_current_residual_record_ordinal": current_witness}
+                              if report_omitted_current_residual else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
                         "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
@@ -335,6 +367,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                             "absolute_chord_term_sum_error_max_A_V_range":
                                 limits(variation_maxima) if variation_maxima else None}
                            if report_local_area_variation else {}),
+                        **({"max_omitted_current_residual_A_range":
+                                limits(current_residuals) if current_residuals else None}
+                           if report_omitted_current_residual else {}),
                         **({"integral_qualified_phases": len(signed_delta),
                             "total_phases": k} if qualify else {})})
     return {"scope": "ONE_RECORDED_TRACE_PHASE_SENSITIVITY_NOT_ENERGY_OR_KINETICS",
@@ -385,8 +420,9 @@ def main():
         local_key = "report_local_area_distortion"
         variation_key = "report_local_area_variation"
         anchors_key = "required_path_record_ordinals"
+        current_residual_key = "report_omitted_current_residual"
         optional = {gap_key, voltage_step_key, turns_key, edges_key, hold_edges_key, local_key,
-                    variation_key, anchors_key, crossing_key}
+                    variation_key, anchors_key, crossing_key, current_residual_key}
         if (type(plan) is not dict
                 or not required <= plan.keys() <= required | optional
                 or any(key in plan and plan[key] is None for key in (gap_key, voltage_step_key, anchors_key))):
@@ -401,7 +437,8 @@ def main():
                        require_recorded_voltage_turn_edges=plan.get(edges_key, False),
                        require_recorded_voltage_hold_edges=plan.get(hold_edges_key, False),
                        require_recorded_current_crossing_edges=plan.get(crossing_key, False),
-                       max_observed_voltage_step_v=plan.get(voltage_step_key))
+                       max_observed_voltage_step_v=plan.get(voltage_step_key),
+                       report_omitted_current_residual=plan.get(current_residual_key, False))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,
