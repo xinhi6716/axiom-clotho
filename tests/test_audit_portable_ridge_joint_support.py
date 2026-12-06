@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, halfspaces, query_box_status, separator, simultaneous_box_status
+from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, halfspaces, query_box_status, replay_common_evidence, separator, simultaneous_box_status
 from tools.predict_curve_from_saved_ridge import export
 from tools.predict_curve_masked_ridge import predict
 from test_audit_portable_ridge_query_support import data, encode, pin
@@ -262,6 +262,60 @@ class JointRidgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside the frozen query box"):
                 self.run_audit(docs, **flags, certify_inside=True)
 
+    def test_replay_common_evidence_verifies_an_alternative_point_without_search(self):
+        artifact, report, train, queries = data()
+        names = ["power", "temperature"]
+        queries["rows"] = [{"device_id": "probe", "x": [2, 2]}]
+        boxes = {"features": names, "rows": [{"device_id": "probe", "bounds": [[0, 2], [0, 2]]}]}
+        docs = artifact, report, train, queries
+        generated = self.run_audit(docs, query_boxes=boxes,
+                                   certify_inside=True, simultaneous_box_support=True)
+        joint = generated["queries"][0]["simultaneous_projected_box_support"]
+        proof = {k: copy.deepcopy(v) for k, v in joint.items() if k != "status"}
+        proof["device_id"] = "probe"
+
+        def verify(evidence, roster=None):
+            return replay_common_evidence(*docs, pair=names, train_sha256=pin(train),
+                                          evidence=evidence, query_boxes=boxes,
+                                          required_coordinates=roster)
+
+        with patch("tools.audit_portable_ridge_joint_support.simultaneous_box_status",
+                   side_effect=AssertionError("replay must not search")), patch(
+                   "tools.audit_portable_ridge_joint_support.convex_certificate",
+                   side_effect=AssertionError("replay must not issue certificates")):
+            self.assertEqual(verify(proof)["coordinate_indices"], [0, 1])
+            subset = {"coordinates": artifact["grid"][:1]}
+            alt = {"device_id": "probe", "projected_witness": ["3/4", "3/4"],
+                   "projected_witness_certificates": [
+                       {"coordinate_index": 0, "convex_certificate": [
+                           {"vertex_index": 0, "weight": "5/8"},
+                           {"vertex_index": 1, "weight": "3/8"}]}]}
+            self.assertNotEqual(proof["projected_witness"], alt["projected_witness"])
+            self.assertEqual(verify(alt, subset)["projected_witness"], ["3/4", "3/4"])
+            self.assertEqual(verify(alt, subset)["coordinate_indices"], [0])
+
+        alt = proof
+        variants = []
+        for field, value in (("device_id", "missing"), ("projected_witness", ["3", "3"]),
+                             ("projected_witness", ["6/8", "3/4"]), ("status", "ENTIRE_BOX"),
+                             ("projected_witness_certificates", alt["projected_witness_certificates"][:1])):
+            variants.append({**alt, field: value})
+        for field, value in (("vertex_index", -1), ("vertex_index", True), ("vertex_index", 0),
+                             ("weight", "-1/4"), ("weight", "0"), ("weight", "1/2")):
+            bad = copy.deepcopy(alt)
+            bad["projected_witness_certificates"][0]["convex_certificate"][0][field] = value
+            variants.append(bad)
+        bad = copy.deepcopy(alt)
+        bad["projected_witness_certificates"][1]["coordinate_index"] = 0
+        variants.append(bad)
+        for evidence in variants:
+            with self.subTest(evidence=evidence), self.assertRaises(ValueError):
+                verify(evidence)
+        one = {**alt, "projected_witness_certificates": alt["projected_witness_certificates"][:1]}
+        self.assertEqual(verify(one, {"coordinates": artifact["grid"][:1]})["coordinate_indices"], [0])
+        with self.assertRaisesRegex(ValueError, "fitted"):
+            verify(proof, {"coordinates": [artifact["grid"][2]]})
+
     def test_three_pairwise_nonempty_hulls_need_not_have_common_point(self):
         hulls = [convex_hull(k) for k in (
             [(0,0),(0,2)],[(0,0),(2,0)],[(0,2),(2,0)])]
@@ -353,6 +407,21 @@ class JointRidgeTests(unittest.TestCase):
                              ["simultaneous_projected_box_support"]["projected_witness"], ["2","2"])
             self.assertEqual(len(json.loads(simultaneous.stdout)["queries"][0]
                                  ["simultaneous_projected_box_support"]["projected_witness_certificates"]), 2)
+            joint = json.loads(simultaneous.stdout)["queries"][0]["simultaneous_projected_box_support"]
+            evidence = {k: v for k, v in joint.items() if k != "status"}
+            evidence["device_id"] = json.loads(simultaneous.stdout)["queries"][0]["device_id"]
+            evidence_file = Path(tmp) / "proof"
+            evidence_file.write_bytes(encode(evidence))
+            replay_flags = ["--common-evidence", str(evidence_file),
+                            "--expected-common-evidence-sha256", pin(evidence)]
+            replayed = subprocess.run(cmd + box_args + replay_flags, check=True,
+                                      capture_output=True, text=True)
+            self.assertEqual(json.loads(replayed.stdout)["status"], "COMMON_PROJECTED_POINT_VERIFIED")
+            bad_proof = subprocess.run(cmd + box_args + replay_flags[:-1] + ["0"*64],
+                                       capture_output=True, text=True)
+            self.assertEqual(bad_proof.returncode, 2)
+            self.assertIn("SHA-256 mismatch", bad_proof.stderr)
+            self.assertFalse(bad_proof.stdout)
             req = {"coordinates":[data()[0]["grid"][2]]}
             req_path = Path(tmp) / "required"
             req_path.write_bytes(encode(req))

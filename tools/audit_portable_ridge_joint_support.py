@@ -24,6 +24,12 @@ the independently frozen score-critical grid roster. Any required coordinate
 without a fitted model yields HOLD and no projected witness. The roster is
 {"coordinates":[{"branch":"up","voltage":"1/2"}]}, with exact artifact
 branch/voltage spellings and no duplicates. No omitted coordinate is certified.
+With --common-evidence and its pin, replay a single offered witness instead of
+running the simultaneous search. Supply device_id, projected_witness and
+projected_witness_certificates from a positive result without its status.
+The verifier rebuilds the observed training projections from the frozen
+inputs, checks the exact weights and roster, and proves existence only:
+it does not validate an entire-box, disjointness, or coverage claim.
 """
 import argparse
 from itertools import product
@@ -33,11 +39,11 @@ from pathlib import Path
 
 if __package__:
     from .audit_portable_ridge_query_support import audit as audit_marginal
-    from .predict_curve_from_saved_ridge import fields, items, pinned, query_number
+    from .predict_curve_from_saved_ridge import fields, items, pinned, query_number, saved_number
     from .predict_curve_masked_ridge import _rows
 else:
     from audit_portable_ridge_query_support import audit as audit_marginal
-    from predict_curve_from_saved_ridge import fields, items, pinned, query_number
+    from predict_curve_from_saved_ridge import fields, items, pinned, query_number, saved_number
     from predict_curve_masked_ridge import _rows
 
 MAX_EDGE_CHECKS = 250_000
@@ -233,17 +239,7 @@ def required_indices(doc, grid):
     return sorted(found)
 
 
-def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
-          query_boxes=None, simultaneous_box_support=False, required_coordinates=None):
-    if required_coordinates is not None and not simultaneous_box_support:
-        raise ValueError("required coordinates require simultaneous box support")
-    if simultaneous_box_support and query_boxes is None:
-        raise ValueError("simultaneous box support requires pinned query boxes")
-    # Reuse the established pin, artifact, train mask, schema, identity and
-    # work-limit checks instead of accepting separately supplied hull vertices.
-    marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
-    required = (None if required_coordinates is None
-                else required_indices(required_coordinates, artifact["grid"]))
+def support_inputs(artifact, train, queries, pair, query_boxes):
     names = queries["features"]
     if (len(pair) != 2 or pair[0] == pair[1]
             or any(name not in names for name in pair)):
@@ -256,6 +252,69 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
     frozen = {row["device_id"]: tuple(query_number(row["x"][i]) for i in column)
               for row in queries["rows"]}
     spans_by_query = None if query_boxes is None else read_query_boxes(query_boxes, pair, frozen)
+    return observed, frozen, spans_by_query
+
+
+def replay_common_evidence(artifact, report, train, queries, *, pair, train_sha256,
+                           query_boxes, evidence, required_coordinates=None):
+    """Verify existence from a supplied proof, with no clipping or new proof."""
+    if query_boxes is None:
+        raise ValueError("common evidence requires frozen query boxes")
+    fields(evidence, {"device_id", "projected_witness", "projected_witness_certificates"})
+    marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
+    observed, frozen, spans = support_inputs(artifact, train, queries, pair, query_boxes)
+    device = evidence["device_id"]
+    if type(device) is not str or device not in frozen:
+        raise ValueError("common evidence device absent from frozen queries")
+    point = tuple(map(saved_number, items(evidence["projected_witness"], 2, 2)))
+    if any(not lo <= x <= hi for x, (lo, hi) in zip(point, spans[device], strict=True)):
+        raise ValueError("common evidence point outside frozen query box")
+    fitted = {i for i, c in enumerate(marginal["coordinates"]) if c["status"] == "FITTED"}
+    required = (sorted(fitted) if required_coordinates is None
+                else required_indices(required_coordinates, artifact["grid"]))
+    if not required or not fitted.issuperset(required):
+        raise ValueError("common evidence requires every included coordinate to be fitted")
+    certs = items(evidence["projected_witness_certificates"], len(required), len(required))
+    expected, found = set(required), set()
+    for cert in certs:
+        fields(cert, {"coordinate_index", "convex_certificate"})
+        index = cert["coordinate_index"]
+        if type(index) is not int or index not in expected or index in found:
+            raise ValueError("common evidence coordinate is duplicate or not in the projected roster")
+        found.add(index)
+        hull = convex_hull(x for x, y in observed.values() if y[index] is not None)
+        weighted, used = [], set()
+        for term in items(cert["convex_certificate"], 1, min(3, len(hull))):
+            fields(term, {"vertex_index", "weight"})
+            vertex = term["vertex_index"]
+            if type(vertex) is not int or not 0 <= vertex < len(hull) or vertex in used:
+                raise ValueError("invalid common evidence vertex index")
+            used.add(vertex)
+            w = saved_number(term["weight"])
+            if not 0 < w <= 1:
+                raise ValueError("invalid common evidence weight")
+            weighted.append((hull[vertex], w))
+        if sum(w for _, w in weighted) != 1 or any(
+                sum(v[axis] * w for v, w in weighted) != point[axis] for axis in range(2)):
+            raise ValueError("common evidence does not reconstruct the shared witness")
+    return {"scope": "COMMON_PROJECTED_POINT_ONLY", "status": "COMMON_PROJECTED_POINT_VERIFIED",
+            "device_id": device, "features": list(pair), "coordinate_indices": required,
+            "projected_witness": list(map(str, point))}
+
+
+def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
+          query_boxes=None, simultaneous_box_support=False, required_coordinates=None):
+    if required_coordinates is not None and not simultaneous_box_support:
+        raise ValueError("required coordinates require simultaneous box support")
+    if simultaneous_box_support and query_boxes is None:
+        raise ValueError("simultaneous box support requires pinned query boxes")
+    # Reuse the established pin, artifact, train mask, schema, identity and
+    # work-limit checks instead of accepting separately supplied hull vertices.
+    marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
+    required = (None if required_coordinates is None
+                else required_indices(required_coordinates, artifact["grid"]))
+    observed, frozen, spans_by_query = support_inputs(artifact, train, queries, pair, query_boxes)
+    m = len(artifact["grid"])
     coords, hulls, boxes = [], [], []
     for i, c in enumerate(marginal["coordinates"]):
         hull = (convex_hull(x for x, y in observed.values() if y[i] is not None)
@@ -365,11 +424,20 @@ def main(argv=None):
     parser.add_argument("--simultaneous-box-support", action="store_true")
     parser.add_argument("--required-coordinates", type=Path)
     parser.add_argument("--expected-required-coordinates-sha256")
+    parser.add_argument("--common-evidence", type=Path)
+    parser.add_argument("--expected-common-evidence-sha256")
     args = parser.parse_args(argv)
+    if (args.common_evidence is None) != (args.expected_common_evidence_sha256 is None):
+        parser.error("--common-evidence and --expected-common-evidence-sha256 require each other")
+    if args.common_evidence is not None and (args.certify_inside or args.simultaneous_box_support):
+        parser.error("--common-evidence replaces simultaneous search and certification")
+    if args.common_evidence is not None and args.query_boxes is None:
+        parser.error("--common-evidence requires --query-boxes")
     if (args.required_coordinates is None) != (args.expected_required_coordinates_sha256 is None):
         parser.error("--required-coordinates and --expected-required-coordinates-sha256 require each other")
-    if args.required_coordinates is not None and not args.simultaneous_box_support:
-        parser.error("--required-coordinates requires --simultaneous-box-support")
+    if (args.required_coordinates is not None and not args.simultaneous_box_support
+            and args.common_evidence is None):
+        parser.error("--required-coordinates requires simultaneous search or common evidence replay")
     if args.simultaneous_box_support and args.query_boxes is None:
         parser.error("--simultaneous-box-support requires --query-boxes")
     if (args.query_boxes is None) != (args.expected_query_boxes_sha256 is None):
@@ -389,9 +457,17 @@ def main(argv=None):
             required_doc = pinned(args.required_coordinates, pins["required_coordinates_sha256"])
             if required_doc is None:
                 raise ValueError("required coordinate roster cannot be null")
-        result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
-                       certify_inside=args.certify_inside, query_boxes=box_doc,
-                       simultaneous_box_support=args.simultaneous_box_support, required_coordinates=required_doc)
+        if args.common_evidence is None:
+            result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
+                           certify_inside=args.certify_inside, query_boxes=box_doc,
+                           simultaneous_box_support=args.simultaneous_box_support,
+                           required_coordinates=required_doc)
+        else:
+            pins["common_evidence_sha256"] = args.expected_common_evidence_sha256
+            evidence = pinned(args.common_evidence, pins["common_evidence_sha256"])
+            result = replay_common_evidence(*docs, pair=args.features, train_sha256=pins["train_sha256"],
+                                            query_boxes=box_doc, required_coordinates=required_doc,
+                                            evidence=evidence)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))
