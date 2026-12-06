@@ -175,6 +175,107 @@ class TestRetrievalDelivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid response payload fields"):
             run(plan(), {**receipt(), "acquisition_context_sha256":"a"*64})
 
+    def test_attempt_identity_keeps_distinct_overlapping_invocations(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        p.update(require_call_evidence=True, require_attempt_identity=True,
+                 acquisition_context_sha256="a"*64)
+        p["requests"][0]["requested_rows"] += 1
+        r["responses"][1]["returned_rows"] += 1
+        q["rows"].append({"call_id":"first", "axis_id":"ch1:RAW", "native_index":4})
+        for obj, roster in ((r,"responses"),(q,"rows"),(n,"results")):
+            obj.update(acquisition_context_sha256="a"*64,
+                       frozen_plan_sha256=sha256(json.dumps(p).encode()).hexdigest())
+            for row in obj[roster]:
+                row["attempt_id"] = "capture:" + row["call_id"]
+        self.assertEqual(run(p,r,q,n)["status"],"PASS")
+
+        # Every ledger agrees on the span; only the per-attempt join finds
+        # that one captured token is being presented under two call labels.
+        for obj, roster in ((r,"responses"),(q,"rows"),(n,"results")):
+            for row in obj[roster]:
+                row["attempt_id"] = "same-captured-attempt"
+        out = run(p,r,q,n)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["reused_attempt_identities"],
+                         [["same-captured-attempt", ["first","tail"]]])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,8]]})
+        self.assertFalse(out["response_mismatches"])
+        self.assertFalse(out["missing_point_ranges_by_call"])
+        self.assertFalse(out["native_status_mismatches"])
+        self.assertFalse(out["verified_clipping"])
+
+    def test_duplicated_identical_retry_keeps_unrelated_coverage(self):
+        p = {**plan(), "require_call_evidence":True, "require_attempt_identity":True,
+             "acquisition_context_sha256":"a"*64}
+        p["requests"].append({**p["requests"][0], "call_id":"retry"})
+        r,q,n = receipt(),points(),native()
+        for obj, roster in ((r,"responses"),(q,"rows"),(n,"results")):
+            obj.update(acquisition_context_sha256="a"*64,
+                       frozen_plan_sha256=sha256(json.dumps(p).encode()).hexdigest())
+            for row in obj[roster]:
+                row["attempt_id"] = "invocation:" + row["call_id"]
+            obj[roster] += [{**row,"call_id":"retry"} for row in obj[roster]
+                            if row["call_id"] == "first"]
+        out = run(p,r,q,n)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["reused_attempt_identities"],[["invocation:first",["first","retry"]]])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,4]]})
+        self.assertEqual(out["verified_clipping"],[["tail",8,4]])
+        for obj, roster in ((r,"responses"),(q,"rows"),(n,"results")):
+            for row in obj[roster]:
+                if row["call_id"] == "retry":
+                    row["attempt_id"] = "invocation:retry"
+        self.assertEqual(run(p,r,q,n)["status"],"PASS")
+
+    def test_attempt_tokens_fail_closed_per_call_and_ledger(self):
+        p = {**plan(), "require_call_evidence":True, "require_attempt_identity":True,
+             "acquisition_context_sha256":"a"*64}
+        pin = sha256(json.dumps(p).encode()).hexdigest()
+        families = ((receipt,"responses","responses"),(points,"rows","point"),
+                    (native,"results","native_status"))
+        choices = ("head","tail","foreign",None)
+        for response, point, status in product(choices, repeat=3):
+            payloads = []
+            for (factory, roster, role), injected in zip(families,(response,point,status)):
+                payload = factory()
+                payload.update(acquisition_context_sha256="a"*64,frozen_plan_sha256=pin)
+                for row in payload[roster]:
+                    token = "head" if row["call_id"]=="first" else injected
+                    if token is not None:
+                        row["attempt_id"] = token
+                payloads.append(payload)
+            out = run(p,*payloads)
+            tail_valid = response == point == status and response in ("tail","foreign")
+            head_valid = "head" not in (response,point,status)
+            self.assertEqual(out["status"],"PASS" if tail_valid else "HOLD")
+            self.assertEqual(out["verified_clipping"],[["tail",8,4]] if tail_valid else [])
+            self.assertEqual(out["uncovered_required_ranges"], (
+                {} if tail_valid else {"ch1:RAW":[[4,8]] if head_valid else [[0,8]]}))
+            self.assertEqual(out["missing_attempt_identity"],
+                             [["tail",role] for role in sorted(role for (_,_,role), value
+                               in zip(families,(response,point,status)) if value is None)])
+        del p["acquisition_context_sha256"]
+        with self.assertRaisesRegex(ValueError,"attempt identity needs"):
+            run(p,receipt())
+
+    def test_attempt_token_disagreement_on_single_point_quarantines_the_call(self):
+        p = {**plan(), "require_call_evidence":True, "require_attempt_identity":True,
+             "acquisition_context_sha256":"a"*64}
+        r,q,n = receipt(),points(),native()
+        for obj, roster in ((r,"responses"),(q,"rows"),(n,"results")):
+            obj.update(acquisition_context_sha256="a"*64,
+                       frozen_plan_sha256=sha256(json.dumps(p).encode()).hexdigest())
+            for row in obj[roster]:
+                row["attempt_id"] = "transfer:" + row["call_id"]
+        q["rows"][-1]["attempt_id"] = "wrong"
+        out = run(p,r,q,n)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["conflicting_attempt_identities"],[["tail",["transfer:tail","wrong"]]])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[4,8]]})
+        q["rows"][-1]["attempt_id"] = None
+        with self.assertRaisesRegex(ValueError,"invalid identity"):
+            run(p,r,q,n)
+
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
         p, r = plan(), receipt()

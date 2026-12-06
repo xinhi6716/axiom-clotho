@@ -50,6 +50,13 @@ before serialization and declares contiguous ascending native-index
 placement within each call. Multiset agreement alone can miss swapped
 positions. This checks declared ordinal/index agreement, not the vendor's
 ABI, the execution order across calls, or physical sampling chronology.
+A context-bound plan can require_attempt_identity=true. The response, native
+status and every captured point must carry an attempt_id assigned to the
+actual adapter invocation before projection into the ledgers, not synthesized
+from the plan's call_id, response range or file position. One attempt token
+cannot account for distinct planned calls, even when their ranges overlap.
+Conflicting tokens or reused tokens quarantine implicated calls. This proves
+declared attempt-lineage consistency, not unique actual executions.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -105,7 +112,8 @@ def _pinned(raw, digest):
 
 
 def _read_plan(payload):
-    flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals"}
+    flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals",
+             "require_attempt_identity"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -120,6 +128,8 @@ def _read_plan(payload):
             raise ValueError(f"{flag} must be true when present")
     if "require_point_ordinals" in declared and "require_call_evidence" not in declared:
         raise ValueError("point ordinals need frozen call evidence")
+    if "require_attempt_identity" in declared and not has_context:
+        raise ValueError("attempt identity needs a frozen acquisition context")
     axes, requests, interval_count = {}, {}, 0
     for axis in _sequence(payload["axes"], "axis", 1):
         _object(axis, {"axis_id","available_length","required_ranges"}, "axis")
@@ -283,6 +293,47 @@ def _read_axis_availability(payload):
     return out
 
 
+_ATTEMPT_ROSTERS = {"responses":"responses", "native_status":"results", "point":"rows"}
+
+
+def _extract_attempts(payload, role, tokens):
+    field = _ATTEMPT_ROSTERS[role]
+    _object(payload, {field}, role + " payload")
+    rows = []
+    for row in _sequence(payload[field], role):
+        if type(row) is not dict:
+            raise ValueError(f"invalid {role} row")
+        row = dict(row)
+        call = _id(row.get("call_id"))
+        token = _id(row.pop("attempt_id")) if "attempt_id" in row else None
+        tokens[call][role].add(token)
+        rows.append(row)
+    return {field:rows}
+
+
+def _reconcile_attempts(tokens):
+    by_token, conflicts, missing, quarantined = defaultdict(set), [], [], set()
+    for call, roles in sorted(tokens.items()):
+        values = set()
+        for role, members in sorted(roles.items()):
+            if None in members:
+                missing.append([call, role])
+                quarantined.add(call)
+            for token in members - {None}:
+                by_token[token].add(call)
+                values.add(token)
+        if len(values) > 1:
+            conflicts.append([call, sorted(values)])
+            quarantined.add(call)
+    reused = []
+    for token, calls in sorted(by_token.items()):
+        if len(calls) > 1:
+            reused.append([token, sorted(calls)])
+            quarantined.update(calls)
+    return {"missing_attempt_identity":missing, "conflicting_attempt_identities":conflicts,
+            "reused_attempt_identities":reused}, quarantined
+
+
 def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
           native_status_ledger=None, native_status_ledger_sha256=None,
@@ -291,6 +342,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     needs_availability = "require_axis_availability" in declared
     needs_call_evidence = "require_call_evidence" in declared
     binding_mismatches = {}
+    attempt_tokens = defaultdict(lambda: defaultdict(set))
+    needs_attempt = "require_attempt_identity" in declared
 
     def evidence(raw, digest, role):
         payload = _pinned(raw, digest)
@@ -310,6 +363,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 mismatches.append(key)
         if mismatches:
             binding_mismatches[role] = mismatches
+        if needs_attempt and role in _ATTEMPT_ROSTERS:
+            return _extract_attempts(payload,role,attempt_tokens)
         return payload
 
     observed = _read_responses(evidence(receipts,receipts_sha256,"responses"))
@@ -361,6 +416,11 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         details["missing_required_call_ledgers"] = missing_ledgers
     if context is not None:
         details["evidence_context_mismatches"] = binding_mismatches
+    if needs_attempt:
+        attempt_details, inconsistent_attempts = _reconcile_attempts(attempt_tokens)
+        details.update(attempt_details)
+    else:
+        inconsistent_attempts = set()
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -379,7 +439,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         elif status == "FAILED":
             failed.append(call)
         elif (not missing_ledgers and not binding_mismatches and axis in admissible_axes and
-              compatible_status and call not in inconsistent_points):
+              compatible_status and call not in inconsistent_points and
+              call not in inconsistent_attempts):
             if expected < requested:
                 clipped.append([call,requested,actual])
             delivered[axis].append((begin,begin+actual))
@@ -405,6 +466,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_AVAILABILITY_ONLY"
     if context is not None:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ACQUISITION_AND_PLAN_BINDING_ONLY"
+    if needs_attempt:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
