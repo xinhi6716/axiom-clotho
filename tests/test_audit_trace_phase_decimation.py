@@ -71,6 +71,53 @@ class TracePhaseDecimation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "positive exact decimal"):
                 audit(raw, [2], max_observed_gap_s=bad)
 
+    def test_frozen_voltage_step_cap_independent_of_timing_and_other_gates(self):
+        raw = trace(["0", ".6", "1.2", "1.3", "1.5"], [1, 2, 8, 4, 1])
+        opts = dict(max_observed_gap_s="2", require_recorded_voltage_turns=True,
+                    require_recorded_voltage_turn_edges=True,
+                    require_recorded_voltage_hold_edges=True,
+                    require_recorded_current_crossing_edges=True,
+                    report_local_area_distortion=True, report_local_area_variation=True)
+        legacy = audit(raw, [2], **opts)
+        self.assertEqual(legacy["factors"][0]["integral_qualified_phases"], 2)
+        out = audit(raw, [2], max_observed_voltage_step_v=".7", **opts)
+        self.assertEqual(out["full"]["largest_observed_voltage_step_v"], "3/5")
+        self.assertEqual(out["full"]["voltage_step_cap_v"], "7/10")
+        held, kept = out["factors"][0]["phases"]
+        self.assertEqual(held["integral_support"], "HELD_THINNED_VOLTAGE_STEP")
+        self.assertEqual(held["largest_retained_voltage_step_v"], "6/5")
+        self.assertEqual(held["peak_A"], "8")
+        self.assertIsNone(held["area_A_V"])
+        self.assertIsNone(held["absolute_chord_area_error_sum_A_V"])
+        self.assertIsNone(held["absolute_chord_term_sum_error_sum_A_V"])
+        self.assertEqual(kept["largest_retained_voltage_step_v"], "7/10")
+        self.assertEqual(kept["integral_support"], "QUALIFIED")
+        source = audit(raw, [2], max_observed_voltage_step_v=".59")
+        self.assertEqual(source["full"]["integral_support"], "HELD_SOURCE_VOLTAGE_STEP")
+        self.assertEqual(source["full"]["peak_A"], "8")
+        self.assertTrue(all(x["integral_support"] == "HELD_SOURCE_VOLTAGE_STEP"
+                            for x in source["factors"][0]["phases"]))
+        for bad in (False, "0", "-1", "NaN", 1, "1/2"):
+            with self.assertRaisesRegex(ValueError, "observed-voltage-step cap"):
+                audit(raw, [2], max_observed_voltage_step_v=bad)
+
+    def test_voltage_caps_against_literal_retained_neighbor_spans(self):
+        for volts in itertools.product(range(-1, 2), repeat=5):
+            source_step = max(abs(volts[i+1]-volts[i]) for i in range(4))
+            for cap in (1, 2):
+                out = audit(trace(volts, [1, 2, 3, 4, 5]), [2, 3],
+                            max_observed_voltage_step_v=str(cap))
+                for f in out["factors"]:
+                    for row in f["phases"]:
+                        ix = [i for i in range(5) if i in (0, 4) or i % f["factor"] == row["phase"]]
+                        retained_step = max(abs(volts[j]-volts[i]) for i, j in zip(ix, ix[1:]))
+                        expected = ("HELD_SOURCE_VOLTAGE_STEP" if source_step > cap else
+                                    "HELD_THINNED_VOLTAGE_STEP" if retained_step > cap else
+                                    "QUALIFIED")
+                        self.assertEqual(row["integral_support"], expected)
+                        self.assertEqual(row["largest_retained_voltage_step_v"], str(retained_step))
+                        self.assertEqual(row["area_A_V"] is None, expected != "QUALIFIED")
+
     def test_short_spans_can_still_skip_recorded_voltage_turn(self):
         raw = trace([0, 1, 2, 1, 0], [0, 2, 8, 4, 0])
         cap_only = audit(raw, [2], max_observed_gap_s="2")
@@ -412,6 +459,9 @@ class TracePhaseDecimation(unittest.TestCase):
             crossing = run(tr_pin, require_recorded_current_crossing_edges=True)
             self.assertEqual(crossing.returncode, 0, crossing.stderr)
             self.assertEqual(json.loads(crossing.stdout)["full"]["recorded_current_crossing_edges"], 0)
+            step = run(tr_pin, max_observed_voltage_step_v="1")
+            self.assertEqual(step.returncode, 0, step.stderr)
+            self.assertEqual(json.loads(step.stdout)["full"]["voltage_step_cap_v"], "1")
             local = run(tr_pin, report_local_area_distortion=True)
             self.assertEqual(local.returncode, 0, local.stderr)
             self.assertIn("absolute_chord_area_error_sum_A_V",
@@ -433,6 +483,8 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, mutate=True, require_recorded_voltage_hold_edges=True),
                         run(tr_pin, require_recorded_current_crossing_edges=1),
                         run(tr_pin, mutate=True, require_recorded_current_crossing_edges=True),
+                        run(tr_pin, max_observed_voltage_step_v=None),
+                        run(tr_pin, mutate=True, max_observed_voltage_step_v="1"),
                         run(tr_pin, report_local_area_distortion=None),
                         run(tr_pin, report_local_area_variation=1)):
                 self.assertEqual(bad.returncode, 2)
