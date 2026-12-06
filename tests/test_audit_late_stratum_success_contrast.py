@@ -1,0 +1,137 @@
+from fractions import Fraction
+from itertools import product
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools import audit_late_stratum_success_contrast as tool
+
+
+SCOPE = {
+    "cohort_id": "c",
+    "strata_assignment_id": "stratum-map",
+    "programme_episode_scope_id": "episodes",
+    "visit_id": "late",
+    "threshold_rule_id": "threshold-1",
+    "measurement_semantics_id": "bounded-read",
+}
+
+
+def fixture(na=2, nb=3, a=0, b=1, p=1, q=2, interval=(1, 3)):
+    obs = {
+        **SCOPE, "observation_source_id": "observations",
+        "fixed_disjoint_exhaustive_strata": True,
+        "missing_outcomes_are_defined_binary": True,
+        "strata": [
+            dict(stratum_id="early-pass", enrolled=na, observed_success=a, missing=p),
+            dict(stratum_id="early-fail", enrolled=nb, observed_success=b, missing=q),
+        ],
+    }
+    out = {"observed": obs}
+    if interval is not None:
+        out["aggregate"] = dict(**SCOPE, source_id="independent-audit",
+                                independently_certified=True, lower_inclusive=interval[0],
+                                upper_inclusive=interval[1])
+    return out
+
+
+class LateContrast(unittest.TestCase):
+    def test_interior_opposite_sign_despite_endpoint_plugin(self):
+        out = tool.audit(fixture())
+        self.assertEqual(out["contrast_bounds"], {"lower_inclusive": "-1", "upper_inclusive": "1/6"})
+        self.assertEqual(out["endpoint_witnesses"]["upper"], {"missing_success": [1, 0], "total_success": 2})
+        self.assertIsNone(out["direction"])
+        self.assertEqual(tool.audit(fixture(interval=(3, 4)))["direction"], "B_GREATER")
+        self.assertEqual(tool.audit(fixture(interval=None))["contrast_bounds"], out["contrast_bounds"])
+
+    def test_all_small_counts_vs_literal_binary_completions(self):
+        for na, nb in ((1, 1), (1, 2), (2, 3), (3, 2), (3, 4)):
+            for a, b in product(range(na+1), range(nb+1)):
+                for p, q in product(range(na-a+1), range(nb-b+1)):
+                    completions = [(sum(bits[:p]), sum(bits[p:]))
+                                   for bits in product((0, 1), repeat=p+q)]
+                    for low in range(na+nb+1):
+                        for high in range(low, na+nb+1):
+                            feasible = {(x, y) for x, y in completions if low <= a+b+x+y <= high}
+                            data = fixture(na, nb, a, b, p, q, (low, high))
+                            if not feasible:
+                                with self.assertRaisesRegex(ValueError, "counts conflict"):
+                                    tool.audit(data)
+                                continue
+                            out = tool.audit(data)
+                            def delta(x, y):
+                                return Fraction(a+x, na)-Fraction(b+y, nb)
+                            verdict = [delta(x, y) for x, y in feasible]
+                            mn, mx = min(verdict), max(verdict)
+                            self.assertEqual(
+                                [Fraction(out["contrast_bounds"][k])
+                                 for k in ("lower_inclusive", "upper_inclusive")],
+                                [mn, mx],
+                            )
+                            self.assertEqual(out["direction"],
+                                             "A_GREATER" if mn > 0 else "B_GREATER" if mx < 0 else None)
+                            for label, bound in (("lower", mn), ("upper", mx)):
+                                wit = out["endpoint_witnesses"][label]
+                                x, y = wit["missing_success"]
+                                self.assertIn((x, y), feasible)
+                                self.assertEqual(delta(x, y), bound)
+                                self.assertEqual(wit["total_success"], a+b+x+y)
+
+    def test_bad_scope_independence_counts_and_order(self):
+        for name in SCOPE:
+            data = fixture()
+            data["aggregate"][name] = "other"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "aggregate scope"):
+                tool.audit(data)
+        for mutation in (
+                {"source_id": "observations"}, {"independently_certified": 1},
+                {"lower_inclusive": 4}, {"upper_inclusive": 6}, {"lower_inclusive": True}):
+            data = fixture()
+            data["aggregate"].update(mutation)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                tool.audit(data)
+        for mutation in (
+                {"enrolled": 0}, {"enrolled": True}, {"observed_success": 3},
+                {"missing": 3}, {"stratum_id": "early-fail"}):
+            data = fixture()
+            data["observed"]["strata"][0].update(mutation)
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                tool.audit(data)
+        for key in ("fixed_disjoint_exhaustive_strata", "missing_outcomes_are_defined_binary"):
+            data = fixture()
+            data["observed"][key] = False
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                tool.audit(data)
+        data = fixture()
+        data["aggregate"] = None
+        with self.assertRaises(ValueError):
+            tool.audit(data)
+
+    def test_large_integer_scale_and_tie(self):
+        big = 2**400+1
+        out = tool.audit(fixture(2*big, 3*big, 0, big, big, 2*big, (big, 3*big)))
+        self.assertEqual(out["contrast_bounds"], {"lower_inclusive": "-1", "upper_inclusive": "1/6"})
+        tie = tool.audit(fixture(2, 3, 0, 0, 0, 0, None))
+        self.assertIsNone(tie["direction"])
+        self.assertEqual(tie["contrast_bounds"], {"lower_inclusive": "0", "upper_inclusive": "0"})
+
+    def test_cli_reads_checked_receipts_and_rejects_duplicate_fields(self):
+        with TemporaryDirectory() as folder:
+            p = Path(folder) / "input.json"
+            cmd = [sys.executable, tool.__file__, str(p)]
+            data = fixture()
+            p.write_text(json.dumps(data), encoding="utf-8")
+            good = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(good.stdout), tool.audit(data))
+            p.write_text(json.dumps(data)[:-1] + ', "observed": {}}', encoding="utf-8")
+            bad = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertEqual(bad.stdout, "")
+            self.assertIn("duplicate JSON field", bad.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
