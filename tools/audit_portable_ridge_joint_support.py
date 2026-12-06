@@ -24,6 +24,11 @@ the independently frozen score-critical grid roster. Any required coordinate
 without a fitted model yields HOLD and no projected witness. The roster is
 {"coordinates":[{"branch":"up","voltage":"1/2"}]}, with exact artifact
 branch/voltage spellings and no duplicates. No omitted coordinate is certified.
+For automated publication, --require-common-support makes the CLI fail closed
+(exit 1, retaining diagnostics) unless every frozen query has at least one
+common projected point at every required coordinate. This is not an
+entire-box or full-feature support guarantee. Report-only mode remains exit 0
+for well-formed diagnostics, including HOLD or no intersection.
 With --common-evidence and its pin, replay a single offered witness instead of
 running the simultaneous search. Supply device_id, projected_witness and
 projected_witness_certificates from a positive result without its status.
@@ -422,11 +427,15 @@ def main(argv=None):
     parser.add_argument("--query-boxes", type=Path)
     parser.add_argument("--expected-query-boxes-sha256")
     parser.add_argument("--simultaneous-box-support", action="store_true")
+    parser.add_argument("--require-common-support", action="store_true")
     parser.add_argument("--required-coordinates", type=Path)
     parser.add_argument("--expected-required-coordinates-sha256")
     parser.add_argument("--common-evidence", type=Path)
     parser.add_argument("--expected-common-evidence-sha256")
     args = parser.parse_args(argv)
+    if args.require_common_support and (not args.simultaneous_box_support
+                                        or args.required_coordinates is None):
+        parser.error("--require-common-support requires simultaneous support and a required coordinate roster")
     if (args.common_evidence is None) != (args.expected_common_evidence_sha256 is None):
         parser.error("--common-evidence and --expected-common-evidence-sha256 require each other")
     if args.common_evidence is not None and (args.certify_inside or args.simultaneous_box_support):
@@ -470,8 +479,21 @@ def main(argv=None):
                                             evidence=evidence)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
+    gate_exit = 0
+    if args.require_common_support:
+        qualifying = {"ENTIRE_BOX_IN_ALL_REQUIRED_PROJECTED_HULLS",
+                      "SOME_COMMON_POINT_IN_REQUIRED_PROJECTED_HULLS"}
+        blocked = [row["device_id"] for row in result["queries"]
+                   if row["simultaneous_projected_box_support"]["status"] not in qualifying]
+        result["required_common_support_gate"] = {
+            "status": "HOLD" if blocked else "PASS",
+            "scope": "EXISTENCE_FOR_EVERY_FROZEN_QUERY_AT_REQUIRED_PROJECTED_COORDINATES_ONLY",
+            "checked_query_count": len(result["queries"]),
+            "blocked_device_ids": blocked,
+        }
+        gate_exit = int(bool(blocked))
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))
-    return 0
+    return gate_exit
 
 
 if __name__ == "__main__":

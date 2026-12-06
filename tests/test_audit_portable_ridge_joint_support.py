@@ -377,6 +377,59 @@ class JointRidgeTests(unittest.TestCase):
         self.assertEqual(classify(((0,0),), ((-1,1),(-1,1))), "BOX_PARTLY_INSIDE_PROJECTED_HULL")
         self.assertEqual(classify(((0,0),), ((1,2),(-1,1))), "BOX_DISJOINT_FROM_PROJECTED_HULL")
 
+    def test_publication_gate_checks_all_frozen_queries_and_required_cells(self):
+        repo = Path(__file__).resolve().parents[1]
+        artifact, report, train, queries = data()
+        queries["rows"] = [{"device_id": "a", "x": [2, 2]},
+                           {"device_id": "b", "x": [3, 3]}]
+        boxes = {"features": queries["features"], "rows": [
+            {"device_id": "a", "bounds": [[2, 2], [2, 2]]},
+            {"device_id": "b", "bounds": [[3, 3], [3, 3]]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            def write(name, obj):
+                path = Path(tmp) / name
+                path.write_bytes(encode(obj))
+                return str(path), "--expected-" + name + "-sha256", pin(obj)
+
+            docs = {name: write(name, obj) for name, obj in
+                    zip(("artifact", "report", "train", "queries"),
+                        (artifact, report, train, queries), strict=True)}
+            cmd = [sys.executable, str(repo / "tools/audit_portable_ridge_joint_support.py"),
+                   *(parts[0] for parts in docs.values()),
+                   *(flag for parts in docs.values() for flag in parts[1:]),
+                   "--features", *queries["features"], "--simultaneous-box-support"]
+
+            def run(cells, both=False, gated=True):
+                if both:
+                    boxes["rows"][1]["bounds"] = [[2, 3], [2, 3]]
+                return subprocess.run(cmd + ["--query-boxes", *write("query-boxes", boxes),
+                                      "--required-coordinates",
+                                      *write("required-coordinates", {"coordinates": cells})]
+                                      + (["--require-common-support"] if gated else []),
+                                      capture_output=True, text=True)
+
+            bad = run(artifact["grid"][:2])
+            self.assertEqual(bad.returncode, 1, bad.stderr)
+            gate = json.loads(bad.stdout)["required_common_support_gate"]
+            self.assertEqual((gate["status"], gate["blocked_device_ids"], gate["checked_query_count"]),
+                             ("HOLD", ["b"], 2))
+            legacy = run(artifact["grid"][:2], gated=False)
+            self.assertEqual(legacy.returncode, 0)
+            self.assertNotIn("required_common_support_gate", json.loads(legacy.stdout))
+            good = run(artifact["grid"][:2], both=True)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual(json.loads(good.stdout)["required_common_support_gate"]
+                             ["blocked_device_ids"], [])
+            unfitted = run(artifact["grid"])
+            self.assertEqual(unfitted.returncode, 1, unfitted.stderr)
+            self.assertEqual(json.loads(unfitted.stdout)["required_common_support_gate"]
+                             ["blocked_device_ids"], ["a", "b"])
+            invalid = subprocess.run(cmd + ["--require-common-support"],
+                                     capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse(invalid.stdout)
+            self.assertIn("required coordinate roster", invalid.stderr)
+
     def test_cli_enforces_exact_pins(self):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
