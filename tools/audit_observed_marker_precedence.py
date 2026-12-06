@@ -61,6 +61,9 @@ declared hard bounds were calibrated. Plans may additionally freeze rate_clock_b
 reference_unit, and endpoint_tick_units keyed by the two marker rows,
 plus closing_anchor_id exactly when bracketed. This checks independently
 declared names and units, not the physical simultaneity of either anchor.
+Shared-span plans may independently pin shared_physical_anchor_pair as
+opening_physical_event_sha256 and closing_physical_event_sha256. This fixes
+which physical events may define the span, not their physical simultaneity.
 Rate and latency alternatives cannot be combined in one plan.
 
 The observation lists marker bits by row identity; the separate precedence
@@ -240,7 +243,7 @@ def _shared_bracket(segments, span):
 
 
 def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None,
-                   acquisition_pins=None, clock_basis=None):
+                   acquisition_pins=None, clock_basis=None, physical_pair=None):
     bracketed = closing is not None
     receipt_roles = [(anchor, " anchor_relation" + (" physical_event_sha256" if shared is not None else "")),
                      (rates, " closing_anchor_id rate_support" if bracketed else "")]
@@ -289,6 +292,10 @@ def _rate_interval(anchor, rates, names, epochs, closing=None, shared=None,
                     _digest(shared["context_sha256"]) != anchor["context_sha256"] or
                     shared["reference_unit"] != anchor["reference_unit"]):
                 raise ValueError("shared span requires the same distinct pinned physical anchor pair")
+            if physical_pair is not None and (opening_id, closing_id) != (
+                    physical_pair["opening_physical_event_sha256"],
+                    physical_pair["closing_physical_event_sha256"]):
+                raise ValueError("shared span anchor events differ from frozen physical anchor pair")
             bound = shared["reference_span_bounds"]
             if type(bound) is not list or len(bound) != 2:
                 raise ValueError("expected two closed shared span bounds")
@@ -580,11 +587,20 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         bracketed = type(timing) is dict and "closing_anchor_sha256" in timing
         shared_mode = type(timing) is dict and "shared_span_sha256" in timing
         basis_scoped = type(timing) is dict and "rate_clock_basis" in timing
+        pair_scoped = type(timing) is dict and "shared_physical_anchor_pair" in timing
         _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256" +
                 (" closing_anchor_sha256" if bracketed else "") +
                 (" shared_span_sha256" if shared_mode else "") +
                 (" endpoint_acquisitions" if crosswalk else "") +
-                (" rate_clock_basis" if basis_scoped else ""))
+                (" rate_clock_basis" if basis_scoped else "") +
+                (" shared_physical_anchor_pair" if pair_scoped else ""))
+        physical_pair = timing.get("shared_physical_anchor_pair")
+        if pair_scoped:
+            if not shared_mode:
+                raise ValueError("frozen physical anchor pair requires shared span evidence")
+            _schema(physical_pair, "opening_physical_event_sha256 closing_physical_event_sha256")
+            if len({_digest(value) for value in physical_pair.values()}) != 2:
+                raise ValueError("frozen opening and closing physical events must be distinct")
         if shared_mode != (shared_span_raw is not None) or (shared_mode and not bracketed):
             raise ValueError("shared span requires matching frozen pin, receipt and both anchors")
         if bracketed != (closing_anchor_raw is not None):
@@ -627,7 +643,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             for unit in units.values():
                 _frozen_name(unit)
         lo, hi, event_intervals, detail = _rate_interval(anchor, rates, names, epochs,
-                                                        closing, shared, acquisitions, clock_basis)
+                                                        closing, shared, acquisitions, clock_basis,
+                                                        physical_pair)
         if (any(_digest(r["context_sha256"]) != scope for r in (anchor, rates)) or
                 any(anchor[k] != rates[k] for k in ("anchor_id", "reference_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_RATE_DOMAIN_MISMATCH"}
@@ -651,6 +668,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             report["rate_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
         if basis_scoped:
             report["rate_bridge"]["frozen_rate_clock_basis"] = clock_basis
+        if pair_scoped:
+            report["rate_bridge"]["frozen_shared_physical_anchor_pair"] = physical_pair
         if bracketed:
             report["rate_bridge"].update(
                 closing_anchor_id=closing["anchor_id"],
