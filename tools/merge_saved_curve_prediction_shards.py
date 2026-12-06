@@ -8,7 +8,9 @@ check the roster against pinned query bytes, even when reports are missing.
 This does not run predictions or verify prediction arithmetic.
 Use --require-aggregate-replay-budget to reject frozen cohorts too large for
 a single exact replay even when every report is valid or only partly delivered.
-This validates the structural work bound, not arithmetic or receipt byte size.
+This counts nonzero saved coefficients for every frozen owner, as exact replay
+does for delivered owners. All grid cells still count against the separate
+coordinate limit. This is not a guarantee of arithmetic or receipt byte size.
 Pins must come from a trusted external record. Passing checks establishes
 roster coverage and byte agreement, not how the pinned numbers were generated.
 The JSON receipt must fit the pinned byte limit of the downstream audit.
@@ -59,11 +61,15 @@ def read_roster(plan):
 def verify_aggregate_replay_budget(plan, artifact):
     """Check the complete frozen cohort, not only its currently delivered rows."""
     _, owners = read_roster(plan)
-    names, _, models = read_artifact(artifact)
+    _, _, models = read_artifact(artifact)
     cells = len(owners) * len(models)
     if cells > MAX_CELLS:
         raise ValueError("frozen roster coordinate limit exceeded")
-    if cells * len(names) > MAX_REPLAY_WORK:
+    # Match sparse exact replay: masked cells and exact zero coefficients
+    # consume no dot-product terms, but every frozen owner counts here.
+    terms_per_owner = sum(bool(coefficient) for model in models if model is not None
+                          for coefficient in model[1])
+    if len(owners) * terms_per_owner > MAX_REPLAY_WORK:
         raise ValueError(
             "frozen roster exceeds aggregate replay work limit; "
             "use independently frozen smaller rosters"

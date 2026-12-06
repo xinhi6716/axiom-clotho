@@ -13,6 +13,7 @@ from tools.merge_saved_curve_prediction_shards import (
     MAX_BYTES, merge, serialize_receipt, verify_aggregate_replay_budget, verify_query_roster,
 )
 from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
+from tools.verify_saved_ridge_shard_replay import verify
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 ARTIFACT = {
@@ -147,7 +148,7 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
         artifact = {**ARTIFACT,
                     "features": [{"name": f"x{i}", "scale": "1"} for i in range(8)],
                     "grid": [{"branch": "UP", "voltage": str(i)} for i in range(125)],
-                    "weights": [None] * 125}
+                    "weights": [{"intercept": "0", "coefficients": ["1"] * 8}] * 125}
         artifact_raw = raw(artifact)
         plan = {"artifact_sha256": digest(artifact_raw), "shards": [
             {"queries_sha256": digest(str(shard).encode()),
@@ -174,6 +175,62 @@ class MergeSavedCurvePredictionShards(unittest.TestCase):
             self.assertEqual(strict.returncode, 2, strict.stderr)
             self.assertFalse(strict.stdout)
             self.assertIn(b"aggregate replay work limit", strict.stderr)
+
+    def test_sparse_aggregate_preflight_matches_exact_full_replay(self):
+        names = [f"x{i}" for i in range(12)]
+        grid = [{"branch": "UP", "voltage": str(i)} for i in range(300)]
+        # Dense dimensions suggest 1,440,000 products, but only 400
+        # nonzero products exist. This also includes an intercept-only model.
+        artifact = {"format": FORMAT, "features": [{"name": n, "scale": "2"} for n in names],
+                    "grid": grid, "weights": [
+                        None, {"intercept": "1", "coefficients": ["0"] * 12},
+                        {"intercept": "1/3", "coefficients": ["0"] * 11 + ["-3/2"]},
+                        *([None] * 297),
+                    ]}
+        artifact_raw = raw(artifact)
+        plan = {"artifact_sha256": digest(artifact_raw), "shards": []}
+        replay_inputs = []
+        for split in range(2):
+            ids = [f"S{split}-{i}" for i in range(200)]
+            query = {"features": names, "rows": [{"device_id": k, "x": [2] * 12} for k in ids]}
+            query_pin = digest(raw(query))
+            plan["shards"].append({"device_ids": ids, "queries_sha256": query_pin})
+            pred = predict_saved(artifact, query, receipt_pins={
+                "artifact_sha256": plan["artifact_sha256"], "queries_sha256": query_pin})
+            replay_inputs.append((query_pin, query, digest(raw(pred)), pred))
+        verify_aggregate_replay_budget(plan, artifact)
+        with patch("tools.merge_saved_curve_prediction_shards.MAX_REPLAY_WORK", 400), \
+                patch("tools.verify_saved_ridge_shard_replay.MAX_REPLAY_WORK", 400):
+            verify_aggregate_replay_budget(plan, artifact)
+            out = verify(plan, artifact, replay_inputs)
+        self.assertEqual(out["status"], "COMPLETE")
+        self.assertEqual(out["expected_devices"], 400)
+        for row in out["curves"]:
+            self.assertEqual(row["curve"][:4], [None, "1", "-7/6", None])
+        with patch("tools.merge_saved_curve_prediction_shards.MAX_REPLAY_WORK", 399), \
+                patch("tools.verify_saved_ridge_shard_replay.MAX_REPLAY_WORK", 399):
+            with self.assertRaisesRegex(ValueError, "aggregate replay work limit"):
+                verify_aggregate_replay_budget(plan, artifact)
+            with self.assertRaisesRegex(ValueError, "aggregate replay work limit"):
+                verify(plan, artifact, replay_inputs)
+            # Excluding an undelivered shard would admit this receipt; full
+            # preflight above must still count every frozen owner.
+            self.assertEqual(verify(plan, artifact, replay_inputs[:1])["status"], "HOLD")
+        with patch("tools.merge_saved_curve_prediction_shards.MAX_CELLS", 119_999):
+            with self.assertRaisesRegex(ValueError, "coordinate limit"):
+                verify_aggregate_replay_budget(plan, artifact)
+        with TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "artifact").write_bytes(artifact_raw)
+            (home / "roster").write_bytes(raw(plan))
+            args = [sys.executable, str(TOOLS / "merge_saved_curve_prediction_shards.py"),
+                    "roster", "artifact", "--expected-roster-sha256", digest(raw(plan))]
+            ordinary = subprocess.run(args, cwd=tmp, capture_output=True)
+            guarded = subprocess.run([*args, "--require-aggregate-replay-budget"],
+                                     cwd=tmp, capture_output=True)
+            self.assertEqual((guarded.returncode, guarded.stdout), (1, ordinary.stdout),
+                             guarded.stderr)
+            self.assertEqual(json.loads(guarded.stdout)["expected_devices"], 400)
 
     def test_receipt_budget_counts_escaped_bytes_and_final_newline(self):
         obj = {"metadata": "±"}
