@@ -73,14 +73,18 @@ arguments withhold the implicated call, not independently verified calls.
 A pinned native row still has checkable axis and entry arguments when the
 response projection is missing. The expected outcome is then unassigned
 (reported as JSON null on an axis disagreement), and the native return count
-cannot be compared with extracted rows.
+cannot be compared for exact equality with an absent projected count.
 This checks the declared entry-argument evidence, not an ABI or hardware call.
 A plan with that invocation policy may require_native_return_count=true.
 For a retrieved call, the same attempt-bound native-status ledger then
 must also preserve native_returned_rows captured upon native return,
 before adapter postprocessing. A matching status class and verified
 extracted point bytes cannot establish that native amount. Missing or
-different counts prevent that call from contributing coverage. The
+different counts prevent that call from contributing coverage.
+If the projection is absent, clean distinct point captures for the same
+frozen invocation and attempt can still disprove a declared smaller
+native-return count. They give a lower bound only: agreement does not
+prove cardinality, fill the missing response, or earn coverage. The
 count is a captured declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -560,6 +564,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     status_mismatches = []
     invocation_mismatches = []
     return_count_mismatches = []
+    return_count_lower_bound_conflicts = []
     needs_invoked_request = "require_invoked_request" in declared
     needs_return_count = "require_native_return_count" in declared
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
@@ -657,6 +662,16 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     response[3] == "RETRIEVED" and native_count != response[2]):
                 return_count_mismatches.append([call, response[2], native_count])
                 incompatible_native.add(call)
+            # A projection is needed for equality, but already-preserved,
+            # distinct points from this invocation are a one-sided receipt.
+            if (needs_return_count and response is None and native_count is not None
+                    and has_points and not binding_mismatches and axis in admissible_axes
+                    and native_outcome == ("RANGE_CLIPPED" if expected < requested else "OK")
+                    and call not in incompatible_native and call not in inconsistent_points
+                    and call not in inconsistent_attempts and call not in inconsistent_sources):
+                captured_lower_bound = len(points.get(call, {}))
+                if native_count < captured_lower_bound:
+                    return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -703,6 +718,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_INVOCATION_ARGUMENTS_ONLY"
     if needs_return_count:
         details["native_return_count_mismatches"] = return_count_mismatches
+        details["native_return_count_lower_bound_conflicts"] = return_count_lower_bound_conflicts
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_NATIVE_RETURN_COUNT_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"

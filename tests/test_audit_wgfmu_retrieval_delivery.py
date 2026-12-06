@@ -656,6 +656,52 @@ class TestRetrievalDelivery(unittest.TestCase):
         self.assertEqual(out["missing_responses"], ["first"])
         self.assertEqual(out["status"], "HOLD")
 
+    def test_absent_projection_preserves_clean_point_count_lower_bound_only(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        context = "a"*64
+        source = "b"*64
+        p.update(require_attempt_identity=True, require_call_evidence=True,
+                 require_invoked_request=True, require_native_return_count=True,
+                 require_point_ordinals=True, require_axis_source_binding=True,
+                 acquisition_context_sha256=context)
+        p["axes"][0]["axis_source_sha256"] = source
+        pin = sha256(json.dumps(p).encode()).hexdigest()
+        r["responses"].pop()
+        for obj, field in ((r, "responses"), (q, "rows"), (n, "results")):
+            obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+            for row in obj[field]:
+                row.update(attempt_id="call:" + row["call_id"], axis_source_sha256=source)
+        for row in q["rows"]:
+            row["call_row_ordinal"] = row["native_index"] % 4
+        q["rows"] = [row for row in q["rows"] if row["native_index"] not in (1, 3)]
+        tail, first = n["results"]
+        tail.update(invoked_request={"first_index": 4, "requested_rows": 8}, native_returned_rows=4)
+        first.update(invoked_request={"first_index": 0, "requested_rows": 4})
+        for count in (None, 0, 1, 2, 4, 99):
+            with self.subTest(count=count):
+                if count is not None:
+                    first["native_returned_rows"] = count
+                out = run(p, r, q, n)
+                expected = [["first", 2, count]] if count in (0, 1) else []
+                self.assertEqual(out["native_return_count_lower_bound_conflicts"], expected)
+                self.assertEqual(out["native_return_count_mismatches"], [])
+                self.assertEqual(out["missing_responses"], ["first"])
+                self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW": [[0, 4]]})
+                self.assertEqual(out["verified_clipping"], [["tail", 8, 4]])
+                self.assertEqual(out["status"], "HOLD")
+
+        first["native_returned_rows"] = 0
+        for field, bad in (("attempt_id", "different-attempt"), ("axis_source_sha256", "c"*64),
+                           ("call_row_ordinal", 5), ("axis_id", "ch2:RAW")):
+            with self.subTest(field=field):
+                row = next(row for row in q["rows"] if row["call_id"] == "first")
+                saved = row[field]
+                row[field] = bad
+                out = run(p, r, q, n)
+                self.assertEqual(out["native_return_count_lower_bound_conflicts"], [])
+                self.assertEqual(out["verified_clipping"], [["tail", 8, 4]])
+                row[field] = saved
+
     def test_return_count_needs_frozen_invocation_and_attempt_policy(self):
         p = plan()
         p["require_native_return_count"] = True
