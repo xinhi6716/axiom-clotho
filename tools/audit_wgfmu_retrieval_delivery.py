@@ -57,6 +57,15 @@ from the plan's call_id, response range or file position. One attempt token
 cannot account for distinct planned calls, even when their ranges overlap.
 Conflicting tokens or reused tokens quarantine implicated calls. This proves
 declared attempt-lineage consistency, not unique actual executions.
+A plan with require_axis_source_binding=true additionally freezes a distinct
+axis_source_sha256 per axis: a digest of an independently defined acquisition
+stream descriptor (capture/trace/physical channel and returned quantity).
+Responses, status, individual points and any availability rows must preserve
+the observed stream digest from the adapter, not copy it from the plan or axis
+label. Matching counts, labels and attempt tokens can otherwise certify a
+whole substituted stream. Missing or wrong source claims quarantine only the
+affected call or availability axis. These are declared bindings, not proof
+that the adapter observed the correct channel or retained authentic values.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -113,7 +122,7 @@ def _pinned(raw, digest):
 
 def _read_plan(payload):
     flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals",
-             "require_attempt_identity"}
+             "require_attempt_identity", "require_axis_source_binding"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -130,12 +139,23 @@ def _read_plan(payload):
         raise ValueError("point ordinals need frozen call evidence")
     if "require_attempt_identity" in declared and not has_context:
         raise ValueError("attempt identity needs a frozen acquisition context")
+    source_bound = "require_axis_source_binding" in declared
+    if source_bound and "require_attempt_identity" not in declared:
+        raise ValueError("axis source binding needs strict attempt identity")
     axes, requests, interval_count = {}, {}, 0
+    expected_sources, assigned_sources = {}, set()
     for axis in _sequence(payload["axes"], "axis", 1):
-        _object(axis, {"axis_id","available_length","required_ranges"}, "axis")
+        _object(axis, {"axis_id","available_length","required_ranges"} |
+                ({"axis_source_sha256"} if source_bound else set()), "axis")
         key = _id(axis["axis_id"])
         if key in axes:
             raise ValueError("duplicate frozen axis")
+        if source_bound:
+            source = _source_digest(axis["axis_source_sha256"])
+            if source in assigned_sources or source == context:
+                raise ValueError("frozen axis sources must be distinct from one another and context")
+            expected_sources[key] = source
+            assigned_sources.add(source)
         size = _int(axis["available_length"], 1, MAX_BOUND)
         required = []
         for pair in _sequence(axis["required_ranges"], "required range", 1):
@@ -158,7 +178,7 @@ def _read_plan(payload):
         begin = _int(request["first_index"],0,size-1)
         count = _int(request["requested_rows"],1,MAX_BOUND)
         requests[call]=(axis,begin,count,min(count,size-begin))
-    return axes, requests, declared, context
+    return axes, requests, declared, context, expected_sources
 
 
 def _read_responses(payload):
@@ -296,17 +316,35 @@ def _read_axis_availability(payload):
 _ATTEMPT_ROSTERS = {"responses":"responses", "native_status":"results", "point":"rows"}
 
 
-def _extract_attempts(payload, role, tokens):
-    field = _ATTEMPT_ROSTERS[role]
+def _source_digest(value):
+    if type(value) is not str or not DIGEST.fullmatch(value):
+        raise ValueError("invalid axis source SHA-256")
+    return value
+
+
+def _extract_evidence_identities(payload, role, tokens, expected, requests, source_mismatches):
+    is_availability = role == "axis_availability"
+    field = "axes" if is_availability else _ATTEMPT_ROSTERS[role]
     _object(payload, {field}, role + " payload")
     rows = []
     for row in _sequence(payload[field], role):
         if type(row) is not dict:
             raise ValueError(f"invalid {role} row")
         row = dict(row)
-        call = _id(row.get("call_id"))
-        token = _id(row.pop("attempt_id")) if "attempt_id" in row else None
-        tokens[call][role].add(token)
+        if is_availability:
+            key = axis = _id(row.get("axis_id"))
+        else:
+            key = _id(row.get("call_id"))
+            planned = requests.get(key)
+            axis = planned[0] if planned is not None else None
+            token = _id(row.pop("attempt_id")) if "attempt_id" in row else None
+            tokens[key][role].add(token)
+        if expected:
+            source = (_source_digest(row.pop("axis_source_sha256"))
+                      if "axis_source_sha256" in row else None)
+            frozen = expected.get(axis)
+            if frozen is not None and source != frozen:
+                source_mismatches[role][key].add(source)
         rows.append(row)
     return {field:rows}
 
@@ -338,12 +376,13 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
           native_status_ledger=None, native_status_ledger_sha256=None,
           axis_availability_ledger=None, axis_availability_ledger_sha256=None):
-    axes, requests, declared, context = _read_plan(_pinned(plan,plan_sha256))
+    axes, requests, declared, context, expected_sources = _read_plan(_pinned(plan,plan_sha256))
     needs_availability = "require_axis_availability" in declared
     needs_call_evidence = "require_call_evidence" in declared
     binding_mismatches = {}
     attempt_tokens = defaultdict(lambda: defaultdict(set))
     needs_attempt = "require_attempt_identity" in declared
+    source_mismatches = defaultdict(lambda: defaultdict(set))
 
     def evidence(raw, digest, role):
         payload = _pinned(raw, digest)
@@ -363,8 +402,10 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 mismatches.append(key)
         if mismatches:
             binding_mismatches[role] = mismatches
-        if needs_attempt and role in _ATTEMPT_ROSTERS:
-            return _extract_attempts(payload,role,attempt_tokens)
+        if ((needs_attempt and role in _ATTEMPT_ROSTERS) or
+                (expected_sources and role == "axis_availability")):
+            return _extract_evidence_identities(payload, role, attempt_tokens, expected_sources,
+                                                requests, source_mismatches)
         return payload
 
     observed = _read_responses(evidence(receipts,receipts_sha256,"responses"))
@@ -421,6 +462,18 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         details.update(attempt_details)
     else:
         inconsistent_attempts = set()
+    inconsistent_sources = set()
+    if expected_sources:
+        admissible_axes.difference_update(source_mismatches.get("axis_availability", {}))
+        mismatched_sources = []
+        for role, members in sorted(source_mismatches.items()):
+            for key, sources in sorted(members.items()):
+                axis = key if role == "axis_availability" else requests[key][0]
+                if role != "axis_availability":
+                    inconsistent_sources.add(key)
+                mismatched_sources.append([role, key, expected_sources[axis],
+                                           sorted(sources, key=lambda x: x or "")])
+        details["axis_source_binding_mismatches"] = mismatched_sources
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -440,7 +493,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             failed.append(call)
         elif (not missing_ledgers and not binding_mismatches and axis in admissible_axes and
               compatible_status and call not in inconsistent_points and
-              call not in inconsistent_attempts):
+              call not in inconsistent_attempts and call not in inconsistent_sources):
             if expected < requested:
                 clipped.append([call,requested,actual])
             delivered[axis].append((begin,begin+actual))
@@ -468,6 +521,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ACQUISITION_AND_PLAN_BINDING_ONLY"
     if needs_attempt:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
+    if expected_sources:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,

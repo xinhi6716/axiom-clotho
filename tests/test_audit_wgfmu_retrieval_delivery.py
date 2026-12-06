@@ -276,6 +276,78 @@ class TestRetrievalDelivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"invalid identity"):
             run(p,r,q,n)
 
+    def test_frozen_axis_source_rejects_coherently_relabeled_stream(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        axis1, axis2 = "ch1:RAW", "ch2:RAW"
+        for payload, field in ((p, "axes"), (p, "requests"), (r, "responses"),
+                               (q, "rows"), (n, "results")):
+            payload[field] += [{**row, "axis_id":axis2, **(
+                {"call_id":"b:" + row["call_id"]} if "call_id" in row else {})}
+                for row in payload[field]]
+        z = {"axes":[{"axis_id":axis,"available_length":8} for axis in (axis1,axis2)]}
+        p.update(require_axis_availability=True, require_call_evidence=True,
+                 require_attempt_identity=True, acquisition_context_sha256="a"*64)
+        ledgers = ((r,"responses","responses"), (q,"rows","point"),
+                   (n,"results","native_status"), (z,"axes","axis_availability"))
+
+        def bind():
+            pin = sha256(json.dumps(p).encode()).hexdigest()
+            for obj, field, _ in ledgers:
+                obj.update(acquisition_context_sha256="a"*64, frozen_plan_sha256=pin)
+                for row in obj[field]:
+                    if "call_id" in row:
+                        row["attempt_id"] = "capture:" + row["call_id"]
+
+        bind()
+        self.assertEqual(run(p,r,q,n,z)["status"],"PASS")
+        # Even exact matching point ranges and unique invocation IDs above
+        # cannot distinguish a replay from another physical acquisition stream.
+        p["require_axis_source_binding"] = True
+        expected = {axis1:"b"*64,axis2:"c"*64}
+        for axis in p["axes"]:
+            axis["axis_source_sha256"] = expected[axis["axis_id"]]
+        for states in product(("correct","missing","foreign"), repeat=4):
+            for (obj,field,_), state in zip(ledgers,states):
+                for row in obj[field]:
+                    axis = row["axis_id"]
+                    if axis == axis1 and state == "missing":
+                        row.pop("axis_source_sha256",None)
+                    else:
+                        row["axis_source_sha256"] = expected[axis2 if axis == axis1 and
+                                                            state == "foreign" else axis]
+            bind()
+            out = run(p,r,q,n,z)
+            good = all(state == "correct" for state in states)
+            self.assertEqual(out["status"],"PASS" if good else "HOLD")
+            self.assertEqual(out["uncovered_required_ranges"],{} if good else {axis1:[[0,8]]})
+            self.assertEqual(out["verified_clipping"],[["b:tail",8,4]] +
+                             ([["tail",8,4]] if good else []))
+            found = out["axis_source_binding_mismatches"]
+            self.assertEqual({x[0] for x in found},
+                             {role for (_,_,role),state in zip(ledgers,states) if state != "correct"})
+            self.assertEqual({x[2] for x in found},set() if good else {expected[axis1]})
+            self.assertFalse(out["conflicting_attempt_identities"])
+            self.assertFalse(out["evidence_context_mismatches"])
+
+        for obj,field,_ in ledgers:
+            for row in obj[field]:
+                row["axis_source_sha256"] = expected[row["axis_id"]]
+        row = q["rows"][3]
+        row["axis_source_sha256"] = expected[axis2]
+        out = run(p,r,q,n,z)
+        self.assertEqual(out["uncovered_required_ranges"],{axis1:[[0,4]]})
+        self.assertEqual(out["axis_source_binding_mismatches"],
+                         [["point","first",expected[axis1],[expected[axis2]]]])
+        row["axis_source_sha256"] = None
+        with self.assertRaisesRegex(ValueError,"invalid axis source"):
+            run(p,r,q,n,z)
+        p["axes"][1]["axis_source_sha256"] = expected[axis1]
+        with self.assertRaisesRegex(ValueError,"distinct from one another"):
+            run(p,r,q,n,z)
+        del p["require_attempt_identity"]
+        with self.assertRaisesRegex(ValueError,"needs strict attempt identity"):
+            run(p,r,q,n,z)
+
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
         p, r = plan(), receipt()
