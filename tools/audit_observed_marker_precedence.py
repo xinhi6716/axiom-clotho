@@ -74,6 +74,9 @@ right-open; nearest-even cells are closed for even codes and open for
 odd codes. A difference endpoint is included only if both contributing
 endpoints are included. Exclusive zero can prove strict order without a
 positive minimum lag; inclusive zero cannot.
+Optionally freeze endpoint_acquisitions in quantization_bridge from an
+independent marker-row crosswalk, assigning an acquisition ID to each of
+the two rows. Matching receipt IDs alone cannot detect a joint relabeling.
 This verifies conditional evidence and does not attest instrument behavior.
 """
 
@@ -306,7 +309,7 @@ def _code(value):
     return int(value)
 
 
-def _quantized_bins(events, certificates, names, epochs, scope):
+def _quantized_bins(events, certificates, names, epochs, scope, acquisition_pins=None):
     for receipt in (events, certificates):
         _schema(receipt, "context_sha256 physical_reference_sha256 reference_unit endpoints")
         if _digest(receipt["context_sha256"]) != scope:
@@ -345,6 +348,8 @@ def _quantized_bins(events, certificates, names, epochs, scope):
             half = width / 2
             even = n % 2 == 0
             bins.append(((value - half, value + half), (even, even)))
+        if acquisition_pins is not None and event["acquisition_id"] != acquisition_pins[row]:
+            raise ValueError("quantizer acquisition identity differs from frozen marker-row crosswalk")
         acquisitions.add(event["acquisition_id"])
     if len(acquisitions) != 2:
         raise ValueError("quantizer endpoints require distinct acquisitions")
@@ -566,7 +571,9 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                 report["rate_bridge"]["reference_span"] = str(_tick(closing["reference_span"]))
     if quant_mode:
         qplan = plan["quantization_bridge"]
-        _schema(qplan, "endpoint_order quantized_events_sha256 quantizer_certificates_sha256")
+        crosswalk = type(qplan) is dict and "endpoint_acquisitions" in qplan
+        _schema(qplan, "endpoint_order quantized_events_sha256 quantizer_certificates_sha256"
+                + (" endpoint_acquisitions" if crosswalk else ""))
         epin, qpin = (_digest(qplan[k]) for k in ("quantized_events_sha256",
                                                 "quantizer_certificates_sha256"))
         if epin == qpin or {epin, qpin} & (pins | {scope, source, bridge_source}):
@@ -584,7 +591,11 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         reference = events.get("physical_reference_sha256") if type(events) is dict else None
         if _digest(reference) in pins | {scope, source, bridge_source, epin, qpin}:
             raise ValueError("quantizer physical reference must have a distinct identity")
-        (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope)
+        acquisitions = qplan.get("endpoint_acquisitions")
+        if crosswalk and (type(acquisitions) is not dict or set(acquisitions) != set(names)
+                          or len({_frozen_name(v) for v in acquisitions.values()}) != 2):
+            raise ValueError("frozen marker-row crosswalk needs two distinct acquisition identities")
+        (ia, ca), (ib, cb) = _quantized_bins(events, certs, names, epochs, scope, acquisitions)
         lo, hi = ib[0]-ia[1], ib[1]-ia[0]
         lower_closed, upper_closed = cb[0] and ca[1], cb[1] and ca[0]
         # Zero at an excluded boundary gives strict order, not a positive
@@ -608,6 +619,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                                       "closed": [lower_closed, upper_closed]},
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
+        if crosswalk:
+            report["quantization_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}

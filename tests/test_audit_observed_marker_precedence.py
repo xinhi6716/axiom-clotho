@@ -204,6 +204,33 @@ class TestObservedPrecedence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not multiple"):
             quantized(inputs, records)
 
+    def test_quantized_crosswalk_rejects_coherent_relabeling(self):
+        def run(records, crosswalk):
+            docs, _ = quant_fixture()
+            args, eraw, qraw = quant_bytes(docs, records)
+            if crosswalk is not None:
+                docs[0]["quantization_bridge"]["endpoint_acquisitions"] = crosswalk
+                args[:2] = pin(docs[0])
+            return app.audit(*args, quantized_events_raw=eraw, quantizer_certificates_raw=qraw)
+
+        _, records = quant_fixture()
+        crosswalk = {row: e["acquisition_id"] for row, e in records[0]["endpoints"].items()}
+        clean = run(records, crosswalk)
+        self.assertEqual(clean["certified_class"], "A_FIRST")
+        self.assertEqual(clean["quantization_bridge"]["frozen_endpoint_acquisitions"], crosswalk)
+
+        swap = deepcopy(records)
+        for receipt in swap:
+            a, b = receipt["endpoints"]["r0"], receipt["endpoints"]["r2"]
+            a["acquisition_id"], b["acquisition_id"] = b["acquisition_id"], a["acquisition_id"]
+        self.assertEqual(run(swap, None)["certified_class"], "A_FIRST")
+        with self.assertRaisesRegex(ValueError, "differs from frozen marker-row crosswalk"):
+            run(swap, crosswalk)
+        for bad in ({}, {"r0": "x", "r2": "x"}, {"r0": "x", "r3": "y"},
+                    {"r0": "x", "r2": "invalid blank"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run(records, bad)
+
     def test_quantized_exact_frozen_floor_replay(self):
         raw = raw_bad = edge = edge_bad = closed = open_calls = open_bad = 0
         for qa, qb, pa, pb, ta, tb in product((2, 4), (2, 4), (0, 1), (0, 1), range(16), range(16)):
