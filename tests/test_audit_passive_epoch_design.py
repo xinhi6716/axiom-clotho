@@ -61,6 +61,39 @@ class DesignTest(unittest.TestCase):
         out=audit(p)
         self.assertEqual((out["status"],out["fit_rank"]),("DESIGN_READY",3))
 
+    def test_rank_full_but_signed_error_amplification_holds(self):
+        p=plan()
+        p["fit_passive"][-1]=row("c",0,1,-1)
+        certificate={"max_target_error_v":"2/5","weights":[
+            {"fit_id":"a","weight":1,"max_abs_error_v":"1/10"},
+            {"fit_id":"b","weight":-1,"max_abs_error_v":"1/10"},
+            {"fit_id":"c","weight":2,"max_abs_error_v":"1/10"}]}
+        p["reconstruction"]=certificate
+        o=audit(p)
+        self.assertEqual((o["status"],o["fit_rank"]),("DESIGN_READY",3))
+        self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"2/5")
+        certificate["max_target_error_v"]="399/1000"
+        o=audit(p)
+        self.assertEqual(o["hold_reasons"],["FROZEN_WEIGHT_ERROR_EXCEEDS_TARGET_LIMIT"])
+        self.assertTrue(o["target_estimable"])
+        certificate["weights"][1]["weight"]=1
+        o=audit(p)
+        self.assertEqual(o["hold_reasons"],["FROZEN_WEIGHTS_DO_NOT_RECONSTRUCT_TARGET"])
+        self.assertIsNone(o["reconstruction"]["worst_case_target_error_v"])
+
+    def test_witness_cannot_borrow_held_row_or_cancel_a_hard_error(self):
+        p=plan(1)
+        good={"fit_id":"a","weight":2,"max_abs_error_v":0}
+        for weights in ([{**good,"fit_id":"h"}], [good, good],
+                        [{**good,"max_abs_error_v":-1}], [{**good,"weight":True}]):
+            with self.subTest(weights=weights),self.assertRaises(ValueError):
+                audit({**p,"reconstruction":{"weights":weights,"max_target_error_v":0}})
+        p["target"]=row("t",0,0,1)
+        p["held_passive"]=[row("h",0,0,1)]
+        o=audit({**p,"reconstruction":{"weights":[],"max_target_error_v":0}})
+        self.assertEqual(o["status"],"DESIGN_READY")
+        self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"0")
+
     def test_strict_schema_and_live_cli(self):
         p=plan()
         for field,bad in (("q",True),("id","a"),("i",0.5)):

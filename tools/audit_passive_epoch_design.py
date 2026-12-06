@@ -5,6 +5,10 @@ The declared linear nuisance is s*d + i*(r + q*k): s is the signed
 slew coefficient, i signed current, and q the declared path state ±1.
 Ranks concern exact supplied coordinates only; they do not certify actual
 currents, route, heat history, conditioning, held values, or measurement.
+An optional frozen weight witness must reconstruct that target exactly and
+obey a worst-case bound for jointly unconstrained signed fit errors. The
+radii are declared hard bounds, not standard uncertainties or benchmarks;
+this verifies the supplied witness, not existence of a better one.
 A separate capture group must supply a held passive row with the same
 coordinates. An unestimable target or absent matched holdout remains HOLD.
 """
@@ -61,8 +65,44 @@ def _insert(basis, values):
     return True
 
 
+def _reconstruction(payload, fit, target):
+    if type(payload) is not dict or payload.keys() != {"weights", "max_target_error_v"}:
+        raise ValueError("unexpected signed reconstruction fields")
+    rows = payload["weights"]
+    if type(rows) is not list or len(rows)>len(fit):
+        raise ValueError("invalid number of frozen reconstruction weights")
+    cap = number(payload["max_target_error_v"])
+    if cap < 0:
+        raise ValueError("target error limit must be nonnegative")
+    by_id = {name: _coords(x) for name,_,x in fit}
+    seen = set()
+    total = [Fraction(), Fraction(), Fraction()]
+    error = Fraction()
+    for row in rows:
+        if type(row) is not dict or row.keys() != {"fit_id", "weight", "max_abs_error_v"}:
+            raise ValueError("unexpected signed weight fields")
+        key = _key(row["fit_id"])
+        if key not in by_id or key in seen:
+            raise ValueError("weights must name distinct fit rows only")
+        w, err = number(row["weight"]), number(row["max_abs_error_v"])
+        if not w or err < 0:
+            raise ValueError("use nonzero signed weights with nonnegative fit error radii")
+        seen.add(key)
+        total = [v + w*x for v,x in zip(total,by_id[key])]
+        error += abs(w)*err
+        budget(*total,error)
+    exact = tuple(total) == _coords(target)
+    return {"rows_with_nonzero_weight":len(seen),
+            "exact_target_reconstruction":exact,
+            "worst_case_target_error_v":str(error) if exact else None,
+            "max_target_error_v":str(cap),
+            "max_target_error_met":error <= cap if exact else None,
+            "error_scope":"DECLARED_CARTESIAN_HARD_BOUNDS"}
+
+
 def audit(plan):
-    if type(plan) is not dict or plan.keys() != {"fit_passive", "held_passive", "target"}:
+    keys = {"fit_passive", "held_passive", "target"}
+    if type(plan) is not dict or plan.keys() not in (keys, keys | {"reconstruction"}):
         raise ValueError("unexpected design fields")
     fit, held = plan["fit_passive"], plan["held_passive"]
     if (type(fit) is not list or type(held) is not list or not fit or
@@ -91,11 +131,19 @@ def audit(plan):
         holds.append("TARGET_NOT_ESTIMABLE_FROM_PASSIVE_FIT")
     if not match:
         holds.append("NO_INDEPENDENT_TARGET_MATCHED_PASSIVE_HOLDOUT")
+    extra = {}
+    if "reconstruction" in plan:
+        c = _reconstruction(plan["reconstruction"], fit, target[2])
+        if not c["exact_target_reconstruction"]:
+            holds.append("FROZEN_WEIGHTS_DO_NOT_RECONSTRUCT_TARGET")
+        elif not c["max_target_error_met"]:
+            holds.append("FROZEN_WEIGHT_ERROR_EXCEEDS_TARGET_LIMIT")
+        extra["reconstruction"] = c
     return {"status":"HOLD" if holds else "DESIGN_READY",
             "scope":"DECLARED_LINEAR_DESIGN_AND_CAPTURE_ROSTER_ONLY",
             "fit_rank": rank, "target_estimable": estimable,
             "matched_holdout_ids":match, "reused_capture_groups":overlap,
-            "hold_reasons":holds}
+            "hold_reasons":holds, **extra}
 
 
 def main(argv=None):
