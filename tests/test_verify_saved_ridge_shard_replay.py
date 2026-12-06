@@ -50,7 +50,7 @@ class ShardReplayTests(unittest.TestCase):
         return json.loads(out)
 
     def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
-             require_order=False):
+             require_order=False, require_spelling=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -63,6 +63,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.extend(("--source-csv-layout", *layout))
         if require_order:
             cmd.append("--require-source-record-order")
+        if require_spelling:
+            cmd.append("--require-source-feature-spelling")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -248,6 +250,42 @@ class ShardReplayTests(unittest.TestCase):
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         for receipt in (out, accepted):
             self.assertEqual(json.loads(receipt.stdout)["received_devices"], 3)
+
+    def test_opt_in_feature_spelling_requires_decoded_csv_text_even_without_predictions(self):
+        raw = b'\xef\xbb\xbfx,chip\r\n"2/4",A\r\n0075e-2,01\r\n'
+        other = b"device_id,x\nB,-01\n"
+        compiled = compile_queries(self.artifact, raw, "chip", allow_utf8_bom=True)
+        full_second = compile_queries(self.artifact, other)
+        q2 = self.save("spelling-second", full_second)
+        self.plan["shards"][1]["queries_sha256"] = q2[1]
+        for change in ("0.5", 0.5, "1/2", "2/4", "0.51"):
+            with self.subTest(change=change):
+                queries = {**compiled, "rows": [{**compiled["rows"][0], "x": [change]},
+                                               compiled["rows"][1]]}
+                q1 = self.save("spelling-first", queries)
+                self.plan["shards"][0]["queries_sha256"] = q1[1]
+                self.roster_path, self.roster_pin = self.save("spelling-plan", self.plan)
+                src = (self.source(q1[1], "spelling-first-source", raw),
+                       self.source(q2[1], "spelling-second-source", other))
+                options = dict(queries=[q1, q2], sources=src,
+                               layouts=[(q1[1], "chip", "utf-8-sig")], require_order=True)
+                old = self.call(**options)
+                strict = self.call(**options, require_spelling=True)
+                if change == "0.51":
+                    self.assertEqual(old.returncode, 2)
+                    self.assertEqual(strict.returncode, 2)
+                    self.assertIn("owner/feature assignment differs", strict.stderr)
+                else:
+                    self.assertEqual(old.returncode, 1, old.stderr)
+                    self.assertEqual(strict.returncode, 1 if change == "2/4" else 2, strict.stderr)
+                    if change != "2/4":
+                        self.assertEqual(strict.stdout, "")
+                        self.assertIn("feature spelling differs", strict.stderr)
+                    else:
+                        self.assertEqual(json.loads(strict.stdout)["received_devices"], 0)
+        missing = self.call(require_spelling=True)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("requires --source-csv", missing.stderr)
 
     def test_large_source_shard_validates_without_charging_omitted_prediction_work(self):
         ids = [f"device-{i}" for i in range(900)]
