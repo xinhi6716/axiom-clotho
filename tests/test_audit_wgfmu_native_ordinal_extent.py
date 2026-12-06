@@ -23,12 +23,13 @@ class TestNativeOrdinalExtent(unittest.TestCase):
 
     def run_case(self, mask, count, *, ordered=True, alter_capture=lambda row: row,
                  alter_native=lambda row: row, alter_points=lambda obj: obj,
-                 alter_responses=lambda rows: rows):
+                 alter_responses=lambda rows: rows, alter_plan=lambda plan: plan):
         plan = deepcopy(self.plan)
         if not ordered:
             del plan["require_point_ordinals"]
         encode = lambda obj: json.dumps(obj, sort_keys=True).encode()
         digest = lambda raw: sha256(raw).hexdigest()
+        plan = alter_plan(plan)
         planned = encode(plan)
         pin = {"acquisition_context_sha256": plan["acquisition_context_sha256"],
                "frozen_plan_sha256": digest(planned)}
@@ -104,4 +105,76 @@ class TestNativeOrdinalExtent(unittest.TestCase):
         }])
         self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
         self.assertEqual(report["native_return_count_mismatches"], [["tail", 4, 1]])
+        self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
+
+    @staticmethod
+    def freeze_attempts(plan):
+        plan["require_frozen_attempt_ids"] = True
+        for req, token in zip(plan["requests"], ("h", "t"), strict=True):
+            req["expected_attempt_id"] = token
+        return plan
+
+    def test_frozen_attempt_pin_catches_unplanned_retry_in_either_or_all_ledgers(self):
+        for frozen in (False, True):
+            for mutation in range(8):
+                with self.subTest(frozen=frozen, changed_roles=mutation):
+                    token = lambda bit: "unplanned-retry" if mutation & bit else "t"
+                    report = self.run_case(
+                        15, 4,
+                        alter_plan=self.freeze_attempts if frozen else lambda p: p,
+                        alter_capture=lambda row: {**row, "attempt_id": token(1)},
+                        alter_native=lambda row: {**row, "attempt_id": token(2)},
+                        alter_responses=lambda rows: rows + [
+                            {"call_id": "tail", "axis_id": "raw", "attempt_id": token(4),
+                             "first_returned_index": 4, "returned_rows": 4,
+                             "status": "RETRIEVED"},
+                        ],
+                    )
+                    if frozen:
+                        self.assertEqual(
+                            report["frozen_attempt_identity_mismatches"],
+                            [["tail", role, "t", ["unplanned-retry"]]
+                             for bit, role in ((2, "native_status"), (1, "point"),
+                                               (4, "responses")) if mutation & bit])
+                    else:
+                        self.assertNotIn("frozen_attempt_identity_mismatches", report)
+                    if mutation in (0, 7):
+                        # In particular, three agree when they all describe the
+                        # same retry. Agreement alone does not pin identity.
+                        self.assertEqual(report["conflicting_attempt_identities"], [])
+                    held = mutation != 0 and (frozen or mutation != 7)
+                    self.assertEqual(report["status"], "HOLD" if held else "PASS")
+                    self.assertEqual(report["uncovered_required_ranges"],
+                                     {"raw": [[4, 8]]} if held else {})
+
+    def test_frozen_expectations_must_be_valid_complete_and_unique(self):
+        def options(plan, remove=None, token="t"):
+            plan = self.freeze_attempts(plan)
+            if remove == "require_attempt_identity":
+                for key in ("require_invoked_request", "require_native_return_count", remove):
+                    del plan[key]
+            elif remove:
+                del plan["requests"][1][remove]
+            else:
+                plan["requests"][1]["expected_attempt_id"] = token
+            return plan
+        for mutation in (
+            {"remove": "require_attempt_identity"}, {"remove": "expected_attempt_id"},
+            {"token": "h"}, {"token": 1}, {"token": "not one token"},
+        ):
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                self.run_case(15, 4, alter_plan=lambda p: options(p, **mutation))
+
+    def test_frozen_parent_retry_cannot_certify_native_only_count_bound(self):
+        report = self.run_case(
+            8, 1, alter_plan=self.freeze_attempts,
+            alter_capture=lambda row: {**row, "attempt_id": "unplanned-retry"},
+            alter_native=lambda row: {**row, "attempt_id": "unplanned-retry"},
+        )
+        self.assertEqual(report["conflicting_attempt_identities"], [])
+        self.assertEqual(report["frozen_attempt_identity_mismatches"], [
+            ["tail", "native_status", "t", ["unplanned-retry"]],
+            ["tail", "point", "t", ["unplanned-retry"]],
+        ])
+        self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
         self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})

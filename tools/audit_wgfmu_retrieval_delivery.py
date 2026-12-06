@@ -63,6 +63,12 @@ from the plan's call_id, response range or file position. One attempt token
 cannot account for distinct planned calls, even when their ranges overlap.
 Conflicting tokens or reused tokens quarantine implicated calls. This proves
 declared attempt-lineage consistency, not unique actual executions.
+A stricter plan can set require_frozen_attempt_ids=true and preassign a
+distinct expected_attempt_id to every request before invocation. Each ledger
+must carry the independently recorded invocation token, not copy it from
+the plan. This catches a retry that is consistently projected in all ledgers
+but was not the specific planned attempt. A mismatched token withholds only
+the implicated call, independently of the existing token-reuse quarantine.
 An attempt-bound plan may require_invoked_request=true. The native-status
 ledger then must preserve invoked_request with the actual first_index
 and requested_rows passed on entry to that invocation, before any native
@@ -177,7 +183,7 @@ def _pinned(raw, digest):
 def _read_plan(payload):
     flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals",
              "require_attempt_identity", "require_axis_source_binding", "require_point_record_bytes",
-             "require_invoked_request", "require_native_return_count"}
+             "require_invoked_request", "require_native_return_count", "require_frozen_attempt_ids"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -197,6 +203,9 @@ def _read_plan(payload):
         raise ValueError("point ordinals need frozen call evidence")
     if "require_attempt_identity" in declared and not has_context:
         raise ValueError("attempt identity needs a frozen acquisition context")
+    frozen_attempts = "require_frozen_attempt_ids" in declared
+    if frozen_attempts and "require_attempt_identity" not in declared:
+        raise ValueError("frozen attempt IDs need strict attempt identity")
     if "require_invoked_request" in declared and "require_attempt_identity" not in declared:
         raise ValueError("invoked request needs strict attempt identity")
     if "require_native_return_count" in declared and "require_invoked_request" not in declared:
@@ -231,8 +240,10 @@ def _read_plan(payload):
                 raise ValueError("required ranges must be ordered and nonoverlapping")
             required.append((begin,end))
         axes[key] = (size,required)
+    expected_attempts, assigned_attempts = {}, set()
     for request in _sequence(payload["requests"], "request",1):
-        _object(request, {"call_id","axis_id","first_index","requested_rows"}, "request")
+        _object(request, {"call_id","axis_id","first_index","requested_rows"} |
+                ({"expected_attempt_id"} if frozen_attempts else set()), "request")
         call, axis = _id(request["call_id"]), _id(request["axis_id"])
         if call in requests or axis not in axes:
             raise ValueError("duplicate request or unknown frozen axis")
@@ -240,6 +251,12 @@ def _read_plan(payload):
         begin = _int(request["first_index"],0,size-1)
         count = _int(request["requested_rows"],1,MAX_BOUND)
         requests[call]=(axis,begin,count,min(count,size-begin))
+        if frozen_attempts:
+            attempt = _id(request["expected_attempt_id"])
+            if attempt in assigned_attempts:
+                raise ValueError("duplicate frozen attempt identity")
+            expected_attempts[call] = attempt
+            assigned_attempts.add(attempt)
     manifest_pin = None
     if has_manifest:
         if not source_bound:
@@ -249,7 +266,7 @@ def _read_plan(payload):
             raise ValueError("point manifest must have a distinct evidence identity")
     if "require_point_record_bytes" in declared and not has_manifest:
         raise ValueError("point record bytes need a frozen point manifest")
-    return axes, requests, declared, context, expected_sources, manifest_pin
+    return axes, requests, declared, context, expected_sources, manifest_pin, expected_attempts
 
 
 def _read_responses(payload):
@@ -524,8 +541,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           native_status_ledger=None, native_status_ledger_sha256=None,
           axis_availability_ledger=None, axis_availability_ledger_sha256=None,
           point_manifest=None):
-    axes, requests, declared, context, expected_sources, manifest_pin = _read_plan(
-        _pinned(plan,plan_sha256))
+    (axes, requests, declared, context, expected_sources,
+     manifest_pin, expected_attempts) = _read_plan(_pinned(plan,plan_sha256))
     if point_manifest is not None and manifest_pin is None:
         raise ValueError("point manifest requires a frozen plan manifest pin")
     manifest = None
@@ -637,6 +654,16 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     if needs_attempt:
         attempt_details, inconsistent_attempts = _reconcile_attempts(attempt_tokens)
         details.update(attempt_details)
+        if expected_attempts:
+            frozen_mismatches = []
+            for call in sorted(expected_attempts.keys() & attempt_tokens.keys()):
+                expected_attempt = expected_attempts[call]
+                for role, tokens in sorted(attempt_tokens[call].items()):
+                    wrong = sorted(tokens - {None, expected_attempt})
+                    if wrong:
+                        frozen_mismatches.append([call, role, expected_attempt, wrong])
+                        inconsistent_attempts.add(call)
+            details["frozen_attempt_identity_mismatches"] = frozen_mismatches
     else:
         inconsistent_attempts = set()
     inconsistent_sources = set()
@@ -733,6 +760,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ACQUISITION_AND_PLAN_BINDING_ONLY"
     if needs_attempt:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
+    if expected_attempts:
+        scope = scope.removesuffix("_ONLY") + "_WITH_FROZEN_ATTEMPT_IDS_ONLY"
     if needs_invoked_request:
         details["native_invoked_request_mismatches"] = invocation_mismatches
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_INVOCATION_ARGUMENTS_ONLY"
