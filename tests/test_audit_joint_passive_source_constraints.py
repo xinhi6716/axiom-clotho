@@ -370,6 +370,90 @@ class JointPassiveAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected plan or receipt fields"):
             run(p, r)
 
+    def test_independent_origin_ledger_rejects_same_capture_under_distinct_target_role(self):
+        p, r = case()
+        p["require_receipt_plan_binding"] = True
+        role = "f"*64
+        del p["target"]["observed"]
+        p["target"]["observation_role_sha256"] = role
+        r["analysis_plan_sha256"] = packet(p)[1]
+        r["target_observation"] = {"observation_role_sha256": role, "observed": "7/8"}
+        # The distinct role alone can label repackaged calibration evidence
+        # and authorize a strict direction. It does not verify source.
+        self.assertEqual(run(p, r)["direction"], "POSITIVE")
+
+        p["require_observation_origin_binding"] = True
+        r["analysis_plan_sha256"] = packet(p)[1]
+        calibration = dict(zip(IDS, ("1"*64, "1"*64, "2"*64)))
+        distinct = "3"*64
+        for key, origin in calibration.items():
+            r["observations"][key]["acquisition_sha256"] = origin
+        target = r["target_observation"]
+        target["acquisition_sha256"] = distinct
+        ledger = {"analysis_plan_sha256": r["analysis_plan_sha256"],
+                  "context_sha256": p["context_sha256"],
+                  "calibration_acquisitions": calibration.copy(),
+                  "target": dict(target)}
+        def check():
+            raw, pin = packet(ledger)
+            return audit.audit(*packet(p), *packet(r), origin_raw=raw, origin_sha=pin)
+        signal = check()
+        self.assertEqual(signal["direction"], "POSITIVE")
+        self.assertEqual(signal["origin_ledger_sha256"], packet(ledger)[1])
+        self.assertEqual(signal["target_acquisition_sha256"], distinct)
+        self.assertEqual(run(p, r)["reason"], "ORIGIN_LEDGER_MISSING")
+
+        target["acquisition_sha256"] = calibration[IDS[0]]
+        self.assertEqual(check()["reason"], "FROZEN_OBSERVATION_ORIGINS_MISMATCH")
+        ledger["target"]["acquisition_sha256"] = target["acquisition_sha256"]
+        out = check()
+        self.assertEqual(out["reason"], "TARGET_ORIGIN_REUSES_CALIBRATION_OR_DECLARATION")
+        self.assertNotIn("direction", out)
+        self.assertNotIn("contrast_bounds", out)
+
+        target["acquisition_sha256"] = distinct
+        ledger["target"]["acquisition_sha256"] = distinct
+        target["observed"] = "-7/8"
+        self.assertEqual(check()["reason"], "FROZEN_OBSERVATION_ORIGINS_MISMATCH")
+        target["observed"] = "7/8"
+        ledger["target"].pop("observed")
+        ledger["target"]["observed_bounds"] = ["0.875", "7/8"]
+        self.assertEqual(check()["status"], "PASS")
+        r["observations"][IDS[2]]["acquisition_sha256"] = "4"*64
+        self.assertEqual(check()["reason"], "FROZEN_OBSERVATION_ORIGINS_MISMATCH")
+        r["observations"][IDS[2]]["acquisition_sha256"] = calibration[IDS[2]]
+        ledger["analysis_plan_sha256"] = "5"*64
+        self.assertEqual(check()["reason"], "FROZEN_ORIGIN_LEDGER_DOMAIN_MISMATCH")
+
+    def test_origin_ledger_bad_pin_and_unsupported_opt_in_fail_closed(self):
+        p, r = case()
+        raw, pin = packet({})
+        with self.assertRaisesRegex(ValueError, "opted-in plans"):
+            audit.audit(*packet(p), *packet(r), origin_raw=raw, origin_sha=pin)
+        p["require_observation_origin_binding"] = True
+        with self.assertRaisesRegex(ValueError, "receipt-sourced"):
+            run(p, r)
+        p["require_receipt_plan_binding"] = True
+        del p["target"]["observed"]
+        role = "f"*64
+        p["target"]["observation_role_sha256"] = role
+        r["analysis_plan_sha256"] = packet(p)[1]
+        for key in IDS:
+            r["observations"][key]["acquisition_sha256"] = "1"*64
+        r["target_observation"] = {"observation_role_sha256": role,
+                                   "acquisition_sha256": "2"*64, "observed": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            pp, rp, op = (Path(tmp)/x for x in ("p", "r", "o"))
+            for file, obj in ((pp,p), (rp,r), (op,{})):
+                file.write_bytes(packet(obj)[0])
+            argv = [sys.executable, audit.__file__, str(pp), str(rp),
+                    "--plan-sha256", packet(p)[1], "--receipt-sha256", packet(r)[1]]
+            self.assertEqual(subprocess.run(argv, capture_output=True).returncode, 1)
+            bad = subprocess.run([*argv, "--origin-ledger", str(op),
+                                  "--origin-ledger-sha256", "9"*64], capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(bad.stdout)
+
     def test_cli_verifies_both_files_and_uses_distinct_exit_codes(self):
         p, r = case()
         cli = Path(audit.__file__)

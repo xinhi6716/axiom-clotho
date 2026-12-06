@@ -28,6 +28,14 @@ the frozen plan assigns a distinct role independently of the realized value.
 This mode requires exact plan binding. The separately pinned receipt alone
 carries target_observation (the same role plus observed or observed_bounds).
 The role is an assignment, not a digest of the future observation bytes.
+Optional require_observation_origin_binding adds a separately byte-pinned
+origin ledger for that mode. It binds the plan and context, names each
+calibration acquisition by its frozen receipt ID, and declares the target
+acquisition, role and observed enclosure. The receipt echoes these acquisition
+IDs; the target must not reuse any calibration acquisition. Calibration rows
+may share an acquisition. The ledger must be independently sourced, not
+derived from the receipt under audit; pins cannot prove this independence.
+Distinct acquisition IDs do not establish statistical independence.
 
 A nonempty bounded polytope has vertices even when its affine dimension is
 lower than the number of coordinates. At each vertex the active normals
@@ -219,14 +227,42 @@ def _fault_bounds(result, names, box, actual, objective, observed, residual, pol
             "witness_hi_dropped_family_sha256": list(drop_hi)}
 
 
-def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
+def _check_origins(ledger, plan_sha, context, target_role, calibration_origins,
+                   target_origin, observed, reserved):
+    _schema(ledger, "analysis_plan_sha256 context_sha256 calibration_acquisitions target")
+    if (_digest(ledger["analysis_plan_sha256"]) != plan_sha or
+            _digest(ledger["context_sha256"]) != context):
+        return "FROZEN_ORIGIN_LEDGER_DOMAIN_MISMATCH"
+    ledger_target = ledger["target"]
+    if type(ledger_target) is not dict:
+        raise ValueError("invalid origin ledger target")
+    _schema(ledger_target, "observation_role_sha256 acquisition_sha256 " +
+            ("observed_bounds" if "observed_bounds" in ledger_target else "observed"))
+    planned_target = _digest(ledger_target["acquisition_sha256"])
+    roster = ledger["calibration_acquisitions"]
+    if type(roster) is not dict or len(roster) > MAX_RECEIPTS:
+        raise ValueError("invalid origin ledger roster")
+    origins = {_digest(role): _digest(origin) for role, origin in roster.items()}
+    if (_digest(ledger_target["observation_role_sha256"]) != target_role or
+            origins != calibration_origins or planned_target != target_origin or
+            _observation(ledger_target) != observed):
+        return "FROZEN_OBSERVATION_ORIGINS_MISMATCH"
+    if target_origin in origins.values() or target_origin in reserved:
+        return "TARGET_ORIGIN_REUSES_CALIBRATION_OR_DECLARATION"
+    return None
+
+
+def audit(plan_raw, plan_sha, receipt_raw, receipt_sha, *,
+          origin_raw=None, origin_sha=None):
     if _digest(plan_sha) == _digest(receipt_sha):
         raise ValueError("plan and receipt must have distinct byte identities")
     plan = _open(plan_raw, plan_sha)
     receipt = _open(receipt_raw, receipt_sha)
     grouped = type(plan) is dict and "family_fault_policy" in plan
     bound = type(plan) is dict and "require_receipt_plan_binding" in plan
+    pin_origins = type(plan) is dict and "require_observation_origin_binding" in plan
     _schema(plan, "context_sha256 primitives receipt_rows target"
+            + (" require_observation_origin_binding" if pin_origins else "")
             + (" family_fault_policy" if grouped else "")
             + (" require_receipt_plan_binding" if bound else ""))
     if bound and plan["require_receipt_plan_binding"] is not True:
@@ -235,6 +271,11 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     receipt_target = type(target) is dict and "observation_role_sha256" in target
     if receipt_target and not bound:
         raise ValueError("a receipt-sourced target requires exact plan binding")
+    if pin_origins and (plan["require_observation_origin_binding"] is not True or
+                        not receipt_target):
+        raise ValueError("origin binding requires a receipt-sourced target and true opt-in")
+    if (origin_raw is None) != (origin_sha is None) or (origin_raw is not None and not pin_origins):
+        raise ValueError("origin ledger bytes and pin must be supplied together for opted-in plans")
     has_target_observation = type(receipt) is dict and "target_observation" in receipt
     has_plan = type(receipt) is dict and "analysis_plan_sha256" in receipt
     _schema(receipt, "context_sha256 observations"
@@ -268,9 +309,11 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     observations = receipt["observations"]
     if type(observations) is not dict or len(observations) > MAX_RECEIPTS:
         raise ValueError("invalid receipt roster")
-    actual = {}
+    actual, calibration_origins = {}, {}
     for k, v in observations.items():
-        _schema(v, "signed_row bounds")
+        _schema(v, "signed_row bounds" + (" acquisition_sha256" if pin_origins else ""))
+        if pin_origins:
+            calibration_origins[_digest(k)] = _digest(v["acquisition_sha256"])
         actual[_digest(k)] = (_vector(v["signed_row"], dimension), _interval(v["bounds"]))
     if forbidden.intersection(expected.keys() | actual.keys()):
         raise ValueError("receipt identity aliases a declaration role")
@@ -313,7 +356,8 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
         if has_target_observation:
             has_observed_bounds = type(observation) is dict and "observed_bounds" in observation
             _schema(observation, "observation_role_sha256 "
-                    + ("observed_bounds" if has_observed_bounds else "observed"))
+                    + ("observed_bounds" if has_observed_bounds else "observed")
+                    + (" acquisition_sha256" if pin_origins else ""))
             actual_role = _digest(observation["observation_role_sha256"])
         else:
             actual_role = None
@@ -322,6 +366,20 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
                     "target_observation_missing": not has_target_observation}
         result["target_observation_role_sha256"] = target_role
         observed = _observation(observation)
+        if pin_origins:
+            if origin_raw is None:
+                return {**result, "status": "HOLD", "reason": "ORIGIN_LEDGER_MISSING"}
+            protected = reserved | {target_role} | (set(policy[2]) if policy else set())
+            if _digest(origin_sha) in protected:
+                raise ValueError("origin ledger pin aliases a receipt or declaration role")
+            ledger = _open(origin_raw, origin_sha)
+            failure = _check_origins(ledger, plan_sha, context, target_role,
+                                     calibration_origins, _digest(observation["acquisition_sha256"]),
+                                     observed, protected | {origin_sha})
+            if failure:
+                return {**result, "status": "HOLD", "reason": failure}
+            result["origin_ledger_sha256"] = origin_sha
+            result["target_acquisition_sha256"] = observation["acquisition_sha256"]
     if has_observed_bounds:
         result["observed_bounds"] = list(map(str, observed))
     if grouped:
@@ -352,11 +410,18 @@ def main():
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--plan-sha256", required=True)
     parser.add_argument("--receipt-sha256", required=True)
+    parser.add_argument("--origin-ledger", type=Path)
+    parser.add_argument("--origin-ledger-sha256")
     args = parser.parse_args()
     try:
+        origin_raw = None
+        if args.origin_ledger is not None:
+            with args.origin_ledger.open("rb") as origin:
+                origin_raw = origin.read(MAX_BYTES+1)
         with args.plan.open("rb") as plan, args.receipt.open("rb") as receipt:
             result = audit(plan.read(MAX_BYTES+1), args.plan_sha256,
-                           receipt.read(MAX_BYTES+1), args.receipt_sha256)
+                           receipt.read(MAX_BYTES+1), args.receipt_sha256,
+                           origin_raw=origin_raw, origin_sha=args.origin_ledger_sha256)
     except (ValueError, OSError, RecursionError) as error:
         print(f"invalid joint passive audit input: {error}", file=sys.stderr)
         return 2
