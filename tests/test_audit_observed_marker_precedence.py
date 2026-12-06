@@ -450,6 +450,79 @@ class TestObservedPrecedence(unittest.TestCase):
                 naive_wrong += (v > u)-(v < u) != (b > a)-(b < a)
         self.assertEqual((inferred, naive_calls, naive_wrong), (3266, 3892, 214))
 
+    def test_shared_span_exact_vertices_and_witnesses(self):
+        from fractions import Fraction as F
+        old = new = narrow = worlds = 0
+        for T in (2, 3):
+            for ta,tb,ra,sa,rb,sb in product(range(T+1), range(T+1), (1,2),(1,2),(1,2),(1,2)):
+                pairs = [(ta*ra,(T-ta)*sa), (tb*rb,(T-tb)*sb)]
+                segs = [(*map(F,p),F(1),F(2)) for p in pairs]
+                lo,hi,independent,detail = app._shared_bracket(segs,(F(2),F(3)))
+                # Independently enumerate half-grid vertices from original
+                # two-segment inequalities (integer ticks, rates 1/2).
+                legal = set()
+                for t in range(4,7):
+                    roles = [[q for q in range(t+1) if q<=2*x<=2*q and
+                              t-q<=2*y<=2*(t-q)] for x,y in pairs]
+                    legal.update((F(b-a,2),F(t,2),F(a,2),F(b,2))
+                                 for a,b in product(*roles))
+                self.assertEqual((lo,hi),(min(legal)[0],max(legal)[0]))
+                for label, value in (("lower",lo),("upper",hi)):
+                    w = detail["difference_extrema_witness"][label]
+                    self.assertIn((value, *(F(w[k]) for k in (
+                        "reference_span","a_from_opening","b_from_opening"))), legal)
+                (al,ah),(bl,bh) = independent
+                base = bl-ah,bh-al
+                old += base[0]>0 or base[1]<0
+                new += lo>0 or hi<0
+                narrow += (lo,hi) != base
+                worlds += 1
+                self.assertTrue(lo <= tb-ta <= hi)
+        self.assertEqual((worlds,old,new,narrow),(400,248,272,66))
+
+    def test_shared_span_join_and_certificate(self):
+        def records(edges=()):
+            inputs, _ = timing_fixture(edges=edges)
+            _, rec = bracket_fixture((1,2),(4,3))
+            opening, rates, closing = rec
+            del closing["reference_span"]
+            opening["physical_event_sha256"] = "1"*64
+            closing["physical_event_sha256"] = "2"*64
+            for role in rates["endpoints"].values():
+                role.update(min_rate="1",max_rate="2")
+            shared = dict(context_sha256=SCOPE, reference_unit="s",
+                opening_anchor_id=opening["anchor_id"], closing_anchor_id=closing["anchor_id"],
+                opening_physical_event_sha256="1"*64, closing_physical_event_sha256="2"*64,
+                reference_span_bounds=["2","3"])
+            return inputs, rec, shared
+
+        def evaluate(inputs, rec, shared, override=None):
+            _, opening, rates, closing = bracket_bytes(inputs,rec)
+            raw, digest = pin(shared)
+            inputs[0]["rate_bridge"]["shared_span_sha256"]=digest
+            return app.audit(*(v for document in inputs for v in pin(document)),
+                acquisition_anchor_raw=opening, effective_rates_raw=rates,
+                closing_anchor_raw=closing, shared_span_raw=raw if override is None else override)
+
+        out=evaluate(*records())
+        self.assertEqual(out["certified_class"],"A_FIRST")
+        self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"],["1/2","3/2"])
+        self.assertEqual(out["rate_bridge"]["feasible_reference_span"],["2","3"])
+        self.assertEqual(evaluate(*records(edges=[("r2","r0")]))["reason"],"CYCLIC_PRECEDENCE")
+        with self.assertRaisesRegex(ValueError,"externally pinned"):
+            evaluate(*records(),override=b"{}")
+        for key, value, message in (
+            ("opening_physical_event_sha256","2"*64,"pinned physical anchor"),
+            ("closing_anchor_id","cal-anchor","pinned physical anchor"),
+            ("reference_unit","ms","pinned physical anchor"),
+            ("reference_span_bounds",["4","5"],"inconsistent"),
+            ("reference_span_bounds",["0","3"],"positive ordered"),
+        ):
+            inputs, rec, shared = records()
+            shared[key]=value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError,message):
+                evaluate(inputs,rec,shared)
+
     def test_closing_anchor_rejects_linear_interpolation_reversal(self):
         out = bracketed(*bracket_fixture())
         br = out["rate_bridge"]
