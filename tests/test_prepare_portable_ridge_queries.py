@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.prepare_portable_ridge_queries import compile_queries
 
@@ -208,6 +209,40 @@ class CompileQueriesTest(unittest.TestCase):
                     compile_queries(ARTIFACT, bad)
         result = self.compile(b"device_id,P,p\na,1,2\n", identity="P")
         self.assertEqual((result.returncode, result.stdout), (2, b""))
+
+    def test_compiler_structural_budget_matches_sparse_standalone_predictor(self):
+        features = [f"x{i}" for i in range(12)]
+        sparse = {
+            "format": ARTIFACT["format"],
+            "features": [{"name": f, "scale": "1"} for f in features],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(512)],
+            "weights": [None] * 510 + [
+                {"intercept": "1/2", "coefficients": ["0"] * 12},
+                {"intercept": "1", "coefficients": ["2"] + ["0"] * 11},
+            ],
+        }
+        dense = dict(sparse, weights=[{"intercept": "0", "coefficients": ["1"] * 12}] * 512)
+
+        def batch(count):
+            lines = ["device_id," + ",".join(features)]
+            lines.extend("a" + str(i) + ",1" * 12 for i in range(count))
+            return ("\n".join(lines) + "\n").encode()
+
+        self.model = json.dumps(sparse).encode()
+        self.artifact.write_bytes(self.model)
+        # More than 1.25M would-be dense terms, but only 220 actual terms.
+        result = self.compile(batch(220), replayable=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["rows"]), 220)
+        self.assertEqual(len(compile_queries(dense, batch(203))["rows"]), 203)
+        with self.assertRaisesRegex(ValueError, "work limit"):
+            compile_queries(dense, batch(204))
+        # The real coordinate cap is above today's grid/row product limit;
+        # use a smaller cap to exercise it independently of nonzero work.
+        with patch("tools.prepare_portable_ridge_queries.MAX_PREDICTION_CELLS", 1024):
+            self.assertEqual(len(compile_queries(sparse, batch(2))["rows"]), 2)
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                compile_queries(sparse, batch(3))
 
     def test_at_predictor_row_limit(self):
         base = b"device_id,P,p\n" + b"".join(f"d{i},1,2\n".encode() for i in range(2048))

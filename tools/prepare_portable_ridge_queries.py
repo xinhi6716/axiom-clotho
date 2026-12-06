@@ -13,6 +13,8 @@ Pin the resulting query file separately for prediction. Use
 --require-replayable before freezing a batch to run the exact saved predictor
 without retaining a prediction receipt. This checks its arithmetic and output
 byte budget, not the model's accuracy, observed support, or split independence.
+The structural caps match standalone prediction: count every output coordinate
+but only nonzero coefficients toward exact dot-product work.
 """
 import argparse
 import csv
@@ -26,11 +28,13 @@ import tempfile
 
 if __package__:
     from .predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, match, pinned, predict_saved, query_number, read_artifact, read_bounded,
+        IDENT, MAX_BYTES, MAX_PREDICTION_CELLS, MAX_PREDICTION_WORK, PIN,
+        match, pinned, predict_saved, query_number, read_artifact, read_bounded,
     )
 else:
     from predict_curve_from_saved_ridge import (
-        IDENT, MAX_BYTES, PIN, match, pinned, predict_saved, query_number, read_artifact, read_bounded,
+        IDENT, MAX_BYTES, MAX_PREDICTION_CELLS, MAX_PREDICTION_WORK, PIN,
+        match, pinned, predict_saved, query_number, read_artifact, read_bounded,
     )
 
 
@@ -49,7 +53,13 @@ def compile_queries(artifact, raw, id_column="device_id", *, allow_utf8_bom=Fals
             raise ValueError("CSV requires exactly one identity and each exact model feature header")
         id_index = header.index(id_column)
         indices = [header.index(name) for name in names]
-        maximum = min(2048, 1_250_000 // (len(models) * len(names)))
+        # Masked and intercept-only coordinates still contribute output cells,
+        # but (like any exact zero coefficient) cost no dot-product terms.
+        terms_per_row = sum(bool(weight) for model in models if model is not None
+                            for weight in model[1])
+        maximum = min(2048, MAX_PREDICTION_CELLS // len(models))
+        if terms_per_row:
+            maximum = min(maximum, MAX_PREDICTION_WORK // terms_per_row)
         rows, seen = [], set()
         for ordinal, record in enumerate(records, start=1):
             if ordinal > maximum:
