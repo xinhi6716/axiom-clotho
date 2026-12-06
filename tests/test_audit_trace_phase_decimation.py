@@ -335,6 +335,43 @@ class TracePhaseDecimation(unittest.TestCase):
                     self.assertEqual(p["missed_recorded_voltage_hold_edges"], len(edges-retained))
                     self.assertEqual(p["area_A_V"] is None, not edges <= retained)
 
+    def test_current_crossing_witness_disappears_with_monotone_voltage(self):
+        raw = trace([0, 1, 2, 3, 4], [1, -5, -1, -1, -1])
+        opts = dict(max_observed_gap_s="2", require_recorded_voltage_turn_edges=True,
+                    require_recorded_voltage_hold_edges=True, report_local_area_variation=True)
+        legacy = audit(raw, [2], **opts)
+        self.assertEqual(legacy["factors"][0]["integral_qualified_phases"], 2)
+        self.assertEqual(legacy, audit(raw, [2], require_recorded_current_crossing_edges=False, **opts))
+        report = audit(raw, [2], require_recorded_current_crossing_edges=True, **opts)
+        self.assertEqual(report["full"]["recorded_current_crossing_edges"], 2)
+        held, kept = report["factors"][0]["phases"]
+        self.assertEqual(held["missed_recorded_current_crossing_edges"], 1)
+        self.assertEqual(held["integral_support"], "HELD_MISSING_RECORDED_CURRENT_CROSSING_EDGE")
+        self.assertIsNone(held["area_A_V"])
+        self.assertIsNone(held["absolute_chord_term_sum_error_sum_A_V"])
+        self.assertEqual(held["peak_A"], "1")
+        self.assertEqual(kept["integral_support"], "QUALIFIED")
+        self.assertEqual(kept["peak_A"], "5")
+        self.assertEqual(report["factors"][0]["integral_qualified_phases"], 1)
+
+    def test_current_crossing_edges_against_pair_and_flat_run_oracle(self):
+        for amps in itertools.product((-1, 0, 1), repeat=6):
+            edges = set()
+            for lo in range(5):
+                for hi in range(lo+1, 6):
+                    if amps[lo]*amps[hi] == -1 and not any(amps[lo+1:hi]):
+                        edges.update((lo, hi, lo+1, hi-1))
+            report = audit(trace(list(range(6)), amps), [2, 3, 4],
+                           require_recorded_current_crossing_edges=True)
+            self.assertEqual(report["full"]["recorded_current_crossing_edges"], len(edges))
+            for f in report["factors"]:
+                for phase in f["phases"]:
+                    keep = {0, 5} | {i for i in range(1, 5)
+                                      if i % f["factor"] == phase["phase"]}
+                    self.assertEqual(phase["missed_recorded_current_crossing_edges"],
+                                     len(edges-keep))
+                    self.assertEqual(phase["area_A_V"] is None, not edges <= keep)
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),
@@ -372,6 +409,9 @@ class TracePhaseDecimation(unittest.TestCase):
             holds = run(tr_pin, require_recorded_voltage_hold_edges=True)
             self.assertEqual(holds.returncode, 0, holds.stderr)
             self.assertEqual(json.loads(holds.stdout)["full"]["recorded_voltage_hold_edges"], 0)
+            crossing = run(tr_pin, require_recorded_current_crossing_edges=True)
+            self.assertEqual(crossing.returncode, 0, crossing.stderr)
+            self.assertEqual(json.loads(crossing.stdout)["full"]["recorded_current_crossing_edges"], 0)
             local = run(tr_pin, report_local_area_distortion=True)
             self.assertEqual(local.returncode, 0, local.stderr)
             self.assertIn("absolute_chord_area_error_sum_A_V",
@@ -391,6 +431,8 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, mutate=True, require_recorded_voltage_turn_edges=True),
                         run(tr_pin, require_recorded_voltage_hold_edges=None),
                         run(tr_pin, mutate=True, require_recorded_voltage_hold_edges=True),
+                        run(tr_pin, require_recorded_current_crossing_edges=1),
+                        run(tr_pin, mutate=True, require_recorded_current_crossing_edges=True),
                         run(tr_pin, report_local_area_distortion=None),
                         run(tr_pin, report_local_area_variation=1)):
                 self.assertEqual(bad.returncode, 2)
