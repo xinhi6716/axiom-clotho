@@ -116,6 +116,42 @@ class TestDeskewPair(unittest.TestCase):
                 self.assertFalse(out["passive_reference"]["captures"]["trace"][field_in_result])
                 self.assertNotIn("level_a_v", out)
 
+    def test_frozen_passive_roster_gates_substitution_even_with_valid_bands(self):
+        p, c, t = fixture()
+        ref, ca, tr = "d"*64, "e"*64, "f"*64
+        p["passive_reference"] = {"reference_sha256": ref, "target_current_a": [-2, -1],
+                                  "target_voltage_v": [1, 2]}
+        c["passive_reference"] = {"reference_sha256": ref, "observation_sha256": ca,
+                                  "current_a": [-2, -1], "voltage_v": [1, 2]}
+        t["passive_reference"] = {**c["passive_reference"], "observation_sha256": tr}
+
+        def run_checks(expected_c, expected_t):
+            p["passive_reference"]["observation_roster"] = {
+                "calibration": {"capture_sha256": expected_c, "observation_sha256": ca},
+                "trace": {"capture_sha256": expected_t, "observation_sha256": tr},
+            }
+            return run(p, c, t)
+
+        parent_c, parent_t = c["calibration_capture_sha256"], t["measurement_capture_sha256"]
+        self.assertEqual(run_checks(parent_c, parent_t)["passive_reference"]["status"], "PASS")
+        swapped_parent = run_checks(parent_t, parent_c)
+        self.assertEqual(swapped_parent["status"], "HOLD")
+        self.assertFalse(swapped_parent["passive_reference"]["captures"]["calibration"]
+                         ["frozen_capture_matches"])
+        self.assertNotIn("clock", swapped_parent)
+        c["passive_reference"]["observation_sha256"] = tr
+        t["passive_reference"]["observation_sha256"] = ca
+        swap = run_checks(parent_c, parent_t)
+        self.assertEqual(swap["reason"], "PASSIVE_REFERENCE_NOT_CERTIFIED")
+        self.assertTrue(swap["passive_reference"]["captures"]["trace"]["distinct_observation"])
+        self.assertFalse(swap["passive_reference"]["captures"]["trace"]
+                         ["frozen_observation_matches"])
+        self.assertNotIn("clock", swap)
+        with self.assertRaisesRegex(ValueError, "four distinct"):
+            run_checks(parent_c, parent_c)
+        del p["passive_reference"]["observation_roster"]
+        self.assertEqual(run(p,c,t)["passive_reference"]["status"], "PASS")
+
     def test_common_offset_cancels_contrast_not_absolute(self):
         p,c,t=fixture()
         out=run(p,c,t)

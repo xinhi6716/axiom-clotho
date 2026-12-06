@@ -29,7 +29,10 @@ observation lineage and enclosure only, not the raw observations, actual
 reference plane, impedance, or adequacy of calibration transfer. A plan
 may also bound signed trace-minus-calibration change in both quantities.
 That gate checks the full Cartesian enclosure; it assumes neither common
-error cancellation nor dependence between declared enclosures.
+error cancellation nor dependence between declared enclosures. An optional
+frozen observation roster pins both original-capture and passive-observation
+identities by role to detect substituted or swapped passive references even
+when both have valid and distinct declarations. It does not attest bytes.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -164,12 +167,23 @@ def _check_regime(expected, cal, trace):
             "expected":expected, "mismatched_fields":mismatches}
 
 
-def _check_passive_reference(policy, cal, trace, used_sources):
+def _check_passive_reference(policy, cal, trace, used_sources, parent_captures):
     base_fields = "reference_sha256 target_current_a target_voltage_v"
     delta_fields = {f: f"target_trace_minus_calibration_{f}"
                     for f in ("current_a", "voltage_v")}
     delta_enabled = type(policy) is dict and any(k in policy for k in delta_fields.values())
-    _schema(policy, base_fields + (" " + " ".join(delta_fields.values()) if delta_enabled else ""))
+    roster_enabled = type(policy) is dict and "observation_roster" in policy
+    _schema(policy, base_fields + (" " + " ".join(delta_fields.values()) if delta_enabled else "")
+            + (" observation_roster" if roster_enabled else ""))
+    roster = {}
+    if roster_enabled:
+        declared = policy["observation_roster"]
+        _schema(declared, "calibration trace")
+        for label, entry in declared.items():
+            _schema(entry, "capture_sha256 observation_sha256")
+            roster[label] = tuple(_digest(entry[k]) for k in ("capture_sha256", "observation_sha256"))
+        if len({digest for pair in roster.values() for digest in pair}) != 4:
+            raise ValueError("passive observation roster requires four distinct identities")
     delta_targets = ({f: _interval(policy[k]) for f, k in delta_fields.items()}
                      if delta_enabled else {})
     reference = _digest(policy["reference_sha256"])
@@ -186,8 +200,13 @@ def _check_passive_reference(policy, cal, trace, used_sources):
         checks = {f: _gate(captured[f], band) for f, band in targets.items()}
         report = {"reference_matches": identity == reference,
                   "distinct_observation": distinct, "checks": checks}
+        if roster_enabled:
+            expected_parent, expected_observation = roster[label]
+            report["frozen_capture_matches"] = parent_captures[label] == expected_parent
+            report["frozen_observation_matches"] = source == expected_observation
         reports[label] = report
-    ok = all(x["reference_matches"] and x["distinct_observation"] and
+    ok = all(x.get("frozen_capture_matches", True) and
+             x.get("frozen_observation_matches", True) and x["reference_matches"] and x["distinct_observation"] and
              all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
     result = {"reference_sha256": reference, "captures": reports}
     if delta_enabled:
@@ -268,7 +287,8 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     if passive_bound:
         passive = _check_passive_reference(
             plan["passive_reference"], cal["passive_reference"], trace["passive_reference"],
-            (plan_sha, calibration_sha, trace_sha, acq_cal, acq_trace))
+            (plan_sha, calibration_sha, trace_sha, acq_cal, acq_trace),
+            {"calibration": acq_cal, "trace": acq_trace})
         result["passive_reference"] = passive
         if passive["status"] != "PASS":
             return {**result, "status":"HOLD", "reason":"PASSIVE_REFERENCE_NOT_CERTIFIED"}
