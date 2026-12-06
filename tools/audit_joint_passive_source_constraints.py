@@ -6,6 +6,10 @@ boxes and signed receipt rows. Receipt bands intersect those boxes; there is
 no covariance model and no inference of independence between constrained
 primitives. The residual is an independently bounded additive error. All
 bounds are closed; a zero endpoint cannot certify a nonzero direction.
+The target can report a single observed value or a closed observed_bounds
+interval. In interval mode each observation value is independently possible
+with every allowed error and residual; a nominal midpoint is not observed
+evidence, and no statistical or physical dependence is inferred.
 An optional plan's family_fault_policy has max_faulty_families and
 receipt_families (each planned receipt digest maps to a declared family
 digest, or null for a protected row). It permits dropping every row from
@@ -165,7 +169,7 @@ def _fault_bounds(result, names, box, actual, objective, observed, residual, pol
         scored = [(_dot(objective, point), point) for point in points]
         lo, witness_lo = min(scored)
         hi, witness_hi = max(scored)
-        interval = (observed-hi-residual[1], observed-lo-residual[0])
+        interval = (observed[0]-hi-residual[1], observed[1]-lo-residual[0])
         budget(lo, hi, *interval)
         intervals.append(interval)
         branch["coupled_error_bounds"] = list(map(str, (lo, hi)))
@@ -258,9 +262,15 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
               if grouped else None)
 
     target = plan["target"]
-    _schema(target, "signed_row observed independent_residual_bounds")
+    has_observed_bounds = type(target) is dict and "observed_bounds" in target
+    _schema(target, "signed_row independent_residual_bounds "
+            + ("observed_bounds" if has_observed_bounds else "observed"))
     objective = _vector(target["signed_row"], dimension)
-    observed = number(target["observed"])
+    if has_observed_bounds:
+        observed = _interval(target["observed_bounds"])
+    else:
+        point = number(target["observed"])
+        observed = point, point
     residual_lo, residual_hi = _interval(target["independent_residual_bounds"])
     result = {"scope": "DECLARED_HARD_BOUNDS_ONLY", "plan_sha256": plan_sha,
               "receipt_sha256": receipt_sha, "context_sha256": context}
@@ -280,6 +290,8 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
                 "context_matches": observed_context == context, "missing": missing,
                 "unexpected": unexpected, "signed_row_mismatches": changed}
 
+    if has_observed_bounds:
+        result["observed_bounds"] = list(map(str, observed))
     if grouped:
         return _fault_bounds(result, names, box, actual, objective, observed,
                              (residual_lo, residual_hi), policy)
@@ -290,7 +302,7 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha):
     scored = [(_dot(objective, point), point) for point in points]
     lo, witness_lo = min(scored)
     hi, witness_hi = max(scored)
-    truth = observed-hi-residual_hi, observed-lo-residual_lo
+    truth = observed[0]-hi-residual_hi, observed[1]-lo-residual_lo
     budget(lo, hi, *truth)
     direction = ("POSITIVE" if truth[0] > 0 else
                  "NEGATIVE" if truth[1] < 0 else None)

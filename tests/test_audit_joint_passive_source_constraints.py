@@ -268,6 +268,42 @@ class JointPassiveAudit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must be true"):
                 run(revised, observed)
 
+    def test_observed_target_enclosure_not_nominal_point_controls_direction(self):
+        plan, receipt = case()
+        self.assertEqual(run(plan, receipt)["contrast_bounds"], ["1/16", "27/16"])
+        del plan["target"]["observed"]
+        plan["target"]["observed_bounds"] = ["13/16", 1]
+        got = run(plan, receipt)
+        self.assertEqual(got["status"], "HOLD")
+        self.assertEqual(got["contrast_bounds"], ["0", "29/16"])
+        self.assertEqual(got["observed_bounds"], ["13/16", "1"])
+        plan["target"]["observed"] = 1
+        with self.assertRaises(ValueError):
+            run(plan, receipt)
+        del plan["target"]["observed"]
+        plan["target"]["observed_bounds"] = [1, 0]
+        with self.assertRaisesRegex(ValueError, "reversed interval"):
+            run(plan, receipt)
+
+    def test_observation_enclosure_can_bridge_family_components(self):
+        plan, receipt = case()
+        plan["primitives"] = [{"name": "x", "bounds": [-2, 2]}]
+        plan["receipt_rows"] = {key: [1] for key in IDS}
+        plan["family_fault_policy"] = {"max_faulty_families": 1,
+            "receipt_families": dict(zip(IDS, (*FAMILIES[:2], None)))}
+        receipt["observations"] = {key: {"signed_row": [1], "bounds": band}
+            for key, band in zip(IDS, ([-2, -1], [1, 2], [-2, 2]))}
+        plan["target"] = {"signed_row": [1], "observed_bounds": [-1, 1],
+                          "independent_residual_bounds": [0, 0]}
+        out = run(plan, receipt)
+        self.assertEqual(out["contrast_components"], [["-3", "3"]])
+        self.assertEqual(out["reason"], "ZERO_NOT_EXCLUDED")
+        bounds = [branch["contrast_bounds"] for branch in out["family_fault_evidence"]["drop_sets"]]
+        self.assertCountEqual(bounds, [["-3", "0"], ["0", "3"]])
+        plan["target"]["observed_bounds"] = ["-7/8", "7/8"]
+        self.assertEqual(run(plan, receipt)["contrast_components"],
+                         [["-23/8", "-1/8"], ["1/8", "23/8"]])
+
     def test_cli_verifies_both_files_and_uses_distinct_exit_codes(self):
         p, r = case()
         cli = Path(audit.__file__)
