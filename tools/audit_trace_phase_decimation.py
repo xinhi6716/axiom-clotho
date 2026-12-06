@@ -11,6 +11,11 @@ within each recorded subset; the gap cap is a declared interpolation policy.
 An optional frozen voltage-turn policy also withholds path scores when thinning
 removes every recorded sample of an observed reversal (including flat extrema).
 Preserving voltage turns does not imply current or hidden analog fidelity.
+An optional frozen list of required interior record ordinals prevents scoring
+a chord that skips a declared path boundary even in a monotone sweep. Ordinals
+are one-based CSV data-record positions, not physical line numbers or triggers.
+External evidence is required to map a real event to a record; no samples are
+added and no acquisition, continuity, or waveform claim follows.
 Optional frozen report_local_area_distortion compares each retained chord with
 the recorded path between the same endpoints. The sum and maximum of absolute
 chord errors diagnose cross-chord cancellation even when net error is zero.
@@ -95,7 +100,8 @@ def _turn_runs(rows):
 
 
 def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_turns=False,
-          report_local_area_distortion=False, report_local_area_variation=False):
+          report_local_area_distortion=False, report_local_area_variation=False,
+          required_path_record_ordinals=None):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -116,8 +122,15 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected boolean local-area-distortion policy")
     if type(report_local_area_variation) is not bool:
         raise ValueError("expected boolean local-area-variation policy")
+    anchors = required_path_record_ordinals
+    if anchors is not None:
+        if (type(anchors) is not list or not 1 <= len(anchors) <= len(rows) - 2
+                or any(type(x) is not int or not 2 <= x < len(rows) for x in anchors)
+                or len(set(anchors)) != len(anchors)):
+            raise ValueError("expected distinct one-based interior data-record ordinals")
+        anchors = sorted(anchors)
     turns = list(_turn_runs(rows)) if require_recorded_voltage_turns else []
-    qualify = cap is not None or require_recorded_voltage_turns
+    qualify = cap is not None or require_recorded_voltage_turns or anchors is not None
     full_gap = _gap(rows) if cap is not None else None
     full_supported = cap is None or full_gap <= cap
     if full_supported:
@@ -139,6 +152,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         phases, signed_delta, area_scaled, peak_fraction = [], [], [], []
         local_sums, local_maxima = [], []
         variation_sums, variation_maxima = [], []
+        anchors_retained = [0] * k
+        if anchors is not None:
+            for ordinal in anchors:
+                anchors_retained[(ordinal - 1) % k] += 1
         for phase in range(k):
             # Include only interior positions here, preserving both original endpoints once.
             first = phase if phase else k
@@ -147,9 +164,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             retained_gap = _gap(retained) if cap is not None else None
             # The first index congruent to phase on each inclusive run suffices.
             missed = sum(start + (phase - start) % k > stop for start, stop in turns)
+            missed_anchors = len(anchors) - anchors_retained[phase] if anchors is not None else 0
             support = ("HELD_SOURCE_GAP" if not full_supported else
                        "HELD_THINNED_GAP" if cap is not None and retained_gap > cap else
-                       "HELD_MISSING_RECORDED_VOLTAGE_TURN" if missed else "QUALIFIED")
+                       "HELD_MISSING_RECORDED_VOLTAGE_TURN" if missed else
+                       "HELD_MISSING_REQUIRED_PATH_RECORD" if missed_anchors else "QUALIFIED")
             supported = support == "QUALIFIED"
             norm = delta = thin_area = local_sum = local_max = variation_sum = variation_max = None
             if supported:
@@ -187,6 +206,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            **({"largest_retained_gap_s": str(retained_gap)} if cap is not None else {}),
                            **({"missed_recorded_voltage_turns": missed}
                               if require_recorded_voltage_turns else {}),
+                           **({"missed_required_path_records": missed_anchors}
+                              if anchors is not None else {}),
                            **({"absolute_chord_area_error_sum_A_V": str(local_sum) if supported else None,
                                "absolute_chord_area_error_max_A_V": str(local_max) if supported else None}
                               if report_local_area_distortion else {}),
@@ -218,6 +239,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                         if cap is not None else {}),
                      **({"recorded_voltage_turn_runs": len(turns)}
                         if require_recorded_voltage_turns else {}),
+                     **({"required_path_record_ordinals": anchors} if anchors is not None else {}),
                      **({"integral_support": "QUALIFIED" if full_supported else "HELD_SOURCE_GAP"}
                         if qualify else {})},
             "factors": reports}
@@ -244,16 +266,19 @@ def main():
         turns_key = "require_recorded_voltage_turns"
         local_key = "report_local_area_distortion"
         variation_key = "report_local_area_variation"
+        anchors_key = "required_path_record_ordinals"
+        optional = {gap_key, turns_key, local_key, variation_key, anchors_key}
         if (type(plan) is not dict
-                or not required <= plan.keys() <= required | {gap_key, turns_key, local_key, variation_key}
-                or (gap_key in plan and plan[gap_key] is None)):
+                or not required <= plan.keys() <= required | optional
+                or any(key in plan and plan[key] is None for key in (gap_key, anchors_key))):
             raise ValueError("expected frozen factors, trace_sha256 and optional path policies")
         if plan["trace_sha256"] != args.expected_trace_sha256:
             raise ValueError("frozen plan references different trace bytes")
         result = audit(data, plan["factors"], max_observed_gap_s=plan.get(gap_key),
                        require_recorded_voltage_turns=plan.get(turns_key, False),
                        report_local_area_distortion=plan.get(local_key, False),
-                       report_local_area_variation=plan.get(variation_key, False))
+                       report_local_area_variation=plan.get(variation_key, False),
+                       required_path_record_ordinals=plan.get(anchors_key))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,

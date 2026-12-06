@@ -200,6 +200,48 @@ class TracePhaseDecimation(unittest.TestCase):
                     self.assertEqual(f[f"absolute_chord_term_sum_error_{mode}_A_V_range"],
                                      {"min": str(min(distribution)), "max": str(max(distribution))})
 
+    def test_declared_path_boundary_not_inferred_from_gap_turn_or_area(self):
+        raw = trace(range(5), [0, 1, 2, 3, 4])
+        options = dict(max_observed_gap_s="2", require_recorded_voltage_turns=True,
+                       report_local_area_distortion=True, report_local_area_variation=True)
+        base = audit(raw, [2], **options)["factors"][0]
+        self.assertEqual([p["area_minus_full_A_V"] for p in base["phases"]], ["0", "0"])
+        out = audit(raw, [2], required_path_record_ordinals=[3], **options)
+        self.assertEqual(out["full"]["required_path_record_ordinals"], [3])
+        f = out["factors"][0]
+        kept, held = f["phases"]
+        self.assertEqual((f["integral_qualified_phases"], f["total_phases"]), (1, 2))
+        self.assertEqual((kept["missed_required_path_records"], held["missed_required_path_records"]),
+                         (0, 1))
+        self.assertEqual(held["integral_support"], "HELD_MISSING_REQUIRED_PATH_RECORD")
+        for key in ("area_A_V", "area_minus_full_A_V", "normalized_absolute_area_error",
+                    "absolute_chord_area_error_sum_A_V", "absolute_chord_term_sum_error_sum_A_V"):
+            self.assertIsNone(held[key])
+        self.assertEqual([p["peak_A"] for p in f["phases"]], [p["peak_A"] for p in base["phases"]])
+        infeasible = audit(raw, [2], required_path_record_ordinals=[3, 2], **options)["factors"][0]
+        self.assertEqual((infeasible["integral_qualified_phases"], infeasible["total_phases"]), (0, 2))
+        self.assertIsNone(infeasible["area_minus_full_A_V_range"])
+        for bad in ([], [1], [5], [6], [True], [2, 2], [2.0], "2"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "interior data-record"):
+                audit(raw, [2], required_path_record_ordinals=bad)
+
+    def test_path_ordinals_against_explicit_retained_record_oracle(self):
+        for n in range(4, 10):
+            raw = trace(range(n), [2] * n)
+            for subset in itertools.product((False, True), repeat=n-2):
+                ordinals = {j for j, keep in enumerate(subset, 2) if keep}
+                if not ordinals:
+                    continue
+                out = audit(raw, list(range(2, n-1)),
+                            required_path_record_ordinals=sorted(ordinals))
+                for factor in out["factors"]:
+                    for phase in factor["phases"]:
+                        retained = {1, n} | set(range(phase["phase"]+1, n, factor["factor"]))
+                        missed = len(ordinals - retained)
+                        self.assertEqual(phase["missed_required_path_records"], missed)
+                        self.assertEqual(phase["area_A_V"] is None, missed > 0)
+                        self.assertEqual(phase["peak_A"], "2")
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),
@@ -239,7 +281,12 @@ class TracePhaseDecimation(unittest.TestCase):
             self.assertEqual(variation.returncode, 0, variation.stderr)
             self.assertIn("absolute_chord_term_sum_error_sum_A_V",
                           json.loads(variation.stdout)["factors"][0]["phases"][0])
+            anchor = run(tr_pin, required_path_record_ordinals=[3])
+            self.assertEqual(anchor.returncode, 0, anchor.stderr)
+            self.assertEqual(json.loads(anchor.stdout)["full"]["required_path_record_ordinals"], [3])
             for bad in (run("0" * 64), run(tr_pin, mutate=True),
+                        run(tr_pin, required_path_record_ordinals=None),
+                        run(tr_pin, mutate=True, required_path_record_ordinals=[3]),
                         run(tr_pin, require_recorded_voltage_turns=None),
                         run(tr_pin, report_local_area_distortion=None),
                         run(tr_pin, report_local_area_variation=1)):
