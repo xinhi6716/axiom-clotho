@@ -18,7 +18,10 @@ Optionally pin a separately preserved point ledger with JSON rows
 [{"call_id":"...", "axis_id":"...", "native_index": i}]. Each index
 must occur exactly once per retrieved call in that call's declared span.
 Preserve returned indices, never regenerate them from requested ranges or
-row order. Across distinct calls repeated requests may intentionally overlap.
+row order. A missing, duplicate, wrong-axis, or out-of-span point quarantines
+its entire call from verified clipping and required-range coverage. Across
+distinct calls repeated requests may intentionally overlap; independent
+consistent calls still contribute coverage.
 A separately pinned native-status ledger can use {"results": [{"call_id":
 "...", "axis_id": "...", "outcome": "OK"}]}. A verified adapter preserves
 and classifies the actual status: OK, RANGE_CLIPPED, ERROR, or OTHER_WARNING.
@@ -228,6 +231,16 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     status_mismatches = []
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
         ledger = _read_native_status(_pinned(native_status_ledger,native_status_ledger_sha256))
+    details = {}
+    has_points = point_ledger is not None or point_ledger_sha256 is not None
+    inconsistent_points = set()
+    if has_points:
+        points = _read_points(_pinned(point_ledger,point_ledger_sha256))
+        details = _reconcile_points(points,observed)
+        inconsistent_points.update(details["missing_point_ranges_by_call"])
+        for key in ("duplicate_points_within_call", "point_axis_mismatches",
+                    "points_outside_retrieved_span"):
+            inconsistent_points.update(row[0] for row in details[key])
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -245,7 +258,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
         elif status == "FAILED":
             failed.append(call)
-        elif compatible_status:
+        elif compatible_status and call not in inconsistent_points:
             if expected < requested:
                 clipped.append([call,requested,actual])
             delivered[axis].append((begin,begin+actual))
@@ -254,18 +267,15 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         missing_intervals = _uncovered(required,delivered[axis])
         if missing_intervals:
             gaps[axis]=missing_intervals
-    details = {}
     scope = "PINNED_WGFMU_DECLARED_RETRIEVAL_RESPONSE_SPANS_ONLY"
-    if point_ledger is not None or point_ledger_sha256 is not None:
-        points = _read_points(_pinned(point_ledger,point_ledger_sha256))
-        details = _reconcile_points(points,observed)
+    if has_points:
         scope = "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_POINT_LABELS_ONLY"
     if ledger is not None:
         details.update(missing_native_status_calls=sorted(requests.keys()-ledger.keys()),
                        unexpected_native_status_calls=sorted(ledger.keys()-requests.keys()),
                        native_status_mismatches=status_mismatches)
         scope = ("PINNED_WGFMU_RETRIEVAL_STATUS_AND_POINT_LABELS_ONLY"
-                 if point_ledger is not None else "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_STATUS_ONLY")
+                 if has_points else "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_STATUS_ONLY")
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,

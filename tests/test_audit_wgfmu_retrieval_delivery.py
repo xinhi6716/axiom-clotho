@@ -111,6 +111,8 @@ class TestRetrievalDelivery(unittest.TestCase):
         self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[0,4]],"tail":[[4,8]]})
         self.assertEqual(len(out["points_outside_retrieved_span"]),8)
         self.assertFalse(out["duplicate_points_within_call"])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,8]]})
+        self.assertFalse(out["verified_clipping"])
 
     def test_duplicate_counts_and_wrong_axis_do_not_cover_or_hide_missing_labels(self):
         q=points()
@@ -123,7 +125,45 @@ class TestRetrievalDelivery(unittest.TestCase):
         self.assertEqual(out["point_axis_mismatches"],[["tail","ch1:AVERAGED",6]])
         self.assertEqual(out["unexpected_point_calls"],["unlisted"])
         self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[2,3]],"tail":[[5,7]]})
-        self.assertFalse(out["uncovered_required_ranges"])
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,8]]})
+        self.assertFalse(out["verified_clipping"])
+
+    def test_declared_point_failures_exclude_only_their_call(self):
+        p,r=plan(),receipt()
+        p["requests"][0]["requested_rows"]=5
+        r["responses"][1]["returned_rows"]=5
+        first_indices=set(range(5))
+        tail_indices=set(range(4,8))
+        mutations=(None, "missing", "duplicate", "axis", "outside")
+        for first_fault, tail_fault, orphan in product(mutations,mutations,(False,True)):
+            rows=[]
+            expected=set()
+            for call,indices,fault in (("first",first_indices,first_fault),
+                                       ("tail",tail_indices,tail_fault)):
+                call_rows=[{"call_id":call,"axis_id":"ch1:RAW","native_index":i}
+                           for i in sorted(indices)]
+                if fault == "missing":
+                    call_rows.pop()
+                elif fault == "duplicate":
+                    call_rows.append(dict(call_rows[-1]))
+                elif fault == "axis":
+                    call_rows.append(dict(call_rows[-1],axis_id="ch1:AVERAGED"))
+                elif fault == "outside":
+                    call_rows.append(dict(call_rows[-1],native_index=8))
+                else:
+                    expected |= indices
+                rows.extend(call_rows)
+            if orphan:
+                rows.append({"call_id":"unlisted","axis_id":"ch1:RAW","native_index":0})
+            with self.subTest(first=first_fault,tail=tail_fault,orphan=orphan):
+                out=run(p,r,{"rows":rows},native())
+                gaps=out["uncovered_required_ranges"].get("ch1:RAW",[])
+                self.assertEqual(set().union(*(set(range(*x)) for x in gaps)),
+                                 set(range(8))-expected)
+                self.assertEqual(out["verified_clipping"],
+                                 [] if tail_fault else [["tail",8,4]])
+                self.assertEqual(out["status"],
+                                 "HOLD" if first_fault or tail_fault or orphan else "PASS")
 
     def test_overlapping_requests_are_not_duplicate_rows_within_a_request(self):
         p,r,q=plan(),receipt(),points()
@@ -147,6 +187,7 @@ class TestRetrievalDelivery(unittest.TestCase):
         out=run(p,r,{"rows":[]})
         self.assertEqual(out["status"],"HOLD")
         self.assertEqual(out["missing_point_ranges_by_call"],{"first":[[0,n]]})
+        self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[0,n]]})
 
     def test_live_point_ledger_requires_verified_bytes_and_exact_rows(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
