@@ -57,6 +57,14 @@ from the plan's call_id, response range or file position. One attempt token
 cannot account for distinct planned calls, even when their ranges overlap.
 Conflicting tokens or reused tokens quarantine implicated calls. This proves
 declared attempt-lineage consistency, not unique actual executions.
+An attempt-bound plan may require_invoked_request=true. The native-status
+ledger then must preserve invoked_request with the actual first_index
+and requested_rows passed on entry to that invocation, before any native
+output can replace the count. Do not reconstruct invocation arguments
+from the plan, response span or clipped length: different requested counts
+can produce identical clipped point bytes and status. Missing or mismatched
+arguments withhold the implicated call, not independently verified calls.
+This checks the declared entry-argument evidence, not an ABI or hardware call.
 A plan with require_axis_source_binding=true additionally freezes a distinct
 axis_source_sha256 per axis: a digest of an independently defined acquisition
 stream descriptor (capture/trace/physical channel and returned quantity).
@@ -138,7 +146,8 @@ def _pinned(raw, digest):
 
 def _read_plan(payload):
     flags = {"require_axis_availability", "require_call_evidence", "require_point_ordinals",
-             "require_attempt_identity", "require_axis_source_binding", "require_point_record_bytes"}
+             "require_attempt_identity", "require_axis_source_binding", "require_point_record_bytes",
+             "require_invoked_request"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
     context_field = "acquisition_context_sha256"
     has_context = type(payload) is dict and context_field in payload
@@ -158,6 +167,8 @@ def _read_plan(payload):
         raise ValueError("point ordinals need frozen call evidence")
     if "require_attempt_identity" in declared and not has_context:
         raise ValueError("attempt identity needs a frozen acquisition context")
+    if "require_invoked_request" in declared and "require_attempt_identity" not in declared:
+        raise ValueError("invoked request needs strict attempt identity")
     source_bound = "require_axis_source_binding" in declared
     if source_bound and "require_attempt_identity" not in declared:
         raise ValueError("axis source binding needs strict attempt identity")
@@ -362,18 +373,26 @@ def _reconcile_points(points, observed):
             "points_outside_retrieved_span":outside}
 
 
-def _read_native_status(payload):
+def _read_native_status(payload, needs_invoked_request=False):
     _object(payload, {"results"}, "native status ledger")
     out = {}
     for row in _sequence(payload["results"], "native result"):
-        _object(row, {"call_id", "axis_id", "outcome"}, "native result")
+        has_invocation = needs_invoked_request and type(row) is dict and "invoked_request" in row
+        _object(row, {"call_id", "axis_id", "outcome"} |
+                ({"invoked_request"} if has_invocation else set()), "native result")
+        invocation = None
+        if has_invocation:
+            args = row["invoked_request"]
+            _object(args, {"first_index", "requested_rows"}, "invoked request")
+            invocation = [_int(args["first_index"], 0, MAX_BOUND-1),
+                          _int(args["requested_rows"], 1, MAX_BOUND)]
         call, axis = _id(row["call_id"]), _id(row["axis_id"])
         outcome = row["outcome"]
         if call in out:
             raise ValueError("duplicate native call status")
         if type(outcome) is not str or outcome not in ("OK","RANGE_CLIPPED","ERROR","OTHER_WARNING"):
             raise ValueError("unknown native call status classification")
-        out[call] = axis, outcome
+        out[call] = axis, outcome, invocation
     return out
 
 
@@ -499,8 +518,11 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     failed, mismatched, clipped = [], [], []
     ledger = None
     status_mismatches = []
+    invocation_mismatches = []
+    needs_invoked_request = "require_invoked_request" in declared
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
-        ledger = _read_native_status(evidence(native_status_ledger,native_status_ledger_sha256,"native_status"))
+        ledger = _read_native_status(evidence(native_status_ledger,native_status_ledger_sha256,"native_status"),
+                                     needs_invoked_request)
     details = {}
     if manifest_pin is not None:
         details["missing_required_point_manifest"] = point_manifest is None
@@ -572,12 +594,15 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         actual_axis,actual_begin,actual,status = observed[call]
         compatible_status = ledger is None
         if ledger is not None and call in ledger:
-            actual_native_axis, actual_outcome = ledger[call]
+            actual_native_axis, actual_outcome, invocation = ledger[call]
             expected_outcome = ("ERROR" if status=="FAILED" else
                                 "RANGE_CLIPPED" if expected<requested else "OK")
             compatible_status = actual_native_axis == axis and actual_outcome==expected_outcome
             if not compatible_status:
                 status_mismatches.append([call,axis,expected_outcome,actual_native_axis,actual_outcome])
+            if needs_invoked_request and invocation != [begin, requested]:
+                invocation_mismatches.append([call, [begin, requested], invocation])
+                compatible_status = False
         if axis != actual_axis or (status == "RETRIEVED" and
                 (begin != actual_begin or expected != actual)):
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
@@ -614,6 +639,9 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ACQUISITION_AND_PLAN_BINDING_ONLY"
     if needs_attempt:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ATTEMPT_IDENTITY_ONLY"
+    if needs_invoked_request:
+        details["native_invoked_request_mismatches"] = invocation_mismatches
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_INVOCATION_ARGUMENTS_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
     if needs_record_bytes:

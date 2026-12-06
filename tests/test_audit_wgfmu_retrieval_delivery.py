@@ -474,6 +474,62 @@ class TestRetrievalDelivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "record bytes need a frozen point manifest"):
             run(p, r, q, n)
 
+    def test_clipped_bytes_and_status_cannot_attest_native_entry_count(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        context, source, axis = "a"*64, "b"*64, "ch1:RAW"
+        p.update(require_axis_source_binding=True, require_attempt_identity=True,
+                 require_call_evidence=True, require_point_record_bytes=True,
+                 acquisition_context_sha256=context)
+        p["axes"][0]["axis_source_sha256"] = source
+        p["requests"][1]["requested_rows"] = 100
+        manifest = {"acquisition_context_sha256": context, "rows": []}
+        for i, row in enumerate(q["rows"]):
+            body = bytes((i, 250, 0))
+            row["record_bytes_b64"] = b64encode(body).decode()
+            manifest["rows"].append({"native_index": i, "axis_id": axis,
+                                     "axis_source_sha256": source,
+                                     "record_sha256": sha256(body).hexdigest()})
+        p["point_manifest_sha256"] = sha256(json.dumps(manifest).encode()).hexdigest()
+
+        def bind():
+            pin = sha256(json.dumps(p).encode()).hexdigest()
+            for obj, field in ((r, "responses"), (q, "rows"), (n, "results")):
+                obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+                for row in obj[field]:
+                    row.update(axis_source_sha256=source, attempt_id="call:" + row["call_id"])
+
+        bind()
+        # If the adapter actually requested 5 rather than 100, the return
+        # span, clipping status, and all four returned bytes are unchanged.
+        legacy = run(p, r, q, n, manifest=manifest)
+        self.assertEqual(legacy["status"], "PASS")
+        self.assertEqual(legacy["verified_clipping"], [["tail", 100, 4]])
+        p["require_invoked_request"] = True
+        bind()
+        n["results"][1]["invoked_request"] = {"first_index": 0, "requested_rows": 4}
+        for actual in (None, [4, 5], [4, 8], [3, 100], [4, 4], [4, 100]):
+            with self.subTest(actual=actual):
+                if actual is None:
+                    n["results"][0].pop("invoked_request", None)
+                else:
+                    n["results"][0]["invoked_request"] = dict(zip(("first_index", "requested_rows"),
+                                                                   actual))
+                out = run(p, r, q, n, manifest=manifest)
+                good = actual == [4, 100]
+                self.assertEqual(out["status"], "PASS" if good else "HOLD")
+                self.assertEqual(out["native_invoked_request_mismatches"],
+                                 [] if good else [["tail", [4, 100], actual]])
+                self.assertEqual(out["native_status_mismatches"], [])
+                self.assertEqual(out["point_record_mismatches"], [])
+                self.assertEqual(out["uncovered_required_ranges"], {} if good else {axis: [[4, 8]]})
+                self.assertEqual(out["verified_clipping"], [["tail",100,4]] if good else [])
+
+    def test_invoked_request_opt_in_needs_attempt_binding(self):
+        p = plan()
+        p["require_invoked_request"] = True
+        with self.assertRaisesRegex(ValueError, "invoked request needs strict attempt identity"):
+            run(p, receipt(), points(), native())
+
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
         p, r = plan(), receipt()
