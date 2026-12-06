@@ -80,6 +80,35 @@ class LateContrast(unittest.TestCase):
                                 self.assertEqual(delta(x, y), bound)
                                 self.assertEqual(wit["total_success"], a+b+x+y)
 
+    def test_signed_differential_requires_qualification_and_keeps_individual_bounds(self):
+        data = fixture(2, 3, 0, 0, 2, 3, None)
+        pair = data["paired_counters"] = dict(
+            **SCOPE, source_id="paired-counters", independently_certified=True,
+            subtotal_stratum_id="early-pass",
+            a_subtotal=dict(reported=0, error_lower=-1, error_upper=1),
+            combined_total=dict(reported=2, error_lower=-2, error_upper=2),
+        )
+        self.assertIsNone(tool.audit(data)["direction"])
+        pair["differential_error"] = dict(
+            qualification_id="qualified-subset", error_lower=-1, error_upper=1)
+        self.assertEqual(tool.audit(data)["contrast_bounds"],
+                         {"lower_inclusive": "-1", "upper_inclusive": "1/6"})
+        pair["differential_error"]["error_upper"] = 0
+        out = tool.audit(data)
+        self.assertEqual(out["direction"], "B_GREATER")
+        self.assertEqual(out["contrast_bounds"],
+                         {"lower_inclusive": "-1", "upper_inclusive": "-1/6"})
+        self.assertEqual(out["feasible_stratum_success"], [[0, 1], [2, 3]])
+        self.assertEqual(out["endpoint_witnesses"]["upper"],
+                         {"missing_success": [1, 2], "total_success": 3})
+        pair["combined_total"].update(error_lower=2, error_upper=2)
+        with self.assertRaisesRegex(ValueError, "counts conflict"):
+            tool.audit(data)
+        pair["differential_error"]["qualification_id"] = "paired-counters"
+        with self.assertRaisesRegex(ValueError, "distinct qualification"):
+            tool.audit(data)
+
+
     def test_bad_scope_independence_counts_and_order(self):
         for name in SCOPE:
             data = fixture()

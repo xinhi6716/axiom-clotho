@@ -7,7 +7,10 @@ count, observed successes and missing binary outcomes; the remainder must
 be observed failures. An optional independently certified total success
 interval must be inclusive, use the identical roster and outcome scope, and
 come from a distinct evidence source. These declarations are checked for
-internal consistency, not authenticated. The tool does not infer outcomes
+internal consistency, not authenticated. As an alternative, paired counters
+may certify an A subtotal and combined total with signed report-minus-truth
+errors. An optional separately qualified bound on their error difference
+constrains B, without replacing either individual bound. The tool does not infer outcomes
 that are physically undefined, continuous retention, or causal effects.
 """
 
@@ -64,10 +67,76 @@ def _strip_receipt(receipt):
     return strata
 
 
+def _paired_bounds(pair, obs, strata):
+    required = (*SCOPE, "source_id", "independently_certified", "subtotal_stratum_id",
+                "a_subtotal", "combined_total")
+    if type(pair) is not dict:
+        raise ValueError("expected paired counter object")
+    _fields(pair, (*required, "differential_error") if "differential_error" in pair else required)
+    if any(_identity(pair[key]) != obs[key] for key in SCOPE):
+        raise ValueError("paired counters must match the frozen outcome and cohort")
+    source = _identity(pair["source_id"])
+    if source == obs["observation_source_id"] or pair["independently_certified"] is not True:
+        raise ValueError("paired counters must declare evidence independent of observation")
+    if _identity(pair["subtotal_stratum_id"]) != strata[0]["stratum_id"]:
+        raise ValueError("subtotal must correspond to the first frozen stratum")
+
+    def counter(entry, n):
+        _fields(entry, ("reported", "error_lower", "error_upper"))
+        report = _count(entry["reported"], 0, n)
+        lower = _count(entry["error_lower"], -n, n)
+        upper = _count(entry["error_upper"], lower, n)
+        return report, report-upper, report-lower
+
+    (na, nb) = (s["enrolled"] for s in strata)
+    ra, al, ah = counter(pair["a_subtotal"], na)
+    rt, tl, th = counter(pair["combined_total"], na+nb)
+    a, b = (s["observed_success"] for s in strata)
+    al, ah = max(a, al), min(a+strata[0]["missing"], ah)
+    bl, bh = b, b+strata[1]["missing"]
+    qualification = None
+    if "differential_error" in pair:
+        diff = pair["differential_error"]
+        _fields(diff, ("qualification_id", "error_lower", "error_upper"))
+        qualification = _identity(diff["qualification_id"])
+        if qualification in (source, obs["observation_source_id"]):
+            raise ValueError("differential bound requires distinct qualification evidence")
+        cap = 2*na+nb
+        dl = _count(diff["error_lower"], -cap, cap)
+        dh = _count(diff["error_upper"], dl, cap)
+        # (R_T - (A+B)) - (R_A - A) = R_T - R_A - B.
+        bl, bh = max(bl, rt-ra-dh), min(bh, rt-ra-dl)
+
+    if al > ah or bl > bh or max(tl, al+bl) > min(th, ah+bh):
+        raise ValueError("counts conflict: no compatible paired counters")
+    at_min, at_max = max(al, tl-bh), min(ah, th-bl)
+    bt_min, bt_max = max(bl, tl-ah), min(bh, th-al)
+    # Increasing B cannot increase the largest feasible A (and decreasing B
+    # cannot decrease the smallest feasible A). So each extremum occurs at
+    # a B projection endpoint, with its feasible extreme A.
+    low_pair = max(al, tl-bt_max), bt_max
+    high_pair = min(ah, th-bt_min), bt_min
+
+    def witness(point):
+        x, y = point
+        return (Fraction(x, na)-Fraction(y, nb),
+                {"missing_success": [x-a, y-b], "total_success": x+y})
+
+    lower, lw = witness(low_pair)
+    upper, uw = witness(high_pair)
+    return dict(paired_counter_source_id=source, differential_qualification_id=qualification,
+                feasible_total_success=[max(tl, al+bl), min(th, ah+bh)],
+                feasible_stratum_success=[[at_min, at_max], [bt_min, bt_max]],
+                contrast_bounds={"lower_inclusive": str(lower), "upper_inclusive": str(upper)},
+                direction="A_GREATER" if lower > 0 else "B_GREATER" if upper < 0 else None,
+                endpoint_witnesses={"lower": lw, "upper": uw})
+
+
 def audit(data):
     """Return sharp exact extrema, endpoint witnesses, and strict direction."""
-    if type(data) is not dict or set(data) not in ({"observed"}, {"observed", "aggregate"}):
-        raise ValueError("expected observed and optional aggregate receipts")
+    if type(data) is not dict or set(data) not in ({"observed"}, {"observed", "aggregate"},
+                                                          {"observed", "paired_counters"}):
+        raise ValueError("expected observed with at most one aggregate or paired counter receipt")
     obs = data["observed"]
     strata = _strip_receipt(obs)
     (na, a, p), (nb, b, q) = [
@@ -77,6 +146,9 @@ def audit(data):
     result = {"scope": {key: obs[key] for key in SCOPE},
               "stratum_order": [s["stratum_id"] for s in strata],
               "enrolled": [na, nb], "aggregate_source_id": None}
+    if "paired_counters" in data:
+        result.update(_paired_bounds(data["paired_counters"], obs, strata))
+        return result
     if "aggregate" in data:
         ag = data["aggregate"]
         _fields(ag, (*SCOPE, "source_id", "independently_certified",
