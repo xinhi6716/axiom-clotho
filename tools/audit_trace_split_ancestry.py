@@ -12,6 +12,12 @@ exactly one owning split for each root, including unscored roots. Every
 scored descendant must be in that root's split. This strict partition
 contract is not for intentionally shared references or proof that root
 origin labels are physically correct.
+
+Optional independently pinned root_trace_id,root_sha256 CSV covers all
+declared roots. Distinct logical roots whose declared content digests
+agree may still leak via different scored descendants. This compares
+declared content identities only; it does not open root data or detect
+different renditions of the same measurement.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -30,6 +36,7 @@ else:
 SPLIT_HEADER = ["split", "trace_id"]
 GRAPH_HEADER = ["trace_id", "parent_trace_id"]
 ORIGIN_HEADER = ["root_trace_id", "origin_split"]
+DIGEST_HEADER = ["root_trace_id", "root_sha256"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -75,9 +82,36 @@ def _check_root_origins(roots, witnesses, raw, pin):
             "declared_root_origin_partition_holds": not (missing or unexpected or violations)}
 
 
-def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None):
+def _check_root_digests(roots, witnesses, raw, pin):
+    digests = {}
+    for root, digest in _rows(raw, pin, DIGEST_HEADER, NODE_CAP):
+        if not valid_key(root) or not HEX.fullmatch(digest) or root in digests:
+            raise ValueError("invalid root/digest or repeated root digest declaration")
+        digests[root] = digest
+    missing = sorted(set(roots) - digests.keys())
+    unexpected = sorted(digests.keys() - set(roots))
+    groups = defaultdict(dict)
+    for i, roles in sorted(witnesses.items()):
+        root = roots[i]
+        if root in digests:
+            groups[digests[root]][root] = dict(sorted(roles.items()))
+    aliases = [
+        {"root_sha256": digest, "witness_trace_by_root_and_split": members}
+        for digest, members in sorted(groups.items())
+        if len(members) > 1 and len({role for roles in members.values() for role in roles}) > 1
+    ]
+    return {"root_digest_manifest_sha256": pin, "root_digests_complete": not (missing or unexpected),
+            "root_digest_missing_roots": missing, "root_digest_unexpected_roots": unexpected,
+            "cross_split_root_digest_aliases": aliases,
+            "declared_root_digest_partition_holds": not (missing or unexpected or aliases)}
+
+
+def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
+          digest_raw=None, digest_pin=None):
     if (origin_raw is None) != (origin_pin is None):
         raise ValueError("root origin manifest and SHA-256 are required together")
+    if (digest_raw is None) != (digest_pin is None):
+        raise ValueError("root digest manifest and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -149,8 +183,14 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
     }
     if origin_raw is not None:
         report.update(_check_root_origins(roots, witnesses, origin_raw, origin_pin))
-        report["declared_ancestry_ready"] = (report["declared_ancestry_disjoint"]
-                                             and report["declared_root_origin_partition_holds"])
+    if digest_raw is not None:
+        report.update(_check_root_digests(roots, witnesses, digest_raw, digest_pin))
+    if origin_raw is not None or digest_raw is not None:
+        report["declared_ancestry_ready"] = (
+            report["declared_ancestry_disjoint"]
+            and report.get("declared_root_origin_partition_holds", True)
+            and report.get("declared_root_digest_partition_holds", True)
+        )
     return report
 
 
@@ -161,12 +201,16 @@ def main(argv=None):
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--root-origins", type=Path)
     parser.add_argument("--root-origins-sha256")
+    parser.add_argument("--root-digests", type=Path)
+    parser.add_argument("--root-digests-sha256")
     args = parser.parse_args(argv)
     try:
         origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
+        digest_raw = None if args.root_digests is None else read_bounded(args.root_digests)
         report = audit(read_bounded(args.splits), args.splits_sha256,
                        read_bounded(args.ancestry), args.ancestry_sha256,
-                       origin_raw=origin_raw, origin_pin=args.root_origins_sha256)
+                       origin_raw=origin_raw, origin_pin=args.root_origins_sha256,
+                       digest_raw=digest_raw, digest_pin=args.root_digests_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))
