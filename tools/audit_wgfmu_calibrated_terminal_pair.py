@@ -33,6 +33,10 @@ error cancellation nor dependence between declared enclosures. An optional
 frozen observation roster pins both original-capture and passive-observation
 identities by role to detect substituted or swapped passive references even
 when both have valid and distinct declarations. It does not attest bytes.
+An optional timing gate additionally requires those rostered observations
+to be definitely within their role-specific signed capture-minus-observation
+windows on the same declared transfer clock. A distant or ambiguously
+timed control cannot establish local transfer even if its bands agree.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -167,14 +171,17 @@ def _check_regime(expected, cal, trace):
             "expected":expected, "mismatched_fields":mismatches}
 
 
-def _check_passive_reference(policy, cal, trace, used_sources, parent_captures):
+def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
+                             transfer, parent_times):
     base_fields = "reference_sha256 target_current_a target_voltage_v"
     delta_fields = {f: f"target_trace_minus_calibration_{f}"
                     for f in ("current_a", "voltage_v")}
     delta_enabled = type(policy) is dict and any(k in policy for k in delta_fields.values())
     roster_enabled = type(policy) is dict and "observation_roster" in policy
+    timing_enabled = type(policy) is dict and "observation_timing" in policy
     _schema(policy, base_fields + (" " + " ".join(delta_fields.values()) if delta_enabled else "")
-            + (" observation_roster" if roster_enabled else ""))
+            + (" observation_roster" if roster_enabled else "")
+            + (" observation_timing" if timing_enabled else ""))
     roster = {}
     if roster_enabled:
         declared = policy["observation_roster"]
@@ -184,13 +191,31 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures):
             roster[label] = tuple(_digest(entry[k]) for k in ("capture_sha256", "observation_sha256"))
         if len({digest for pair in roster.values() for digest in pair}) != 4:
             raise ValueError("passive observation roster requires four distinct identities")
+    timing_targets = {}
+    if timing_enabled:
+        if transfer is None or not roster_enabled:
+            raise ValueError("passive observation timing requires a frozen roster and transfer clock")
+        timing = policy["observation_timing"]
+        _schema(timing, "calibration_capture_minus_observation_s trace_capture_minus_observation_s")
+        for label in ("calibration", "trace"):
+            timing_targets[label] = _interval(timing[f"{label}_capture_minus_observation_s"])
+        _schema(transfer, "clock_epoch_sha256 max_calibration_age_s")
+        epoch = _digest(transfer["clock_epoch_sha256"])
+
+        def stamp(record):
+            _schema(record, "clock_epoch_sha256 enclosure_s")
+            if _digest(record["clock_epoch_sha256"]) != epoch:
+                raise ValueError("passive observation or capture uses a different transfer clock epoch")
+            return _interval(record["enclosure_s"])
+
     delta_targets = ({f: _interval(policy[k]) for f, k in delta_fields.items()}
                      if delta_enabled else {})
     reference = _digest(policy["reference_sha256"])
     targets = {f: _interval(policy[f"target_{f}"]) for f in ("current_a", "voltage_v")}
     reports, captures, sources = {}, {}, set(used_sources) | {reference}
     for label, row in (("calibration", cal), ("trace", trace)):
-        _schema(row, "reference_sha256 observation_sha256 current_a voltage_v")
+        _schema(row, "reference_sha256 observation_sha256 current_a voltage_v"
+                + (" observation_time" if timing_enabled else ""))
         identity = _digest(row["reference_sha256"])
         source = _digest(row["observation_sha256"])
         distinct = source not in sources
@@ -204,9 +229,19 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures):
             expected_parent, expected_observation = roster[label]
             report["frozen_capture_matches"] = parent_captures[label] == expected_parent
             report["frozen_observation_matches"] = source == expected_observation
+        if timing_enabled:
+            cl, ch = stamp(parent_times[label])
+            ol, oh = stamp(row["observation_time"])
+            delta = cl - oh, ch - ol
+            budget(*delta)
+            target = timing_targets[label]
+            report["capture_minus_observation_s"] = {
+                "clock_epoch_sha256": epoch, "enclosure": list(map(str, delta)),
+                "target": list(map(str, target)), "status": _gate(delta, target)}
         reports[label] = report
     ok = all(x.get("frozen_capture_matches", True) and
              x.get("frozen_observation_matches", True) and x["reference_matches"] and x["distinct_observation"] and
+             x.get("capture_minus_observation_s", {"status": "PASS"})["status"] == "PASS" and
              all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
     result = {"reference_sha256": reference, "captures": reports}
     if delta_enabled:
@@ -288,7 +323,8 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
         passive = _check_passive_reference(
             plan["passive_reference"], cal["passive_reference"], trace["passive_reference"],
             (plan_sha, calibration_sha, trace_sha, acq_cal, acq_trace),
-            {"calibration": acq_cal, "trace": acq_trace})
+            {"calibration": acq_cal, "trace": acq_trace}, plan.get("calibration_transfer"),
+            {"calibration": cal.get("capture_time"), "trace": trace.get("capture_time")})
         result["passive_reference"] = passive
         if passive["status"] != "PASS":
             return {**result, "status":"HOLD", "reason":"PASSIVE_REFERENCE_NOT_CERTIFIED"}
