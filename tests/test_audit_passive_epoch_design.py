@@ -94,6 +94,46 @@ class DesignTest(unittest.TestCase):
         self.assertEqual(o["status"],"DESIGN_READY")
         self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"0")
 
+    def test_declared_common_error_cancels_only_for_matching_loadings(self):
+        p=plan()
+        p["fit_passive"][-1]=row("c",0,1,-1)
+        p["target"]=row("t",1,0,-1)
+        p["held_passive"]=[row("h",1,0,-1)]
+        weights=[{"fit_id":"a","weight":-1,"max_abs_error_v":"1/16"},
+                 {"fit_id":"b","weight":1,"max_abs_error_v":"1/16"}]
+        term={"term_id":"zero","radius_v":"1/2","loadings":[
+            {"fit_id":"a","factor":1},{"fit_id":"b","factor":1}]}
+        p["reconstruction"]={"max_target_error_v":"1/8","weights":weights,
+                             "shared_error_terms":[term]}
+        o=audit(p)
+        self.assertEqual(o["status"],"DESIGN_READY")
+        self.assertEqual(o["reconstruction"]["row_residual_error_v"],"1/8")
+        self.assertEqual(o["reconstruction"]["shared_terms"]["zero"]["signed_target_loading"],"0")
+        term["loadings"][1]["factor"]="1/2"
+        o=audit(p)
+        self.assertEqual(o["hold_reasons"],["FROZEN_WEIGHT_ERROR_EXCEEDS_TARGET_LIMIT"])
+        self.assertEqual(o["reconstruction"]["shared_terms"]["zero"]["signed_target_loading"],"-1/2")
+        self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"3/8")
+        # Equal numerical radii do not merge separate declared sources.
+        p["reconstruction"]["shared_error_terms"]=[
+            {"term_id":"first","radius_v":"1/2","loadings":[{"fit_id":"a","factor":1}]},
+            {"term_id":"second","radius_v":"1/2","loadings":[{"fit_id":"b","factor":1}]}]
+        o=audit(p)
+        self.assertEqual(o["reconstruction"]["shared_term_error_v"],"1")
+        self.assertEqual(o["reconstruction"]["worst_case_target_error_v"],"9/8")
+
+    def test_no_duplicate_term_and_no_held_loadings(self):
+        p=plan(1)
+        p["reconstruction"]={"max_target_error_v":"2","weights":[
+              {"fit_id":"a","weight":3,"max_abs_error_v":0},
+              {"fit_id":"b","weight":-1,"max_abs_error_v":0}]}
+        term={"term_id":"scope","radius_v":1,"loadings":[{"fit_id":"a","factor":1}]}
+        for terms in ([],[term,term],[{**term,"loadings":[{"fit_id":"h","factor":1}]}],
+                      [{**term,"loadings":term["loadings"]*2}],[{**term,"radius_v":-1}],
+                      [{**term,"loadings":[{"fit_id":"a","factor":[-1,1]}]}]):
+            with self.subTest(terms=terms), self.assertRaises(ValueError):
+                audit({**p,"reconstruction":{**p["reconstruction"],"shared_error_terms":terms}})
+
     def test_strict_schema_and_live_cli(self):
         p=plan()
         for field,bad in (("q",True),("id","a"),("i",0.5)):

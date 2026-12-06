@@ -6,8 +6,13 @@ slew coefficient, i signed current, and q the declared path state ±1.
 Ranks concern exact supplied coordinates only; they do not certify actual
 currents, route, heat history, conditioning, held values, or measurement.
 An optional frozen weight witness must reconstruct that target exactly and
-obey a worst-case bound for jointly unconstrained signed fit errors. The
-radii are declared hard bounds, not standard uncertainties or benchmarks;
+obey a worst-case bound for declared signed fit errors. Optional frozen
+common terms provide a signed loading per fit row and one hard radius
+per term. Per-row error radii then describe only the remaining residuals.
+Distinct terms and row residuals are unconstrained with respect to each
+other inside their declared bounds. The tool does not infer shared terms
+from common equipment or claim uncertain loading cancellation. The radii
+are declared hard bounds, not standard uncertainties or benchmarks;
 this verifies the supplied witness, not existence of a better one.
 A separate capture group must supply a held passive row with the same
 coordinates. An unestimable target or absent matched holdout remains HOLD.
@@ -65,8 +70,48 @@ def _insert(basis, values):
     return True
 
 
+MAX_SHARED_TERMS = 64
+
+
+def _shared_bounds(terms, weights, fit_ids):
+    if type(terms) is not list or not 1 <= len(terms) <= MAX_SHARED_TERMS:
+        raise ValueError("need a nonempty bounded frozen shared error term roster")
+    seen = set()
+    report = {}
+    total = Fraction()
+    for term in terms:
+        if type(term) is not dict or term.keys() != {"term_id", "radius_v", "loadings"}:
+            raise ValueError("unexpected shared error term fields")
+        key = _key(term["term_id"])
+        radius = number(term["radius_v"])
+        loads = term["loadings"]
+        if (key in seen or radius < 0 or type(loads) is not list or
+            not 1 <= len(loads) <= len(fit_ids)):
+            raise ValueError("invalid shared error term")
+        seen.add(key)
+        fit_seen = set()
+        signed = Fraction()
+        for loading in loads:
+            if type(loading) is not dict or loading.keys() != {"fit_id", "factor"}:
+                raise ValueError("expected signed fit loading")
+            row = _key(loading["fit_id"])
+            factor = number(loading["factor"])
+            if row not in fit_ids or row in fit_seen or not factor:
+                raise ValueError("shared loadings must name distinct fit rows and nonzero factors")
+            fit_seen.add(row)
+            signed += weights.get(row, 0)*factor
+            budget(signed)
+        worst = abs(signed)*radius
+        total += worst
+        budget(worst,total)
+        report[key] = {"signed_target_loading":str(signed), "radius_v":str(radius),
+                       "worst_case_error_v":str(worst)}
+    return total, dict(sorted(report.items()))
+
+
 def _reconstruction(payload, fit, target):
-    if type(payload) is not dict or payload.keys() != {"weights", "max_target_error_v"}:
+    keys = {"weights", "max_target_error_v"}
+    if type(payload) is not dict or payload.keys() not in (keys, keys | {"shared_error_terms"}):
         raise ValueError("unexpected signed reconstruction fields")
     rows = payload["weights"]
     if type(rows) is not list or len(rows)>len(fit):
@@ -75,29 +120,39 @@ def _reconstruction(payload, fit, target):
     if cap < 0:
         raise ValueError("target error limit must be nonnegative")
     by_id = {name: _coords(x) for name,_,x in fit}
-    seen = set()
+    used = {}
     total = [Fraction(), Fraction(), Fraction()]
     error = Fraction()
     for row in rows:
         if type(row) is not dict or row.keys() != {"fit_id", "weight", "max_abs_error_v"}:
             raise ValueError("unexpected signed weight fields")
         key = _key(row["fit_id"])
-        if key not in by_id or key in seen:
+        if key not in by_id or key in used:
             raise ValueError("weights must name distinct fit rows only")
         w, err = number(row["weight"]), number(row["max_abs_error_v"])
         if not w or err < 0:
             raise ValueError("use nonzero signed weights with nonnegative fit error radii")
-        seen.add(key)
+        used[key] = w
         total = [v + w*x for v,x in zip(total,by_id[key])]
         error += abs(w)*err
         budget(*total,error)
     exact = tuple(total) == _coords(target)
-    return {"rows_with_nonzero_weight":len(seen),
+    extra = {}
+    scope = "DECLARED_CARTESIAN_HARD_BOUNDS"
+    if "shared_error_terms" in payload:
+        shared, details = _shared_bounds(payload["shared_error_terms"], used, by_id.keys())
+        extra = {"row_residual_error_v":str(error) if exact else None,
+                 "shared_term_error_v":str(shared) if exact else None,
+                 "shared_terms": details if exact else None}
+        error += shared
+        budget(error)
+        scope = "DECLARED_CARTESIAN_RESIDUALS_AND_FIXED_SIGNED_COMMON_LOADINGS"
+    return {"rows_with_nonzero_weight":len(used),
             "exact_target_reconstruction":exact,
             "worst_case_target_error_v":str(error) if exact else None,
             "max_target_error_v":str(cap),
             "max_target_error_met":error <= cap if exact else None,
-            "error_scope":"DECLARED_CARTESIAN_HARD_BOUNDS"}
+            "error_scope":scope, **extra}
 
 
 def audit(plan):
