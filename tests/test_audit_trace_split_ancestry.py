@@ -274,3 +274,98 @@ class RootDigestTests(unittest.TestCase):
                     self.assertEqual(json.loads(r.stdout)["declared_ancestry_ready"],status==0)
                 else:
                     self.assertEqual(r.stdout,"")
+
+
+class RootDeviceTests(unittest.TestCase):
+    SETUP = RootOriginTests.SETUP
+    HEADER = "root_trace_id,device_id,device_split"
+    GOOD = [("hidden", "chip1", "train"), ("other", "chip2", "test"),
+            ("unused", "chip1", "train")]
+
+    def check_devices(self, rows, **kwargs):
+        raw, pin = manifest(self.HEADER, rows)
+        return audit(*self.SETUP, device_raw=raw, device_pin=pin, **kwargs)
+
+    def test_distinct_bytes_can_still_leak_one_device(self):
+        blob, sha = manifest("root_trace_id,root_sha256",
+                             [("hidden", "1"*64), ("other", "2"*64), ("unused", "3"*64)])
+        opts = dict(digest_raw=blob, digest_pin=sha)
+        self.assertTrue(audit(*self.SETUP, **opts)["declared_ancestry_ready"])
+        rows = [("hidden", "chip1", "train"), ("other", "chip1", "test"),
+                ("unused", "chip1", "train")]
+        out = self.check_devices(rows, **opts)
+        self.assertTrue(out["declared_root_digest_partition_holds"])
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["root_device_assignment_conflicts"],
+                         [{"device_id": "chip1", "declared_splits": ["test", "train"]}])
+        self.assertEqual(out["root_device_partition_violations"], [])
+
+    def test_same_owner_checks_unscored_roots_and_descendants(self):
+        self.assertTrue(self.check_devices(self.GOOD)["declared_ancestry_ready"])
+        rows = [("hidden", "chip1", "test"), ("other", "chip2", "test"),
+                ("unused", "chip1", "test")]
+        out = self.check_devices(rows)
+        self.assertFalse(out["declared_ancestry_ready"])
+        self.assertEqual(out["root_device_assignment_conflicts"], [])
+        self.assertEqual(out["root_device_partition_violations"], [
+            {"root_trace_id": "hidden", "device_id": "chip1", "device_split": "test",
+             "out_of_device_split_witness_by_split": {"train": "derived1"}}])
+        rows = [*self.GOOD[:2], ("unused", "chip1", "test")]
+        self.assertFalse(self.check_devices(rows)["declared_ancestry_ready"])
+
+    def test_registry_requires_exact_coverage_valid_keys_and_pin(self):
+        out = self.check_devices([*self.GOOD[:2], ("mid", "chip1", "train")])
+        self.assertEqual(out["root_device_missing_roots"], ["unused"])
+        self.assertEqual(out["root_device_unexpected_roots"], ["mid"])
+        self.assertFalse(out["declared_ancestry_ready"])
+        for bad in [(*self.GOOD, self.GOOD[0]), [("hidden", "../device", "train")],
+                    [("hidden", "chip1", "bad split")]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.check_devices(bad)
+        raw, pin = manifest(self.HEADER, self.GOOD)
+        for kw in (dict(device_raw=raw), dict(device_pin=pin),
+                   dict(device_raw=raw, device_pin="0"*64)):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                audit(*self.SETUP, **kw)
+
+    def test_exact_owner_and_witness_oracle(self):
+        from itertools import product
+        roots = ("r", "s", "t")
+        roles = [("train", "a"), ("test", "b")]
+        for masks in product(range(1, 8), repeat=2):
+            reach = {trace: {r for i, r in enumerate(roots) if mask & (1 << i)}
+                     for (_, trace), mask in zip(roles, masks)}
+            graph = [(r, "") for r in roots] + [(trace, r) for trace, rs in reach.items() for r in rs]
+            for labels in product(product(("chip1", "chip2"), ("train", "test")), repeat=3):
+                raw, pin = manifest(self.HEADER, [(r, *lab) for r, lab in zip(roots, labels)])
+                out = audit(*args(roles, graph), device_raw=raw, device_pin=pin)
+                conflicts = {d for d in ("chip1", "chip2")
+                             if {s for dev, s in labels if dev == d} == {"train", "test"}}
+                outside = {r: {s: n for s, n in roles if s != owner and r in reach[n]}
+                           for r, (_, owner) in zip(roots, labels)}
+                self.assertEqual({c["device_id"] for c in out["root_device_assignment_conflicts"]},
+                                 conflicts)
+                self.assertEqual({v["root_trace_id"]: v["out_of_device_split_witness_by_split"]
+                                  for v in out["root_device_partition_violations"]},
+                                 {r: w for r, w in outside.items() if w})
+                self.assertEqual(out["declared_ancestry_ready"],
+                                 not (conflicts or any(outside.values()) or reach["a"] & reach["b"]))
+
+    def test_cli_pass_hold_and_invalid_pin(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as tmp:
+            ps, pg, pd = [Path(tmp)/n for n in ("splits", "graph", "devices")]
+            x, xp, y, yp = self.SETUP
+            ps.write_bytes(x)
+            pg.write_bytes(y)
+            command = [sys.executable, str(script), "--splits", str(ps), "--splits-sha256", xp,
+                       "--ancestry", str(pg), "--ancestry-sha256", yp, "--root-devices", str(pd)]
+            for owner, status in (("train", 0), ("test", 1), ("test", 2)):
+                rows = [*self.GOOD[:2], ("unused", "chip1", owner)]
+                raw, pin = manifest(self.HEADER, rows)
+                pd.write_bytes(raw)
+                proc = subprocess.run([*command, "--root-devices-sha256", pin if status < 2 else "0"*64],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, status, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout)["declared_ancestry_ready"] if status < 2
+                                 else proc.stdout, status == 0 if status < 2 else "")

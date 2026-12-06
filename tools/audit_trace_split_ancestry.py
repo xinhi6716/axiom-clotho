@@ -18,6 +18,13 @@ declared roots. Distinct logical roots whose declared content digests
 agree may still leak via different scored descendants. This compares
 declared content identities only; it does not open root data or detect
 different renditions of the same measurement.
+
+For strict held-device evaluation, an optional independently pinned CSV
+root_trace_id,device_id,device_split covers every declared root. Different
+acquisitions from the same device may have different bytes and root IDs:
+every root's device must have one owning split, and every scored descendant
+must be in that split. Device IDs must be globally unambiguous within the
+study; this checks the supplied registry, not physical device identity.
 """
 import argparse
 from collections import Counter, defaultdict, deque
@@ -37,6 +44,7 @@ SPLIT_HEADER = ["split", "trace_id"]
 GRAPH_HEADER = ["trace_id", "parent_trace_id"]
 ORIGIN_HEADER = ["root_trace_id", "origin_split"]
 DIGEST_HEADER = ["root_trace_id", "root_sha256"]
+DEVICE_HEADER = ["root_trace_id", "device_id", "device_split"]
 NODE_CAP = 2048
 EDGE_ROW_CAP = 8192
 SPLIT_CAP = 32
@@ -106,12 +114,44 @@ def _check_root_digests(roots, witnesses, raw, pin):
             "declared_root_digest_partition_holds": not (missing or unexpected or aliases)}
 
 
+def _check_root_devices(roots, witnesses, raw, pin):
+    registry = {}
+    assignments = defaultdict(set)
+    for root, device, split in _rows(raw, pin, DEVICE_HEADER, NODE_CAP):
+        if (not valid_key(root) or not valid_key(device) or not SPLIT.fullmatch(split)
+                or root in registry):
+            raise ValueError("invalid root/device/split or repeated root device declaration")
+        registry[root] = device, split
+        assignments[device].add(split)
+    missing = sorted(set(roots) - registry.keys())
+    unexpected = sorted(registry.keys() - set(roots))
+    conflicts = [{"device_id": device, "declared_splits": sorted(splits)}
+                 for device, splits in sorted(assignments.items()) if len(splits) > 1]
+    violations = []
+    for i, roles in sorted(witnesses.items()):
+        root = roots[i]
+        if root in registry:
+            device, owner = registry[root]
+            outside = {split: trace for split, trace in sorted(roles.items()) if split != owner}
+            if outside:
+                violations.append({"root_trace_id": root, "device_id": device, "device_split": owner,
+                                   "out_of_device_split_witness_by_split": outside})
+    return {"root_device_manifest_sha256": pin,
+            "root_devices_complete": not (missing or unexpected),
+            "root_device_missing_roots": missing, "root_device_unexpected_roots": unexpected,
+            "root_device_assignment_conflicts": conflicts,
+            "root_device_partition_violations": violations,
+            "declared_root_device_partition_holds": not (missing or unexpected or conflicts or violations)}
+
+
 def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin_pin=None,
-          digest_raw=None, digest_pin=None):
+          digest_raw=None, digest_pin=None, device_raw=None, device_pin=None):
     if (origin_raw is None) != (origin_pin is None):
         raise ValueError("root origin manifest and SHA-256 are required together")
     if (digest_raw is None) != (digest_pin is None):
         raise ValueError("root digest manifest and SHA-256 are required together")
+    if (device_raw is None) != (device_pin is None):
+        raise ValueError("root device manifest and SHA-256 are required together")
     roster = {}
     for split, trace in _rows(split_raw, split_pin, SPLIT_HEADER, NODE_CAP):
         if not SPLIT.fullmatch(split) or not valid_key(trace) or trace in roster:
@@ -185,11 +225,14 @@ def audit(split_raw, split_pin, graph_raw, graph_pin, *, origin_raw=None, origin
         report.update(_check_root_origins(roots, witnesses, origin_raw, origin_pin))
     if digest_raw is not None:
         report.update(_check_root_digests(roots, witnesses, digest_raw, digest_pin))
-    if origin_raw is not None or digest_raw is not None:
+    if device_raw is not None:
+        report.update(_check_root_devices(roots, witnesses, device_raw, device_pin))
+    if any(raw is not None for raw in (origin_raw, digest_raw, device_raw)):
         report["declared_ancestry_ready"] = (
             report["declared_ancestry_disjoint"]
             and report.get("declared_root_origin_partition_holds", True)
             and report.get("declared_root_digest_partition_holds", True)
+            and report.get("declared_root_device_partition_holds", True)
         )
     return report
 
@@ -203,14 +246,18 @@ def main(argv=None):
     parser.add_argument("--root-origins-sha256")
     parser.add_argument("--root-digests", type=Path)
     parser.add_argument("--root-digests-sha256")
+    parser.add_argument("--root-devices", type=Path)
+    parser.add_argument("--root-devices-sha256")
     args = parser.parse_args(argv)
     try:
         origin_raw = None if args.root_origins is None else read_bounded(args.root_origins)
         digest_raw = None if args.root_digests is None else read_bounded(args.root_digests)
+        device_raw = None if args.root_devices is None else read_bounded(args.root_devices)
         report = audit(read_bounded(args.splits), args.splits_sha256,
                        read_bounded(args.ancestry), args.ancestry_sha256,
                        origin_raw=origin_raw, origin_pin=args.root_origins_sha256,
-                       digest_raw=digest_raw, digest_pin=args.root_digests_sha256)
+                       digest_raw=digest_raw, digest_pin=args.root_digests_sha256,
+                       device_raw=device_raw, device_pin=args.root_devices_sha256)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(2, f"split ancestry audit unavailable: {exc}\n")
     print(json.dumps(report, sort_keys=True))
