@@ -6,7 +6,25 @@ different bins is an external assumption, not inferred from exported times.
 An optional row_epochs map makes bin ordinals local to each epoch. No order
 between different epochs is implied; cross-epoch edges may only come from
 bridge_edges under an independently pinned receipt and matching frozen bridge
-source. A bridge orders its endpoints and consequences, not a whole epoch.
+source, or from an optional latency certificate joining two independently
+pinned receipts. That certificate holds host-receipt ticks and nonnegative
+per-route delays to the same acquisition-start event in the same tick unit.
+Any common additive host clock origin cancels. The entire exact difference
+interval must exclude zero to order the pair; a tie never implies SAME_ROW.
+A bridge orders its endpoints and consequences, not a whole epoch.
+
+Optional plan.latency_bridge freezes endpoint_order (exactly two row IDs),
+host_receipts_sha256 and latency_bounds_sha256. Supply the corresponding JSON
+bytes via --host-receipts and --latency-bounds. Each receipt carries the same
+context_sha256, host_clock, tick_unit, and an endpoints object keyed by row
+ID. Each endpoint declares event_semantics=ACQUISITION_START, acquisition_id
+and route_id; the host file adds receipt_tick, the bounds file adds min_delay
+and max_delay. Timing numerals are exact signed strings (integer, decimal,
+or fraction), not JSON floats. Named clock identity presumes a common clock
+scale with no unmodeled offset or rate drift over this particular pair.
+The bounds must already cover all non-common delays; the CLI checks their
+declared join and arithmetic, not how they were calibrated.
+
 The observation lists marker bits by row identity; the separate precedence
 receipt supplies declared before/after edges. This checks bytes and declared
 scope, not physical clock alignment, sample completeness, edge authenticity,
@@ -14,6 +32,7 @@ or time of a physical transition. SAME_ROW is not physical simultaneity.
 """
 
 import argparse
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -31,6 +50,7 @@ MAX_ROWS = 20_000
 MAX_EDGES = 80_000
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 ROW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+RATIONAL = re.compile(r"-?[0-9]{1,36}(?:\.[0-9]{1,36}|/[1-9][0-9]{0,35})?\Z")
 LABEL = {1: "A_FIRST", 2: "B_FIRST", 3: "SAME_ROW"}
 
 
@@ -53,7 +73,50 @@ def _open(raw, digest):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
 
 
-def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, precedence_sha):
+def _frozen_name(value):
+    if type(value) is not str or not ROW_ID.fullmatch(value):
+        raise ValueError("invalid timing identity")
+    return value
+
+
+def _tick(value):
+    if type(value) is not str or not RATIONAL.fullmatch(value):
+        raise ValueError("expected bounded exact timing numeral")
+    return Fraction(value)
+
+
+def _latency_interval(host, latency, names):
+    for receipt in (host, latency):
+        _schema(receipt, "context_sha256 host_clock tick_unit endpoints")
+        for field in ("host_clock", "tick_unit"):
+            _frozen_name(receipt[field])
+        if type(receipt["endpoints"]) is not dict or set(receipt["endpoints"]) != set(names):
+            raise ValueError("timing endpoint roster must match the frozen ordered pair")
+    elapsed = []
+    for row in names:
+        seen, bound = host["endpoints"][row], latency["endpoints"][row]
+        _schema(seen, "event_semantics acquisition_id route_id receipt_tick")
+        _schema(bound, "event_semantics acquisition_id route_id min_delay max_delay")
+        derived = []
+        for endpoint in (seen, bound):
+            if endpoint["event_semantics"] != "ACQUISITION_START":
+                raise ValueError("host and latency endpoints must target acquisition start")
+            derived.append([_frozen_name(endpoint[k]) for k in ("acquisition_id", "route_id")])
+        if derived[0] != derived[1]:
+            raise ValueError("host and latency endpoint acquisition/route identities differ")
+        lo, hi = (_tick(bound[k]) for k in ("min_delay", "max_delay"))
+        if not 0 <= lo <= hi:
+            raise ValueError("invalid nonnegative latency enclosure")
+        t = _tick(seen["receipt_tick"])
+        elapsed.append((t-hi, t-lo, derived[0][0]))
+    a, b = elapsed
+    if a[2] == b[2]:
+        raise ValueError("timing endpoints must have distinct acquisition identities")
+    return b[0]-a[1], b[1]-a[0]
+
+
+def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, precedence_sha,
+          *, host_receipts_raw=None, latency_bounds_raw=None):
     pins = {_digest(p) for p in (plan_sha, markers_sha, precedence_sha)}
     if len(pins) != 3:
         raise ValueError("plan, markers and precedence need independent byte identities")
@@ -61,11 +124,17 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         (plan_raw, plan_sha), (markers_raw, markers_sha), (precedence_raw, precedence_sha)))
     epochs_mode = type(plan) is dict and "row_epochs" in plan
     bridge_mode = type(plan) is dict and "epoch_bridge_source_sha256" in plan
+    timing_mode = type(plan) is dict and "latency_bridge" in plan
+    if timing_mode and not epochs_mode:
+        raise ValueError("a latency bridge requires explicit row epochs")
+    if timing_mode != (host_receipts_raw is not None) or timing_mode != (latency_bounds_raw is not None):
+        raise ValueError("latency bridge needs both frozen timing receipts, or neither")
     if bridge_mode and not epochs_mode:
         raise ValueError("a bridge source requires explicit row epochs")
     _schema(plan, "context_sha256 precedence_source_sha256 strictly_ordered_bins row_bins"
             + (" row_epochs" if epochs_mode else "")
-            + (" epoch_bridge_source_sha256" if bridge_mode else ""))
+            + (" epoch_bridge_source_sha256" if bridge_mode else "")
+            + (" latency_bridge" if timing_mode else ""))
     _schema(markers, "context_sha256 marker_bits")
     _schema(order, "context_sha256 precedence_source_sha256 edges"
             + (" epoch_bridge_source_sha256 bridge_edges" if bridge_mode else ""))
@@ -126,6 +195,46 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             _digest(order["context_sha256"]) != scope or
             _digest(order["precedence_source_sha256"]) != source):
         return {**report, "status": "HOLD", "reason": "FROZEN_CONTEXT_OR_SOURCE_MISMATCH"}
+    timing_pair = None
+    weak_conflicts = []
+    if timing_mode:
+        timing = plan["latency_bridge"]
+        _schema(timing, "endpoint_order host_receipts_sha256 latency_bounds_sha256")
+        host_pin, delay_pin = (_digest(timing[k]) for k in ("host_receipts_sha256", "latency_bounds_sha256"))
+        if host_pin == delay_pin or {host_pin, delay_pin} & (pins | {scope, source, bridge_source}):
+            raise ValueError("timing receipts must have independent byte identities")
+        names = timing["endpoint_order"]
+        if (type(names) is not list or len(names) != 2 or
+                _frozen_name(names[0]) == _frozen_name(names[1])):
+            raise ValueError("latency bridge needs a distinct ordered endpoint pair")
+        a, b = names
+        if any(k not in rows or k not in epochs for k in names) or epochs[a] == epochs[b]:
+            return {**report, "status": "HOLD", "reason": "PRECEDENCE_EDGE_ROLE_MISMATCH"}
+        if len(edges) + len(bridges) >= MAX_EDGES:
+            raise ValueError("invalid bounded edge roster")
+        host = _open(host_receipts_raw, host_pin)
+        latency = _open(latency_bounds_raw, delay_pin)
+        lo, hi = _latency_interval(host, latency, names)
+        if (any(_digest(r["context_sha256"]) != scope for r in (host, latency)) or
+                any(host[k] != latency[k] for k in ("host_clock", "tick_unit"))):
+            return {**report, "status": "HOLD", "reason": "FROZEN_TIMING_DOMAIN_MISMATCH"}
+        if lo > 0:
+            timing_pair = (a, b)
+        elif hi < 0:
+            timing_pair = (b, a)
+        else:
+            # A pre-existing strict path can contradict an interval merely
+            # touching zero. Check this without inserting any weak/tie edge.
+            if hi == 0:
+                weak_conflicts.append((a, b))
+            if lo == 0:
+                weak_conflicts.append((b, a))
+        report["latency_bridge"] = {
+            "host_receipts_sha256": host_pin, "latency_bounds_sha256": delay_pin,
+            "endpoint_order": names, "host_clock": host["host_clock"], "tick_unit": host["tick_unit"],
+            "acquisition_b_minus_a": [str(lo), str(hi)],
+            "strict_edge": list(timing_pair) if timing_pair is not None else None,
+        }
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}
@@ -162,8 +271,25 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     for a, b in pairs:
         if rows[a] == rows[b]:
             connect(a, b)
+    if timing_pair is not None:
+        bridge_pairs.add(timing_pair)
     for a, b in bridge_pairs:
         connect(a, b)
+
+    def reaches(start, end):
+        todo, seen = [start], {start}
+        while todo:
+            node = todo.pop()
+            for nxt in children[node]:
+                if nxt == end:
+                    return True
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        return False
+
+    if any(reaches(a, b) for a, b in weak_conflicts):
+        return {**report, "status": "HOLD", "reason": "CONTRADICTS_LATENCY_ENCLOSURE"}
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
     mask = 0
@@ -208,13 +334,21 @@ def main(argv=None):
     for role in roles:
         parser.add_argument(role, type=Path)
         parser.add_argument("--" + role + "-sha256", required=True)
+    parser.add_argument("--host-receipts", type=Path)
+    parser.add_argument("--latency-bounds", type=Path)
     args = parser.parse_args(argv)
     try:
         entries = []
         for role in roles:
             with getattr(args, role).open("rb") as stream:
                 entries.extend((stream.read(MAX_BYTES+1), getattr(args, role + "_sha256")))
-        result = audit(*entries)
+        optional = {}
+        for role in ("host_receipts", "latency_bounds"):
+            path = getattr(args, role)
+            if path is not None:
+                with path.open("rb") as stream:
+                    optional[role + "_raw"] = stream.read(MAX_BYTES+1)
+        result = audit(*entries, **optional)
     except (ValueError, OSError, RecursionError) as exc:
         print("invalid marker precedence input: " + str(exc), file=sys.stderr)
         return 2
