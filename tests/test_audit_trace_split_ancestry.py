@@ -465,3 +465,81 @@ class ScoredDeviceRosterTests(unittest.TestCase):
                 audit(*RootDeviceTests.SETUP, scored_device_raw=raw, scored_device_pin=pin)
             with self.assertRaisesRegex(ValueError, "required together"):
                 audit(*RootDeviceTests.SETUP, scored_device_raw=raw)
+
+
+class ScoredTraceTargetTests(unittest.TestCase):
+    GRAPH = [("a",""), ("b",""), ("c",""), ("a2",""),
+             ("train1","c"), ("eval1","a"), ("eval1","a2"), ("eval2","b")]
+    SPLITS = [("train","train1"), ("eval","eval1"), ("eval","eval2")]
+    ROOTS = [("a","devA","eval"), ("a2","devA","eval"),
+             ("b","devB","eval"), ("c","devC","train")]
+    COHORT = [("eval","devA"), ("eval","devB"), ("train","devC")]
+    TARGETS = [("train1","devC"), ("eval1","devA"), ("eval2","devB")]
+
+    def check(self, graph=GRAPH, roots=ROOTS, targets=TARGETS):
+        rr,rp = manifest("root_trace_id,device_id,device_split", roots)
+        cr,cp = manifest("split,device_id", self.COHORT)
+        tr,tp = manifest("trace_id,device_id", targets)
+        return audit(*args(self.SPLITS, graph), device_raw=rr, device_pin=rp,
+                     scored_device_raw=cr, scored_device_pin=cp,
+                     scored_trace_device_raw=tr, scored_trace_device_pin=tp)
+
+    def test_frozen_cohort_can_pass_while_one_scored_trace_uses_foreign_device(self):
+        report = self.check()
+        self.assertTrue(report["declared_ancestry_ready"])
+        self.assertTrue(report["declared_scored_trace_device_attribution_holds"])
+        report = self.check(graph=self.GRAPH + [("eval1","b")])
+        self.assertTrue(report["declared_scored_device_roster_matches"])
+        self.assertTrue(report["declared_root_device_partition_holds"])
+        self.assertFalse(report["declared_ancestry_ready"])
+        self.assertEqual(report["scored_trace_device_violations"],
+                         [{"trace_id":"eval1", "split":"eval", "target_device":"devA",
+                           "foreign_root_witness":"b", "foreign_device":"devB",
+                           "unresolved_root_witness":None}])
+
+    def test_missing_foreign_and_unresolved_are_distinct_failures(self):
+        report = self.check(roots=self.ROOTS[1:],
+                            targets=[("train1","devC"), ("eval1","devB"), ("new","devB")])
+        self.assertEqual(report["scored_trace_device_missing_traces"], ["eval2"])
+        self.assertEqual(report["scored_trace_device_unexpected_traces"], ["new"])
+        self.assertFalse(report["declared_scored_trace_device_attribution_holds"])
+        row = report["scored_trace_device_violations"][0]
+        self.assertEqual((row["foreign_root_witness"], row["unresolved_root_witness"]), ("a2","a"))
+
+    def test_pin_namespace_and_duplicate_validation(self):
+        rr,rp = manifest("root_trace_id,device_id,device_split", self.ROOTS)
+        tr,tp = manifest("trace_id,device_id", self.TARGETS)
+        base = args(self.SPLITS, self.GRAPH)
+        with self.assertRaisesRegex(ValueError, "required together"):
+            audit(*base, scored_trace_device_raw=tr)
+        with self.assertRaisesRegex(ValueError, "requires an independently pinned root device"):
+            audit(*base, scored_trace_device_raw=tr, scored_trace_device_pin=tp)
+        with self.assertRaisesRegex(ValueError, "does not match external pin"):
+            audit(*base, device_raw=rr, device_pin=rp,
+                  scored_trace_device_raw=tr, scored_trace_device_pin="0"*64)
+        with self.assertRaisesRegex(ValueError, "repeated trace"):
+            self.check(targets=self.TARGETS+[self.TARGETS[1]])
+
+    def test_bitmap_witnesses_agree_with_independent_small_dag_oracle(self):
+        from itertools import combinations, product
+        root_ids = ["a","a2","b"]
+        supports = [p for k in range(1,4) for p in combinations(root_ids, k)]
+        stable = [r for r in self.GRAPH if r[0] not in ("eval1","eval2")]
+        for e1,e2,target1,target2,missing in product(supports,supports,
+                                                    ("devA","devB"), ("devA","devB"),
+                                                    (None,*root_ids)):
+            graph = stable + [("eval1",r) for r in e1] + [("eval2",r) for r in e2]
+            registry = [row for row in self.ROOTS if row[0] != missing]
+            ownership = {r:d for r,d,_ in registry}
+            out = self.check(graph,registry,[("train1","devC"),("eval1",target1),("eval2",target2)])
+            oracle = {}
+            for label,parents,target in (("eval1",e1,target1),("eval2",e2,target2)):
+                foreign = min((r for r in parents if r in ownership and ownership[r]!=target),
+                              default=None)
+                absent = min((r for r in parents if r not in ownership),default=None)
+                if foreign or absent:
+                    oracle[label] = (foreign, absent)
+            got = {r["trace_id"]:(r["foreign_root_witness"],r["unresolved_root_witness"])
+                   for r in out["scored_trace_device_violations"]}
+            self.assertEqual(got, oracle)
+            self.assertEqual(out["declared_scored_trace_device_attribution_holds"], not oracle)
