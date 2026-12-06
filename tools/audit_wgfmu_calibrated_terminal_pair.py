@@ -40,6 +40,10 @@ timed control cannot establish local transfer even if its bands agree. A
 separate optional observation-to-observation window checks the relative
 timing of the two passive challenges themselves; valid parent capture age
 does not establish ordering or separation of the passive observations.
+A separate conditioning gate compares frozen per-role setup declarations
+for the passive observations themselves. Parent capture route/regime or
+matching challenge values cannot stand in for challenge setup evidence.
+These are declared descriptors, not attestations of physical setup.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -174,6 +178,16 @@ def _check_regime(expected, cal, trace):
             "expected":expected, "mismatched_fields":mismatches}
 
 
+PASSIVE_CONDITION_FIELDS = (
+    "measurement_route_sha256", "range_state_sha256", "challenge_sequence_sha256",
+)
+
+
+def _passive_conditioning(raw):
+    _schema(raw, " ".join(PASSIVE_CONDITION_FIELDS))
+    return {k: _digest(raw[k]) for k in PASSIVE_CONDITION_FIELDS}
+
+
 def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
                              transfer, parent_times):
     base_fields = "reference_sha256 target_current_a target_voltage_v"
@@ -182,9 +196,11 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
     delta_enabled = type(policy) is dict and any(k in policy for k in delta_fields.values())
     roster_enabled = type(policy) is dict and "observation_roster" in policy
     timing_enabled = type(policy) is dict and "observation_timing" in policy
+    conditioning_enabled = type(policy) is dict and "observation_conditioning" in policy
     _schema(policy, base_fields + (" " + " ".join(delta_fields.values()) if delta_enabled else "")
             + (" observation_roster" if roster_enabled else "")
-            + (" observation_timing" if timing_enabled else ""))
+            + (" observation_timing" if timing_enabled else "")
+            + (" observation_conditioning" if conditioning_enabled else ""))
     roster = {}
     if roster_enabled:
         declared = policy["observation_roster"]
@@ -194,6 +210,13 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
             roster[label] = tuple(_digest(entry[k]) for k in ("capture_sha256", "observation_sha256"))
         if len({digest for pair in roster.values() for digest in pair}) != 4:
             raise ValueError("passive observation roster requires four distinct identities")
+    conditions = {}
+    if conditioning_enabled:
+        if not roster_enabled:
+            raise ValueError("passive observation conditioning requires a frozen roster")
+        declared = policy["observation_conditioning"]
+        _schema(declared, "calibration trace")
+        conditions = {role: _passive_conditioning(row) for role, row in declared.items()}
     timing_targets = {}
     pair_timing_target = None
     observation_stamps = {}
@@ -225,7 +248,8 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
     reports, captures, sources = {}, {}, set(used_sources) | {reference}
     for label, row in (("calibration", cal), ("trace", trace)):
         _schema(row, "reference_sha256 observation_sha256 current_a voltage_v"
-                + (" observation_time" if timing_enabled else ""))
+                + (" observation_time" if timing_enabled else "")
+                + (" conditioning" if conditioning_enabled else ""))
         identity = _digest(row["reference_sha256"])
         source = _digest(row["observation_sha256"])
         distinct = source not in sources
@@ -239,6 +263,12 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
             expected_parent, expected_observation = roster[label]
             report["frozen_capture_matches"] = parent_captures[label] == expected_parent
             report["frozen_observation_matches"] = source == expected_observation
+        if conditioning_enabled:
+            observed_conditions = _passive_conditioning(row["conditioning"])
+            report["conditioning_mismatches"] = [
+                field for field in PASSIVE_CONDITION_FIELDS
+                if conditions[label][field] != observed_conditions[field]
+            ]
         if timing_enabled:
             cl, ch = stamp(parent_times[label])
             ol, oh = observation_stamps[label] = stamp(row["observation_time"])
@@ -251,6 +281,7 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
         reports[label] = report
     ok = all(x.get("frozen_capture_matches", True) and
              x.get("frozen_observation_matches", True) and x["reference_matches"] and x["distinct_observation"] and
+             not x.get("conditioning_mismatches") and
              x.get("capture_minus_observation_s", {"status": "PASS"})["status"] == "PASS" and
              all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
     result = {"reference_sha256": reference, "captures": reports}

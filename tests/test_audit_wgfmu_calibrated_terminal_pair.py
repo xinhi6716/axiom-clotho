@@ -60,6 +60,56 @@ class TestDeskewPair(unittest.TestCase):
                 self.assertNotIn("clock", result)
                 self.assertNotIn("contrast_b_minus_a_v", result)
 
+    def test_frozen_passive_conditioning_rejects_unmatched_observation_setup(self):
+        from itertools import product
+
+        plan, cal, trace = fixture()
+        reference = "d" * 64
+        conditions = {
+            role: dict(zip(app.PASSIVE_CONDITION_FIELDS, [code * 64 for code in codes]))
+            for role, codes in (("calibration", "123"), ("trace", "456"))
+        }
+        plan["passive_reference"] = {
+            "reference_sha256": reference, "target_current_a": [-2, -1], "target_voltage_v": [1, 2],
+            "observation_roster": {
+                "calibration": {"capture_sha256": cal["calibration_capture_sha256"],
+                                "observation_sha256": "e" * 64},
+                "trace": {"capture_sha256": trace["measurement_capture_sha256"],
+                          "observation_sha256": "f" * 64},
+            },
+            "observation_conditioning": conditions,
+        }
+        rows = (("calibration", cal, "e"), ("trace", trace, "f"))
+        for defects in product((False, True), repeat=6):
+            for i, (role, parent, code) in enumerate(rows):
+                parent["passive_reference"] = {
+                    "reference_sha256": reference, "observation_sha256": code * 64,
+                    "current_a": [-2, -1], "voltage_v": [1, 2],
+                    "conditioning": {
+                        field: ("0" * 64 if defects[3*i+j] else value)
+                        for j, (field, value) in enumerate(conditions[role].items())
+                    },
+                }
+            report = run(plan, cal, trace)
+            self.assertEqual(report["status"], "HOLD" if any(defects) else "PASS")
+            for i, (role, _, _) in enumerate(rows):
+                capture = report["passive_reference"]["captures"][role]
+                self.assertEqual(capture["conditioning_mismatches"], [
+                    field for field, changed in zip(app.PASSIVE_CONDITION_FIELDS, defects[3*i:3*i+3])
+                    if changed
+                ])
+                self.assertEqual(set(capture["checks"].values()), {"PASS"})
+            if any(defects):
+                self.assertEqual(report["reason"], "PASSIVE_REFERENCE_NOT_CERTIFIED")
+                self.assertNotIn("clock", report)
+        original = trace["passive_reference"].pop("conditioning")
+        with self.assertRaisesRegex(ValueError, "invalid fields"):
+            run(plan, cal, trace)
+        trace["passive_reference"]["conditioning"] = original
+        del plan["passive_reference"]["observation_roster"]
+        with self.assertRaisesRegex(ValueError, "requires a frozen roster"):
+            run(plan, cal, trace)
+
     def test_passive_difference_gates_whole_signed_cartesian_enclosure(self):
         p,c,t = fixture()
         ref = "d"*64
