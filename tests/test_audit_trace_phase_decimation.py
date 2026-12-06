@@ -242,6 +242,53 @@ class TracePhaseDecimation(unittest.TestCase):
                         self.assertEqual(phase["area_A_V"] is None, missed > 0)
                         self.assertEqual(phase["peak_A"], "2")
 
+    def test_turn_plateau_midpoint_does_not_preserve_recorded_edges(self):
+        raw = trace([0, 1, 1, 1, 0], [0, 1, 8, 3, 0])
+        options = dict(require_recorded_voltage_turns=True, max_observed_gap_s="2",
+                       report_local_area_distortion=True, report_local_area_variation=True)
+        legacy = audit(raw, [2], **options)
+        self.assertEqual(legacy, audit(raw, [2], require_recorded_voltage_turn_edges=False,
+                                       **options))
+        before = legacy["factors"][0]
+        self.assertEqual(before["integral_qualified_phases"], 2)
+        out = audit(raw, [2], require_recorded_voltage_turn_edges=True, **options)
+        self.assertEqual(out["full"]["recorded_voltage_turn_edges"], 2)
+        f = out["factors"][0]
+        held, kept = f["phases"]
+        self.assertEqual(f["integral_qualified_phases"], 1)
+        self.assertEqual(held["missed_recorded_voltage_turns"], 0)
+        self.assertEqual(held["missed_recorded_voltage_turn_edges"], 2)
+        self.assertEqual(held["integral_support"], "HELD_MISSING_RECORDED_VOLTAGE_TURN_EDGE")
+        self.assertEqual(kept["missed_recorded_voltage_turn_edges"], 0)
+        self.assertEqual(kept["integral_support"], "QUALIFIED")
+        self.assertEqual(held["peak_A"], "8")
+        self.assertEqual(f["peak_fraction_range"], before["peak_fraction_range"])
+        for key in ("area_A_V", "area_minus_full_A_V", "normalized_absolute_area_error",
+                    "absolute_chord_area_error_sum_A_V", "absolute_chord_term_sum_error_sum_A_V"):
+            self.assertIsNone(held[key])
+        for bad in (None, 1, "true"):
+            with self.assertRaisesRegex(ValueError, "boolean .*edge"):
+                audit(raw, [2], require_recorded_voltage_turn_edges=bad)
+
+    def test_turn_edges_against_direct_flanked_spans_and_retained_set(self):
+        for volts in itertools.product(range(3), repeat=6):
+            edges = set()
+            for lo in range(1, 5):
+                for hi in range(lo, 5):
+                    level = volts[lo]
+                    if (all(v == level for v in volts[lo:hi+1])
+                            and (volts[lo-1]-level) * (volts[hi+1]-level) > 0):
+                        edges.update((lo, hi))
+            out = audit(trace(volts, [1, -2, 3, 4, -5, 6]), [2, 3, 4],
+                        require_recorded_voltage_turn_edges=True)
+            self.assertEqual(out["full"]["recorded_voltage_turn_edges"], len(edges))
+            for f in out["factors"]:
+                for p in f["phases"]:
+                    retained = {0, 5} | {i for i in range(1, 5)
+                                         if i % f["factor"] == p["phase"]}
+                    self.assertEqual(p["missed_recorded_voltage_turn_edges"], len(edges-retained))
+                    self.assertEqual(p["area_A_V"] is None, not edges <= retained)
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),
@@ -273,6 +320,9 @@ class TracePhaseDecimation(unittest.TestCase):
             turns = run(tr_pin, require_recorded_voltage_turns=True)
             self.assertEqual(turns.returncode, 0, turns.stderr)
             self.assertEqual(json.loads(turns.stdout)["full"]["recorded_voltage_turn_runs"], 1)
+            edges = run(tr_pin, require_recorded_voltage_turn_edges=True)
+            self.assertEqual(edges.returncode, 0, edges.stderr)
+            self.assertEqual(json.loads(edges.stdout)["full"]["recorded_voltage_turn_edges"], 1)
             local = run(tr_pin, report_local_area_distortion=True)
             self.assertEqual(local.returncode, 0, local.stderr)
             self.assertIn("absolute_chord_area_error_sum_A_V",
@@ -288,6 +338,8 @@ class TracePhaseDecimation(unittest.TestCase):
                         run(tr_pin, required_path_record_ordinals=None),
                         run(tr_pin, mutate=True, required_path_record_ordinals=[3]),
                         run(tr_pin, require_recorded_voltage_turns=None),
+                        run(tr_pin, require_recorded_voltage_turn_edges=None),
+                        run(tr_pin, mutate=True, require_recorded_voltage_turn_edges=True),
                         run(tr_pin, report_local_area_distortion=None),
                         run(tr_pin, report_local_area_variation=1)):
                 self.assertEqual(bad.returncode, 2)
