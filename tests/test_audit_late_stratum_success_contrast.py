@@ -183,6 +183,49 @@ class LateContrast(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "used with paired"):
             tool.audit(dict(fixture(), report_evidence_sensitivity=True))
 
+    def test_inclusion_minimal_evidence_keeps_alternatives_with_unequal_sizes(self):
+        data = fixture(2, 3, 0, 0, 1, 2, None)
+        pair = data["paired_counters"] = dict(
+            **SCOPE, source_id="paired-counting", independently_certified=True,
+            subtotal_stratum_id="early-pass",
+            a_subtotal=dict(reported=0, error_lower=-1, error_upper=1),
+            combined_total=dict(reported=3, error_lower=-1, error_upper=1),
+            differential_error=dict(qualification_id="relational-check",
+                                    error_lower=-1, error_upper=1),
+        )
+        data["complementary_subtotal"] = dict(
+            **SCOPE, source_id="other-counting", independently_certified=True,
+            subtotal_stratum_id="early-fail",
+            b_subtotal=dict(reported=3, error_lower=-1, error_upper=1),
+        )
+        baseline = tool.audit(data)
+        self.assertEqual(tool.audit(dict(data, report_minimal_evidence=False)), baseline)
+        out = tool.audit(dict(data, report_minimal_evidence=True))
+        minimal = out.pop("minimal_direction_evidence")
+        self.assertEqual(out, baseline)
+        self.assertEqual([arm["groups"] for arm in minimal],
+                         [["complementary_source"], ["paired_source", "differential_qualification"]])
+        for arm in minimal:
+            self.assertEqual(arm["direction"], "B_GREATER")
+            self.assertEqual(arm["contrast_bounds"],
+                             {"lower_inclusive": "-2/3", "upper_inclusive": "-1/6"})
+            self.assertEqual(arm["endpoint_witnesses"]["upper"],
+                             {"missing_success": [1, 2], "total_success": 3})
+
+        del data["complementary_subtotal"]
+        del pair["differential_error"]
+        self.assertEqual(tool.audit(dict(data, report_minimal_evidence=True))[
+            "minimal_direction_evidence"], [])
+        data["observed"]["strata"][1].update(observed_success=2, missing=0)
+        out = tool.audit(dict(data, report_minimal_evidence=True, report_evidence_sensitivity=True))
+        self.assertEqual(out["minimal_direction_evidence"][0]["groups"], [])
+        self.assertEqual(len(out["minimal_direction_evidence"]), 1)
+        self.assertIn("evidence_sensitivity", out)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            tool.audit(dict(data, report_minimal_evidence=1))
+        with self.assertRaisesRegex(ValueError, "used with paired"):
+            tool.audit(dict(fixture(), report_minimal_evidence=True))
+
     def test_bad_scope_independence_counts_and_order(self):
         for name in SCOPE:
             data = fixture()

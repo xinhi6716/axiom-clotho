@@ -15,12 +15,16 @@ subtotal from separately declared evidence can additionally constrain B on
 the same frozen roster. Jointly incompatible hard bounds are rejected.
 Optional evidence sensitivity drops a specified constraint at a time, or
 drops the paired source and all constraints derived from its readings.
-Direction surviving a removal does not validate that evidence. The tool does not infer outcomes
+Direction surviving a removal does not validate that evidence. Optionally
+enumerate inclusion-minimal groups that preserve a strict full-evidence
+direction, always retaining the observed hard counts. A differential uses
+both paired readings and cannot stand on its own. The tool does not infer outcomes
 that are physically undefined, continuous retention, or causal effects.
 """
 
 import argparse
 from fractions import Fraction
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -157,6 +161,33 @@ def _paired_bounds(pair, obs, strata, data):
                 same_direction=other["direction"] == result["direction"],
                 same_contrast_bounds=other["contrast_bounds"] == result["contrast_bounds"])
         result["evidence_sensitivity"] = arms
+    if data.get("report_minimal_evidence"):
+        groups = {"paired_source": ("a_subtotal", "combined_total")}
+        if "differential_error" in b_intervals:
+            groups["differential_qualification"] = ("differential_error",)
+        if "complementary_subtotal" in b_intervals:
+            groups["complementary_source"] = ("complementary_subtotal",)
+        minimal = []
+        if result["direction"] is not None:
+            # Small fixed lattice (at most six admissible subsets). A set
+            # of available evidence can supply the differential only with
+            # both original reports; trust no inferred replacement.
+            for n in range(len(groups)+1):
+                for chosen in combinations(groups, n):
+                    if ("differential_qualification" in chosen
+                            and "paired_source" not in chosen):
+                        continue
+                    if any(set(record["groups"]).issubset(chosen) for record in minimal):
+                        continue
+                    dropped = tuple(bound for group, group_bounds in groups.items()
+                                    if group not in chosen for bound in group_bounds)
+                    trial = solve(dropped)
+                    if trial["direction"] == result["direction"]:
+                        minimal.append(dict(groups=list(chosen),
+                                            **{k: trial[k] for k in ("contrast_bounds",
+                                                                   "direction",
+                                                                   "endpoint_witnesses")}))
+        result["minimal_direction_evidence"] = minimal
     return result
 
 
@@ -188,10 +219,13 @@ def _paired_support(na, nb, a, b, al, ah, bl, bh, tl, th):
 def audit(data):
     """Return sharp exact extrema, endpoint witnesses, and strict direction."""
     keys = set(data) if type(data) is dict else set()
-    if "report_evidence_sensitivity" in keys:
-        if "paired_counters" not in keys or type(data["report_evidence_sensitivity"]) is not bool:
-            raise ValueError("evidence sensitivity must be a boolean used with paired counters")
-        keys.remove("report_evidence_sensitivity")
+    flags = {"report_evidence_sensitivity": "evidence sensitivity",
+             "report_minimal_evidence": "minimal evidence"}
+    for key, label in flags.items():
+        if key in keys:
+            if "paired_counters" not in keys or type(data[key]) is not bool:
+                raise ValueError(f"{label} must be a boolean used with paired counters")
+            keys.remove(key)
     if keys not in ({"observed"}, {"observed", "aggregate"},
                                                           {"observed", "paired_counters"},
                                                           {"observed", "paired_counters",
