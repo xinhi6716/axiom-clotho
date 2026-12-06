@@ -367,6 +367,44 @@ class TestDeskewPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reversed interval"):
             run(plan, cal, trace)
 
+    def test_fixed_time_certificate_distinguishes_certain_and_possible_excursions(self):
+        p, c, t = fixture()
+        t["reference_samples"] = [[0, 0], [10, 0]]
+        t["drive_samples"] = [[0, 1], [4, 1], [5, 3], [6, 1], [10, 1]]
+        limits = p["pointwise_terminal_voltage_limits"] = {
+            "aperture_a_v": [0, 2], "aperture_b_v": [0, 2],
+            "inter_aperture_gap_v": [0, 2]}
+        self.assertEqual(run(p, c, t)["status"], "HOLD")
+        limits["certify_fixed_time_failures"] = True
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "FAIL")
+        gap = out["pointwise_terminal_voltage"]["inter_aperture_gap"]
+        self.assertEqual(gap["fixed_time_failure"],
+                         {"drive_time_s": "5", "enclosure_v": ["3", "3"]})
+        # A single fixed witness must remain disjoint across full closed
+        # uncertainty, not simply exceed the band at a favorite offset.
+        p["path_drop_v"] = [0, 1]
+        p["target_a_v"] = p["target_b_v"] = [0, 2]
+        out = run(p, c, t)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertNotIn("fixed_time_failure",
+                         out["pointwise_terminal_voltage"]["inter_aperture_gap"])
+        limits["certify_fixed_time_failures"] = 1
+        with self.assertRaisesRegex(ValueError, "opt-in must be true"):
+            run(p, c, t)
+
+    def test_fixed_time_failure_uses_reference_knots_not_only_offset_endpoints(self):
+        from tools.audit_wgfmu_boxcar_terminal_mean import _Trace
+        from fractions import Fraction as F
+        drive = _Trace([F(0), F(4)], [F(4), F(4)])
+        ref = _Trace([F(0), F(2), F(4)], [F(0), F(2), F(0)])
+        # At both extreme shifts corrected V=4, but interior shift gives 2.
+        self.assertIsNone(app._fixed_time_failure(
+            drive, ref, [F(2)], (F(-2), F(2)), (0, 0), (0, 0), (0, 2)))
+        self.assertEqual(app._fixed_time_failure(
+            drive, ref, [F(2)], (F(-2), F(2)), (0, 0), (0, 0), (0, 1)),
+            {"drive_time_s": "2", "enclosure_v": ["2", "4"]})
+
     def test_pointwise_strip_solver_matches_exhaustive_cell_vertices(self):
         from fractions import Fraction as F
         from itertools import product

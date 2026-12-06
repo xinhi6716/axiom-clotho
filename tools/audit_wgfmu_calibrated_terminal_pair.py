@@ -57,7 +57,9 @@ voltage envelope for each aperture also checks every time and allowed offset:
 mean equality alone can conceal cancelling excursions. In the constant-drop
 model an optional separate inter-aperture envelope also gates the entire
 gap, which can hide excursions outside both measurement windows. The
-two-window differential model does not bound drop in that gap. These are bounds
+two-window differential model does not bound drop in that gap. Optional
+fixed-time failure certificates distinguish a violation under every allowed
+offset and drop from merely possible violations. These are bounds
 under the same interpolation and constant drop assumptions, not bounds on
 unobserved between-sample transients. No device state is inferred.
 """
@@ -371,6 +373,23 @@ def _pointwise_extrema(drive, ref, aperture, offset):
     return lower, upper
 
 
+def _fixed_time_failure(drive, ref, times, offsets, drop, drift, target):
+    """Certify failure only when one fixed time misses the band for every
+    shift/drop. The candidate roster is sufficient, not exhaustive.
+    """
+    for time in dict.fromkeys(times):
+        left, right = time - offsets[1], time - offsets[0]
+        refs = [ref.value(left), ref.value(right),
+                *(v for x, v in zip(ref.t, ref.v) if left < x < right)]
+        level = drive.value(time)
+        enclosure = (level - max(refs) - drop[1] - drift[1],
+                     level - min(refs) - drop[0] - drift[0])
+        budget(*enclosure)
+        if _gate(enclosure, target) == "FAIL":
+            return {"drive_time_s": str(time), "enclosure_v": list(map(str, enclosure))}
+    return None
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -414,11 +433,16 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
         raise ValueError("invalid frozen landmark plan fields")
     targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
     pointwise_checks = ()
+    certify_failure = False
     if peak_bound:
         limits = plan["pointwise_terminal_voltage_limits"]
         gap_limit = type(limits) is dict and "inter_aperture_gap_v" in limits
+        certify_failure = type(limits) is dict and "certify_fixed_time_failures" in limits
         _schema(limits, "aperture_a_v aperture_b_v" +
-                (" inter_aperture_gap_v" if gap_limit else ""))
+                (" inter_aperture_gap_v" if gap_limit else "") +
+                (" certify_fixed_time_failures" if certify_failure else ""))
+        if certify_failure and limits["certify_fixed_time_failures"] is not True:
+            raise ValueError("fixed-time failure certificate opt-in must be true")
         pointwise_checks = [
             ("aperture_a", (lo_a, hi_a), _interval(limits["aperture_a_v"]), False),
             ("aperture_b", (lo_b, hi_b), _interval(limits["aperture_b_v"]), True),
@@ -499,12 +523,19 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
             bound = lower[0]-drop[1]-drift_hi, upper[0]-drop[0]-drift_lo
             budget(*bound)
             gate = _gate(bound, target)
+            failure = (_fixed_time_failure(drive, ref, (lower[1], upper[1]),
+                                           time_shift, drop, (drift_lo, drift_hi), target)
+                       if certify_failure and gate != "PASS" else None)
+            if failure is not None:
+                gate = "FAIL"
             all_gates.append(gate)
             peaks[label] = {
                 "enclosure_v": list(map(str,bound)), "target_v": list(map(str,target)),
                 "status": gate, "witness_drive_time_s": [str(lower[1]), str(upper[1])],
                 "witness_offset_s": [str(lower[2]), str(upper[2])],
             }
+            if failure is not None:
+                peaks[label]["fixed_time_failure"] = failure
         result["pointwise_terminal_voltage"] = peaks
     status = "FAIL" if "FAIL" in all_gates else "HOLD" if "HOLD" in all_gates else "PASS"
     return {**result, "status":status, "level_a_v":list(map(str,corrected[0])),
