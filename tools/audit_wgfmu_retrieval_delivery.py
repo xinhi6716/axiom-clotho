@@ -93,6 +93,10 @@ native-return count. When the frozen ordinal policy applies, a clean capture
 at zero-based position k can also disprove a native count below k+1 even if
 earlier captures are absent. The ordinal conflict is reported separately only
 if the distinct-capture count does not already contradict the declaration.
+With separately frozen attempt IDs and both ledgers bound to those IDs,
+either successful native label can support a lower-bound contradiction
+without inferring the projected status. Legacy plans without frozen IDs
+still require the success label to match the planned span shape.
 These are lower bounds only: agreement does not
 prove cardinality, fill the missing response, or earn coverage. Independently,
 a successful same-attempt native result cannot be reconciled with this plan
@@ -737,8 +741,13 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # they never replace a present projected equality check.
             if native_bound_qualified and response is None and call not in incompatible_native:
                 expected_success = "RANGE_CLIPPED" if expected < requested else "OK"
+                # Under the frozen attempt policy the response is not
+                # needed to pair these two records. A successful label
+                # differing only in clipping classification does not make
+                # a same-invocation capture disappear.
+                success_qualified = bool(expected_attempts) or native_outcome == expected_success
                 if (has_points and "point" not in binding_mismatches
-                        and call not in inconsistent_points and native_outcome == expected_success):
+                        and call not in inconsistent_points and success_qualified):
                     captured_lower_bound = len(points.get(call, {}))
                     if native_count < captured_lower_bound:
                         return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])

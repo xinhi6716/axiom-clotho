@@ -127,6 +127,45 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
                         self.assertEqual(report["status"], "HOLD")
 
+    def test_frozen_native_success_label_does_not_hide_sparse_lower_bounds(self):
+        for requested in (4, 8):
+            expected = "OK" if requested == 4 else "RANGE_CLIPPED"
+            other = "RANGE_CLIPPED" if requested == 4 else "OK"
+            for frozen in (False, True):
+                for reported in (expected, other, "ERROR", "OTHER_WARNING"):
+                    for mask, count in ((9, 1), (8, 1), (8, 4)):
+                        for stale in (False, True):
+                            with self.subTest(requested=requested, frozen=frozen, reported=reported,
+                                              mask=mask, count=count, stale=stale):
+                                def plan_change(plan):
+                                    plan["requests"][1]["requested_rows"] = requested
+                                    return self.freeze_attempts(plan) if frozen else plan
+
+                                report = self.run_case(
+                                    mask, count, alter_plan=plan_change,
+                                    alter_capture=lambda row: {**row, "attempt_id": "stale"}
+                                    if stale else row,
+                                    alter_native=lambda row: {
+                                        **row, "outcome": reported,
+                                        "invoked_request": {"first_index": 4,
+                                                            "requested_rows": requested},
+                                    },
+                                )
+                                valid = not stale and (reported == expected or
+                                                       (frozen and reported == other))
+                                self.assertEqual(report["native_return_count_lower_bound_conflicts"],
+                                                 [["tail", 2, 1]] if valid and mask == 9 else [])
+                                self.assertEqual(
+                                    report["native_return_count_ordinal_extent_conflicts"],
+                                    [["tail", 4, 1]] if valid and mask == 8 and count == 1 else [])
+                                self.assertEqual(report["native_return_count_mismatches"], [])
+                                self.assertEqual(report["native_status_mismatches"], [])
+                                self.assertEqual(report["missing_responses"], ["tail"])
+                                self.assertEqual(report["uncovered_required_ranges"],
+                                                 {"raw": [[4, 8]]})
+                                self.assertEqual(report["verified_clipping"], [])
+                                self.assertEqual(report["status"], "HOLD")
+
     def test_frozen_count_ceiling_does_not_use_invalid_point_ledger_binding(self):
         for key in ("acquisition_context_sha256", "frozen_plan_sha256"):
             for role, option in (("point", "alter_points"),
