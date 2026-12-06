@@ -140,7 +140,7 @@ def _linear_candidate(equalities, dimension):
     return tuple(row[-1] for row in rows)
 
 
-def _vertices(bands, dimension):
+def _vertices(bands, dimension, *, active_solutions=None):
     inequalities = set()
     for a, (lo, hi) in bands:
         inequalities.add((a, hi))
@@ -148,7 +148,14 @@ def _vertices(bands, dimension):
     ordered = sorted(inequalities)
     vertices = set()
     for active in combinations(ordered, dimension):
-        point = _linear_candidate(active, dimension)
+        if active_solutions is None:
+            point = _linear_candidate(active, dimension)
+        else:
+            # Equalities alone determine the candidate, including singularity.
+            # The rest of this branch still controls whether it is feasible.
+            if active not in active_solutions:
+                active_solutions[active] = _linear_candidate(active, dimension)
+            point = active_solutions[active]
         if point is not None and all(_dot(a, point) <= b for a, b in ordered):
             vertices.add(point)
     return vertices
@@ -183,9 +190,13 @@ def _closed_union(intervals):
 def _fault_bounds(result, names, box, actual, objective, observed, residual, policy):
     limit, memberships, families = policy
     lower, upper, intervals, branches, vertices = [], [], [], [], set()
+    # One audit shares one dimension and at most twenty unique halfspaces.
+    # Cache at most C(20,4) solves, never a branch-dependent feasibility result.
+    active_solutions = {} if 0 < limit < len(families) else None
     for dropped in combinations(families, limit):
         points = _vertices(box + [actual[k] for k in sorted(actual)
-                                  if memberships[k] not in dropped], len(names))
+                                  if memberships[k] not in dropped], len(names),
+                           active_solutions=active_solutions)
         branch = {"dropped_family_sha256": list(dropped), "vertices": len(points)}
         branches.append(branch)
         if not points:

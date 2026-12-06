@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools import audit_joint_passive_source_constraints as audit
 
@@ -149,6 +150,27 @@ class JointPassiveAudit(unittest.TestCase):
         p["primitives"] += p["primitives"]
         with self.assertRaisesRegex(ValueError, "one to four"):
             run(p, r)
+
+    def test_overlapping_fault_branches_reuse_solves_not_feasibility(self):
+        p, r = case()
+        p["family_fault_policy"] = {"max_faulty_families": 1,
+                                    "receipt_families": dict(zip(IDS, FAMILIES))}
+        # Impose conflicting signed bands only in some branches.
+        r["observations"][IDS[0]]["bounds"] = ["3/4", 1]
+        r["observations"][IDS[1]]["bounds"] = [-1, "-3/4"]
+        raw_vertices = audit._vertices
+        with patch.object(audit, "_linear_candidate", wraps=audit._linear_candidate) as solve:
+            actual = run(p, r)
+            shared_solves = solve.call_count
+        with (patch.object(audit, "_linear_candidate", wraps=audit._linear_candidate) as solve,
+              patch.object(audit, "_vertices",
+                           side_effect=lambda b, d, **_: raw_vertices(b, d))):
+            expected = run(p, r)
+            separate_solves = solve.call_count
+        self.assertEqual(actual, expected)
+        self.assertGreater(actual["family_fault_evidence"]["feasible_drop_sets"], 0)
+        self.assertLess(actual["family_fault_evidence"]["feasible_drop_sets"], 3)
+        self.assertLess(shared_solves, separate_solves)
 
     def test_fault_budget_counts_physical_families_not_retranscribed_rows(self):
         p, r = repeated_family_case()
