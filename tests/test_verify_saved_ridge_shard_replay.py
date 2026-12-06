@@ -472,6 +472,48 @@ class ShardReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact prediction mismatch.*coordinate 150"):
             replay.verify(plan, artifact, inputs)
 
+    def test_sparse_coefficients_charge_only_nonzero_terms_and_keep_exact_claims(self):
+        names = ["first", "second", "third"]
+        artifact = {
+            "format": self.artifact["format"],
+            "features": [{"name": name, "scale": scale}
+                         for name, scale in zip(names, ["3", "2", "5"], strict=True)],
+            "grid": self.artifact["grid"],
+            "weights": [
+                {"intercept": "3/2", "coefficients": ["0", "-2", "0"]},
+                {"intercept": "1/7", "coefficients": ["0", "0", "0"]},
+            ],
+        }
+        queries = {"features": names, "rows": [
+            {"device_id": "A", "x": ["17/19", 2, 97]},
+            {"device_id": "01", "x": [99, "1/3", "-4/7"]},
+        ]}
+        report = {**self.r1, "curves": [
+            {"device_id": "A", "curve": ["-1/2", "1/7"]},
+            {"device_id": "01", "curve": ["7/6", "1/7"]},
+        ]}
+        inputs = [(self.q1_pin, queries, "c" * 64, report)]
+        with patch.object(replay, "MAX_REPLAY_WORK", 2):
+            self.assertEqual(replay.verify(self.plan, artifact, inputs)["received_devices"], 2)
+            report["curves"][0]["curve"][1] = "0"
+            with self.assertRaisesRegex(ValueError, "mismatch.*coordinate 1"):
+                replay.verify(self.plan, artifact, inputs)
+        with patch.object(replay, "MAX_REPLAY_WORK", 1):
+            with self.assertRaisesRegex(ValueError, "aggregate replay work"):
+                replay.verify(self.plan, artifact, inputs)
+
+    def test_zero_elision_preserves_failure_before_later_cancellation(self):
+        names = ["a", "b", "c"]
+        weight = str(2**2047)
+        artifact = {**self.artifact, "features": [{"name": n, "scale": "1"} for n in names],
+                    "weights": [{"intercept": "0", "coefficients": [weight, "0", "-" + weight]},
+                                None]}
+        queries = {"features": names, "rows": [{"device_id": k, "x": [2, 5, 2]}
+                                                for k in ("A", "01")]}
+        report = {**self.r1, "curves": [{"device_id": "A", "curve": ["0", None]}]}
+        with self.assertRaisesRegex(ValueError, "arithmetic budget"):
+            replay.verify(self.plan, artifact, [(self.q1_pin, queries, "c" * 64, report)])
+
     def test_enforces_global_replay_budget_not_just_per_shard(self):
         with patch.object(replay, "MAX_REPLAY_WORK", 2):
             with self.assertRaisesRegex(ValueError, "aggregate replay work"):
