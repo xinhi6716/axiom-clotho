@@ -524,6 +524,63 @@ class TestRetrievalDelivery(unittest.TestCase):
                 self.assertEqual(out["uncovered_required_ranges"], {} if good else {axis: [[4, 8]]})
                 self.assertEqual(out["verified_clipping"], [["tail",100,4]] if good else [])
 
+    def test_native_return_count_cannot_be_inferred_from_adapter_postprocessing(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        context, source, axis = "a"*64, "b"*64, "ch1:RAW"
+        p.update(require_axis_source_binding=True, require_attempt_identity=True,
+                 require_call_evidence=True, require_point_record_bytes=True,
+                 require_invoked_request=True, acquisition_context_sha256=context)
+        p["axes"][0]["axis_source_sha256"] = source
+        p["requests"][1]["requested_rows"] = 100
+        manifest = {"acquisition_context_sha256": context, "rows": []}
+        for i, row in enumerate(q["rows"]):
+            body = bytes((i, 250, 0))
+            row["record_bytes_b64"] = b64encode(body).decode()
+            manifest["rows"].append({"native_index": i, "axis_id": axis,
+                                     "axis_source_sha256": source,
+                                     "record_sha256": sha256(body).hexdigest()})
+        p["point_manifest_sha256"] = sha256(json.dumps(manifest).encode()).hexdigest()
+        n["results"][0]["invoked_request"] = {"first_index": 4, "requested_rows": 100}
+        n["results"][1]["invoked_request"] = {"first_index": 0, "requested_rows": 4}
+
+        def bind():
+            pin = sha256(json.dumps(p).encode()).hexdigest()
+            for obj, field in ((r, "responses"), (q, "rows"), (n, "results")):
+                obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+                for row in obj[field]:
+                    row.update(axis_source_sha256=source, attempt_id="call:" + row["call_id"])
+
+        bind()
+        self.assertEqual(run(p, r, q, n, manifest=manifest)["status"], "PASS")
+        p["require_native_return_count"] = True
+        bind()
+        n["results"][1]["native_returned_rows"] = 4
+        for count in (None, 0, 3, 5, 4):
+            with self.subTest(count=count):
+                if count is None:
+                    n["results"][0].pop("native_returned_rows", None)
+                else:
+                    n["results"][0]["native_returned_rows"] = count
+                out = run(p, r, q, n, manifest=manifest)
+                good = count == 4
+                self.assertEqual(out["status"], "PASS" if good else "HOLD")
+                self.assertEqual(out["native_return_count_mismatches"],
+                                 [] if good else [["tail", 4, count]])
+                self.assertEqual(out["native_invoked_request_mismatches"], [])
+                self.assertEqual(out["native_status_mismatches"], [])
+                self.assertEqual(out["point_record_mismatches"], [])
+                self.assertEqual(out["uncovered_required_ranges"], {} if good else {axis: [[4, 8]]})
+                self.assertEqual(out["verified_clipping"], [["tail",100,4]] if good else [])
+        n["results"][0]["native_returned_rows"] = True
+        with self.assertRaises(ValueError):
+            run(p, r, q, n, manifest=manifest)
+
+    def test_return_count_needs_frozen_invocation_and_attempt_policy(self):
+        p = plan()
+        p["require_native_return_count"] = True
+        with self.assertRaisesRegex(ValueError, "native return count needs strict invoked request"):
+            run(p, receipt(), points(), native())
+
     def test_invoked_request_opt_in_needs_attempt_binding(self):
         p = plan()
         p["require_invoked_request"] = True
