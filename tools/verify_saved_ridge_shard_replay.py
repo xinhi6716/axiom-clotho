@@ -18,6 +18,10 @@ Verification compares by exact device ID and numeric value. To also require
 identical decoded CSV feature text in each query, use --require-source-feature-spelling.
 It ignores source record order unless --require-source-record-order
 is set, which checks compiler order fidelity, not physical chronology.
+With --require-compiler-query-bytes, compile each pinned CSV again and
+require the canonical output digest to match the frozen query digest.
+This covers compiler input limits and representation, not prediction
+arithmetic for undelivered rows.
 Source validation is bounded by
 the frozen shard length; only nonzero-coefficient terms on delivered rows consume the dot-product work
 budget. Supported intercept-only coordinates are still compared. The full frozen coordinate count is
@@ -44,9 +48,11 @@ from pathlib import Path
 
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, SOURCE, merge, read_roster, serialize_receipt, verify_query_roster
+    from .prepare_portable_ridge_queries import compile_queries
     from .predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, read_artifact, read_bounded
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, SOURCE, merge, read_roster, serialize_receipt, verify_query_roster
+    from prepare_portable_ridge_queries import compile_queries
     from predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, read_artifact, read_bounded
 
 
@@ -134,7 +140,8 @@ def verify(plan, artifact, inputs):
 
 
 def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
-                         require_source_record_order=False, require_source_feature_spelling=False):
+                         require_source_record_order=False, require_source_feature_spelling=False,
+                         require_compiler_query_bytes=False):
     """Validate every declared exact owner/vector against separately pinned CSV bytes."""
     shards, _ = read_roster(plan)
     by_query = {}
@@ -207,7 +214,17 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
             raw = read_bounded(Path(path))
             if sha256(raw).hexdigest() != source_pin:
                 raise ValueError("source CSV does not match independently pinned SHA-256")
-            compare_source(raw, vectors(doc, len(shards[pin])), *layouts.get(pin, ("device_id", "utf-8")))
+            identity, encoding = layouts.get(pin, ("device_id", "utf-8"))
+            if require_compiler_query_bytes:
+                rebuilt = compile_queries(artifact, raw, identity, allow_utf8_bom=encoding == "utf-8-sig")
+                # serialize_receipt uses the compiler's canonical compact
+                # ASCII JSON, sorted keys, final LF and input byte budget.
+                # The CLI pin proves which bytes were parsed into doc; check
+                # object equality as well for this callable's other users.
+                if sha256(serialize_receipt(rebuilt)).hexdigest() != pin or rebuilt != doc:
+                    raise ValueError("frozen query bytes differ from canonical compiler output")
+            else:
+                compare_source(raw, vectors(doc, len(shards[pin])), identity, encoding)
             yield pin, doc
 
     return verify_query_roster(plan, artifact, checked())
@@ -249,6 +266,8 @@ def main(argv=None):
                         help="Check compiler record order against each independently pinned CSV.")
     parser.add_argument("--require-source-feature-spelling", action="store_true",
                         help="Check decoded original CSV feature text, including numeric spelling.")
+    parser.add_argument("--require-compiler-query-bytes", action="store_true",
+                        help="Rebuild each pinned CSV using the compiler and check the exact query digest.")
     parser.add_argument("--eligible-roster", nargs=2,
                         metavar=("ROSTER", "SHA256"),
                         help="Compare the complete frozen denominator with an independently pinned cohort.")
@@ -272,6 +291,8 @@ def main(argv=None):
             raise ValueError("source record-order verification requires --source-csv")
         if a.require_source_feature_spelling and not a.source_csv:
             raise ValueError("source feature-spelling verification requires --source-csv")
+        if a.require_compiler_query_bytes and not a.source_csv:
+            raise ValueError("compiler query-byte verification requires --source-csv")
         query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
         if a.source_csv:
             if not a.query:
@@ -279,7 +300,8 @@ def main(argv=None):
             verify_query_sources(plan, artifact, query_inputs, a.source_csv,
                                  source_layouts=a.source_csv_layout,
                                  require_source_record_order=a.require_source_record_order,
-                                 require_source_feature_spelling=a.require_source_feature_spelling)
+                                 require_source_feature_spelling=a.require_source_feature_spelling,
+                                 require_compiler_query_bytes=a.require_compiler_query_bytes)
         elif a.query:
             verify_query_roster(plan, artifact, query_inputs)
 

@@ -50,7 +50,7 @@ class ShardReplayTests(unittest.TestCase):
         return json.loads(out)
 
     def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
-             require_order=False, require_spelling=False):
+             require_order=False, require_spelling=False, require_compiler_bytes=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -65,6 +65,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.append("--require-source-record-order")
         if require_spelling:
             cmd.append("--require-source-feature-spelling")
+        if require_compiler_bytes:
+            cmd.append("--require-compiler-query-bytes")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -73,6 +75,71 @@ class ShardReplayTests(unittest.TestCase):
         if i == 1:
             return self.q1_path, self.q1_pin, *self.save("r1", self.r1)
         return self.q2_path, self.q2_pin, *self.save("r2", self.r2)
+
+    def test_compiler_byte_provenance_replays_real_cli_and_rejects_semantic_repin(self):
+        raw = b"\xef\xbb\xbfx,chip\r\n2/4,A\r\n3/4,01\r\n"
+        path = self.path / "original.csv"
+        path.write_bytes(raw)
+        csv_pin = hashlib.sha256(raw).hexdigest()
+        cmd = [sys.executable, "-m", "tools.prepare_portable_ridge_queries",
+               self.a_path, str(path), "--expected-artifact-sha256", self.a_pin,
+               "--expected-csv-sha256", csv_pin, "--id-column", "chip", "--allow-utf8-bom"]
+        canonical = subprocess.check_output(cmd)
+        query_path = self.path / "frozen-query.json"
+        for index, content in enumerate((canonical, canonical.rstrip(b"\n"), b" " + canonical)):
+            with self.subTest(index=index):
+                query_path.write_bytes(content)
+                pin = hashlib.sha256(content).hexdigest()
+                self.plan["shards"] = [{"queries_sha256": pin, "device_ids": ["A", "01"]}]
+                self.roster_path, self.roster_pin = self.save("single-plan", self.plan)
+                options = dict(queries=((str(query_path), pin),),
+                               sources=((pin, str(path), csv_pin),),
+                               layouts=((pin, "chip", "utf-8-sig"),),
+                               require_order=True, require_spelling=True)
+                regular = self.call(**options)
+                self.assertEqual(regular.returncode, 1, regular.stderr)
+                strict = self.call(**options, require_compiler_bytes=True)
+                self.assertEqual(strict.returncode, 1 if index == 0 else 2, strict.stderr)
+                if index:
+                    self.assertEqual(strict.stdout, "")
+                    self.assertIn("differ from canonical compiler output", strict.stderr)
+                else:
+                    report = self.report(str(query_path), pin)
+                    args = (str(query_path), pin, *self.save("replayed-report", report))
+                    complete = self.call(args, **options, require_compiler_bytes=True)
+                    self.assertEqual(complete.returncode, 0, complete.stderr)
+        missing = self.call(require_compiler_bytes=True)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("requires --source-csv", missing.stderr)
+
+    def test_compiler_byte_provenance_checks_budget_even_when_no_report_is_available(self):
+        names = [f"x{i}" for i in range(12)]
+        artifact = {
+            "format": self.artifact["format"],
+            "features": [{"name": n, "scale": "1"} for n in names],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(512)],
+            "weights": [{"intercept": "0", "coefficients": ["1"] * 12}] * 512,
+        }
+        rows = [dict(device_id=f"d{i}", x=["1"] * 12) for i in range(204)]
+        a, pin_a = self.save("dense-artifact", artifact)
+        data = replay.serialize_receipt(dict(features=names, rows=rows))
+        query = self.path / "oversize-compiler-input.json"
+        query.write_bytes(data)
+        pin = hashlib.sha256(data).hexdigest()
+        plan = dict(artifact_sha256=pin_a, shards=[
+            dict(queries_sha256=pin, device_ids=[row["device_id"] for row in rows])
+        ])
+        self.a_path = a
+        self.roster_path, self.roster_pin = self.save("dense-roster", plan)
+        raw = ("device_id," + ",".join(names) + "\n").encode()
+        raw += b"".join((r["device_id"] + ",1" * 12 + "\n").encode() for r in rows)
+        options = dict(queries=((str(query), pin),), sources=(self.source(pin, "dense-csv", raw),),
+                       require_order=True, require_spelling=True)
+        regular = self.call(**options)
+        self.assertEqual(regular.returncode, 1, regular.stderr)
+        strict = self.call(**options, require_compiler_bytes=True)
+        self.assertEqual((strict.returncode, strict.stdout), (2, ""))
+        self.assertIn("predictor row or work limit", strict.stderr)
 
     def test_source_layout_replays_compiler_bom_and_custom_identity_only_when_declared(self):
         first = b"\xef\xbb\xbfx,chip\r\n0.75,01\r\n0.5,A\r\n"
