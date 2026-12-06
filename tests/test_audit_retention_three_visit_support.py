@@ -38,6 +38,21 @@ def bounded_payload(n, marginals, adjacent, bounds):
     return data
 
 
+PAIR_BOUNDS_KEY = "pair_success_01_02_12_intervals"
+
+
+def all_bounded_payload(n, marginals, bounds):
+    data = payload(n, marginals)
+    del data["pair_success_01_02_12"]
+    data[PAIR_BOUNDS_KEY] = [
+        {"cohort_id": data["cohort_id"], "same_complete_cohort": True,
+         "visits": [data["visits"][i], data["visits"][j]],
+         "lower_inclusive": limit[0], "upper_inclusive": limit[1]}
+        for (i, j), limit in zip(PAIRS, bounds)
+    ]
+    return data
+
+
 def observations(roster):
     return (
         tuple(sum(row[i] for row in roster) for i in range(3)),
@@ -151,6 +166,75 @@ class ThreeVisitSupportTest(unittest.TestCase):
         for adjacent in ((0, 1), (1, 0), (3, 1)):
             with self.assertRaisesRegex(ValueError, "incompatible adjacent"):
                 support.audit(bounded_payload(4, (3, 2, 3), adjacent, (0, 4)))
+
+    def test_all_bounded_pairs_match_exhaustive_atomic_roster_oracle(self):
+        checked = 0
+        for n in range(1, 4):
+            groups = {}
+            for roster in combinations_with_replacement(PATTERNS, n):
+                margins, overlaps = observations(roster)
+                groups.setdefault(margins, set()).add((overlaps, roster.count((1, 1, 1))))
+            ranges = tuple(combinations_with_replacement(range(n + 1), 2))
+            for margins in product(range(n + 1), repeat=3):
+                options = groups.get(margins, ())
+                for limits in product(ranges, repeat=3):
+                    checked += 1
+                    expected = {t for pair, t in options
+                                if all(l <= c <= u for c, (l, u) in zip(pair, limits))}
+                    data = all_bounded_payload(n, margins, limits)
+                    if not expected:
+                        with self.assertRaisesRegex(ValueError, "counts conflict"):
+                            support.audit(data)
+                        continue
+                    report = support.audit(data)
+                    lo = report["triple_success_count"]["lower_inclusive"]
+                    hi = report["triple_success_count"]["upper_inclusive"]
+                    self.assertEqual(set(range(lo, hi + 1)), expected)
+                    self.assertEqual(report.pop(PAIR_BOUNDS_KEY), data[PAIR_BOUNDS_KEY])
+                    for side, t in (("lower", lo), ("upper", hi)):
+                        w = report["endpoint_witnesses"][side]
+                        self.assertEqual(w["111"], t)
+                        self.assertTrue(all(c >= 0 for c in w.values()))
+                        roster = [tuple(map(int, code)) for code, count in w.items()
+                                  for _ in range(count)]
+                        self.assertEqual(len(roster), n)
+                        rm, overlaps = observations(roster)
+                        self.assertEqual(rm, margins)
+                        self.assertTrue(all(l <= c <= u for c, (l, u) in zip(overlaps, limits)))
+                    if all(l == u for l, u in limits):
+                        self.assertEqual(report, support.audit(
+                            payload(n, margins, tuple(l for l, _ in limits))))
+        self.assertEqual(checked, 70048)
+
+    def test_joint_intervals_tighten_even_for_arbitrarily_large_cohort(self):
+        for k in (1, 2**100 + 1):
+            n, margins = 5*k, (3*k,)*3
+            pair = (2*k, 3*k)
+            result = support.audit(all_bounded_payload(n, margins, (pair,)*3))
+            self.assertEqual(result["triple_success_count"],
+                             {"lower_inclusive": k, "upper_inclusive": 3*k})
+            for i in range(3):
+                limits = [(0, n)]*3
+                limits[i] = pair
+                single = support.audit(all_bounded_payload(n, margins, limits))
+                self.assertEqual(single["triple_success_count"]["lower_inclusive"], 0)
+        with self.assertRaisesRegex(ValueError, "counts conflict"):
+            support.audit(all_bounded_payload(2, (1, 1, 1), ((0, 0),)*3))
+
+    def test_all_pair_bounds_bind_each_label_scope_and_exclude_other_modes(self):
+        def make():
+            return all_bounded_payload(5, (3, 3, 3), ((2, 3),)*3)
+        for wrong in ({"visits": ["late", "initial"]}, {"cohort_id": "elsewhere"},
+                      {"same_complete_cohort": False}, {"lower_inclusive": True},
+                      {"upper_inclusive": 1}, {"upper_inclusive": 6}):
+            for i in range(3):
+                data = make()
+                data[PAIR_BOUNDS_KEY][i].update(wrong)
+                with self.subTest(pair=i, wrong=wrong), self.assertRaisesRegex(ValueError, "pair"):
+                    support.audit(data)
+        for field, value in (("pair_success_01_02_12", [2, 2, 2]), ("pair_success_01_12", [2, 2])):
+            with self.assertRaisesRegex(ValueError, "choose one"):
+                support.audit(dict(make(), **{field: value}))
 
     def test_pairwise_feasible_but_jointly_impossible(self):
         with self.assertRaisesRegex(ValueError, "counts conflict"):

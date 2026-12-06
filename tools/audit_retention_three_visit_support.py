@@ -11,10 +11,53 @@ as pair_success_02_interval. The latter object must declare cohort_id,
 visits (the ordered first and last labels), same_complete_cohort=true,
 lower_inclusive, and upper_inclusive. The tool checks these declared
 bindings; it does not authenticate the source or establish certification.
+Alternatively, pair_success_01_02_12_intervals provides three such objects
+ordered AB, AC, BC, each bound to its own ordered pair of visits. These are
+hard constraints on one roster, not uncertainty over counts from different
+rosters or assumptions of statistical independence.
 """
 import argparse
 import json
 from pathlib import Path
+
+
+def _all_pair_bounds(n, m, pairs):
+    # Index each pair opposite its missing visit: BC, AC, AB.
+    low, high = map(tuple, zip(*reversed(pairs)))
+    ms, ls, hs = sum(m), sum(low), sum(high)
+    if any(low[i] > min(m[j] for j in range(3) if j != i)
+           or high[i] < ms - m[i] - n for i in range(3)):
+        raise ValueError("counts conflict: incompatible pair bounds and visit counts")
+
+    # At fixed t, impose pair-only floors e_i=max(0,L_i−t). The remaining
+    # upper bounds are u_i=U_i−t−e_i and visit capacities are
+    # c_i=m_i−t−sum(e_j,j!=i). Nonnegative empty count requires at least
+    # K=max(0,sum(m)−n−2t−sum(e)) residual pair-only memberships.
+    # Reduce any feasible residual to sum K. Then feasibility is equivalent
+    # to c_i,u_i>=0, K<=sum(u), K<=u_i+c_i, and
+    # (|S|−1)K<=sum(c_i,i in S) for every nonempty subset S.
+    # Expanding the maxima gives the static pair checks above and these
+    # direct integer bounds: singletons require t>=L_j+L_k−m_i, pairs
+    # require t>=L_i+m_i−n (missing i), and the full subset t>=sum(m)−2n.
+    # K<=sum(u) contributes the final upper bound. No cohort-sized loop.
+    lower = max(0, ms - 2*n, *(low[i] + m[i] - n for i in range(3)),
+                *(ls - low[i] - m[i] for i in range(3)))
+    upper = min(*m, *high, hs - ms + n)
+
+    def overlaps_at(t):
+        e = [max(0, x - t) for x in low]
+        u = [high[i] - t - e[i] for i in range(3)]
+        c = [m[i] - t - (sum(e) - e[i]) for i in range(3)]
+        target = max(0, ms - n - 2*t - sum(e))
+        x = [max(0, target - cap) for cap in c]
+        remaining = target - sum(x)
+        for i in range(3):
+            fill = min(remaining, u[i] - x[i])
+            x[i] += fill
+            remaining -= fill
+        return tuple(t + e[i] + x[i] for i in (2, 1, 0))
+
+    return lower, upper, overlaps_at
 
 
 def audit(data):
@@ -51,24 +94,40 @@ def audit(data):
 
     a, b, c = counts("marginal_success")
     interval_keys = {"pair_success_01_12", "pair_success_02_interval"}
+    all_bounds_key = "pair_success_01_02_12_intervals"
+    all_bounds_mode = all_bounds_key in data
     interval_mode = bool(interval_keys & data.keys())
-    if interval_mode:
-        if not interval_keys <= data.keys() or "pair_success_01_02_12" in data:
-            raise ValueError("choose either all exact pairs or both bounded-AC fields")
-        ab, bc = counts("pair_success_01_12", 2)
-        interval = data["pair_success_02_interval"]
+
+    def read_interval(interval, expected_visits, name):
         if (
             type(interval) is not dict
             or interval.keys() != {"cohort_id", "visits", "same_complete_cohort",
                                    "lower_inclusive", "upper_inclusive"}
             or interval["cohort_id"] != cohort
-            or interval["visits"] != [visits[0], visits[2]]
+            or interval["visits"] != expected_visits
             or interval["same_complete_cohort"] is not True
         ):
-            raise ValueError("AC interval must bind the same complete cohort and ordered endpoint visits")
+            raise ValueError(f"{name} must bind the same complete cohort and ordered endpoint visits")
         r, s = interval["lower_inclusive"], interval["upper_inclusive"]
         if type(r) is not int or type(s) is not int or not 0 <= r <= s <= n:
-            raise ValueError("AC interval must have ordered inclusive integer bounds in [0, enrolled]")
+            raise ValueError(f"{name} must have ordered inclusive integer bounds in [0, enrolled]")
+        return r, s
+
+    if all_bounds_mode:
+        if interval_mode or "pair_success_01_02_12" in data:
+            raise ValueError("choose one pair evidence mode")
+        intervals = data[all_bounds_key]
+        if type(intervals) is not list or len(intervals) != 3:
+            raise ValueError(f"{all_bounds_key} must contain three ordered interval objects")
+        pairs = [read_interval(obj, [visits[i], visits[j]], f"pair {i}{j} interval")
+                 for obj, (i, j) in zip(intervals, ((0, 1), (0, 2), (1, 2)))]
+        lower, upper, overlaps_at = _all_pair_bounds(n, (a, b, c), pairs)
+    elif interval_mode:
+        if not interval_keys <= data.keys() or "pair_success_01_02_12" in data:
+            raise ValueError("choose either all exact pairs or both bounded-AC fields")
+        ab, bc = counts("pair_success_01_12", 2)
+        interval = data["pair_success_02_interval"]
+        r, s = read_interval(interval, [visits[0], visits[2]], "AC interval")
 
         # Condition on the middle visit bit B. Place A/C independently
         # within each of the two fixed-size strata, not across different
@@ -83,23 +142,23 @@ def audit(data):
         lower = max(0, ab + bc - b, r - outside_hi)
         upper = min(ab, bc, s - outside_lo)
 
-        def ac_for(t):
+        def overlaps_at(t):
             # Construct a concrete feasible AC for this t, even when
             # neither supplied interval endpoint is itself feasible.
-            return t + max(outside_lo, r - t)
+            return ab, t + max(outside_lo, r - t), bc
     else:
         ab, ac, bc = counts("pair_success_01_02_12")
         lower = max(0, ab + ac - a, ab + bc - b, ac + bc - c)
         upper = min(ab, ac, bc, n - a - b - c + ab + ac + bc)
 
-        def ac_for(_):
-            return ac
+        def overlaps_at(_):
+            return ab, ac, bc
 
     if lower > upper:
         raise ValueError("counts conflict: no nonnegative integer roster table")
 
     def witness(t):
-        ac = ac_for(t)
+        ab, ac, bc = overlaps_at(t)
         return {
             "000": n - a - b - c + ab + ac + bc - t,
             "001": c - ac - bc + t,
@@ -123,6 +182,8 @@ def audit(data):
 
     if interval_mode:
         result["pair_success_02_interval"] = dict(interval)
+    if all_bounds_mode:
+        result[all_bounds_key] = [dict(obj) for obj in intervals]
     return result
 
 
