@@ -5,6 +5,9 @@ The mathematical target is second minus first at the SAME uncertain feature
 vector. Extrema of separate endpoint predictions may occur at incompatible
 vectors. A box is a deterministic input set, not a confidence region, and
 bounds the fitted affine map rather than the unknown physical response.
+The output-row budget covers all requested contrasts, including unfitted
+endpoints. The arithmetic budget covers nonzero shared-contrast features
+after exact cancellation, at both extremal corners for each bound row.
 """
 import argparse
 from fractions import Fraction
@@ -50,11 +53,14 @@ def box_row(coords, p):
     return lo, hi
 
 
-def optimized(bias, coefficients, corner):
+def optimized(bias, terms, lo, hi, *, upper):
     total = bias
-    for c, x in zip(coefficients, corner, strict=True):
-        total = exact(total + exact(c * x))
-    return total
+    corner = list(lo)
+    for feature, coefficient in terms:
+        x = hi[feature] if (coefficient > 0) == upper else lo[feature]
+        corner[feature] = x
+        total = exact(total + exact(coefficient * x))
+    return total, corner
 
 
 def audit(artifact, plan):
@@ -67,8 +73,8 @@ def audit(artifact, plan):
                   {"device_id", "lo", "hi"})
     contrasts = by_id(items(plan["contrasts"], 1, 128), "id", {"id", "first", "second"})
     n = len(boxes) * len(contrasts)
-    if n > MAX_ROWS or n * p > MAX_WORK:
-        raise ValueError("shared input box work budget exceeded")
+    if n > MAX_ROWS:
+        raise ValueError("shared input box output row budget exceeded")
     lookup = {coordinate(row, Fraction): i for i, row in enumerate(artifact["grid"])}
     for k in boxes:
         boxes[k] = box_row(boxes[k], p)
@@ -81,10 +87,16 @@ def audit(artifact, plan):
         if fa is None or fb is None:
             coeffs[contrast] = None
         else:
-            coeffs[contrast] = (exact(fb[0] - fa[0]), tuple(
-                exact((b - a) / s)
-                for a, b, s in zip(fa[1], fb[1], scales, strict=True)
-            ))
+            terms = tuple(
+                (feature, exact((b - a) / scale))
+                for feature, (a, b, scale) in enumerate(zip(fa[1], fb[1], scales, strict=True))
+                if a != b
+            )
+            coeffs[contrast] = exact(fb[0] - fa[0]), terms
+    # Each nonzero is evaluated at two corners. MAX_WORK counts the
+    # per-contrast terms before that fixed factor of two, as before.
+    if len(boxes) * sum(len(spec[1]) for spec in coeffs.values() if spec is not None) > MAX_WORK:
+        raise ValueError("shared input box work budget exceeded")
     rows = []
     for device in sorted(boxes):
         lo, hi = boxes[device]
@@ -94,11 +106,9 @@ def audit(artifact, plan):
                    "status": "HOLD_UNFITTED_COORDINATE",
                    "lower": None, "upper": None, "argmin": None, "argmax": None, "sign": None}
             if spec is not None:
-                bias, coefficients = spec
-                cmin = tuple(a if c >= 0 else b for a, b, c in zip(lo, hi, coefficients, strict=True))
-                cmax = tuple(b if c > 0 else a for a, b, c in zip(lo, hi, coefficients, strict=True))
-                lower = optimized(bias, coefficients, cmin)
-                upper = optimized(bias, coefficients, cmax)
+                bias, terms = spec
+                lower, cmin = optimized(bias, terms, lo, hi, upper=False)
+                upper, cmax = optimized(bias, terms, lo, hi, upper=True)
                 sign = ("POSITIVE" if lower > 0 else "NEGATIVE" if upper < 0 else
                         "ZERO" if lower == upper == 0 else "BOUNDARY_OR_SIGN_CHANGE")
                 row.update(status="BOUNDED", lower=str(lower), upper=str(upper),

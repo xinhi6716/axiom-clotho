@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from tools import audit_saved_ridge_shared_input_box as box
 
 from tools.audit_saved_ridge_shared_input_box import audit
 from tools.predict_curve_from_saved_ridge import FORMAT, predict_saved
@@ -82,6 +85,41 @@ class SharedInputBox(unittest.TestCase):
         for bad in invalid:
             with self.assertRaises(ValueError):
                 audit(a, bad)
+
+    def test_sparse_contrast_caps_charge_actual_differences_and_all_output_rows(self):
+        a, b = fixture()
+        names = [f"x{i}" for i in range(12)]
+        a["features"] = [{"name": name, "scale": "2"} for name in names]
+        a["weights"][0]["coefficients"] = ["2"] * 12
+        a["weights"][1]["coefficients"] = ["2"] * 11 + ["-2"]
+        b["features"] = names
+        b["device_boxes"] = [
+            {"device_id": f"d{i:03}", "lo": [0] * 12, "hi": [1] * 12} for i in range(120)
+        ]
+        first, second, unfitted = a["grid"]
+        b["contrasts"] = [
+            {"id": "difference", "first": first, "second": second},
+            *[{"id": f"same{i:02}", "first": first, "second": first} for i in range(49)],
+            *[{"id": f"hold{i:02}", "first": first, "second": unfitted} for i in range(50)],
+        ]
+        self.assertGreater(120 * 100 * 12, box.MAX_WORK)
+        with patch.object(box, "MAX_WORK", 120):
+            rows = audit(a, b)["rows"]
+        self.assertEqual(len(rows), 12_000)
+        self.assertEqual((rows[0]["lower"], rows[0]["upper"]), ("-1", "1"))
+        self.assertEqual(rows[0]["argmin"], ["0"] * 11 + ["1"])
+        self.assertEqual(rows[0]["argmax"], ["0"] * 12)
+        self.assertEqual(rows[1]["status"], "HOLD_UNFITTED_COORDINATE")
+        self.assertEqual(rows[51]["argmin"], ["0"] * 12)
+        with patch.object(box, "MAX_WORK", 119):
+            with self.assertRaisesRegex(ValueError, "work budget"):
+                audit(a, b)
+        with patch.object(box, "MAX_ROWS", 11_999):
+            with self.assertRaisesRegex(ValueError, "output row budget"):
+                audit(a, b)
+        b["device_boxes"][0]["lo"][0] = 2  # canceled feature still needs valid bounds
+        with self.assertRaisesRegex(ValueError, "lower bound"):
+            audit(a, b)
 
     def test_both_actual_byte_pins_and_cli_no_output_on_failure(self):
         a, b = fixture()
