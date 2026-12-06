@@ -48,13 +48,15 @@ class ShardReplayTests(unittest.TestCase):
         ])
         return json.loads(out)
 
-    def call(self, *shards, queries=()):
+    def call(self, *shards, queries=(), sources=()):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
             cmd.extend(("--shard", *sh))
         for query in queries:
             cmd.extend(("--query", *query))
+        for source in sources:
+            cmd.extend(("--source-csv", *source))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
 
     def shard(self, i):
@@ -114,6 +116,60 @@ class ShardReplayTests(unittest.TestCase):
         badpin = self.call(s1, queries=[q1, q2])
         self.assertEqual((badpin.returncode, badpin.stdout), (2, ""))
         self.assertIn("external SHA-256 mismatch", badpin.stderr)
+
+    def source(self, pin, name, raw):
+        path = self.path / (name + ".csv")
+        path.write_bytes(raw)
+        return pin, str(path), hashlib.sha256(raw).hexdigest()
+
+    def test_source_check_detects_pre_freeze_owner_vector_swap(self):
+        # All pins and exact predictions are internally consistent after a
+        # pre-freeze owner/vector transposition. Only source replay catches it.
+        first, second = self.q1["rows"]
+        first["x"], second["x"] = second["x"], first["x"]
+        self.q1_path, self.q1_pin = self.save("swapped-query", self.q1)
+        self.plan["shards"][0]["queries_sha256"] = self.q1_pin
+        self.roster_path, self.roster_pin = self.save("swapped-roster", self.plan)
+        self.r1 = self.report(self.q1_path, self.q1_pin)
+        queries = [(self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin)]
+        sources = [
+            self.source(self.q1_pin, "q1-original", b"device_id,x\nA,0.5\n01,0.75\n"),
+            self.source(self.q2_pin, "q2-original", b"device_id,x\nB,-1\n"),
+        ]
+        shards = (self.shard(1), self.shard(2))
+        self.assertEqual(self.call(*shards, queries=queries).returncode, 0)
+        out = self.call(*shards, queries=queries, sources=sources)
+        self.assertEqual((out.returncode, out.stdout), (2, ""))
+        self.assertIn("owner/feature assignment differs", out.stderr)
+
+    def test_source_replay_covers_every_frozen_query_and_respects_exact_semantics(self):
+        queries = [(self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin)]
+        sources = [
+            self.source(self.q1_pin, "q1-input", b"x,device_id\n0.75,01\n0.5,A\n"),
+            self.source(self.q2_pin, "q2-input", b"device_id,x\nB,-1.00\n"),
+        ]
+        s = self.shard(1)
+        baseline = self.call(s)
+        self.assertEqual(baseline.returncode, 1)
+        checked = self.call(s, queries=queries[::-1], sources=sources)
+        self.assertEqual((checked.returncode, checked.stdout), (1, baseline.stdout), checked.stderr)
+        malformed = self.source(self.q2_pin, "bad-csv", b'device_id,x\n"B,-1\n')
+        controls = [
+            ([], sources, "requires --query"),
+            (queries[:1], sources, "requires every frozen query shard"),
+            (queries, sources[:1], "CSV for every frozen query shard"),
+            (queries, [*sources, sources[0]], "duplicate source binding"),
+            (queries, [sources[0], malformed], "unexpected end of data"),
+        ]
+        for qs, src, error in controls:
+            with self.subTest(error=error):
+                out = self.call(s, queries=qs, sources=src)
+                self.assertEqual((out.returncode, out.stdout), (2, ""))
+                self.assertIn(error, out.stderr)
+        Path(sources[1][1]).write_bytes(b"device_id,x\nB,-1.0\n")
+        bad = self.call(s, queries=queries, sources=sources)
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        self.assertIn("independently pinned SHA-256", bad.stderr)
 
     def test_exact_replay_only_emits_receipts_the_coverage_cli_can_read(self):
         grid = [{"branch": "up", "voltage": str(i)} for i in range(64)]

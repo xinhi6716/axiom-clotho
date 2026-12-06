@@ -7,20 +7,31 @@ for claimed rows. Unreported owners remain missing in the frozen denominator.
 To verify the entire frozen denominator against actual query files, also
 supply one --query PATH SHA256 per frozen input shard, including shards with
 no report. Query-only validation does not evaluate any missing prediction.
+To check owner-to-feature assignment against independently pinned source CSVs,
+pass --source-csv QUERY_SHA256 PATH CSV_SHA256 for every frozen shard and
+--query for every frozen query. Source CSVs must have device_id and the exact
+artifact feature headers. Verification compares by exact device ID and exact
+numeric value, not by order or numeric spelling. This is a preflight on
+declared source bytes, not proof of physical identity or support in training.
+It gates emission without changing the existing delivery receipt schema.
 CLI receipts fit the pinned delivery-coverage reader, or are not emitted.
 This does not prove who produced the report, training validity, or generalization.
 Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
 """
 import argparse
+import csv
+from hashlib import sha256
 import sys
 from pathlib import Path
 
 if __package__:
     from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from .predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
+    from .predict_curve_from_saved_ridge import PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from .prepare_portable_ridge_queries import compile_queries
 else:
     from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from predict_curve_from_saved_ridge import fields, items, pinned, predict_saved, query_number, read_artifact
+    from predict_curve_from_saved_ridge import PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from prepare_portable_ridge_queries import compile_queries
 
 
 def verify(plan, artifact, inputs):
@@ -89,6 +100,47 @@ def verify(plan, artifact, inputs):
     return result
 
 
+def verify_query_sources(plan, artifact, queries, sources):
+    """Validate every declared exact owner/vector against separately pinned CSV bytes."""
+    shards, _ = read_roster(plan)
+    by_query = {}
+    for pin, path, source_pin in sources:
+        if pin not in shards or pin in by_query or not match(source_pin, PIN):
+            raise ValueError("unexpected or duplicate source binding, or invalid CSV SHA-256")
+        by_query[pin] = path, source_pin
+    if by_query.keys() != shards.keys():
+        raise ValueError("source verification requires a CSV for every frozen query shard")
+
+    def vectors(doc, count):
+        fields(doc, {"features", "rows"})
+        result = {}
+        for row in items(doc["rows"], count, count):
+            fields(row, {"device_id", "x"})
+            key = row["device_id"]
+            if type(key) is not str or key in result:
+                raise ValueError("invalid or duplicate query device ID")
+            result[key] = tuple(map(query_number, items(row["x"], len(doc["features"]),
+                                                        len(doc["features"]))))
+        return result
+
+    def checked():
+        for pin, doc in queries:
+            if pin not in by_query:
+                raise ValueError("unexpected frozen query shard for source verification")
+            path, source_pin = by_query[pin]
+            raw = read_bounded(Path(path))
+            if sha256(raw).hexdigest() != source_pin:
+                raise ValueError("source CSV does not match independently pinned SHA-256")
+            original = compile_queries(artifact, raw)
+            count = len(shards[pin])
+            if (type(doc) is not dict or doc.get("features") != original["features"] or
+                    vectors(doc, count) != vectors(original, count)):
+                raise ValueError("query owner/feature assignment differs from pinned source CSV")
+            yield pin, doc
+
+    return verify_query_roster(plan, artifact, checked())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roster", type=Path)
@@ -101,19 +153,25 @@ def main(argv=None):
                         metavar=("QUERIES", "QUERY_SHA256"),
                         help="Validate the full pinned input roster even with missing predictions; "
                              "supply every frozen query shard when using this option.")
+    parser.add_argument("--source-csv", nargs=3, action="append", default=[],
+                        metavar=("QUERY_SHA256", "CSV", "CSV_SHA256"),
+                        help="Compare each complete frozen query shard with its independently pinned source.")
     a = parser.parse_args(argv)
     try:
         if len(a.shard) > MAX_SHARDS:
             raise ValueError("shard replay limit exceeded")
-        if len(a.query) > MAX_SHARDS:
+        if len(a.query) > MAX_SHARDS or len(a.source_csv) > MAX_SHARDS:
             raise ValueError("query roster verification shard limit exceeded")
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
         artifact = pinned(a.artifact, plan["artifact_sha256"])
-        if a.query:
-            verify_query_roster(plan, artifact, (
-                (pin, pinned(Path(path), pin)) for path, pin in a.query
-            ))
+        query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
+        if a.source_csv:
+            if not a.query:
+                raise ValueError("source verification requires --query for every frozen query shard")
+            verify_query_sources(plan, artifact, query_inputs, a.source_csv)
+        elif a.query:
+            verify_query_roster(plan, artifact, query_inputs)
 
         def inputs():
             for query_path, query_pin, report_path, report_pin in a.shard:
@@ -124,7 +182,7 @@ def main(argv=None):
         result = verify(plan, artifact, inputs())
         result["roster_sha256"] = a.expected_roster_sha256
         serialized = serialize_receipt(result)
-    except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
+    except (OSError, ValueError, ArithmeticError, RecursionError, csv.Error) as exc:
         parser.exit(2, f"saved Ridge shard replay unavailable: {exc}\n")
     sys.stdout.buffer.write(serialized)
     return 0 if result["status"] == "COMPLETE" else 1
