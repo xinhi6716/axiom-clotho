@@ -14,7 +14,9 @@ pass --source-csv QUERY_SHA256 PATH CSV_SHA256 for every frozen shard and
 --query for every frozen query. Source CSVs must have device_id and the exact
 artifact feature headers. Verification compares by exact device ID and exact
 numeric value, not by order or numeric spelling. Source validation is bounded by
-the frozen shard length; only delivered rows consume prediction work. This is a
+the frozen shard length; only delivered rows and unmasked coordinates
+consume prediction arithmetic budget. The full frozen coordinate count is
+bounded separately, including null cells. This is a
 preflight on declared source bytes, not proof of physical identity or support in training.
 Per-shard sources cannot prove the denominator is complete: dropping both
 a shard and its source leaves no trace in the supplied plan. To require exact
@@ -49,6 +51,7 @@ def verify(plan, artifact, inputs):
     names, scales, models = read_artifact(artifact)
     if len(owners) * len(models) > MAX_CELLS:
         raise ValueError("frozen roster coordinate limit exceeded")
+    supported = sum(model is not None for model in models)
     seen = set()
 
     def replay():
@@ -86,7 +89,7 @@ def verify(plan, artifact, inputs):
                 if key in selected:
                     raise ValueError("duplicate prediction ID")
                 selected.add(key)
-            work += len(selected) * len(models) * len(names)
+            work += len(selected) * supported * len(names)
             if work > MAX_REPLAY_WORK:
                 raise ValueError("aggregate replay work limit exceeded")
             # Re-evaluate exactly what's claimed. An unreported row may have
@@ -95,7 +98,8 @@ def verify(plan, artifact, inputs):
             for claimed in claimed_rows:
                 key = claimed["device_id"]
                 vals = items(claimed["curve"], len(models), len(models))
-                xs = tuple(x / scale for x, scale in zip(actual[key], scales, strict=True))
+                xs = (tuple(x / scale for x, scale in zip(actual[key], scales, strict=True))
+                      if supported else ())
                 for i, (got, model) in enumerate(zip(vals, models, strict=True)):
                     if model is None:
                         want = None

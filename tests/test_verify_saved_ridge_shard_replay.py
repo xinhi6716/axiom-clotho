@@ -431,8 +431,49 @@ class ShardReplayTests(unittest.TestCase):
                     replay.verify(self.plan, self.artifact, [
                         (self.q1_pin, self.q1, "c" * 64, bad)])
 
+    def test_wide_masked_grid_only_charges_supported_arithmetic(self):
+        # Two real-budget shards, each individually within the producer limit.
+        # 400 * 300 cells still fit the independent cell cap, but charging all
+        # null coordinates as 12-term dot products would falsely reject replay.
+        names = [f"x{i}" for i in range(12)]
+        artifact = {
+            "format": self.artifact["format"],
+            "features": [{"name": name, "scale": "2"} for name in names],
+            "grid": [{"branch": "up", "voltage": str(i)} for i in range(300)],
+            "weights": [None] * 149 + [{"intercept": "1", "coefficients": ["1/3"] * 12}]
+                       + [None] * 150,
+        }
+        plan = {"artifact_sha256": self.a_pin, "shards": []}
+        inputs = []
+        for batch in (1, 2):
+            query_pin = str(batch) * 64
+            ids = [f"D{(batch-1)*200+i:03}" for i in range(200)]
+            plan["shards"].append({"queries_sha256": query_pin, "device_ids": ids})
+            queries = {"features": names, "rows": [{"device_id": k, "x": ["1/2"] * 12} for k in ids]}
+            # 1 + 12*(1/2)/2*(1/3) = 2 exactly.
+            report = {"scope": replay.SOURCE, "artifact_sha256": self.a_pin,
+                      "queries_sha256": query_pin, "grid": artifact["grid"],
+                      "curves": [{"device_id": k, "curve": [None] * 149 + ["2"] + [None] * 150}
+                                 for k in ids]}
+            inputs.append((query_pin, queries, ("a" if batch == 1 else "b") * 64, report))
+        out = replay.verify(plan, artifact, inputs)
+        self.assertEqual((out["status"], out["received_devices"], out["expected_devices"]),
+                         ("COMPLETE", 400, 400))
+        self.assertEqual(out["curves"][-1]["curve"][149], "2")
+        with patch.object(replay, "MAX_CELLS", 119_999):
+            with self.assertRaisesRegex(ValueError, "coordinate limit"):
+                replay.verify(plan, artifact, inputs)
+        with patch.object(replay, "MAX_REPLAY_WORK", 4_799):
+            with self.assertRaisesRegex(ValueError, "aggregate replay work"):
+                replay.verify(plan, artifact, inputs)
+        with patch.object(replay, "MAX_REPLAY_WORK", 4_800):
+            self.assertEqual(replay.verify(plan, artifact, inputs)["status"], "COMPLETE")
+        inputs[-1][-1]["curves"][-1]["curve"][150] = "0"
+        with self.assertRaisesRegex(ValueError, "exact prediction mismatch.*coordinate 150"):
+            replay.verify(plan, artifact, inputs)
+
     def test_enforces_global_replay_budget_not_just_per_shard(self):
-        with patch.object(replay, "MAX_REPLAY_WORK", 5):
+        with patch.object(replay, "MAX_REPLAY_WORK", 2):
             with self.assertRaisesRegex(ValueError, "aggregate replay work"):
                 replay.verify(self.plan, self.artifact, [
                     (self.q1_pin, self.q1, "a" * 64, self.r1),
