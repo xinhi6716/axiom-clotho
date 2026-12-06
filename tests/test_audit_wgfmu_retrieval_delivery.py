@@ -575,6 +575,40 @@ class TestRetrievalDelivery(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(p, r, q, n, manifest=manifest)
 
+    def test_absent_response_does_not_hide_native_plan_mismatches(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        context = "a" * 64
+        p.update(require_attempt_identity=True, require_call_evidence=True,
+                 require_invoked_request=True, require_native_return_count=True,
+                 acquisition_context_sha256=context)
+        pin = sha256(json.dumps(p).encode()).hexdigest()
+        r["responses"] = [row for row in r["responses"] if row["call_id"] != "first"]
+        q["rows"] = [row for row in q["rows"] if row["call_id"] != "first"]
+        for obj, field in ((r, "responses"), (q, "rows"), (n, "results")):
+            obj.update(acquisition_context_sha256=context, frozen_plan_sha256=pin)
+            for row in obj[field]:
+                row["attempt_id"] = "call:" + row["call_id"]
+        tail, first = n["results"]
+        tail.update(invoked_request={"first_index": 4, "requested_rows": 8},
+                    native_returned_rows=4)
+        first.update(axis_id="ch1:AVERAGED", outcome="OTHER_WARNING", native_returned_rows=99)
+        for entry in (None, [1, 4], [0, 4]):
+            with self.subTest(entry=entry):
+                if entry is not None:
+                    first["invoked_request"] = dict(zip(("first_index", "requested_rows"), entry))
+                out = run(p, r, q, n)
+                self.assertEqual(out["status"], "HOLD")
+                self.assertEqual(out["missing_responses"], ["first"])
+                self.assertEqual(out["native_status_mismatches"],
+                                 [["first", "ch1:RAW", None, "ch1:AVERAGED", "OTHER_WARNING"]])
+                self.assertEqual(out["native_invoked_request_mismatches"],
+                                 [] if entry == [0, 4] else [["first", [0, 4], entry]])
+                self.assertEqual(out["native_return_count_mismatches"], [])
+                self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW": [[0, 4]]})
+                self.assertEqual(out["verified_clipping"], [["tail", 8, 4]])
+        first["axis_id"] = "ch1:RAW"
+        self.assertEqual(run(p, r, q, n)["native_status_mismatches"], [])
+
     def test_return_count_needs_frozen_invocation_and_attempt_policy(self):
         p = plan()
         p["require_native_return_count"] = True

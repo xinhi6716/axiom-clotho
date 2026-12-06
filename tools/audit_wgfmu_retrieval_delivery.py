@@ -64,6 +64,10 @@ output can replace the count. Do not reconstruct invocation arguments
 from the plan, response span or clipped length: different requested counts
 can produce identical clipped point bytes and status. Missing or mismatched
 arguments withhold the implicated call, not independently verified calls.
+A pinned native row still has checkable axis and entry arguments when the
+response projection is missing. The expected outcome is then unassigned
+(reported as JSON null on an axis disagreement), and the native return count
+cannot be compared with extracted rows.
 This checks the declared entry-argument evidence, not an ABI or hardware call.
 A plan with that invocation policy may require_native_return_count=true.
 For a retrieved call, the same attempt-bound native-status ledger then
@@ -603,24 +607,32 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 mismatched_sources.append([role, key, expected_sources[axis],
                                            sorted(sources, key=lambda x: x or "")])
         details["axis_source_binding_mismatches"] = mismatched_sources
+    incompatible_native = set()
+    if ledger is not None:
+        for call in sorted(requests.keys() & ledger.keys()):
+            axis, begin, requested, expected = requests[call]
+            native_axis, native_outcome, invocation, native_count = ledger[call]
+            response = observed.get(call)
+            expected_outcome = None
+            if response is not None:
+                expected_outcome = ("ERROR" if response[3] == "FAILED" else
+                                    "RANGE_CLIPPED" if expected < requested else "OK")
+            if (native_axis != axis or
+                    (expected_outcome is not None and native_outcome != expected_outcome)):
+                status_mismatches.append([call, axis, expected_outcome, native_axis, native_outcome])
+                incompatible_native.add(call)
+            if needs_invoked_request and invocation != [begin, requested]:
+                invocation_mismatches.append([call, [begin, requested], invocation])
+                incompatible_native.add(call)
+            if (needs_return_count and response is not None and
+                    response[3] == "RETRIEVED" and native_count != response[2]):
+                return_count_mismatches.append([call, response[2], native_count])
+                incompatible_native.add(call)
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
         actual_axis,actual_begin,actual,status = observed[call]
-        compatible_status = ledger is None
-        if ledger is not None and call in ledger:
-            actual_native_axis, actual_outcome, invocation, native_count = ledger[call]
-            expected_outcome = ("ERROR" if status=="FAILED" else
-                                "RANGE_CLIPPED" if expected<requested else "OK")
-            compatible_status = actual_native_axis == axis and actual_outcome==expected_outcome
-            if not compatible_status:
-                status_mismatches.append([call,axis,expected_outcome,actual_native_axis,actual_outcome])
-            if needs_invoked_request and invocation != [begin, requested]:
-                invocation_mismatches.append([call, [begin, requested], invocation])
-                compatible_status = False
-            if needs_return_count and status == "RETRIEVED" and native_count != actual:
-                return_count_mismatches.append([call, actual, native_count])
-                compatible_status = False
+        compatible_status = ledger is None or (call in ledger and call not in incompatible_native)
         if axis != actual_axis or (status == "RETRIEVED" and
                 (begin != actual_begin or expected != actual)):
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
