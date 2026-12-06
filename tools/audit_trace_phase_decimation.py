@@ -15,6 +15,10 @@ An optional stricter frozen voltage-turn-edge policy requires both recorded
 bounds of each flat turning run (one record for a pointed turn). Keeping only
 a plateau midpoint keeps the level but not its recorded arrival and departure.
 This policy preserves recorded boundary timestamps, not continuous dwell.
+An optional voltage-hold-edge policy extends this gate to every recorded
+flat-voltage run of two or more samples, including monotone or endpoint
+holds. Dropping an edge can relocate recorded current change from the
+zero-voltage-span hold to an adjacent nonzero-voltage chord.
 An optional frozen list of required interior record ordinals prevents scoring
 a chord that skips a declared path boundary even in a monotone sweep. Ordinals
 are one-based CSV data-record positions, not physical line numbers or triggers.
@@ -103,9 +107,22 @@ def _turn_runs(rows):
         start = stop
 
 
+def _hold_edges(rows):
+    """Yield the distinct edges of maximal flat runs of two or more records."""
+    start = 0
+    for stop in range(1, len(rows) + 1):
+        if stop < len(rows) and rows[stop][1] == rows[start][1]:
+            continue
+        if stop - start >= 2:
+            yield start
+            yield stop - 1
+        start = stop
+
+
 def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_turns=False,
           report_local_area_distortion=False, report_local_area_variation=False,
-          required_path_record_ordinals=None, require_recorded_voltage_turn_edges=False):
+          required_path_record_ordinals=None, require_recorded_voltage_turn_edges=False,
+          require_recorded_voltage_hold_edges=False):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -124,6 +141,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected boolean recorded-voltage-turn policy")
     if type(require_recorded_voltage_turn_edges) is not bool:
         raise ValueError("expected boolean recorded-voltage-turn-edge policy")
+    if type(require_recorded_voltage_hold_edges) is not bool:
+        raise ValueError("expected boolean recorded-voltage-hold-edge policy")
     if type(report_local_area_distortion) is not bool:
         raise ValueError("expected boolean local-area-distortion policy")
     if type(report_local_area_variation) is not bool:
@@ -140,8 +159,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     turn_edges = ([i for start, stop in turns for i in
                    ((start,) if start == stop else (start, stop))]
                   if require_recorded_voltage_turn_edges else [])
+    hold_edges = set(_hold_edges(rows)) if require_recorded_voltage_hold_edges else set()
+    endpoint_hold_edges = hold_edges & {0, end}
+    interior_hold_edges = hold_edges - endpoint_hold_edges
     qualify = (cap is not None or require_recorded_voltage_turns
-               or require_recorded_voltage_turn_edges or anchors is not None)
+               or require_recorded_voltage_turn_edges or require_recorded_voltage_hold_edges
+               or anchors is not None)
     full_gap = _gap(rows) if cap is not None else None
     full_supported = cap is None or full_gap <= cap
     if full_supported:
@@ -170,6 +193,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         edges_retained = [0] * k
         for edge in turn_edges:
             edges_retained[edge % k] += 1
+        # Original global endpoints are retained in every phase.
+        holds_retained = [len(endpoint_hold_edges)] * k
+        for edge in interior_hold_edges:
+            holds_retained[edge % k] += 1
         for phase in range(k):
             # Include only interior positions here, preserving both original endpoints once.
             first = phase if phase else k
@@ -180,11 +207,13 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             missed = (sum(start + (phase - start) % k > stop for start, stop in turns)
                       if require_recorded_voltage_turns else 0)
             missed_edges = len(turn_edges) - edges_retained[phase]
+            missed_hold_edges = len(hold_edges) - holds_retained[phase]
             missed_anchors = len(anchors) - anchors_retained[phase] if anchors is not None else 0
             support = ("HELD_SOURCE_GAP" if not full_supported else
                        "HELD_THINNED_GAP" if cap is not None and retained_gap > cap else
                        "HELD_MISSING_RECORDED_VOLTAGE_TURN" if missed else
                        "HELD_MISSING_RECORDED_VOLTAGE_TURN_EDGE" if missed_edges else
+                       "HELD_MISSING_RECORDED_VOLTAGE_HOLD_EDGE" if missed_hold_edges else
                        "HELD_MISSING_REQUIRED_PATH_RECORD" if missed_anchors else "QUALIFIED")
             supported = support == "QUALIFIED"
             norm = delta = thin_area = local_sum = local_max = variation_sum = variation_max = None
@@ -225,6 +254,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                               if require_recorded_voltage_turns else {}),
                            **({"missed_recorded_voltage_turn_edges": missed_edges}
                               if require_recorded_voltage_turn_edges else {}),
+                           **({"missed_recorded_voltage_hold_edges": missed_hold_edges}
+                              if require_recorded_voltage_hold_edges else {}),
                            **({"missed_required_path_records": missed_anchors}
                               if anchors is not None else {}),
                            **({"absolute_chord_area_error_sum_A_V": str(local_sum) if supported else None,
@@ -260,6 +291,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                         if require_recorded_voltage_turns else {}),
                      **({"recorded_voltage_turn_edges": len(turn_edges)}
                         if require_recorded_voltage_turn_edges else {}),
+                     **({"recorded_voltage_hold_edges": len(hold_edges)}
+                        if require_recorded_voltage_hold_edges else {}),
                      **({"required_path_record_ordinals": anchors} if anchors is not None else {}),
                      **({"integral_support": "QUALIFIED" if full_supported else "HELD_SOURCE_GAP"}
                         if qualify else {})},
@@ -286,10 +319,11 @@ def main():
         gap_key = "max_observed_gap_s"
         turns_key = "require_recorded_voltage_turns"
         edges_key = "require_recorded_voltage_turn_edges"
+        hold_edges_key = "require_recorded_voltage_hold_edges"
         local_key = "report_local_area_distortion"
         variation_key = "report_local_area_variation"
         anchors_key = "required_path_record_ordinals"
-        optional = {gap_key, turns_key, edges_key, local_key, variation_key, anchors_key}
+        optional = {gap_key, turns_key, edges_key, hold_edges_key, local_key, variation_key, anchors_key}
         if (type(plan) is not dict
                 or not required <= plan.keys() <= required | optional
                 or any(key in plan and plan[key] is None for key in (gap_key, anchors_key))):
@@ -301,7 +335,8 @@ def main():
                        report_local_area_distortion=plan.get(local_key, False),
                        report_local_area_variation=plan.get(variation_key, False),
                        required_path_record_ordinals=plan.get(anchors_key),
-                       require_recorded_voltage_turn_edges=plan.get(edges_key, False))
+                       require_recorded_voltage_turn_edges=plan.get(edges_key, False),
+                       require_recorded_voltage_hold_edges=plan.get(hold_edges_key, False))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,
