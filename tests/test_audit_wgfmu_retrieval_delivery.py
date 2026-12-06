@@ -111,6 +111,39 @@ class TestRetrievalDelivery(unittest.TestCase):
         self.assertEqual(out["missing_required_call_ledgers"], [])
         self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW":[[4,8]]})
 
+    def test_reused_call_ids_cannot_mix_acquisitions_or_frozen_plans(self):
+        p = {**plan(), "require_call_evidence": True, "require_axis_availability": True,
+             "acquisition_context_sha256": "a"*64}
+        plan_pin = sha256(json.dumps(p).encode()).hexdigest()
+        roles = ("responses", "point", "native_status", "axis_availability")
+        sources = (receipt(), points(), native(), {"axes":[{"axis_id":"ch1:RAW", "available_length":8}]})
+        for states in product(("matching", "wrong_context", "wrong_plan", "unbound"), repeat=4):
+            payloads, errors = [], {}
+            for role, source, state in zip(roles, sources, states):
+                bound = {**source, "acquisition_context_sha256":"a"*64, "frozen_plan_sha256":plan_pin}
+                if state == "wrong_context":
+                    bound["acquisition_context_sha256"] = "b"*64
+                    errors[role] = ["acquisition_context_sha256"]
+                elif state == "wrong_plan":
+                    bound["frozen_plan_sha256"] = "c"*64
+                    errors[role] = ["frozen_plan_sha256"]
+                elif state == "unbound":
+                    bound = source
+                    errors[role] = ["missing_acquisition_context_sha256", "missing_frozen_plan_sha256"]
+                payloads.append(bound)
+            with self.subTest(states=states):
+                out = run(p, *payloads)
+                self.assertEqual(out["evidence_context_mismatches"], errors)
+                self.assertEqual(out["status"], "HOLD" if errors else "PASS")
+                self.assertEqual(out["uncovered_required_ranges"], {"ch1:RAW":[[0,8]]} if errors else {})
+                self.assertEqual(out["verified_clipping"], [] if errors else [["tail",8,4]])
+        with self.assertRaisesRegex(ValueError, "invalid responses frozen_plan_sha256"):
+            run(p, {**receipt(), "frozen_plan_sha256":"not-a-digest"})
+        with self.assertRaisesRegex(ValueError, "needs a SHA-256 and frozen call evidence"):
+            run({**plan(), "acquisition_context_sha256":"a"*64}, receipt())
+        with self.assertRaisesRegex(ValueError, "invalid response payload fields"):
+            run(plan(), {**receipt(), "acquisition_context_sha256":"a"*64})
+
     def test_axis_availability_cli_pin_and_legacy_boundary(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
         p, r = plan(), receipt()

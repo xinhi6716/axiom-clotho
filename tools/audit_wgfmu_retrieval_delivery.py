@@ -39,6 +39,11 @@ must record the adapter-observed index-space length per frozen axis. Missing
 or mismatched axes cannot contribute coverage, even when response and status
 ledgers are mutually consistent. The adapter must preserve the reported scope
 size, not derive it from requests, delivered rows, or required ranges.
+A plan with acquisition_context_sha256 and require_call_evidence=true binds
+responses and every supplied ledger to the declared acquisition digest and
+exact frozen plan digest. Distinct pins alone do not rule out swapping artifacts
+from repeated runs with identical axes and call IDs. A missing or mismatched
+binding withholds all coverage; the auditor does not attest the acquisition.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -96,7 +101,14 @@ def _pinned(raw, digest):
 def _read_plan(payload):
     flags = {"require_axis_availability", "require_call_evidence"}
     declared = flags.intersection(payload) if type(payload) is dict else set()
-    _object(payload, {"axes", "requests"} | declared, "plan")
+    context_field = "acquisition_context_sha256"
+    has_context = type(payload) is dict and context_field in payload
+    _object(payload, {"axes", "requests"} | declared |
+            ({context_field} if has_context else set()), "plan")
+    context = payload.get(context_field)
+    if has_context and (type(context) is not str or not DIGEST.fullmatch(context) or
+                        "require_call_evidence" not in declared):
+        raise ValueError("acquisition context needs a SHA-256 and frozen call evidence")
     for flag in sorted(declared):
         if payload[flag] is not True:
             raise ValueError(f"{flag} must be true when present")
@@ -128,7 +140,7 @@ def _read_plan(payload):
         begin = _int(request["first_index"],0,size-1)
         count = _int(request["requested_rows"],1,MAX_BOUND)
         requests[call]=(axis,begin,count,min(count,size-begin))
-    return axes, requests, declared
+    return axes, requests, declared, context
 
 
 def _read_responses(payload):
@@ -249,24 +261,46 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
           native_status_ledger=None, native_status_ledger_sha256=None,
           axis_availability_ledger=None, axis_availability_ledger_sha256=None):
-    axes, requests, declared = _read_plan(_pinned(plan,plan_sha256))
+    axes, requests, declared, context = _read_plan(_pinned(plan,plan_sha256))
     needs_availability = "require_axis_availability" in declared
     needs_call_evidence = "require_call_evidence" in declared
-    observed = _read_responses(_pinned(receipts,receipts_sha256))
+    binding_mismatches = {}
+
+    def evidence(raw, digest, role):
+        payload = _pinned(raw, digest)
+        if context is None or type(payload) is not dict:
+            return payload
+        expected = {"acquisition_context_sha256":context, "frozen_plan_sha256":plan_sha256}
+        payload = dict(payload)
+        mismatches = []
+        for key, value in expected.items():
+            if key not in payload:
+                mismatches.append("missing_" + key)
+                continue
+            actual = payload.pop(key)
+            if type(actual) is not str or not DIGEST.fullmatch(actual):
+                raise ValueError(f"invalid {role} {key}")
+            if actual != value:
+                mismatches.append(key)
+        if mismatches:
+            binding_mismatches[role] = mismatches
+        return payload
+
+    observed = _read_responses(evidence(receipts,receipts_sha256,"responses"))
     missing = sorted(requests.keys() - observed.keys())
     unexpected = sorted(observed.keys() - requests.keys())
     failed, mismatched, clipped = [], [], []
     ledger = None
     status_mismatches = []
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
-        ledger = _read_native_status(_pinned(native_status_ledger,native_status_ledger_sha256))
+        ledger = _read_native_status(evidence(native_status_ledger,native_status_ledger_sha256,"native_status"))
     details = {}
     admissible_axes = set(axes)
     if axis_availability_ledger is not None or axis_availability_ledger_sha256 is not None:
         if not needs_availability:
             raise ValueError("axis availability ledger requires a frozen plan availability gate")
         availability = _read_axis_availability(
-            _pinned(axis_availability_ledger, axis_availability_ledger_sha256))
+            evidence(axis_availability_ledger, axis_availability_ledger_sha256,"axis_availability"))
     else:
         availability = {}
     if needs_availability:
@@ -280,7 +314,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     has_points = point_ledger is not None or point_ledger_sha256 is not None
     inconsistent_points = set()
     if has_points:
-        points = _read_points(_pinned(point_ledger,point_ledger_sha256))
+        points = _read_points(evidence(point_ledger,point_ledger_sha256,"point"))
         details.update(_reconcile_points(points, observed))
         inconsistent_points.update(details["missing_point_ranges_by_call"])
         for key in ("duplicate_points_within_call", "point_axis_mismatches",
@@ -293,6 +327,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         if ledger is None:
             missing_ledgers.append("native_status")
         details["missing_required_call_ledgers"] = missing_ledgers
+    if context is not None:
+        details["evidence_context_mismatches"] = binding_mismatches
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
@@ -310,7 +346,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
         elif status == "FAILED":
             failed.append(call)
-        elif (not missing_ledgers and axis in admissible_axes and
+        elif (not missing_ledgers and not binding_mismatches and axis in admissible_axes and
               compatible_status and call not in inconsistent_points):
             if expected < requested:
                 clipped.append([call,requested,actual])
@@ -333,6 +369,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         scope = scope.removesuffix("_ONLY") + "_UNDER_FROZEN_CALL_EVIDENCE_POLICY_ONLY"
     if needs_availability:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_AVAILABILITY_ONLY"
+    if context is not None:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_ACQUISITION_AND_PLAN_BINDING_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
