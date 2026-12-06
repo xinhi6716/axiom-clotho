@@ -618,6 +618,62 @@ class TestObservedPrecedence(unittest.TestCase):
         shared = dict.fromkeys(pins, pins["r0"])
         self.assertEqual(run(shared, receipt)["certified_class"], "A_FIRST")
 
+    def test_frozen_continuous_host_clock_blocks_reset_reversal(self):
+        # When B is recorded after a reset, its small local tick does not
+        # imply that B preceded A. Both records still use the same host name,
+        # unit and acquisition/route IDs. Legacy real-tick subtraction would
+        # instead declare the opposite order.
+        identity = dict(host_clock="host-1", tick_unit="ns", host_clock_epoch="boot-1")
+        delays = (("0", "0"), ("0", "0"))
+
+        def run(docs, records, clock_identity):
+            args, host, latency = timed_bytes(docs, records)
+            scope = docs[0]["latency_bridge"]
+            scope["host_clock_identity"] = clock_identity
+            for field, key in (("endpoint_acquisitions", "acquisition_id"),
+                               ("endpoint_routes", "route_id")):
+                scope[field] = {row: event[key] for row, event
+                                in records[0]["endpoints"].items()}
+            args[:2] = pin(docs[0])
+            return app.audit(*args, host_receipts_raw=host, latency_bounds_raw=latency)
+
+        for offset in (0, 7, 1000):
+            d, r = timing_fixture((str(99+offset), str(101+offset)), delays)
+            for receipt in r:
+                for endpoint in receipt["endpoints"].values():
+                    endpoint["host_clock_epoch"] = "boot-1"
+            out = run(d, r, identity)
+            self.assertEqual(out["certified_class"], "A_FIRST")
+            self.assertEqual(out["latency_bridge"]["acquisition_b_minus_a"], ["2", "2"])
+            self.assertEqual(out["latency_bridge"]["frozen_host_clock_identity"], identity)
+
+        d, r = timing_fixture(("99", "1"), delays)
+        self.assertEqual(timed(deepcopy(d), r)["certified_class"], "B_FIRST")
+        for receipt in r:
+            receipt["endpoints"]["r0"]["host_clock_epoch"] = "boot-1"
+            receipt["endpoints"]["r2"]["host_clock_epoch"] = "boot-2"
+        with self.assertRaisesRegex(ValueError, "frozen continuous host clock epoch"):
+            run(d, r, identity)
+        for receipt in r:
+            receipt["endpoints"]["r0"]["host_clock_epoch"] = "boot-2"
+        with self.assertRaisesRegex(ValueError, "frozen continuous host clock epoch"):
+            run(d, r, identity)
+        for receipt in r:
+            for endpoint in receipt["endpoints"].values():
+                endpoint["host_clock_epoch"] = "boot-1"
+        for field, changed in (("host_clock", "another-host"), ("tick_unit", "ms")):
+            other = deepcopy(r)
+            for receipt in other:
+                receipt[field] = changed
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "frozen clock identity"):
+                run(d, other, identity)
+        del r[1]["endpoints"]["r2"]["host_clock_epoch"]
+        with self.assertRaises(ValueError):
+            run(d, r, identity)
+        for invalid in (None, {}, dict(identity, host_clock_epoch=" ")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                run(d, r, invalid)
+
     def test_latency_bridge_rejects_wrong_identity_domain_or_missing_bytes(self):
         a, r = timing_fixture()
         args, host, latency = timed_bytes(a, r)

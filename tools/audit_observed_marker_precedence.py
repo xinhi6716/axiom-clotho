@@ -29,6 +29,11 @@ The bounds must already cover all non-common delays; the CLI checks their
 declared join and arithmetic, not how they were calibrated. An optional
 endpoint_routes map pins each row to a separately known route on the same
 plan. Matching receipt route tags alone cannot detect a joint relabeling.
+Optionally pin host_clock_identity, containing host_clock, tick_unit and
+host_clock_epoch, from evidence that the host counter stayed in one
+continuous epoch. In this mode each endpoint of both receipts must also
+declare host_clock_epoch and match the frozen epoch. Equal clock names
+without an epoch pin cannot rule out resetting the counter between rows.
 
 Optional plan.rate_bridge freezes endpoint_order, acquisition_anchor_sha256
 and effective_rates_sha256. Use --acquisition-anchor and --effective-rates
@@ -157,20 +162,27 @@ def _check_acquisition_pin(pins, row, actual):
         raise ValueError("acquisition identity differs from frozen marker-row crosswalk")
 
 
-def _latency_interval(host, latency, names, acquisition_pins=None, route_pins=None):
+def _latency_interval(host, latency, names, acquisition_pins=None, route_pins=None,
+                      clock_pin=None):
     for receipt in (host, latency):
         _schema(receipt, "context_sha256 host_clock tick_unit endpoints")
         for field in ("host_clock", "tick_unit"):
             _frozen_name(receipt[field])
+            if clock_pin is not None and receipt[field] != clock_pin[field]:
+                raise ValueError("latency host clock or unit differs from frozen clock identity")
         if type(receipt["endpoints"]) is not dict or set(receipt["endpoints"]) != set(names):
             raise ValueError("timing endpoint roster must match the frozen ordered pair")
     elapsed = []
     for row in names:
         seen, bound = host["endpoints"][row], latency["endpoints"][row]
-        _schema(seen, "event_semantics acquisition_id route_id receipt_tick")
-        _schema(bound, "event_semantics acquisition_id route_id min_delay max_delay")
+        scoped_epoch = " host_clock_epoch" if clock_pin is not None else ""
+        _schema(seen, "event_semantics acquisition_id route_id receipt_tick" + scoped_epoch)
+        _schema(bound, "event_semantics acquisition_id route_id min_delay max_delay" + scoped_epoch)
         derived = []
         for endpoint in (seen, bound):
+            if (clock_pin is not None and
+                    _frozen_name(endpoint["host_clock_epoch"]) != clock_pin["host_clock_epoch"]):
+                raise ValueError("latency endpoint differs from frozen continuous host clock epoch")
             if endpoint["event_semantics"] != "ACQUISITION_START":
                 raise ValueError("host and latency endpoints must target acquisition start")
             derived.append([_frozen_name(endpoint[k]) for k in ("acquisition_id", "route_id")])
@@ -493,9 +505,11 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         timing = plan["latency_bridge"]
         crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
         routed = type(timing) is dict and "endpoint_routes" in timing
+        clock_scoped = type(timing) is dict and "host_clock_identity" in timing
         _schema(timing, "endpoint_order host_receipts_sha256 latency_bounds_sha256"
                 + (" endpoint_acquisitions" if crosswalk else "")
-                + (" endpoint_routes" if routed else ""))
+                + (" endpoint_routes" if routed else "")
+                + (" host_clock_identity" if clock_scoped else ""))
         host_pin, delay_pin = (_digest(timing[k]) for k in ("host_receipts_sha256", "latency_bounds_sha256"))
         if host_pin == delay_pin or {host_pin, delay_pin} & (pins | {scope, source, bridge_source}):
             raise ValueError("timing receipts must have independent byte identities")
@@ -517,7 +531,12 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                 raise ValueError("frozen route crosswalk must cover both marker rows")
             for value in routes.values():
                 _frozen_name(value)
-        lo, hi = _latency_interval(host, latency, names, acquisitions, routes)
+        clock_pin = timing.get("host_clock_identity")
+        if clock_scoped:
+            _schema(clock_pin, "host_clock tick_unit host_clock_epoch")
+            for value in clock_pin.values():
+                _frozen_name(value)
+        lo, hi = _latency_interval(host, latency, names, acquisitions, routes, clock_pin)
         if (any(_digest(r["context_sha256"]) != scope for r in (host, latency)) or
                 any(host[k] != latency[k] for k in ("host_clock", "tick_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_TIMING_DOMAIN_MISMATCH"}
@@ -542,6 +561,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             report["latency_bridge"]["frozen_endpoint_acquisitions"] = acquisitions
         if routed:
             report["latency_bridge"]["frozen_endpoint_routes"] = routes
+        if clock_scoped:
+            report["latency_bridge"]["frozen_host_clock_identity"] = clock_pin
     elif rate_mode:
         timing = plan["rate_bridge"]
         crosswalk = type(timing) is dict and "endpoint_acquisitions" in timing
