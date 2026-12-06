@@ -229,6 +229,50 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                     self.assertEqual(report["uncovered_required_ranges"],
                                      {"raw": [[4, 8]]} if held else {})
 
+    def test_frozen_native_count_ceiling_depends_on_its_own_qualified_attempt(self):
+        def response(token):
+            return {"call_id": "tail", "axis_id": "raw", "attempt_id": token,
+                    "first_returned_index": 4, "returned_rows": 4, "status": "RETRIEVED"}
+
+        def altered_native(obj, bad):
+            if bad == "native-context":
+                return {**obj, "acquisition_context_sha256": "b" * 64}
+            if bad == "native-reuse":
+                return {**obj, "results": [{**obj["results"][0], "attempt_id": "t"},
+                                             obj["results"][1]]}
+            if bad == "native-missing":
+                row = {k: v for k, v in obj["results"][1].items() if k != "attempt_id"}
+                return {**obj, "results": [obj["results"][0], row]}
+            return obj
+
+        for frozen in (False, True):
+            for bad in ("none", "point-token", "response-token", "response-context",
+                        "native-token", "native-context", "native-reuse", "native-missing"):
+                for count in (4, 5):
+                    with self.subTest(frozen=frozen, bad=bad, count=count):
+                        report = self.run_case(
+                            15, count, alter_plan=self.freeze_attempts if frozen else lambda p: p,
+                            alter_capture=lambda row: {**row, "attempt_id": "retry"}
+                            if bad == "point-token" else row,
+                            alter_native=lambda row: {**row, "attempt_id": "retry"}
+                            if bad == "native-token" else row,
+                            alter_responses=lambda rows: rows + [
+                                response("retry" if bad == "response-token" else "t")],
+                            alter_response_object=lambda obj: {**obj, "acquisition_context_sha256": "b" * 64}
+                            if bad == "response-context" else obj,
+                            alter_native_object=lambda obj: altered_native(obj, bad),
+                        )
+                        qualified = bad == "none" or (frozen and bad in {
+                            "point-token", "response-token", "response-context",
+                        })
+                        self.assertEqual(report["native_return_count_upper_bound_conflicts"],
+                                         [["tail", 4, 5]] if qualified and count == 5 else [])
+                        self.assertEqual(report["native_return_count_mismatches"],
+                                         [["tail", 4, 5]] if count == 5 else [])
+                        self.assertEqual(report["status"], "PASS" if bad == "none" and count == 4
+                                         else "HOLD")
+                        self.assertEqual(report["native_return_count_lower_bound_conflicts"], [])
+
     def test_frozen_expectations_must_be_valid_complete_and_unique(self):
         def options(plan, remove=None, token="t"):
             plan = self.freeze_attempts(plan)

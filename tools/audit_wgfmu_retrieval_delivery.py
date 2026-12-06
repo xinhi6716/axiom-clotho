@@ -99,7 +99,12 @@ a successful same-attempt native result cannot be reconciled with this plan
 if its declared count exceeds the frozen request's available span. A missing
 projection, an agreeing projected count, or a projected count disagreement
 does not replace that ceiling check. Either successful native status label
-suffices for the ceiling; an absent projection leaves the expected status unassigned. A declared availability gate must pass. The count is a captured
+suffices for the ceiling; an absent projection leaves the expected status
+unassigned. If the plan freezes attempt IDs, a uniquely matching native
+token and qualified native/availability bindings can prove the ceiling even
+when a different capture or projection is quarantined. Without frozen
+attempt IDs, the cross-ledger attempt and source checks still apply.
+A declared availability gate must pass. The count is a captured
 declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -679,6 +684,11 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 mismatched_sources.append([role, key, expected_sources[axis],
                                            sorted(sources, key=lambda x: x or "")])
         details["axis_source_binding_mismatches"] = mismatched_sources
+    native_tokens = {
+        call: roles["native_status"] for call, roles in attempt_tokens.items()
+        if "native_status" in roles
+    } if expected_attempts and needs_return_count else {}
+    native_token_use = Counter(token for tokens in native_tokens.values() for token in tokens)
     incompatible_native = set()
     if ledger is not None:
         for call in sorted(requests.keys() & ledger.keys()):
@@ -703,14 +713,25 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # Projection agreement neither proves nor refutes this independent
             # ceiling. In particular, both reports can share an oversized
             # value. The native row still needs the frozen axis and invocation.
-            native_bound_qualified = (
+            native_shape_qualified = (
                 needs_return_count and native_count is not None
-                and not (binding_mismatches.keys() - {"point"})
                 and axis in admissible_axes and native_axis == axis
                 and invocation == [begin, requested]
-                and native_outcome in ("OK", "RANGE_CLIPPED")
+                and native_outcome in ("OK", "RANGE_CLIPPED"))
+            native_bound_qualified = (
+                native_shape_qualified and not (binding_mismatches.keys() - {"point"})
                 and call not in inconsistent_attempts and call not in inconsistent_sources)
-            if native_bound_qualified and native_count > expected:
+            if expected_attempts:
+                expected_token = expected_attempts[call]
+                native_ceiling_qualified = (
+                    native_shape_qualified
+                    and not (binding_mismatches.keys() & {"native_status", "axis_availability"})
+                    and call not in source_mismatches.get("native_status", {})
+                    and native_tokens.get(call) == {expected_token}
+                    and native_token_use[expected_token] == 1)
+            else:
+                native_ceiling_qualified = native_bound_qualified
+            if native_ceiling_qualified and native_count > expected:
                 return_count_upper_bound_conflicts.append([call, expected, native_count])
             # Only native-only lower/ordinal proofs use clean point capture;
             # they never replace a present projected equality check.
