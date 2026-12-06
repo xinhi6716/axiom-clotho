@@ -33,16 +33,79 @@ def native():
                        {"call_id":"first","axis_id":"ch1:RAW","outcome":"OK"}]}
 
 
-def run(p, r, q=None, statuses=None):
+def run(p, r, q=None, statuses=None, sizes=None):
     a,b = json.dumps(p).encode(),json.dumps(r).encode()
     c = json.dumps(q).encode() if q is not None else None
     d = json.dumps(statuses).encode() if statuses is not None else None
+    e = json.dumps(sizes).encode() if sizes is not None else None
     return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest(),
                  point_ledger=c,point_ledger_sha256=sha256(c).hexdigest() if c else None,
-                 native_status_ledger=d,native_status_ledger_sha256=sha256(d).hexdigest() if d else None)
+                 native_status_ledger=d,native_status_ledger_sha256=sha256(d).hexdigest() if d else None,
+                 axis_availability_ledger=e,axis_availability_ledger_sha256=sha256(e).hexdigest() if e else None)
 
 
 class TestRetrievalDelivery(unittest.TestCase):
+    def test_strict_frozen_axis_availability_keeps_independent_axes_separate(self):
+        p, r, q, n = plan(), receipt(), points(), native()
+        p["require_axis_availability"] = True
+        axis1, axis2 = "ch1:RAW", "ch2:RAW"
+        for payload, field in ((p, "axes"), (p, "requests"), (r, "responses"),
+                               (q, "rows"), (n, "results")):
+            payload[field] += [{**x, "axis_id": axis2, **(
+                {"call_id": "second:" + x["call_id"]} if "call_id" in x else {})}
+                for x in payload[field]]
+        for observed1, observed2, extra in product((None, 0, 7, 8, 9), (None, 0, 7, 8, 9), (False, True)):
+            with self.subTest(observed1=observed1, observed2=observed2, extra=extra):
+                seen = {axis1: observed1, axis2: observed2}
+                observed = [{"axis_id": a, "available_length": m} for a, m in seen.items()
+                            if m is not None]
+                if extra:
+                    observed.append({"axis_id":"other", "available_length":8})
+                out = run(p, r, q, n, {"axes":list(reversed(observed))})
+                self.assertEqual(out["status"], "PASS" if observed1 == observed2 == 8 and not extra else "HOLD")
+                self.assertEqual(out["uncovered_required_ranges"], {a:[[0,8]] for a,m in seen.items() if m != 8})
+                self.assertEqual(out["verified_clipping"],
+                                 [[c,8,4] for c,m in [("second:tail",observed2), ("tail",observed1)] if m == 8])
+                self.assertEqual(out["missing_axis_availability"], [a for a,m in seen.items() if m is None])
+                self.assertEqual(out["unexpected_axis_availability"], ["other"] if extra else [])
+                self.assertEqual(out["axis_availability_mismatches"],
+                                 [[a,8,m] for a,m in seen.items() if m not in (None,8)])
+                self.assertFalse(out["native_status_mismatches"])
+                self.assertFalse(out["missing_point_ranges_by_call"])
+        out = run(p, r, q, n)
+        self.assertEqual(out["missing_axis_availability"], [axis1, axis2])
+        self.assertEqual(out["verified_clipping"], [])
+
+    def test_axis_availability_cli_pin_and_legacy_boundary(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
+        p, r = plan(), receipt()
+        good = {"axes":[{"axis_id":"ch1:RAW", "available_length":8}]}
+        with self.assertRaisesRegex(ValueError, "frozen plan"):
+            run(p, r, sizes=good)
+        for malformed in (False, 1, "true"):
+            p["require_axis_availability"] = malformed
+            with self.assertRaisesRegex(ValueError, "must be true"):
+                run(p, r)
+        p["require_axis_availability"] = True
+        with self.assertRaisesRegex(ValueError, "duplicate observed"):
+            run(p, r, sizes={"axes":good["axes"]*2})
+        with TemporaryDirectory() as td:
+            paths = [Path(td, name) for name in ("plan", "receipt", "availability")]
+            pins = []
+            for path, payload in zip(paths, (p, r, good)):
+                payload = json.dumps(payload).encode()
+                path.write_bytes(payload)
+                pins.append(sha256(payload).hexdigest())
+            base = [sys.executable,str(script),*map(str, paths[:2]),
+                    "--expected-plan-sha256",pins[0],"--expected-receipts-sha256",pins[1]]
+            strict = base+["--axis-availability-ledger",str(paths[2]),
+                           "--expected-axis-availability-ledger-sha256",pins[2]]
+            for cmd, code, status in ((base,1,"HOLD"), (strict,0,"PASS"), (strict[:-2],2,"INVALID")):
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual((proc.returncode, json.loads(proc.stdout)["status"]), (code,status))
+            paths[2].write_bytes(paths[2].read_bytes()+b" ")
+            self.assertEqual(subprocess.run(strict, capture_output=True).returncode, 2)
+
     def test_exact_clipping_and_out_of_order_responses(self):
         out = run(plan(),receipt())
         self.assertEqual(out["status"],"PASS")

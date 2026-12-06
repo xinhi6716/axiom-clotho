@@ -30,6 +30,12 @@ RANGE_CLIPPED; a failed response requires ERROR but remains HOLD. Do not
 infer native status from returned length or treat these categories as
 vendor error codes. In strict mode missing or inconsistent status evidence
 cannot contribute coverage.
+For plans with require_axis_availability set to true, a separately pinned
+availability ledger {"axes": [{"axis_id":"...", "available_length": N}]}
+must record the adapter-observed index-space length per frozen axis. Missing
+or mismatched axes cannot contribute coverage, even when response and status
+ledgers are mutually consistent. The adapter must preserve the reported scope
+size, not derive it from requests, delivered rows, or required ranges.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -85,7 +91,13 @@ def _pinned(raw, digest):
 
 
 def _read_plan(payload):
-    _object(payload, {"axes","requests"}, "plan")
+    needs_availability = type(payload) is dict and "require_axis_availability" in payload
+    fields = {"axes", "requests"}
+    if needs_availability:
+        fields.add("require_axis_availability")
+    _object(payload, fields, "plan")
+    if needs_availability and payload["require_axis_availability"] is not True:
+        raise ValueError("require_axis_availability must be true when present")
     axes, requests, interval_count = {}, {}, 0
     for axis in _sequence(payload["axes"], "axis", 1):
         _object(axis, {"axis_id","available_length","required_ranges"}, "axis")
@@ -114,7 +126,7 @@ def _read_plan(payload):
         begin = _int(request["first_index"],0,size-1)
         count = _int(request["requested_rows"],1,MAX_BOUND)
         requests[call]=(axis,begin,count,min(count,size-begin))
-    return axes,requests
+    return axes, requests, needs_availability
 
 
 def _read_responses(payload):
@@ -219,10 +231,23 @@ def _read_native_status(payload):
     return out
 
 
+def _read_axis_availability(payload):
+    _object(payload, {"axes"}, "axis availability ledger")
+    out = {}
+    for row in _sequence(payload["axes"], "observed axis availability"):
+        _object(row, {"axis_id", "available_length"}, "observed axis availability")
+        axis = _id(row["axis_id"])
+        if axis in out:
+            raise ValueError("duplicate observed axis availability")
+        out[axis] = _int(row["available_length"], 0, MAX_BOUND)
+    return out
+
+
 def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
-          native_status_ledger=None, native_status_ledger_sha256=None):
-    axes, requests = _read_plan(_pinned(plan,plan_sha256))
+          native_status_ledger=None, native_status_ledger_sha256=None,
+          axis_availability_ledger=None, axis_availability_ledger_sha256=None):
+    axes, requests, needs_availability = _read_plan(_pinned(plan,plan_sha256))
     observed = _read_responses(_pinned(receipts,receipts_sha256))
     missing = sorted(requests.keys() - observed.keys())
     unexpected = sorted(observed.keys() - requests.keys())
@@ -232,11 +257,27 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     if native_status_ledger is not None or native_status_ledger_sha256 is not None:
         ledger = _read_native_status(_pinned(native_status_ledger,native_status_ledger_sha256))
     details = {}
+    admissible_axes = set(axes)
+    if axis_availability_ledger is not None or axis_availability_ledger_sha256 is not None:
+        if not needs_availability:
+            raise ValueError("axis availability ledger requires a frozen plan availability gate")
+        availability = _read_axis_availability(
+            _pinned(axis_availability_ledger, axis_availability_ledger_sha256))
+    else:
+        availability = {}
+    if needs_availability:
+        common = sorted(axes.keys() & availability.keys())
+        differences = [[axis, axes[axis][0], availability[axis]]
+                       for axis in common if axes[axis][0] != availability[axis]]
+        admissible_axes = {axis for axis in common if axes[axis][0] == availability[axis]}
+        details.update(missing_axis_availability=sorted(axes.keys() - availability.keys()),
+                       unexpected_axis_availability=sorted(availability.keys() - axes.keys()),
+                       axis_availability_mismatches=differences)
     has_points = point_ledger is not None or point_ledger_sha256 is not None
     inconsistent_points = set()
     if has_points:
         points = _read_points(_pinned(point_ledger,point_ledger_sha256))
-        details = _reconcile_points(points,observed)
+        details.update(_reconcile_points(points, observed))
         inconsistent_points.update(details["missing_point_ranges_by_call"])
         for key in ("duplicate_points_within_call", "point_axis_mismatches",
                     "points_outside_retrieved_span"):
@@ -258,7 +299,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
         elif status == "FAILED":
             failed.append(call)
-        elif compatible_status and call not in inconsistent_points:
+        elif axis in admissible_axes and compatible_status and call not in inconsistent_points:
             if expected < requested:
                 clipped.append([call,requested,actual])
             delivered[axis].append((begin,begin+actual))
@@ -276,6 +317,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                        native_status_mismatches=status_mismatches)
         scope = ("PINNED_WGFMU_RETRIEVAL_STATUS_AND_POINT_LABELS_ONLY"
                  if has_points else "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_STATUS_ONLY")
+    if needs_availability:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_AVAILABILITY_ONLY"
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
@@ -300,6 +343,9 @@ def main(argv=None):
     p.add_argument("--native-status-ledger",type=Path,
                    help="separately preserved and classified native return statuses")
     p.add_argument("--expected-native-status-ledger-sha256")
+    p.add_argument("--axis-availability-ledger", type=Path,
+                   help="separately preserved observed per-axis index-space lengths")
+    p.add_argument("--expected-axis-availability-ledger-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.plan),args.expected_plan_sha256,
@@ -307,7 +353,10 @@ def main(argv=None):
                     point_ledger=_read(args.point_ledger) if args.point_ledger else None,
                     point_ledger_sha256=args.expected_point_ledger_sha256,
                     native_status_ledger=_read(args.native_status_ledger) if args.native_status_ledger else None,
-                    native_status_ledger_sha256=args.expected_native_status_ledger_sha256)
+                    native_status_ledger_sha256=args.expected_native_status_ledger_sha256,
+                    axis_availability_ledger=_read(args.axis_availability_ledger)
+                    if args.axis_availability_ledger else None,
+                    axis_availability_ledger_sha256=args.expected_axis_availability_ledger_sha256)
     except (OSError,ValueError,RecursionError) as exc:
         print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
         return 2
