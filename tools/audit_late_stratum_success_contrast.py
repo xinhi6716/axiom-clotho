@@ -10,7 +10,9 @@ come from a distinct evidence source. These declarations are checked for
 internal consistency, not authenticated. As an alternative, paired counters
 may certify an A subtotal and combined total with signed report-minus-truth
 errors. An optional separately qualified bound on their error difference
-constrains B, without replacing either individual bound. The tool does not infer outcomes
+constrains B, without replacing either individual bound. A complementary
+subtotal from separately declared evidence can additionally constrain B on
+the same frozen roster. Jointly incompatible hard bounds are rejected. The tool does not infer outcomes
 that are physically undefined, continuous retention, or causal effects.
 """
 
@@ -67,7 +69,15 @@ def _strip_receipt(receipt):
     return strata
 
 
-def _paired_bounds(pair, obs, strata):
+def _counter(entry, n):
+    _fields(entry, ("reported", "error_lower", "error_upper"))
+    report = _count(entry["reported"], 0, n)
+    lower = _count(entry["error_lower"], -n, n)
+    upper = _count(entry["error_upper"], lower, n)
+    return report, report-upper, report-lower
+
+
+def _paired_bounds(pair, obs, strata, data):
     required = (*SCOPE, "source_id", "independently_certified", "subtotal_stratum_id",
                 "a_subtotal", "combined_total")
     if type(pair) is not dict:
@@ -81,16 +91,9 @@ def _paired_bounds(pair, obs, strata):
     if _identity(pair["subtotal_stratum_id"]) != strata[0]["stratum_id"]:
         raise ValueError("subtotal must correspond to the first frozen stratum")
 
-    def counter(entry, n):
-        _fields(entry, ("reported", "error_lower", "error_upper"))
-        report = _count(entry["reported"], 0, n)
-        lower = _count(entry["error_lower"], -n, n)
-        upper = _count(entry["error_upper"], lower, n)
-        return report, report-upper, report-lower
-
     (na, nb) = (s["enrolled"] for s in strata)
-    ra, al, ah = counter(pair["a_subtotal"], na)
-    rt, tl, th = counter(pair["combined_total"], na+nb)
+    ra, al, ah = _counter(pair["a_subtotal"], na)
+    rt, tl, th = _counter(pair["combined_total"], na+nb)
     a, b = (s["observed_success"] for s in strata)
     al, ah = max(a, al), min(a+strata[0]["missing"], ah)
     bl, bh = b, b+strata[1]["missing"]
@@ -106,6 +109,23 @@ def _paired_bounds(pair, obs, strata):
         dh = _count(diff["error_upper"], dl, cap)
         # (R_T - (A+B)) - (R_A - A) = R_T - R_A - B.
         bl, bh = max(bl, rt-ra-dh), min(bh, rt-ra-dl)
+
+    complementary_source = {}
+    if "complementary_subtotal" in data:
+        extra = data["complementary_subtotal"]
+        _fields(extra, (*SCOPE, "source_id", "independently_certified", "subtotal_stratum_id",
+                        "b_subtotal"))
+        if any(_identity(extra[key]) != obs[key] for key in SCOPE):
+            raise ValueError("complementary subtotal must match the frozen outcome and cohort")
+        if _identity(extra["subtotal_stratum_id"]) != strata[1]["stratum_id"]:
+            raise ValueError("complementary subtotal must match the second frozen stratum")
+        extra_source = _identity(extra["source_id"])
+        if (extra["independently_certified"] is not True
+                or extra_source in (obs["observation_source_id"], source, qualification)):
+            raise ValueError("complementary subtotal must declare separate certified evidence")
+        _, extra_lo, extra_hi = _counter(extra["b_subtotal"], nb)
+        bl, bh = max(bl, extra_lo), min(bh, extra_hi)
+        complementary_source["complementary_subtotal_source_id"] = extra_source
 
     if al > ah or bl > bh or max(tl, al+bl) > min(th, ah+bh):
         raise ValueError("counts conflict: no compatible paired counters")
@@ -129,14 +149,16 @@ def _paired_bounds(pair, obs, strata):
                 feasible_stratum_success=[[at_min, at_max], [bt_min, bt_max]],
                 contrast_bounds={"lower_inclusive": str(lower), "upper_inclusive": str(upper)},
                 direction="A_GREATER" if lower > 0 else "B_GREATER" if upper < 0 else None,
-                endpoint_witnesses={"lower": lw, "upper": uw})
+                endpoint_witnesses={"lower": lw, "upper": uw}, **complementary_source)
 
 
 def audit(data):
     """Return sharp exact extrema, endpoint witnesses, and strict direction."""
     if type(data) is not dict or set(data) not in ({"observed"}, {"observed", "aggregate"},
-                                                          {"observed", "paired_counters"}):
-        raise ValueError("expected observed with at most one aggregate or paired counter receipt")
+                                                          {"observed", "paired_counters"},
+                                                          {"observed", "paired_counters",
+                                                           "complementary_subtotal"}):
+        raise ValueError("expected observed, optional aggregate or paired counters, and complementary only with paired counters")
     obs = data["observed"]
     strata = _strip_receipt(obs)
     (na, a, p), (nb, b, q) = [
@@ -147,7 +169,7 @@ def audit(data):
               "stratum_order": [s["stratum_id"] for s in strata],
               "enrolled": [na, nb], "aggregate_source_id": None}
     if "paired_counters" in data:
-        result.update(_paired_bounds(data["paired_counters"], obs, strata))
+        result.update(_paired_bounds(data["paired_counters"], obs, strata, data))
         return result
     if "aggregate" in data:
         ag = data["aggregate"]

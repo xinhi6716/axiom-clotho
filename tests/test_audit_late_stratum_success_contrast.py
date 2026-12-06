@@ -109,6 +109,42 @@ class LateContrast(unittest.TestCase):
             tool.audit(data)
 
 
+    def test_complementary_subtotal_combines_without_overwriting_other_evidence(self):
+        data = fixture(2, 2, 0, 0, 2, 2, None)
+        pair = data["paired_counters"] = dict(
+            **SCOPE, source_id="paired-counters", independently_certified=True,
+            subtotal_stratum_id="early-pass",
+            a_subtotal=dict(reported=0, error_lower=-1, error_upper=1),
+            combined_total=dict(reported=0, error_lower=-1, error_upper=1),
+        )
+        baseline = tool.audit(data)
+        self.assertIsNone(baseline["direction"])
+        self.assertNotIn("complementary_subtotal_source_id", baseline)
+        extra = data["complementary_subtotal"] = dict(
+            **SCOPE, source_id="second-inventory", independently_certified=True,
+            subtotal_stratum_id="early-fail",
+            b_subtotal=dict(reported=2, error_lower=-1, error_upper=1),
+        )
+        out = tool.audit(data)
+        self.assertEqual(out["complementary_subtotal_source_id"], "second-inventory")
+        self.assertEqual(out["feasible_stratum_success"], [[0, 0], [1, 1]])
+        self.assertEqual(out["contrast_bounds"],
+                         {"lower_inclusive": "-1/2", "upper_inclusive": "-1/2"})
+        self.assertEqual(out["direction"], "B_GREATER")
+        for name, value in (("visit_id", "elsewhere"), ("subtotal_stratum_id", "early-pass"),
+                            ("source_id", "paired-counters"), ("independently_certified", 1)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                tool.audit(dict(data, complementary_subtotal=dict(extra, **{name: value})))
+        pair["differential_error"] = dict(
+            qualification_id="topology-check", error_lower=0, error_upper=0)
+        with self.assertRaisesRegex(ValueError, "counts conflict"):
+            tool.audit(data)
+        with self.assertRaisesRegex(ValueError, "separate certified evidence"):
+            tool.audit(dict(data, complementary_subtotal=dict(extra, source_id="topology-check")))
+        del data["paired_counters"]
+        with self.assertRaisesRegex(ValueError, "only with paired counters"):
+            tool.audit(data)
+
     def test_bad_scope_independence_counts_and_order(self):
         for name in SCOPE:
             data = fixture()
