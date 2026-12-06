@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import verify_saved_ridge_shard_replay as replay
+from tools.prepare_portable_ridge_queries import compile_queries
 from tools.predict_curve_from_saved_ridge import MAX_BYTES
 
 
@@ -48,7 +49,7 @@ class ShardReplayTests(unittest.TestCase):
         ])
         return json.loads(out)
 
-    def call(self, *shards, queries=(), sources=(), eligible=None):
+    def call(self, *shards, queries=(), sources=(), eligible=None, layouts=()):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -57,6 +58,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.extend(("--query", *query))
         for source in sources:
             cmd.extend(("--source-csv", *source))
+        for layout in layouts:
+            cmd.extend(("--source-csv-layout", *layout))
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -65,6 +68,41 @@ class ShardReplayTests(unittest.TestCase):
         if i == 1:
             return self.q1_path, self.q1_pin, *self.save("r1", self.r1)
         return self.q2_path, self.q2_pin, *self.save("r2", self.r2)
+
+    def test_source_layout_replays_compiler_bom_and_custom_identity_only_when_declared(self):
+        first = b"\xef\xbb\xbfx,chip\r\n0.75,01\r\n0.5,A\r\n"
+        second = b"device_id,x\nB,-1\n"
+        compiled = compile_queries(self.artifact, first, "chip", allow_utf8_bom=True)
+        self.assertEqual([r["device_id"] for r in compiled["rows"]], ["01", "A"])
+        self.q1_path, self.q1_pin = self.save("compiler-query", compiled)
+        self.plan["shards"][0]["queries_sha256"] = self.q1_pin
+        self.roster_path, self.roster_pin = self.save("compiler-roster", self.plan)
+        self.r1 = self.report(self.q1_path, self.q1_pin)
+        p1, p2 = self.path / "one.csv", self.path / "two.csv"
+        p1.write_bytes(first)
+        p2.write_bytes(second)
+        def attach(p, pin):
+            return pin, str(p), hashlib.sha256(p.read_bytes()).hexdigest()
+        queries = ((self.q1_path, self.q1_pin), (self.q2_path, self.q2_pin))
+        sources = (attach(p1, self.q1_pin), attach(p2, self.q2_pin))
+        good = (self.q1_pin, "chip", "utf-8-sig")
+        for layouts in ((), ((self.q1_pin, "chip", "utf-8"),),
+                        ((self.q1_pin, "device_id", "utf-8-sig"),),
+                        (good, good), ((self.q1_pin, "x", "utf-8-sig"),),
+                        ((self.q1_pin, "chip", "utf-16"),),
+                        ((self.q2_pin, "chip", "utf-8-sig"),)):
+            result = self.call(queries=queries, sources=sources, layouts=layouts)
+            self.assertEqual((result.returncode, result.stdout), (2, ""), (layouts, result.stderr))
+        result = self.call(self.shard(1), self.shard(2), queries=queries, sources=sources, layouts=(good,))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["received_devices"], 3)
+        self.assertEqual(self.call(queries=queries, layouts=(good,)).returncode, 2)
+        p1.write_bytes(first.replace(b"0.75", b"0.25"))
+        result = self.call(queries=queries, sources=sources, layouts=(good,))
+        self.assertIn("independently pinned SHA-256", result.stderr)
+        result = self.call(queries=queries, sources=(attach(p1, self.q1_pin), sources[1]),
+                           layouts=(good,))
+        self.assertIn("owner/feature assignment differs", result.stderr)
 
     def test_matches_existing_cli_and_exact_independent_oracle(self):
         self.r1["curves"].reverse()

@@ -128,7 +128,7 @@ def verify(plan, artifact, inputs):
     return result
 
 
-def verify_query_sources(plan, artifact, queries, sources):
+def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=()):
     """Validate every declared exact owner/vector against separately pinned CSV bytes."""
     shards, _ = read_roster(plan)
     by_query = {}
@@ -140,9 +140,17 @@ def verify_query_sources(plan, artifact, queries, sources):
         raise ValueError("source verification requires a CSV for every frozen query shard")
 
     names, _, _ = read_artifact(artifact)
-    headers = {"device_id", *names}
-    if len(headers) != len(names) + 1:
-        raise ValueError("identity column must be a valid distinct name")
+    layouts = {}
+    for pin, identity, encoding in source_layouts:
+        if pin not in by_query or pin in layouts:
+            raise ValueError("source CSV layout must bind one distinct frozen query")
+        if encoding not in ("utf-8", "utf-8-sig"):
+            raise ValueError("source CSV encoding must be utf-8 or utf-8-sig")
+        layouts[pin] = identity, encoding
+    for pin in by_query:
+        identity, _ = layouts.get(pin, ("device_id", "utf-8"))
+        if not match(identity, IDENT) or identity in names:
+            raise ValueError("identity column must be a valid distinct name")
 
     def vectors(doc, count):
         fields(doc, {"features", "rows"})
@@ -157,13 +165,14 @@ def verify_query_sources(plan, artifact, queries, sources):
             result[key] = tuple(map(query_number, items(row["x"], len(names), len(names))))
         return result
 
-    def compare_source(raw, expected):
-        with io.StringIO(raw.decode("utf-8"), newline="") as stream:
+    def compare_source(raw, expected, identity, encoding):
+        headers = {identity, *names}
+        with io.StringIO(raw.decode(encoding), newline="") as stream:
             rows = csv.reader(stream, strict=True)
             header = next(rows, None)
             if header is None or len(header) != len(headers) or set(header) != headers:
                 raise ValueError("CSV requires exactly one identity and each exact model feature header")
-            key_index = header.index("device_id")
+            key_index = header.index(identity)
             feature_indices = [header.index(name) for name in names]
             remaining = set(expected)
             for record in rows:
@@ -184,7 +193,7 @@ def verify_query_sources(plan, artifact, queries, sources):
             raw = read_bounded(Path(path))
             if sha256(raw).hexdigest() != source_pin:
                 raise ValueError("source CSV does not match independently pinned SHA-256")
-            compare_source(raw, vectors(doc, len(shards[pin])))
+            compare_source(raw, vectors(doc, len(shards[pin])), *layouts.get(pin, ("device_id", "utf-8")))
             yield pin, doc
 
     return verify_query_roster(plan, artifact, checked())
@@ -218,6 +227,10 @@ def main(argv=None):
     parser.add_argument("--source-csv", nargs=3, action="append", default=[],
                         metavar=("QUERY_SHA256", "CSV", "CSV_SHA256"),
                         help="Compare each complete frozen query shard with its independently pinned source.")
+    parser.add_argument("--source-csv-layout", nargs=3, action="append", default=[],
+                        metavar=("QUERY_SHA256", "IDENTITY_HEADER", "ENCODING"),
+                        help="Override the exact identity header and UTF-8 decoder for one frozen "
+                             "source; use utf-8-sig only to allow one file-leading BOM.")
     parser.add_argument("--eligible-roster", nargs=2,
                         metavar=("ROSTER", "SHA256"),
                         help="Compare the complete frozen denominator with an independently pinned cohort.")
@@ -225,7 +238,7 @@ def main(argv=None):
     try:
         if len(a.shard) > MAX_SHARDS:
             raise ValueError("shard replay limit exceeded")
-        if len(a.query) > MAX_SHARDS or len(a.source_csv) > MAX_SHARDS:
+        if max(len(a.query), len(a.source_csv), len(a.source_csv_layout)) > MAX_SHARDS:
             raise ValueError("query roster verification shard limit exceeded")
         plan = pinned(a.roster, a.expected_roster_sha256)
         read_roster(plan)
@@ -235,11 +248,14 @@ def main(argv=None):
                 raise ValueError("eligible roster verification requires --query for every frozen shard")
             path, pin = a.eligible_roster
             verify_eligible_roster(plan, pinned(Path(path), pin))
+        if a.source_csv_layout and not a.source_csv:
+            raise ValueError("source CSV layouts require --source-csv")
         query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
         if a.source_csv:
             if not a.query:
                 raise ValueError("source verification requires --query for every frozen query shard")
-            verify_query_sources(plan, artifact, query_inputs, a.source_csv)
+            verify_query_sources(plan, artifact, query_inputs, a.source_csv,
+                                 source_layouts=a.source_csv_layout)
         elif a.query:
             verify_query_roster(plan, artifact, query_inputs)
 
