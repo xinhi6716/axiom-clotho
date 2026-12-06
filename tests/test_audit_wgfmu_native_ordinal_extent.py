@@ -98,6 +98,34 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                 self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
                 self.assertEqual(report["uncovered_required_ranges"].get("raw", [])[-1][-1], 8)
 
+    def test_success_label_disagreement_does_not_hide_frozen_count_ceiling(self):
+        for requested in (4, 8):
+            for status in ("OK", "RANGE_CLIPPED", "ERROR", "OTHER_WARNING"):
+                for count in (1, 4, 5):
+                    with self.subTest(requested=requested, status=status, count=count):
+                        def change_plan(plan):
+                            plan["requests"][1]["requested_rows"] = requested
+                            return plan
+
+                        report = self.run_case(
+                            8, count, alter_plan=change_plan,
+                            alter_native=lambda row: {**row, "outcome": status,
+                                                      "invoked_request": {"first_index": 4,
+                                                                          "requested_rows": requested}},
+                        )
+                        success = status in ("OK", "RANGE_CLIPPED")
+                        expected = "OK" if requested == 4 else "RANGE_CLIPPED"
+                        self.assertEqual(report["native_return_count_upper_bound_conflicts"],
+                                         [["tail", 4, count]] if success and count > 4 else [])
+                        self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
+                                         [["tail", 4, count]] if status == expected and count < 4 else [])
+                        self.assertEqual(report["native_status_mismatches"], [])
+                        self.assertEqual(report["native_return_count_mismatches"], [])
+                        self.assertEqual(report["missing_responses"], ["tail"])
+                        self.assertEqual(report["verified_clipping"], [])
+                        self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
+                        self.assertEqual(report["status"], "HOLD")
+
     def test_existing_projection_compares_exactly_instead(self):
         report = self.run_case(8, 1, alter_responses=lambda rows: rows + [{
             "call_id": "tail", "axis_id": "raw", "attempt_id": "t",

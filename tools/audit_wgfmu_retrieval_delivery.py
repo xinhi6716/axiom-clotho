@@ -97,8 +97,9 @@ These are lower bounds only: agreement does not
 prove cardinality, fill the missing response, or earn coverage. Independently,
 a successful same-attempt native result cannot be reconciled with this plan
 if its declared count exceeds the frozen request's available span, even
-when no response or point rows were projected. A declared availability
-gate must pass before using that ceiling. The count is a captured
+when no response or point rows were projected. For that ceiling, either
+successful status label suffices; the absence of a projection leaves the
+expected status unassigned. A declared availability gate must pass. The count is a captured
 declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -704,12 +705,15 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # bound it below. Neither bound establishes delivery.
             if (needs_return_count and response is None and native_count is not None
                     and not binding_mismatches and axis in admissible_axes
-                    and native_outcome == ("RANGE_CLIPPED" if expected < requested else "OK")
+                    and native_outcome in ("OK", "RANGE_CLIPPED")
                     and call not in incompatible_native
                     and call not in inconsistent_attempts and call not in inconsistent_sources):
                 if native_count > expected:
                     return_count_upper_bound_conflicts.append([call, expected, native_count])
-                if has_points and call not in inconsistent_points:
+                # Lower-bound attribution still uses the qualified outcome
+                # consistent with the frozen range and captured points.
+                expected_success = "RANGE_CLIPPED" if expected < requested else "OK"
+                if has_points and call not in inconsistent_points and native_outcome == expected_success:
                     captured_lower_bound = len(points.get(call, {}))
                     if native_count < captured_lower_bound:
                         return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
