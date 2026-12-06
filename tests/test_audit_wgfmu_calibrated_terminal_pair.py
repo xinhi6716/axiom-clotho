@@ -297,6 +297,57 @@ class TestDeskewPair(unittest.TestCase):
         self.assertEqual(out["status"],"HOLD")
         self.assertEqual(out["checks"]["contrast"],"PASS")
 
+    def test_pointwise_gate_detects_cancelling_excursions_with_matching_means(self):
+        plan, cal, trace = fixture()
+        trace["drive_samples"] = [[0,1],[2,1],["5/2",3],[3,1],["7/2",-1],[4,1],[10,1]]
+        trace["reference_samples"] = [[0,0],[10,0]]
+        ordinary = run(plan, cal, trace)
+        self.assertEqual(ordinary["status"], "PASS")
+        self.assertEqual(ordinary["level_a_v"], ["1","1"])
+        self.assertEqual(ordinary["contrast_b_minus_a_v"], ["0","0"])
+        self.assertNotIn("pointwise_terminal_voltage", ordinary)
+
+        bounds = {"aperture_a_v":[0,2], "aperture_b_v":[1,1]}
+        plan["pointwise_terminal_voltage_limits"] = bounds
+        held = run(plan, cal, trace)
+        self.assertEqual(held["status"], "HOLD")
+        self.assertEqual(held["checks"], ordinary["checks"])
+        peaks = held["pointwise_terminal_voltage"]
+        self.assertEqual(peaks["aperture_a"]["enclosure_v"], ["-1","3"])
+        self.assertEqual(peaks["aperture_a"]["witness_drive_time_s"], ["7/2","5/2"])
+        self.assertEqual(peaks["aperture_b"]["status"], "PASS")
+        bounds["aperture_a_v"] = [-1,3]
+        self.assertEqual(run(plan, cal, trace)["status"], "PASS")
+        bounds["aperture_b_v"] = [2,3]
+        self.assertEqual(run(plan, cal, trace)["status"], "FAIL")
+        bounds["aperture_b_v"] = [3,2]
+        with self.assertRaisesRegex(ValueError, "reversed interval"):
+            run(plan, cal, trace)
+
+    def test_pointwise_strip_solver_matches_exhaustive_cell_vertices(self):
+        from fractions import Fraction as F
+        from itertools import product
+
+        xt = list(map(F, [0,2,4,5]))
+        yt = list(map(F, [-2,1,3,6]))
+        aperture = F(1,2),F(9,2)
+        for offset, sv, rv in product(((F(-1),F(1)), (F(0),F(0)), (F(-1,2),F(1))),
+                                      product((-2,0,3),repeat=4), product((-1,2),repeat=4)):
+            drive = app.mean._Trace(xt, tuple(map(F,sv)))
+            ref = app.mean._Trace(yt, tuple(map(F,rv)))
+            lo,hi = offset
+            a,b = aperture
+            xs = [a,*[x for x in xt if a < x < b],b]
+            corners = {(x,y) for x,y in product(xs,yt) if lo <= x-y <= hi}
+            corners.update((x,x-d) for x,d in product(xs,offset))
+            corners.update((y+d,y) for y,d in product(yt,offset) if a <= y+d <= b)
+            vals = [drive.value(x)-ref.value(y) for x,y in corners]
+            lower,upper = app._pointwise_extrema(drive,ref,aperture,offset)
+            self.assertEqual((lower[0],upper[0]), (min(vals),max(vals)))
+            for value,x,shift in (lower,upper):
+                self.assertTrue(a <= x <= b and lo <= shift <= hi)
+                self.assertEqual(value,drive.value(x)-ref.value(x-shift))
+
     def test_same_path_drop_widens_absolute_only(self):
         p,c,t=fixture()
         p["path_drop_v"]=["0","1/50"]

@@ -52,9 +52,14 @@ replacement. A path-drop band widens both absolute means, but the *same*
 drop cancels for B−A. An alternate explicitly declared model adds a hard
 bound on the B-minus-A change in path drop. The A drop and change are a
 Cartesian box independent of allowed clock translation; the same A drop
-still cancels, but the declared change remains. No device state is inferred.
+still cancels, but the declared change remains. An optional signed pointwise
+voltage envelope for each aperture also checks every time and allowed offset:
+mean equality alone can conceal cancelling excursions. These are bounds
+under the same interpolation and constant drop assumptions, not bounds on
+unobserved between-sample transients. No device state is inferred.
 """
 import argparse
+from collections import deque
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -310,6 +315,59 @@ def _check_passive_reference(policy, cal, trace, used_sources, parent_captures,
     return {"status": "PASS" if ok else "HOLD", **result}
 
 
+def _pointwise_extrema(drive, ref, aperture, offset):
+    """Extremize D(x)-R(y) over the strip on the declared PWL grid.
+
+    A cell is affine and every vertex is either on a drive grid line or
+    where a reference grid line meets a strip edge. On each drive grid
+    line, only the two y endpoints and extremal interior reference knots
+    are needed. Each reference knot enters and leaves the monotone
+    queues once, avoiding a Cartesian knot traversal.
+    """
+    a, b = aperture
+    lo, hi = offset
+    xs = [a, *(x for x in drive.t if a < x < b), b]
+    lowq, highq = deque(), deque()
+    next_ref = 0
+    lower = upper = None
+
+    def consider(x, y):
+        nonlocal lower, upper
+        error = drive.value(x) - ref.value(y)
+        shift = x-y
+        budget(error, shift)
+        corner = error, x, shift
+        if lower is None or corner < lower:
+            lower = corner
+        if upper is None or corner > upper:
+            upper = corner
+
+    for x in xs:
+        yl, yh = x-hi, x-lo
+        while next_ref < len(ref.t) and ref.t[next_ref] <= yh:
+            j = next_ref
+            next_ref += 1
+            while lowq and ref.v[lowq[-1]] > ref.v[j]:
+                lowq.pop()
+            while highq and ref.v[highq[-1]] < ref.v[j]:
+                highq.pop()
+            lowq.append(j)
+            highq.append(j)
+        for q in (lowq, highq):
+            while q and ref.t[q[0]] < yl:
+                q.popleft()
+            if q:
+                consider(x, ref.t[q[0]])
+        consider(x, yl)
+        consider(x, yh)
+    for y in ref.t:
+        xl, xh = max(a, y+lo), min(b, y+hi)
+        if xl <= xh:
+            consider(xl, y)
+            consider(xh, y)
+    return lower, upper
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -323,12 +381,14 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     route_bound = type(plan) is dict and "voltage_route" in plan
     regime_bound = type(plan) is dict and "calibration_regime" in plan
     passive_bound = type(plan) is dict and "passive_reference" in plan
+    peak_bound = type(plan) is dict and "pointwise_terminal_voltage_limits" in plan
     bindings = (" voltage_route" if route_bound else "") + (
         " calibration_regime" if regime_bound else "") + (
         " passive_reference" if passive_bound else "")
     capture_fields = (" capture_time" if transfer else "") + bindings
     _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else "") +
-            (" calibration_transfer" if transfer else "") + bindings)
+            (" calibration_transfer" if transfer else "") + bindings
+            + (" pointwise_terminal_voltage_limits" if peak_bound else ""))
     _schema(cal, "configuration_sha256 calibration_capture_sha256 landmarks" + capture_fields)
     _schema(trace, "configuration_sha256 measurement_capture_sha256 drive_samples reference_samples" +
             capture_fields)
@@ -350,6 +410,12 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     if type(lm_plan) is not dict or lm_plan.keys() not in (deskew.PLAN, deskew.PLAN | {deskew.ORDER}):
         raise ValueError("invalid frozen landmark plan fields")
     targets = [_interval(plan["target_a_v"]), _interval(plan["target_b_v"])]
+    pointwise_limits = ()
+    if peak_bound:
+        limits = plan["pointwise_terminal_voltage_limits"]
+        _schema(limits, "aperture_a_v aperture_b_v")
+        pointwise_limits = tuple(_interval(limits[key])
+                                 for key in ("aperture_a_v", "aperture_b_v"))
     drop = _interval(plan["path_drop_v"])
     drift = (_interval(plan["path_drop_change_b_minus_a_v"]) if differential
              else (Fraction(0), Fraction(0)))
@@ -406,6 +472,28 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     contrast_bound = jlo-drift[1], jhi-drift[0]
     budget(*contrast_bound, *[q for row in corrected for q in row])
     all_gates = [_gate(x,y) for x,y in zip(corrected,targets)]+[_gate(contrast_bound,(-tol,tol))]
+    if peak_bound:
+        time_shift = _interval(clock["common_offset_s"], _derived)
+        parsed = [mean.arm({"samples": inputs[k], "max_adjacent_gap_s": inputs["max_adjacent_gap_s"]})
+                  for k in ("drive_samples", "reference_samples")]
+        peaks = {}
+        for index, ((a,b), target) in enumerate(zip(((lo_a,hi_a),(lo_b,hi_b)), pointwise_limits)):
+            drive = mean._fragment(parsed[0], a, b)
+            ref = mean._fragment(parsed[1], a-time_shift[1], b-time_shift[0])
+            if drive is None or ref is None:
+                return {**result, "status":"HOLD", "reason":"INSUFFICIENT_ATTAINED_WAVEFORM_SUPPORT"}
+            lower, upper = _pointwise_extrema(drive, ref, (a,b), time_shift)
+            drift_lo, drift_hi = drift if index else (0, 0)
+            bound = lower[0]-drop[1]-drift_hi, upper[0]-drop[0]-drift_lo
+            budget(*bound)
+            gate = _gate(bound, target)
+            all_gates.append(gate)
+            peaks["aperture_b" if index else "aperture_a"] = {
+                "enclosure_v": list(map(str,bound)), "target_v": list(map(str,target)),
+                "status": gate, "witness_drive_time_s": [str(lower[1]), str(upper[1])],
+                "witness_offset_s": [str(lower[2]), str(upper[2])],
+            }
+        result["pointwise_terminal_voltage"] = peaks
     status = "FAIL" if "FAIL" in all_gates else "HOLD" if "HOLD" in all_gates else "PASS"
     return {**result, "status":status, "level_a_v":list(map(str,corrected[0])),
             "level_b_v":list(map(str,corrected[1])),
