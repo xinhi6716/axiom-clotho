@@ -26,7 +26,10 @@ observations, one declared for each capture. Each signed current and
 voltage enclosure must lie wholly inside the fixed bands; name equality
 or merely overlapping bounds is not enough. The receipt verifies declared
 observation lineage and enclosure only, not the raw observations, actual
-reference plane, impedance, or adequacy of calibration transfer.
+reference plane, impedance, or adequacy of calibration transfer. A plan
+may also bound signed trace-minus-calibration change in both quantities.
+That gate checks the full Cartesian enclosure; it assumes neither common
+error cancellation nor dependence between declared enclosures.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -162,24 +165,44 @@ def _check_regime(expected, cal, trace):
 
 
 def _check_passive_reference(policy, cal, trace, used_sources):
-    _schema(policy, "reference_sha256 target_current_a target_voltage_v")
+    base_fields = "reference_sha256 target_current_a target_voltage_v"
+    delta_fields = {f: f"target_trace_minus_calibration_{f}"
+                    for f in ("current_a", "voltage_v")}
+    delta_enabled = type(policy) is dict and any(k in policy for k in delta_fields.values())
+    _schema(policy, base_fields + (" " + " ".join(delta_fields.values()) if delta_enabled else ""))
+    delta_targets = ({f: _interval(policy[k]) for f, k in delta_fields.items()}
+                     if delta_enabled else {})
     reference = _digest(policy["reference_sha256"])
     targets = {f: _interval(policy[f"target_{f}"]) for f in ("current_a", "voltage_v")}
-    reports, sources = {}, set(used_sources) | {reference}
+    reports, captures, sources = {}, {}, set(used_sources) | {reference}
     for label, row in (("calibration", cal), ("trace", trace)):
         _schema(row, "reference_sha256 observation_sha256 current_a voltage_v")
         identity = _digest(row["reference_sha256"])
         source = _digest(row["observation_sha256"])
         distinct = source not in sources
         sources.add(source)
-        checks = {f: _gate(_interval(row[f]), band) for f, band in targets.items()}
+        captured = {f: _interval(row[f]) for f in targets}
+        captures[label] = captured
+        checks = {f: _gate(captured[f], band) for f, band in targets.items()}
         report = {"reference_matches": identity == reference,
                   "distinct_observation": distinct, "checks": checks}
         reports[label] = report
     ok = all(x["reference_matches"] and x["distinct_observation"] and
              all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
-    return {"status": "PASS" if ok else "HOLD", "reference_sha256": reference,
-            "captures": reports}
+    result = {"reference_sha256": reference, "captures": reports}
+    if delta_enabled:
+        differences = {}
+        for field, band in delta_targets.items():
+            cal_lo, cal_hi = captures["calibration"][field]
+            trace_lo, trace_hi = captures["trace"][field]
+            delta = trace_lo - cal_hi, trace_hi - cal_lo
+            budget(*delta)
+            status = _gate(delta, band)
+            ok &= status == "PASS"
+            differences[field] = {"enclosure": list(map(str, delta)),
+                                  "target": list(map(str, band)), "status": status}
+        result["trace_minus_calibration"] = differences
+    return {"status": "PASS" if ok else "HOLD", **result}
 
 
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):

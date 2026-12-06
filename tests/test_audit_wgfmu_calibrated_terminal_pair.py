@@ -60,6 +60,41 @@ class TestDeskewPair(unittest.TestCase):
                 self.assertNotIn("clock", result)
                 self.assertNotIn("contrast_b_minus_a_v", result)
 
+    def test_passive_difference_gates_whole_signed_cartesian_enclosure(self):
+        p,c,t = fixture()
+        ref = "d"*64
+        p["passive_reference"] = {"reference_sha256":ref, "target_current_a":[-4,-1],
+                                  "target_voltage_v":[3,6]}
+        c["passive_reference"] = {"reference_sha256":ref, "observation_sha256":"e"*64,
+                                  "current_a":[-4,-3], "voltage_v":[3,4]}
+        t["passive_reference"] = {"reference_sha256":ref, "observation_sha256":"f"*64,
+                                  "current_a":[-3,-2], "voltage_v":[4,5]}
+        old = run(p,c,t)
+        self.assertEqual(old["status"], "PASS")
+        self.assertNotIn("trace_minus_calibration", old["passive_reference"])
+        d = p["passive_reference"]
+        d.update(target_trace_minus_calibration_current_a=[0,2],
+                 target_trace_minus_calibration_voltage_v=[0,2])
+        out = run(p,c,t)
+        self.assertEqual(out["status"], "PASS")
+        self.assertEqual(out["passive_reference"]["trace_minus_calibration"]["current_a"],
+                         {"enclosure":["0","2"],"target":["0","2"],"status":"PASS"})
+        for band,status in ((["1/2","3/2"],"HOLD"), ([-2,-1],"FAIL")):
+            with self.subTest(band=band):
+                d["target_trace_minus_calibration_voltage_v"] = band
+                held = run(p,c,t)
+                self.assertEqual((held["status"],held["reason"]),
+                                 ("HOLD","PASSIVE_REFERENCE_NOT_CERTIFIED"))
+                self.assertNotIn("clock", held)
+                self.assertNotIn("level_a_v", held)
+                self.assertEqual(held["passive_reference"]["captures"]["trace"]["checks"]["voltage_v"],
+                                 "PASS")
+                self.assertEqual(held["passive_reference"]["trace_minus_calibration"]["voltage_v"]["status"],
+                                 status)
+        del d["target_trace_minus_calibration_voltage_v"]
+        with self.assertRaisesRegex(ValueError,"invalid fields"):
+            run(p,c,t)
+
     def test_passive_challenge_checks_wrong_identity_missing_and_recycled_source(self):
         p,c,t = fixture()
         ref = "d"*64
