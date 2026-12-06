@@ -33,7 +33,12 @@ origin ledger for that mode. It binds the plan and context, names each
 calibration acquisition by its frozen receipt ID, and declares the target
 acquisition, role and observed enclosure. The receipt echoes these acquisition
 IDs; the target must not reuse any calibration acquisition. Calibration rows
-may share an acquisition. The ledger must be independently sourced, not
+may share an acquisition. When a nonzero family fault budget also applies,
+all rows with the same acquisition must share one family assignment,
+including protected status. A single failed capture must not consume
+several family slots or survive dropping its own family. This does not
+certify that distinct acquisitions fail independently.
+The ledger must be independently sourced, not
 derived from the receipt under audit; pins cannot prove this independence.
 Distinct acquisition IDs do not establish statistical independence.
 
@@ -380,6 +385,17 @@ def audit(plan_raw, plan_sha, receipt_raw, receipt_sha, *,
                 return {**result, "status": "HOLD", "reason": failure}
             result["origin_ledger_sha256"] = origin_sha
             result["target_acquisition_sha256"] = observation["acquisition_sha256"]
+    if pin_origins and policy is not None and policy[0] > 0:
+        memberships = policy[1]
+        origin_assignments = {}
+        for role, acquisition in calibration_origins.items():
+            origin_assignments.setdefault(acquisition, set()).add(memberships[role])
+        split_origins = sorted(acquisition for acquisition, assignments
+                               in origin_assignments.items() if len(assignments) > 1)
+        if split_origins:
+            return {**result, "status": "HOLD",
+                    "reason": "CALIBRATION_ORIGIN_SPLIT_ACROSS_FAULT_FAMILIES",
+                    "split_acquisition_sha256": split_origins}
     if has_observed_bounds:
         result["observed_bounds"] = list(map(str, observed))
     if grouped:

@@ -425,6 +425,57 @@ class JointPassiveAudit(unittest.TestCase):
         ledger["analysis_plan_sha256"] = "5"*64
         self.assertEqual(check()["reason"], "FROZEN_ORIGIN_LEDGER_DOMAIN_MISMATCH")
 
+    def test_shared_calibration_capture_cannot_consume_two_family_slots(self):
+        p, r = case()
+        a, b = IDS[:2]
+        f, g = FAMILIES[:2]
+        p["primitives"] = [{"name": "x", "bounds": [0, 1]}]
+        p["receipt_rows"] = {a: [1], b: [1]}
+        p["family_fault_policy"] = {"max_faulty_families": 1,
+                                    "receipt_families": {a: f, b: g}}
+        p["require_receipt_plan_binding"] = True
+        p["target"] = {"signed_row": [1], "observation_role_sha256": "f"*64,
+                       "independent_residual_bounds": [0, 0]}
+        r["observations"] = {k: {"signed_row": [1], "bounds": [0, 0]} for k in (a, b)}
+        r["target_observation"] = {"observation_role_sha256": "f"*64, "observed": "1/2"}
+        r["analysis_plan_sha256"] = packet(p)[1]
+        # One failed capture can invalidate both retranscriptions, but
+        # unlabeled acquisition lineage makes either row seem to survive.
+        self.assertEqual(run(p, r)["direction"], "POSITIVE")
+
+        p["require_observation_origin_binding"] = True
+        calibration = {a: "1"*64, b: "1"*64}
+        r["target_observation"]["acquisition_sha256"] = "3"*64
+        def check():
+            for key, acquisition in calibration.items():
+                r["observations"][key]["acquisition_sha256"] = acquisition
+            r["analysis_plan_sha256"] = packet(p)[1]
+            ledger = {"analysis_plan_sha256": r["analysis_plan_sha256"],
+                      "context_sha256": p["context_sha256"],
+                      "calibration_acquisitions": calibration,
+                      "target": r["target_observation"]}
+            raw, pin = packet(ledger)
+            return audit.audit(*packet(p), *packet(r), origin_raw=raw, origin_sha=pin)
+
+        for assignment in (g, None):
+            p["family_fault_policy"]["receipt_families"][b] = assignment
+            out = check()
+            self.assertEqual(out["reason"], "CALIBRATION_ORIGIN_SPLIT_ACROSS_FAULT_FAMILIES")
+            self.assertEqual(out["split_acquisition_sha256"], [calibration[a]])
+            self.assertNotIn("direction", out)
+            self.assertNotIn("contrast_bounds", out)
+        p["family_fault_policy"]["receipt_families"][b] = f
+        out = check()
+        self.assertEqual(out["reason"], "ZERO_NOT_EXCLUDED")
+        self.assertEqual(out["contrast_components"], [["-1/2", "1/2"]])
+
+        calibration[b] = "2"*64
+        p["family_fault_policy"]["receipt_families"][b] = g
+        self.assertEqual(check()["direction"], "POSITIVE")
+        calibration[b] = calibration[a]
+        p["family_fault_policy"]["max_faulty_families"] = 0
+        self.assertEqual(check()["direction"], "POSITIVE")
+
     def test_origin_ledger_bad_pin_and_unsupported_opt_in_fail_closed(self):
         p, r = case()
         raw, pin = packet({})
