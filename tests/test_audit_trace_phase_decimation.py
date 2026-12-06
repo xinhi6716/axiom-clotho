@@ -46,6 +46,30 @@ class TracePhaseDecimation(unittest.TestCase):
         self.assertIsNone(result["peak_fraction_range"])
         self.assertIsNone(result["normalized_absolute_area_error_range"])
 
+    def test_gap_cap_withholds_only_unsupported_path_scores(self):
+        raw = trace(list(range(7)), [0, 1, 10, 3, 4, 5, 6]).replace(b"6,6,6", b"8,6,6")
+        out = audit(raw, [2], max_observed_gap_s="3")
+        self.assertEqual(out["full"]["largest_observed_gap_s"], "3")
+        self.assertEqual(out["full"]["integral_support"], "QUALIFIED")
+        f = out["factors"][0]
+        self.assertEqual((f["integral_qualified_phases"], f["total_phases"]), (1, 2))
+        no, yes = f["phases"]
+        self.assertEqual((no["largest_retained_gap_s"], no["integral_support"]), ("4", "HELD_THINNED_GAP"))
+        self.assertIsNone(no["area_A_V"])
+        self.assertIsNone(no["area_minus_full_A_V"])
+        self.assertEqual(no["peak_A"], "10")
+        self.assertEqual((yes["largest_retained_gap_s"], yes["integral_support"]), ("3", "QUALIFIED"))
+        self.assertEqual(f["area_minus_full_A_V_range"],
+                         dict.fromkeys(("min", "max"), yes["area_minus_full_A_V"]))
+        held = audit(raw, [2], max_observed_gap_s="2")
+        self.assertIsNone(held["full"]["area_A_V"])
+        self.assertIsNone(held["factors"][0]["area_minus_full_A_V_range"])
+        self.assertEqual(held["factors"][0]["total_phases"], 2)
+        self.assertEqual(held["factors"][0]["peak_fraction_range"], f["peak_fraction_range"])
+        for bad in (False, "0", "-1", "nan"):
+            with self.assertRaisesRegex(ValueError, "positive exact decimal"):
+                audit(raw, [2], max_observed_gap_s=bad)
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),

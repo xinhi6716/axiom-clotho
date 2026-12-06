@@ -5,6 +5,9 @@ Each phase is a deterministic subset of one recorded trace, not a hardware
 sampling intervention or an independent repeat. Integral is signed trapezoidal
 I dV in A·V along the recorded path (including reversals), not energy. Peaks
 refer only to already recorded values and cannot bound hidden analog peaks.
+An optional frozen time-gap cap withholds trapezoidal path scores rather
+than joining samples across unsupported spans. Discrete peaks remain valid
+within each recorded subset; the gap cap is a declared interpolation policy.
 """
 import argparse
 import csv
@@ -59,7 +62,11 @@ def limits(values):
     return {"min": str(min(values)), "max": str(max(values))}
 
 
-def audit(raw, factors):
+def _gap(rows):
+    return max(right[0] - left[0] for left, right in zip(rows, rows[1:]))
+
+
+def audit(raw, factors, *, max_observed_gap_s=None):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -67,7 +74,20 @@ def audit(raw, factors):
         or len(set(factors)) != len(factors)):
         raise ValueError("declare distinct bounded factors with at least one interior record per phase")
     end = len(rows) - 1
-    area, peak, abs_terms = path_stats(rows)
+    cap = None
+    if max_observed_gap_s is not None:
+        if type(max_observed_gap_s) is not str or not DECIMAL.fullmatch(max_observed_gap_s):
+            raise ValueError("expected a positive exact decimal observed-gap cap")
+        cap = Fraction(max_observed_gap_s)
+        if cap <= 0:
+            raise ValueError("expected a positive exact decimal observed-gap cap")
+    full_gap = _gap(rows) if cap is not None else None
+    full_supported = cap is None or full_gap <= cap
+    if full_supported:
+        area, peak, abs_terms = path_stats(rows)
+    else:
+        area = abs_terms = None
+        peak = max(abs(row[2]) for row in rows)
     reports = []
     for k in sorted(factors):
         phases, signed_delta, area_scaled, peak_fraction = [], [], [], []
@@ -75,25 +95,43 @@ def audit(raw, factors):
             # Include only interior positions here, preserving both original endpoints once.
             first = phase if phase else k
             retained = [rows[0], *(rows[j] for j in range(first, end, k)), rows[end]]
-            thin_area, thin_peak, _ = path_stats(retained)
-            delta = thin_area - area
-            signed_delta.append(delta)
-            if abs_terms:
-                area_scaled.append(abs(delta) / abs_terms)
+            retained_gap = _gap(retained) if cap is not None else None
+            supported = full_supported and (cap is None or retained_gap <= cap)
+            norm = delta = thin_area = None
+            if supported:
+                thin_area, thin_peak, _ = path_stats(retained)
+                delta = thin_area - area
+                signed_delta.append(delta)
+                if abs_terms:
+                    norm = abs(delta) / abs_terms
+                    area_scaled.append(norm)
+            else:
+                thin_peak = max(abs(row[2]) for row in retained)
             if peak:
                 peak_fraction.append(thin_peak / peak)
             phases.append({"phase": phase, "retained": len(retained),
-                           "area_A_V": str(thin_area), "peak_A": str(thin_peak),
-                           "area_minus_full_A_V": str(delta),
-                           "normalized_absolute_area_error": str(area_scaled[-1]) if abs_terms else None,
-                           "peak_fraction": str(peak_fraction[-1]) if peak else None})
+                           "area_A_V": str(thin_area) if supported else None,
+                           "peak_A": str(thin_peak),
+                           "area_minus_full_A_V": str(delta) if supported else None,
+                           "normalized_absolute_area_error": str(norm) if norm is not None else None,
+                           "peak_fraction": str(peak_fraction[-1]) if peak else None,
+                           **({"largest_retained_gap_s": str(retained_gap),
+                               "integral_support": ("QUALIFIED" if supported else
+                                                    "HELD_SOURCE_GAP" if not full_supported else
+                                                    "HELD_THINNED_GAP")} if cap is not None else {})})
         reports.append({"factor": k, "phases": phases,
-                        "area_minus_full_A_V_range": limits(signed_delta),
-                        "normalized_absolute_area_error_range": limits(area_scaled) if abs_terms else None,
-                        "peak_fraction_range": limits(peak_fraction) if peak else None})
+                        "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
+                        "normalized_absolute_area_error_range": limits(area_scaled) if area_scaled else None,
+                        "peak_fraction_range": limits(peak_fraction) if peak else None,
+                        **({"integral_qualified_phases": len(signed_delta),
+                            "total_phases": k} if cap is not None else {})})
     return {"scope": "ONE_RECORDED_TRACE_PHASE_SENSITIVITY_NOT_ENERGY_OR_KINETICS",
-            "full": {"recorded_rows": len(rows), "area_A_V": str(area),
-                     "peak_A": str(peak), "absolute_trapezoid_terms_A_V": str(abs_terms)},
+            "full": {"recorded_rows": len(rows), "area_A_V": str(area) if full_supported else None,
+                     "peak_A": str(peak),
+                     "absolute_trapezoid_terms_A_V": str(abs_terms) if full_supported else None,
+                     **({"largest_observed_gap_s": str(full_gap), "gap_cap_s": str(cap),
+                         "integral_support": "QUALIFIED" if full_supported else "HELD_SOURCE_GAP"}
+                        if cap is not None else {})},
             "factors": reports}
 
 
@@ -113,11 +151,14 @@ def main():
     try:
         data = pinned(args.trace, args.expected_trace_sha256)
         plan = json.loads(pinned(args.plan, args.expected_plan_sha256), object_pairs_hook=unique_pairs)
-        if type(plan) is not dict or set(plan) != {"factors", "trace_sha256"}:
-            raise ValueError("expected frozen factors and trace_sha256")
+        required = {"factors", "trace_sha256"}
+        gap_key = "max_observed_gap_s"
+        if (type(plan) is not dict or not required <= plan.keys() <= required | {gap_key}
+                or (gap_key in plan and plan[gap_key] is None)):
+            raise ValueError("expected frozen factors, trace_sha256 and optional exact gap cap")
         if plan["trace_sha256"] != args.expected_trace_sha256:
             raise ValueError("frozen plan references different trace bytes")
-        result = audit(data, plan["factors"])
+        result = audit(data, plan["factors"], max_observed_gap_s=plan.get(gap_key))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,
