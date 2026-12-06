@@ -110,6 +110,50 @@ class TracePhaseDecimation(unittest.TestCase):
                     self.assertEqual(phase["missed_recorded_voltage_turns"], missed)
                     self.assertEqual(phase["area_A_V"] is None, missed > 0)
 
+    def test_zero_net_error_can_hide_local_distortion_even_with_gap_and_turn_policy(self):
+        raw = trace([0, 1, 2, 3, 4], [0, 2, 0, -2, 0])
+        legacy = audit(raw, [2], max_observed_gap_s="2", require_recorded_voltage_turns=True)
+        options = dict(max_observed_gap_s="2", require_recorded_voltage_turns=True,
+                       report_local_area_distortion=True)
+        p = audit(raw, [2], **options)["factors"][0]["phases"][0]
+        self.assertEqual((p["integral_support"], p["area_minus_full_A_V"]), ("QUALIFIED", "0"))
+        self.assertEqual(p["absolute_chord_area_error_sum_A_V"], "4")
+        self.assertEqual(p["absolute_chord_area_error_max_A_V"], "2")
+        self.assertNotIn("absolute_chord_area_error_sum_A_V", legacy["factors"][0]["phases"][0])
+        for cap, reason in (("1", "HELD_THINNED_GAP"), ("0.5", "HELD_SOURCE_GAP")):
+            result = audit(raw, [2], **dict(options, max_observed_gap_s=cap))["factors"][0]
+            self.assertEqual(result["phases"][0]["integral_support"], reason)
+            self.assertIsNone(result["phases"][0]["absolute_chord_area_error_sum_A_V"])
+            self.assertIsNone(result["absolute_chord_area_error_max_A_V_range"])
+        turning = audit(trace([0, 1, 2, 1, 0], [0, 2, 8, 4, 0]), [2], **options)
+        self.assertIsNone(turning["factors"][0]["phases"][1]["absolute_chord_area_error_max_A_V"])
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            audit(raw, [2], report_local_area_distortion=1)
+
+    def test_exact_local_distortion_against_direct_recorded_segments(self):
+        for volts in itertools.product(range(3), repeat=5):
+            currents = [Fraction(x) for x in ("-1/10", "3/2", "4", "-1", "2")]
+            result = audit(trace(volts, ["-.1", "1.5", "4", "-1", "2"]), [2, 3],
+                           report_local_area_distortion=True)
+            for factor in result["factors"]:
+                sums, maxima = [], []
+                for p in factor["phases"]:
+                    keep = [0, *(j for j in (1, 2, 3) if j % factor["factor"] == p["phase"]), 4]
+                    d = []
+                    for i, j in zip(keep, keep[1:]):
+                        thin = (volts[j]-volts[i]) * (currents[j]+currents[i]) / 2
+                        original = sum((volts[h+1]-volts[h]) * (currents[h+1]+currents[h]) / 2
+                                       for h in range(i, j))
+                        d.append(thin-original)
+                    self.assertEqual(Fraction(p["area_minus_full_A_V"]), sum(d))
+                    sums.append(sum(map(abs, d)))
+                    maxima.append(max(map(abs, d)))
+                    self.assertEqual(Fraction(p["absolute_chord_area_error_sum_A_V"]), sums[-1])
+                    self.assertEqual(Fraction(p["absolute_chord_area_error_max_A_V"]), maxima[-1])
+                for key, samples in (("sum", sums), ("max", maxima)):
+                    self.assertEqual(factor[f"absolute_chord_area_error_{key}_A_V_range"],
+                                     {"min": str(min(samples)), "max": str(max(samples))})
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),
@@ -141,8 +185,13 @@ class TracePhaseDecimation(unittest.TestCase):
             turns = run(tr_pin, require_recorded_voltage_turns=True)
             self.assertEqual(turns.returncode, 0, turns.stderr)
             self.assertEqual(json.loads(turns.stdout)["full"]["recorded_voltage_turn_runs"], 1)
+            local = run(tr_pin, report_local_area_distortion=True)
+            self.assertEqual(local.returncode, 0, local.stderr)
+            self.assertIn("absolute_chord_area_error_sum_A_V",
+                          json.loads(local.stdout)["factors"][0]["phases"][0])
             for bad in (run("0" * 64), run(tr_pin, mutate=True),
-                        run(tr_pin, require_recorded_voltage_turns=None)):
+                        run(tr_pin, require_recorded_voltage_turns=None),
+                        run(tr_pin, report_local_area_distortion=None)):
                 self.assertEqual(bad.returncode, 2)
                 self.assertEqual(bad.stdout, "")
             tr.write_bytes(raw + b" ")
