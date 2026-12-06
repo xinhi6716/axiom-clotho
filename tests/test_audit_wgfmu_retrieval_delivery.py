@@ -28,11 +28,18 @@ def points():
                      "native_index":i} for i in range(8)]}
 
 
-def run(p, r, q=None):
+def native():
+    return {"results":[{"call_id":"tail","axis_id":"ch1:RAW","outcome":"RANGE_CLIPPED"},
+                       {"call_id":"first","axis_id":"ch1:RAW","outcome":"OK"}]}
+
+
+def run(p, r, q=None, statuses=None):
     a,b = json.dumps(p).encode(),json.dumps(r).encode()
     c = json.dumps(q).encode() if q is not None else None
+    d = json.dumps(statuses).encode() if statuses is not None else None
     return audit(a,sha256(a).hexdigest(),b,sha256(b).hexdigest(),
-                 point_ledger=c,point_ledger_sha256=sha256(c).hexdigest() if c else None)
+                 point_ledger=c,point_ledger_sha256=sha256(c).hexdigest() if c else None,
+                 native_status_ledger=d,native_status_ledger_sha256=sha256(d).hexdigest() if d else None)
 
 
 class TestRetrievalDelivery(unittest.TestCase):
@@ -160,6 +167,63 @@ class TestRetrievalDelivery(unittest.TestCase):
             f.write_bytes(payload+b" ")
             result=subprocess.run(cmd,text=True,capture_output=True)
             self.assertEqual((result.returncode,json.loads(result.stdout)["status"]),(2,"INVALID"))
+
+    def test_exact_counts_do_not_establish_recorded_clipping_outcome(self):
+        n=native()
+        out=run(plan(),receipt(),points(),n)
+        self.assertEqual((out["status"],out["verified_clipping"]),("PASS",[["tail",8,4]]))
+        self.assertEqual(out["scope"],"PINNED_WGFMU_RETRIEVAL_STATUS_AND_POINT_LABELS_ONLY")
+        for warning in ("OK","OTHER_WARNING","ERROR"):
+            n["results"][0]["outcome"]=warning
+            self.assertEqual(run(plan(),receipt(),points())["status"],"PASS")
+            out=run(plan(),receipt(),points(),n)
+            self.assertEqual(out["status"],"HOLD")
+            self.assertEqual(out["uncovered_required_ranges"],{"ch1:RAW":[[4,8]]})
+            self.assertFalse(out["verified_clipping"])
+            self.assertEqual(out["native_status_mismatches"],[
+                ["tail","ch1:RAW","RANGE_CLIPPED","ch1:RAW",warning]])
+
+    def test_native_status_scope_distinguishes_extra_wrong_axis_and_failed(self):
+        n=native()
+        n["results"][0]["axis_id"]="ch1:AVERAGED"
+        n["results"][1]["call_id"]="extra"
+        out=run(plan(),receipt(),statuses=n)
+        self.assertEqual(out["status"],"HOLD")
+        self.assertEqual(out["missing_native_status_calls"],["first"])
+        self.assertEqual(out["unexpected_native_status_calls"],["extra"])
+        self.assertEqual(out["native_status_mismatches"],[
+            ["tail","ch1:RAW","RANGE_CLIPPED","ch1:AVERAGED","RANGE_CLIPPED"]])
+        n=native()
+        n["results"][0]["outcome"]="ERROR"
+        r=receipt()
+        r["responses"][0].update(status="FAILED",first_returned_index=None,returned_rows=0)
+        out=run(plan(),r,statuses=n)
+        self.assertEqual(out["failed_responses"],["tail"])
+        self.assertFalse(out["native_status_mismatches"])
+
+    def test_live_native_status_uses_verified_pin_and_no_ad_hoc_codes(self):
+        script=Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"
+        with TemporaryDirectory() as td:
+            cmd=[sys.executable,str(script)]
+            for i,(obj,flag) in enumerate(zip((plan(),receipt(),native()),(
+                    "--expected-plan-sha256","--expected-receipts-sha256",
+                    "--expected-native-status-ledger-sha256"))):
+                f=Path(td,str(i))
+                raw=json.dumps(obj).encode()
+                f.write_bytes(raw)
+                if i==2:
+                    cmd.append("--native-status-ledger")
+                cmd.extend([str(f),flag,sha256(raw).hexdigest()])
+            for variant, code in ((cmd,0),(cmd[:-2],2)):
+                result=subprocess.run(variant,text=True,capture_output=True)
+                self.assertEqual(result.returncode,code)
+            f.write_bytes(raw+b" ")
+            self.assertEqual(subprocess.run(cmd,text=True,capture_output=True).returncode,2)
+        for outcome in (-4,"SUCCESS",[]):
+            n=native()
+            n["results"][0]["outcome"]=outcome
+            with self.assertRaisesRegex(ValueError,"classification"):
+                run(plan(),receipt(),statuses=n)
 
     def test_live_cli_rejects_wrong_pin_and_duplicate_response(self):
         script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_retrieval_delivery.py"

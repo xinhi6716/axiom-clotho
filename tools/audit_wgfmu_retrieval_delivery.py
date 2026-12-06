@@ -19,6 +19,14 @@ Optionally pin a separately preserved point ledger with JSON rows
 must occur exactly once per retrieved call in that call's declared span.
 Preserve returned indices, never regenerate them from requested ranges or
 row order. Across distinct calls repeated requests may intentionally overlap.
+A separately pinned native-status ledger can use {"results": [{"call_id":
+"...", "axis_id": "...", "outcome": "OK"}]}. A verified adapter preserves
+and classifies the actual status: OK, RANGE_CLIPPED, ERROR, or OTHER_WARNING.
+Exact untruncated spans require OK; planned tail truncation requires
+RANGE_CLIPPED; a failed response requires ERROR but remains HOLD. Do not
+infer native status from returned length or treat these categories as
+vendor error codes. In strict mode missing or inconsistent status evidence
+cannot contribute coverage.
 This checks label-to-call reconciliation, not signal values, native adapter
 fidelity or physical acquisition. PASS is declaration consistency.
 """
@@ -193,23 +201,51 @@ def _reconcile_points(points, observed):
             "points_outside_retrieved_span":outside}
 
 
+def _read_native_status(payload):
+    _object(payload, {"results"}, "native status ledger")
+    out = {}
+    for row in _sequence(payload["results"], "native result"):
+        _object(row, {"call_id", "axis_id", "outcome"}, "native result")
+        call, axis = _id(row["call_id"]), _id(row["axis_id"])
+        outcome = row["outcome"]
+        if call in out:
+            raise ValueError("duplicate native call status")
+        if type(outcome) is not str or outcome not in ("OK","RANGE_CLIPPED","ERROR","OTHER_WARNING"):
+            raise ValueError("unknown native call status classification")
+        out[call] = axis, outcome
+    return out
+
+
 def audit(plan, plan_sha256, receipts, receipts_sha256, *,
-          point_ledger=None, point_ledger_sha256=None):
+          point_ledger=None, point_ledger_sha256=None,
+          native_status_ledger=None, native_status_ledger_sha256=None):
     axes, requests = _read_plan(_pinned(plan,plan_sha256))
     observed = _read_responses(_pinned(receipts,receipts_sha256))
     missing = sorted(requests.keys() - observed.keys())
     unexpected = sorted(observed.keys() - requests.keys())
     failed, mismatched, clipped = [], [], []
+    ledger = None
+    status_mismatches = []
+    if native_status_ledger is not None or native_status_ledger_sha256 is not None:
+        ledger = _read_native_status(_pinned(native_status_ledger,native_status_ledger_sha256))
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
         actual_axis,actual_begin,actual,status = observed[call]
+        compatible_status = ledger is None
+        if ledger is not None and call in ledger:
+            actual_native_axis, actual_outcome = ledger[call]
+            expected_outcome = ("ERROR" if status=="FAILED" else
+                                "RANGE_CLIPPED" if expected<requested else "OK")
+            compatible_status = actual_native_axis == axis and actual_outcome==expected_outcome
+            if not compatible_status:
+                status_mismatches.append([call,axis,expected_outcome,actual_native_axis,actual_outcome])
         if axis != actual_axis or (status == "RETRIEVED" and
                 (begin != actual_begin or expected != actual)):
             mismatched.append([call,axis,begin,expected,actual_axis,actual_begin,actual])
         elif status == "FAILED":
             failed.append(call)
-        else:
+        elif compatible_status:
             if expected < requested:
                 clipped.append([call,requested,actual])
             delivered[axis].append((begin,begin+actual))
@@ -224,6 +260,12 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         points = _read_points(_pinned(point_ledger,point_ledger_sha256))
         details = _reconcile_points(points,observed)
         scope = "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_POINT_LABELS_ONLY"
+    if ledger is not None:
+        details.update(missing_native_status_calls=sorted(requests.keys()-ledger.keys()),
+                       unexpected_native_status_calls=sorted(ledger.keys()-requests.keys()),
+                       native_status_mismatches=status_mismatches)
+        scope = ("PINNED_WGFMU_RETRIEVAL_STATUS_AND_POINT_LABELS_ONLY"
+                 if point_ledger is not None else "PINNED_WGFMU_RETRIEVAL_AND_DECLARED_STATUS_ONLY")
     return {"status":"HOLD" if any((missing,unexpected,failed,mismatched,gaps,*details.values())) else "PASS",
             "scope":scope,
             "missing_responses":missing,"unexpected_responses":unexpected,
@@ -245,12 +287,17 @@ def main(argv=None):
     p.add_argument("--point-ledger",type=Path,
                    help="separately preserved returned indices (not regenerated from requests)")
     p.add_argument("--expected-point-ledger-sha256")
+    p.add_argument("--native-status-ledger",type=Path,
+                   help="separately preserved and classified native return statuses")
+    p.add_argument("--expected-native-status-ledger-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.plan),args.expected_plan_sha256,
                     _read(args.receipts),args.expected_receipts_sha256,
                     point_ledger=_read(args.point_ledger) if args.point_ledger else None,
-                    point_ledger_sha256=args.expected_point_ledger_sha256)
+                    point_ledger_sha256=args.expected_point_ledger_sha256,
+                    native_status_ledger=_read(args.native_status_ledger) if args.native_status_ledger else None,
+                    native_status_ledger_sha256=args.expected_native_status_ledger_sha256)
     except (OSError,ValueError,RecursionError) as exc:
         print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
         return 2
