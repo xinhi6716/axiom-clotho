@@ -129,6 +129,70 @@ class TestObservedPrecedence(unittest.TestCase):
                     configurations += 1
         self.assertEqual(configurations, 32_768)
 
+    def test_epoch_reset_does_not_order_globally_and_anchor_orders_endpoints(self):
+        raw = fixture(bins=(90, 100, 1, 2), marks=(1, 0, 2, 0))
+        self.assertEqual(audit(raw)["certified_class"], "B_FIRST")
+        raw[0]["row_epochs"] = dict(zip(NAMES, ("x", "x", "y", "y")))
+        result = audit(raw)
+        self.assertEqual(result["possible_classes"], ["A_FIRST", "B_FIRST"])
+        self.assertNotIn("earliest_marked_bin", result)
+        # The bridge r1→r2 orders both chains transitively.
+        raw[0]["epoch_bridge_source_sha256"] = "c"*64
+        raw[2].update(epoch_bridge_source_sha256="c"*64, bridge_edges=[["r1", "r2"]])
+        self.assertEqual(audit(raw)["certified_class"], "A_FIRST")
+        # A bridge between later endpoints does not order both early markers.
+        raw[2]["bridge_edges"] = [["r1", "r3"]]
+        self.assertEqual(audit(raw)["possible_classes"], ["A_FIRST", "B_FIRST"])
+        raw[2]["bridge_edges"].append(["r3", "r0"])
+        self.assertEqual(audit(raw)["reason"], "CYCLIC_PRECEDENCE")
+
+    def test_epoch_roster_and_anchor_source_roles(self):
+        raw = fixture()
+        raw[0]["row_epochs"] = dict(zip(NAMES, ("x", "x", "y", "y")))
+        raw[2]["edges"] = [["r0","r2"]]
+        self.assertEqual(audit(raw)["reason"], "PRECEDENCE_EDGE_ROLE_MISMATCH")
+        raw[2]["edges"] = []
+        raw[0]["epoch_bridge_source_sha256"] = "c"*64
+        with self.assertRaisesRegex(ValueError, "unexpected marker"):
+            audit(raw)
+        raw[2].update(epoch_bridge_source_sha256="d"*64, bridge_edges=[["r0", "r2"]])
+        self.assertEqual(audit(raw)["reason"], "FROZEN_BRIDGE_SOURCE_MISMATCH")
+        raw[2]["epoch_bridge_source_sha256"] = "c"*64
+        raw[2]["bridge_edges"] = [["r0","r1"]]
+        self.assertEqual(audit(raw)["reason"], "PRECEDENCE_EDGE_ROLE_MISMATCH")
+        raw[2]["bridge_edges"] = [["r0","r2"]]
+        raw[0]["row_epochs"].pop("r3")
+        self.assertEqual(audit(raw)["reason"], "FROZEN_ROW_ROSTER_MISMATCH")
+
+    def test_epoch_bridges_against_all_legal_permutations(self):
+        universe = list(permutations(NAMES))
+        # Each epoch declares an independent strict bin order. Include bridge
+        # cycles, which may only emerge when composed with implicit bin edges.
+        bridges = [("r0","r2"), ("r2","r0"), ("r1","r3"), ("r3","r1"),
+                   ("r1","r2"), ("r3","r0")]
+        checked = 0
+        for flags in product((False, True), repeat=len(bridges)):
+            selected = [p for p, on in zip(bridges, flags) if on]
+            legal = [o for o in universe if all(o.index(a) < o.index(b)
+                     for a, b in [("r0","r1"), ("r2","r3"), *selected])]
+            for marks in product(range(4), repeat=4):
+                raw = fixture(bins=(90, 100, 1, 2), marks=marks)
+                raw[0].update(row_epochs=dict(zip(NAMES, ("x","x","y","y"))),
+                              epoch_bridge_source_sha256="c"*64)
+                raw[2].update(epoch_bridge_source_sha256="c"*64,
+                              bridge_edges=[list(p) for p in selected])
+                result = audit(raw)
+                if not legal:
+                    self.assertEqual(result["reason"], "CYCLIC_PRECEDENCE")
+                elif not any(m&1 for m in marks) or not any(m&2 for m in marks):
+                    self.assertEqual(result["reason"], "MISSING_MARKER")
+                else:
+                    want = {naive(dict(zip(NAMES, marks)), o) for o in legal}
+                    self.assertEqual(set(result["possible_classes"]), want)
+                    self.assertEqual(result["status"], "PASS" if len(want) == 1 else "HOLD")
+                checked += 1
+        self.assertEqual(checked, 16_384)
+
     def test_cli_distinct_pins_pass_hold_invalid(self):
         with TemporaryDirectory() as tmp:
             paths = [Path(tmp)/role for role in ("plan","markers","precedence")]
