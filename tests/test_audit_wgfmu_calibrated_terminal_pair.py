@@ -38,6 +38,49 @@ def run(p,c,t):
 
 
 class TestDeskewPair(unittest.TestCase):
+    def test_separately_identified_signed_passive_challenges_gate_transfer(self):
+        p,c,t = fixture()
+        ref = "d"*64
+        p["passive_reference"] = {"reference_sha256":ref,
+                                  "target_current_a":["-2","-1"], "target_voltage_v":["-4","-3"]}
+        c["passive_reference"] = {"reference_sha256":ref, "observation_sha256":"e"*64,
+                                  "current_a":["-2","-1"], "voltage_v":["-4","-3"]}
+        t["passive_reference"] = {**c["passive_reference"], "observation_sha256":"f"*64}
+        self.assertEqual(run(p,c,t)["status"], "PASS")  # inclusive at both endpoints
+        for field, interval, expected in (("current_a",[1,2],"FAIL"),
+                                          ("current_a",[-3,-1],"HOLD"),
+                                          ("voltage_v",[-5,-4],"HOLD")):
+            with self.subTest(field=field, interval=interval):
+                bad = {**t, "passive_reference": {**t["passive_reference"],field:interval}}
+                result = run(p,c,bad)
+                self.assertEqual((result["status"], result["reason"]),
+                                 ("HOLD", "PASSIVE_REFERENCE_NOT_CERTIFIED"))
+                self.assertEqual(result["passive_reference"]["captures"]["trace"]["checks"][field],
+                                 expected)
+                self.assertNotIn("clock", result)
+                self.assertNotIn("contrast_b_minus_a_v", result)
+
+    def test_passive_challenge_checks_wrong_identity_missing_and_recycled_source(self):
+        p,c,t = fixture()
+        ref = "d"*64
+        p["passive_reference"] = {"reference_sha256":ref, "target_current_a":[1,2],
+                                  "target_voltage_v":[3,4]}
+        c["passive_reference"] = {"reference_sha256":ref, "observation_sha256":"e"*64,
+                                  "current_a":[1,2], "voltage_v":[3,4]}
+        with self.assertRaisesRegex(ValueError, "invalid fields"):
+            run(p,c,t)
+        for field, bad_value, field_in_result in (
+                ("reference_sha256","f"*64,"reference_matches"),
+                ("observation_sha256","e"*64,"distinct_observation"),
+                ("observation_sha256",t["measurement_capture_sha256"],"distinct_observation")):
+            with self.subTest(field=field, bad_value=bad_value):
+                t["passive_reference"] = {**c["passive_reference"],"observation_sha256":"f"*64,
+                                          field:bad_value}
+                out = run(p,c,t)
+                self.assertEqual(out["status"],"HOLD")
+                self.assertFalse(out["passive_reference"]["captures"]["trace"][field_in_result])
+                self.assertNotIn("level_a_v", out)
+
     def test_common_offset_cancels_contrast_not_absolute(self):
         p,c,t=fixture()
         out=run(p,c,t)

@@ -21,6 +21,12 @@ declared path/load state, acquisition range and stimulus chronology. Equal
 route identity, age and generic configuration alone do not establish transfer
 across these operating conditions. The digests identify declared descriptors,
 not evidence that the physical captures attained those conditions.
+A frozen passive_reference can require two distinct passive challenge
+observations, one declared for each capture. Each signed current and
+voltage enclosure must lie wholly inside the fixed bands; name equality
+or merely overlapping bounds is not enough. The receipt verifies declared
+observation lineage and enclosure only, not the raw observations, actual
+reference plane, impedance, or adequacy of calibration transfer.
 
 The declared boxcar, piecewise-linear scalar traces, constant translation,
 and common constant path-drop are externally justified assumptions. If the
@@ -155,6 +161,27 @@ def _check_regime(expected, cal, trace):
             "expected":expected, "mismatched_fields":mismatches}
 
 
+def _check_passive_reference(policy, cal, trace, used_sources):
+    _schema(policy, "reference_sha256 target_current_a target_voltage_v")
+    reference = _digest(policy["reference_sha256"])
+    targets = {f: _interval(policy[f"target_{f}"]) for f in ("current_a", "voltage_v")}
+    reports, sources = {}, set(used_sources) | {reference}
+    for label, row in (("calibration", cal), ("trace", trace)):
+        _schema(row, "reference_sha256 observation_sha256 current_a voltage_v")
+        identity = _digest(row["reference_sha256"])
+        source = _digest(row["observation_sha256"])
+        distinct = source not in sources
+        sources.add(source)
+        checks = {f: _gate(_interval(row[f]), band) for f, band in targets.items()}
+        report = {"reference_matches": identity == reference,
+                  "distinct_observation": distinct, "checks": checks}
+        reports[label] = report
+    ok = all(x["reference_matches"] and x["distinct_observation"] and
+             all(v == "PASS" for v in x["checks"].values()) for x in reports.values())
+    return {"status": "PASS" if ok else "HOLD", "reference_sha256": reference,
+            "captures": reports}
+
+
 def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace_sha):
     if len({_digest(plan_sha), _digest(calibration_sha), _digest(trace_sha)}) != 3:
         raise ValueError("plan, calibration and measurement must be independently identified")
@@ -167,8 +194,10 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
     transfer = type(plan) is dict and "calibration_transfer" in plan
     route_bound = type(plan) is dict and "voltage_route" in plan
     regime_bound = type(plan) is dict and "calibration_regime" in plan
+    passive_bound = type(plan) is dict and "passive_reference" in plan
     bindings = (" voltage_route" if route_bound else "") + (
-        " calibration_regime" if regime_bound else "")
+        " calibration_regime" if regime_bound else "") + (
+        " passive_reference" if passive_bound else "")
     capture_fields = (" capture_time" if transfer else "") + bindings
     _schema(plan, plan_fields + (" path_drop_change_b_minus_a_v" if differential else "") +
             (" calibration_transfer" if transfer else "") + bindings)
@@ -213,6 +242,13 @@ def audit(raw_plan, plan_sha, raw_calibration, calibration_sha, raw_trace, trace
         result["calibration_regime"] = regime
         if regime["status"] != "PASS":
             return {**result, "status":"HOLD", "reason":"FROZEN_CALIBRATION_REGIME_MISMATCH"}
+    if passive_bound:
+        passive = _check_passive_reference(
+            plan["passive_reference"], cal["passive_reference"], trace["passive_reference"],
+            (plan_sha, calibration_sha, trace_sha, acq_cal, acq_trace))
+        result["passive_reference"] = passive
+        if passive["status"] != "PASS":
+            return {**result, "status":"HOLD", "reason":"PASSIVE_REFERENCE_NOT_CERTIFIED"}
     clock = deskew.audit({**plan["landmark_plan"], "landmarks":cal["landmarks"]})
     result["clock"] = clock
     if differential:
