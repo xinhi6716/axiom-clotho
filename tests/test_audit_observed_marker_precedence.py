@@ -106,6 +106,31 @@ def rated(inputs, records):
 
 
 
+def bracket_fixture(elapsed=(55, 54), ticks=(120, 120), origins=(100, -50)):
+    inputs, records = rate_fixture(elapsed, origins=origins)
+    opening, rates = records
+    closing = {**opening, "anchor_id": "close-anchor", "opening_anchor_id": opening["anchor_id"],
+               "reference_span": "12", "endpoints": {}}
+    for j, (row, event) in enumerate(opening["endpoints"].items()):
+        closing["endpoints"][row] = {k: v for k, v in event.items() if k != "acquisition_tick"}
+        closing["endpoints"][row]["anchor_tick"] = str(origins[j]+ticks[j])
+    rates.update(closing_anchor_id="close-anchor", rate_support="HARD_ALL_SUBSEGMENTS_IN_BRACKET")
+    return inputs, [opening, rates, closing]
+
+
+def bracket_bytes(inputs, records):
+    _, opening, rates = rate_bytes(inputs, records)
+    closing, closing_pin = pin(records[2])
+    inputs[0]["rate_bridge"]["closing_anchor_sha256"] = closing_pin
+    return [v for document in inputs for v in pin(document)], opening, rates, closing
+
+
+def bracketed(inputs, records):
+    args, opening, rates, closing = bracket_bytes(inputs, records)
+    return app.audit(*args, acquisition_anchor_raw=opening, effective_rates_raw=rates,
+                     closing_anchor_raw=closing)
+
+
 class TestObservedPrecedence(unittest.TestCase):
     def test_equal_time_no_order_and_declared_anchor(self):
         raw = fixture()
@@ -425,23 +450,106 @@ class TestObservedPrecedence(unittest.TestCase):
                 naive_wrong += (v > u)-(v < u) != (b > a)-(b < a)
         self.assertEqual((inferred, naive_calls, naive_wrong), (3266, 3892, 214))
 
+    def test_closing_anchor_rejects_linear_interpolation_reversal(self):
+        out = bracketed(*bracket_fixture())
+        br = out["rate_bridge"]
+        self.assertEqual(br["acquisition_from_opening"],
+                         {"r0": ["5", "67/11"], "r2": ["54/11", "6"]})
+        self.assertEqual(br["acquisition_b_minus_a"], ["-13/11", "1"])
+        self.assertIsNone(br["strict_edge"])
+        self.assertEqual(out["possible_classes"], ["A_FIRST", "B_FIRST"])
+        out = bracketed(*bracket_fixture((0, 120)))
+        self.assertEqual(out["certified_class"], "A_FIRST")
+        self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"], ["12", "12"])
+        out = bracketed(*bracket_fixture((120, 120)))
+        self.assertIsNone(out["certified_class"])
+        self.assertEqual(out["rate_bridge"]["acquisition_b_minus_a"], ["0", "0"])
+
+    def test_bracketed_certificates_exhaustively_cover_piecewise_rate_worlds(self):
+        old = new = affine = wrong = 0
+        for ta, tb, ra, rb in product(range(13), range(13), (9, 10, 11), (9, 10, 11)):
+            def tick(t, r):
+                return min(t, 6)*r+max(0, t-6)*(20-r)
+
+            xa, xb = tick(ta, ra), tick(tb, rb)
+            legacy = rated(*rate_fixture((xa, xb)))
+            out = bracketed(*bracket_fixture((xa, xb)))
+            lo, hi = map(app.Fraction, out["rate_bridge"]["acquisition_b_minus_a"])
+            a, b = ta, tb
+            self.assertTrue(lo <= b-a <= hi)
+            old += legacy["certified_class"] is not None
+            if out["certified_class"] is not None:
+                new += 1
+                self.assertNotEqual(a, b)
+                self.assertEqual(out["certified_class"], "A_FIRST" if b>a else "B_FIRST")
+            if xa != xb:
+                affine += 1
+                wrong += (xb>xa)-(xb<xa) != (b>a)-(b<a)
+        self.assertEqual((affine, wrong, old, new), (1470, 70, 1246, 1354))
+
+    def test_closing_anchor_rejects_wrong_pin_scope_chronology_and_average_only(self):
+        args, opening, rates, closing = bracket_bytes(*bracket_fixture())
+        with self.assertRaisesRegex(ValueError, "matching frozen pin"):
+            app.audit(*args, acquisition_anchor_raw=opening, effective_rates_raw=rates)
+        with self.assertRaisesRegex(ValueError, "externally pinned"):
+            app.audit(*args, acquisition_anchor_raw=opening, effective_rates_raw=rates,
+                      closing_anchor_raw=closing+b" ")
+        for side, field, value, reason in [
+                (1, "rate_support", "FULL_SPAN_AVERAGE", "all subsegments"),
+                (1, "closing_anchor_id", "wrong", "context, unit or identity"),
+                (2, "context_sha256", "0"*64, "context, unit or identity"),
+                (2, "reference_unit", "ms", "context, unit or identity"),
+                (2, "anchor_id", "cal-anchor", "context, unit or identity"),
+                (2, "opening_anchor_id", "wrong", "context, unit or identity"),
+                (2, "anchor_relation", "NOT_SIMULTANEOUS", "exact simultaneous"),
+                (2, "reference_span", "0", "must be positive"),
+                (2, "reference_span", "30", "inconsistent"),
+        ]:
+            inputs, records = bracket_fixture()
+            records[side][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                bracketed(inputs, records)
+        for field, value, reason in [
+                ("anchor_tick", "99", "supported local bracket"),
+                ("anchor_tick", "151", "supported local bracket"),
+                ("anchor_tick", "321", "supported local bracket"),
+                ("clock_epoch", "y", "identities differ"),
+                ("acquisition_id", "acq-r2", "identities differ"),
+                ("tick_unit", "tick-y", "identities differ"),
+        ]:
+            inputs, records = bracket_fixture()
+            records[2]["endpoints"]["r0"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                bracketed(inputs, records)
+
     def test_rate_bridge_cli(self):
-        with TemporaryDirectory() as tmp:
-            args, anchor, bounds = rate_bytes(*rate_fixture((0, 2)))
-            root = Path(tmp)
-            base = [sys.executable, str(TOOL)]
-            opts = []
-            for i, name in enumerate(("plan", "markers", "precedence")):
-                path = root/name
-                path.write_bytes(args[i*2])
-                base.append(str(path))
-                opts += ["--"+name+"-sha256", args[i*2+1]]
-            for name, raw in (("acquisition-anchor", anchor), ("effective-rates", bounds)):
-                (root/name).write_bytes(raw)
-                opts += ["--"+name, str(root/name)]
-            proc = subprocess.run(base+opts, capture_output=True, text=True, check=False)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(json.loads(proc.stdout)["certified_class"], "A_FIRST")
+        for bracketed in (False, True):
+            with TemporaryDirectory() as tmp:
+                if bracketed:
+                    args, anchor, bounds, closing = bracket_bytes(*bracket_fixture((0, 2)))
+                else:
+                    args, anchor, bounds = rate_bytes(*rate_fixture((0, 2)))
+                receipts = [("acquisition-anchor", anchor), ("effective-rates", bounds)]
+                if bracketed:
+                    receipts.append(("closing-anchor", closing))
+                root = Path(tmp)
+                base = [sys.executable, str(TOOL)]
+                opts = []
+                for i, name in enumerate(("plan", "markers", "precedence")):
+                    path = root/name
+                    path.write_bytes(args[i*2])
+                    base.append(str(path))
+                    opts += ["--"+name+"-sha256", args[i*2+1]]
+                for name, raw in receipts:
+                    (root/name).write_bytes(raw)
+                    opts += ["--"+name, str(root/name)]
+                if bracketed:
+                    missing = subprocess.run(base+opts[:-2], capture_output=True, text=True, check=False)
+                    self.assertEqual(missing.returncode, 2)
+                    self.assertIn("matching frozen pin", missing.stderr)
+                proc = subprocess.run(base+opts, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout)["certified_class"], "A_FIRST")
 
     def test_cli_distinct_pins_pass_hold_invalid(self):
         with TemporaryDirectory() as tmp:

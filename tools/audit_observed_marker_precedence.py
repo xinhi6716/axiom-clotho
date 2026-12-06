@@ -39,7 +39,17 @@ hard bounds on the effective average rate across each particular comparison
 span; bounds are combined without assuming shared rate error. An exact
 common physical anchor and unambiguous local ticks are declared, not inferred.
 Clock reset, quantization and transport ambiguity must already be ruled out.
-Rate and latency alternatives cannot be combined in one plan.
+An optional plan.rate_bridge.closing_anchor_sha256 adds a third independent
+receipt (--closing-anchor): same context and reference unit, a distinct
+anchor_id, opening_anchor_id, exact positive reference_span, exact
+simultaneous anchor_relation, and the same endpoint roles with closing
+anchor_tick. In this mode the rates receipt must name closing_anchor_id
+and declare rate_support=HARD_ALL_SUBSEGMENTS_IN_BRACKET. A bound only on
+the full span average is not enough. Each event is constrained from both
+anchors; an empty exact intersection invalidates the certificate. The
+tool does not establish that the clock stayed uninterrupted or that the
+declared hard bounds were calibrated. Rate and latency alternatives cannot
+be combined in one plan.
 
 The observation lists marker bits by row identity; the separate precedence
 receipt supplies declared before/after edges. This checks bytes and declared
@@ -134,8 +144,13 @@ def _latency_interval(host, latency, names):
 _RATE_ROLE = "event_semantics acquisition_id clock_epoch tick_unit"
 
 
-def _rate_interval(anchor, rates, names, epochs):
-    for receipt, extras in ((anchor, " anchor_relation"), (rates, "")):
+def _rate_interval(anchor, rates, names, epochs, closing=None):
+    bracketed = closing is not None
+    receipt_roles = [(anchor, " anchor_relation"),
+                     (rates, " closing_anchor_id rate_support" if bracketed else "")]
+    if bracketed:
+        receipt_roles.append((closing, " anchor_relation opening_anchor_id reference_span"))
+    for receipt, extras in receipt_roles:
         _schema(receipt, "context_sha256 anchor_id reference_unit endpoints" + extras)
         for key in ("anchor_id", "reference_unit"):
             _frozen_name(receipt[key])
@@ -143,6 +158,21 @@ def _rate_interval(anchor, rates, names, epochs):
             raise ValueError("rate endpoint roster must match the frozen ordered pair")
     if anchor["anchor_relation"] != "EXACT_SIMULTANEOUS_ACQUISITION_ANCHOR":
         raise ValueError("rate bridge requires a declared exact simultaneous acquisition anchor")
+    reference_span = None
+    if bracketed:
+        if closing["anchor_relation"] != anchor["anchor_relation"]:
+            raise ValueError("closing anchor must be declared exact simultaneous")
+        if (closing["context_sha256"] != anchor["context_sha256"] or
+                closing["reference_unit"] != anchor["reference_unit"] or
+                _frozen_name(closing["opening_anchor_id"]) != anchor["anchor_id"] or
+                closing["anchor_id"] == anchor["anchor_id"] or
+                _frozen_name(rates["closing_anchor_id"]) != closing["anchor_id"]):
+            raise ValueError("closing anchor context, unit or identity does not match bracket")
+        if rates["rate_support"] != "HARD_ALL_SUBSEGMENTS_IN_BRACKET":
+            raise ValueError("bracket needs hard local rate bounds for all subsegments")
+        reference_span = _tick(closing["reference_span"])
+        if reference_span <= 0:
+            raise ValueError("bracket reference span must be positive")
     elapsed = []
     for row in names:
         event, bound = anchor["endpoints"][row], rates["endpoints"][row]
@@ -161,19 +191,34 @@ def _rate_interval(anchor, rates, names, epochs):
                                                   bound["max_elapsed_ticks"]))
         if not 0 < min_rate <= max_rate or max_span < 0:
             raise ValueError("invalid positive effective-rate or nonnegative span bound")
-        x = _tick(event["acquisition_tick"]) - _tick(event["anchor_tick"])
+        t0 = _tick(event["anchor_tick"])
+        x = _tick(event["acquisition_tick"]) - t0
         if not 0 <= x <= max_span:
             raise ValueError("acquisition is outside the forward rate support span")
-        elapsed.append((x / max_rate, x / min_rate, event["acquisition_id"]))
+        lo, hi = x / max_rate, x / min_rate
+        if bracketed:
+            stop = closing["endpoints"][row]
+            _schema(stop, _RATE_ROLE + " anchor_tick")
+            if any(stop[k] != event[k] for k in _RATE_ROLE.split()):
+                raise ValueError("closing endpoint acquisition/clock/unit identities differ")
+            local_span = _tick(stop["anchor_tick"]) - t0
+            if not 0 < local_span <= max_span or x > local_span:
+                raise ValueError("closing tick or acquisition outside supported local bracket")
+            remaining = local_span - x
+            lo = max(lo, reference_span - remaining / min_rate)
+            hi = min(hi, reference_span - remaining / max_rate)
+            if lo > hi:
+                raise ValueError("anchor and subsegment rate enclosures are inconsistent")
+        elapsed.append((lo, hi, event["acquisition_id"]))
     a, b = elapsed
     if a[2] == b[2]:
         raise ValueError("rate endpoints must have distinct acquisition identities")
-    return b[0]-a[1], b[1]-a[0]
+    return b[0]-a[1], b[1]-a[0], [a[:2], b[:2]]
 
 
 def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, precedence_sha,
           *, host_receipts_raw=None, latency_bounds_raw=None,
-          acquisition_anchor_raw=None, effective_rates_raw=None):
+          acquisition_anchor_raw=None, effective_rates_raw=None, closing_anchor_raw=None):
     pins = {_digest(p) for p in (plan_sha, markers_sha, precedence_sha)}
     if len(pins) != 3:
         raise ValueError("plan, markers and precedence need independent byte identities")
@@ -189,6 +234,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         raise ValueError("a rate bridge requires explicit row epochs")
     if rate_mode != (acquisition_anchor_raw is not None) or rate_mode != (effective_rates_raw is not None):
         raise ValueError("rate bridge needs both frozen rate receipts, or neither")
+    if closing_anchor_raw is not None and not rate_mode:
+        raise ValueError("a closing anchor requires a frozen rate bridge")
     if timing_mode and not epochs_mode:
         raise ValueError("a latency bridge requires explicit row epochs")
     if timing_mode != (host_receipts_raw is not None) or timing_mode != (latency_bounds_raw is not None):
@@ -302,10 +349,18 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
         }
     elif rate_mode:
         timing = plan["rate_bridge"]
-        _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256")
+        bracketed = type(timing) is dict and "closing_anchor_sha256" in timing
+        _schema(timing, "endpoint_order acquisition_anchor_sha256 effective_rates_sha256" +
+                (" closing_anchor_sha256" if bracketed else ""))
+        if bracketed != (closing_anchor_raw is not None):
+            raise ValueError("closing anchor requires matching frozen pin and receipt")
         anchor_pin, rate_pin = (_digest(timing[k]) for k in (
             "acquisition_anchor_sha256", "effective_rates_sha256"))
-        if anchor_pin == rate_pin or {anchor_pin, rate_pin} & (pins | {scope, source, bridge_source}):
+        rate_pins = [anchor_pin, rate_pin]
+        closing_pin = _digest(timing["closing_anchor_sha256"]) if bracketed else None
+        if bracketed:
+            rate_pins.append(closing_pin)
+        if len(set(rate_pins)) != len(rate_pins) or set(rate_pins) & (pins | {scope, source, bridge_source}):
             raise ValueError("rate receipts must have independent byte identities")
         names = timing["endpoint_order"]
         if (type(names) is not list or len(names) != 2 or
@@ -318,7 +373,8 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             raise ValueError("invalid bounded edge roster")
         anchor = _open(acquisition_anchor_raw, anchor_pin)
         rates = _open(effective_rates_raw, rate_pin)
-        lo, hi = _rate_interval(anchor, rates, names, epochs)
+        closing = _open(closing_anchor_raw, closing_pin) if bracketed else None
+        lo, hi, event_intervals = _rate_interval(anchor, rates, names, epochs, closing)
         if (any(_digest(r["context_sha256"]) != scope for r in (anchor, rates)) or
                 any(anchor[k] != rates[k] for k in ("anchor_id", "reference_unit"))):
             return {**report, "status": "HOLD", "reason": "FROZEN_RATE_DOMAIN_MISMATCH"}
@@ -338,6 +394,14 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             "acquisition_b_minus_a": [str(lo), str(hi)],
             "strict_edge": list(timing_pair) if timing_pair is not None else None,
         }
+        if bracketed:
+            report["rate_bridge"].update(
+                closing_anchor_id=closing["anchor_id"],
+                closing_anchor_sha256=closing_pin,
+                reference_span=str(_tick(closing["reference_span"])),
+                acquisition_from_opening={row: list(map(str, interval))
+                                          for row, interval in zip(names, event_intervals)},
+            )
     if rows.keys() != bits.keys() or rows.keys() != epochs.keys() or any(
             a not in rows or b not in rows for a, b in pairs | bridge_pairs):
         return {**report, "status": "HOLD", "reason": "FROZEN_ROW_ROSTER_MISMATCH"}
@@ -442,6 +506,7 @@ def main(argv=None):
     parser.add_argument("--latency-bounds", type=Path)
     parser.add_argument("--acquisition-anchor", type=Path)
     parser.add_argument("--effective-rates", type=Path)
+    parser.add_argument("--closing-anchor", type=Path)
     args = parser.parse_args(argv)
     try:
         entries = []
@@ -449,7 +514,8 @@ def main(argv=None):
             with getattr(args, role).open("rb") as stream:
                 entries.extend((stream.read(MAX_BYTES+1), getattr(args, role + "_sha256")))
         optional = {}
-        for role in ("host_receipts", "latency_bounds", "acquisition_anchor", "effective_rates"):
+        for role in ("host_receipts", "latency_bounds", "acquisition_anchor", "effective_rates",
+                     "closing_anchor"):
             path = getattr(args, role)
             if path is not None:
                 with path.open("rb") as stream:
