@@ -8,6 +8,9 @@ refer only to already recorded values and cannot bound hidden analog peaks.
 An optional frozen time-gap cap withholds trapezoidal path scores rather
 than joining samples across unsupported spans. Discrete peaks remain valid
 within each recorded subset; the gap cap is a declared interpolation policy.
+An optional frozen voltage-turn policy also withholds path scores when thinning
+removes every recorded sample of an observed reversal (including flat extrema).
+Preserving voltage turns does not imply current or hidden analog fidelity.
 """
 import argparse
 import csv
@@ -66,7 +69,19 @@ def _gap(rows):
     return max(right[0] - left[0] for left, right in zip(rows, rows[1:]))
 
 
-def audit(raw, factors, *, max_observed_gap_s=None):
+def _turn_runs(rows):
+    """Yield inclusive index spans of constant-voltage interior turning runs."""
+    start = 0
+    for stop in range(1, len(rows)):
+        if rows[stop][1] == rows[start][1]:
+            continue
+        if start and ((rows[start - 1][1] < rows[start][1] > rows[stop][1])
+                      or (rows[start - 1][1] > rows[start][1] < rows[stop][1])):
+            yield start, stop - 1
+        start = stop
+
+
+def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_turns=False):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -81,6 +96,10 @@ def audit(raw, factors, *, max_observed_gap_s=None):
         cap = Fraction(max_observed_gap_s)
         if cap <= 0:
             raise ValueError("expected a positive exact decimal observed-gap cap")
+    if type(require_recorded_voltage_turns) is not bool:
+        raise ValueError("expected boolean recorded-voltage-turn policy")
+    turns = list(_turn_runs(rows)) if require_recorded_voltage_turns else []
+    qualify = cap is not None or require_recorded_voltage_turns
     full_gap = _gap(rows) if cap is not None else None
     full_supported = cap is None or full_gap <= cap
     if full_supported:
@@ -96,7 +115,12 @@ def audit(raw, factors, *, max_observed_gap_s=None):
             first = phase if phase else k
             retained = [rows[0], *(rows[j] for j in range(first, end, k)), rows[end]]
             retained_gap = _gap(retained) if cap is not None else None
-            supported = full_supported and (cap is None or retained_gap <= cap)
+            # The first index congruent to phase on each inclusive run suffices.
+            missed = sum(start + (phase - start) % k > stop for start, stop in turns)
+            support = ("HELD_SOURCE_GAP" if not full_supported else
+                       "HELD_THINNED_GAP" if cap is not None and retained_gap > cap else
+                       "HELD_MISSING_RECORDED_VOLTAGE_TURN" if missed else "QUALIFIED")
+            supported = support == "QUALIFIED"
             norm = delta = thin_area = None
             if supported:
                 thin_area, thin_peak, _ = path_stats(retained)
@@ -115,23 +139,26 @@ def audit(raw, factors, *, max_observed_gap_s=None):
                            "area_minus_full_A_V": str(delta) if supported else None,
                            "normalized_absolute_area_error": str(norm) if norm is not None else None,
                            "peak_fraction": str(peak_fraction[-1]) if peak else None,
-                           **({"largest_retained_gap_s": str(retained_gap),
-                               "integral_support": ("QUALIFIED" if supported else
-                                                    "HELD_SOURCE_GAP" if not full_supported else
-                                                    "HELD_THINNED_GAP")} if cap is not None else {})})
+                           **({"largest_retained_gap_s": str(retained_gap)} if cap is not None else {}),
+                           **({"missed_recorded_voltage_turns": missed}
+                              if require_recorded_voltage_turns else {}),
+                           **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
                         "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
                         "normalized_absolute_area_error_range": limits(area_scaled) if area_scaled else None,
                         "peak_fraction_range": limits(peak_fraction) if peak else None,
                         **({"integral_qualified_phases": len(signed_delta),
-                            "total_phases": k} if cap is not None else {})})
+                            "total_phases": k} if qualify else {})})
     return {"scope": "ONE_RECORDED_TRACE_PHASE_SENSITIVITY_NOT_ENERGY_OR_KINETICS",
             "full": {"recorded_rows": len(rows), "area_A_V": str(area) if full_supported else None,
                      "peak_A": str(peak),
                      "absolute_trapezoid_terms_A_V": str(abs_terms) if full_supported else None,
-                     **({"largest_observed_gap_s": str(full_gap), "gap_cap_s": str(cap),
-                         "integral_support": "QUALIFIED" if full_supported else "HELD_SOURCE_GAP"}
-                        if cap is not None else {})},
+                     **({"largest_observed_gap_s": str(full_gap), "gap_cap_s": str(cap)}
+                        if cap is not None else {}),
+                     **({"recorded_voltage_turn_runs": len(turns)}
+                        if require_recorded_voltage_turns else {}),
+                     **({"integral_support": "QUALIFIED" if full_supported else "HELD_SOURCE_GAP"}
+                        if qualify else {})},
             "factors": reports}
 
 
@@ -153,12 +180,14 @@ def main():
         plan = json.loads(pinned(args.plan, args.expected_plan_sha256), object_pairs_hook=unique_pairs)
         required = {"factors", "trace_sha256"}
         gap_key = "max_observed_gap_s"
-        if (type(plan) is not dict or not required <= plan.keys() <= required | {gap_key}
+        turns_key = "require_recorded_voltage_turns"
+        if (type(plan) is not dict or not required <= plan.keys() <= required | {gap_key, turns_key}
                 or (gap_key in plan and plan[gap_key] is None)):
-            raise ValueError("expected frozen factors, trace_sha256 and optional exact gap cap")
+            raise ValueError("expected frozen factors, trace_sha256 and optional gap/turn policies")
         if plan["trace_sha256"] != args.expected_trace_sha256:
             raise ValueError("frozen plan references different trace bytes")
-        result = audit(data, plan["factors"], max_observed_gap_s=plan.get(gap_key))
+        result = audit(data, plan["factors"], max_observed_gap_s=plan.get(gap_key),
+                       require_recorded_voltage_turns=plan.get(turns_key, False))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,

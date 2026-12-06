@@ -1,5 +1,6 @@
 import hashlib
 from fractions import Fraction
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -70,6 +71,45 @@ class TracePhaseDecimation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "positive exact decimal"):
                 audit(raw, [2], max_observed_gap_s=bad)
 
+    def test_short_spans_can_still_skip_recorded_voltage_turn(self):
+        raw = trace([0, 1, 2, 1, 0], [0, 2, 8, 4, 0])
+        cap_only = audit(raw, [2], max_observed_gap_s="2")
+        self.assertEqual(cap_only["factors"][0]["integral_qualified_phases"], 2)
+        out = audit(raw, [2], max_observed_gap_s="2", require_recorded_voltage_turns=True)
+        self.assertEqual(out["full"]["recorded_voltage_turn_runs"], 1)
+        f = out["factors"][0]
+        self.assertEqual((f["integral_qualified_phases"], f["total_phases"]), (1, 2))
+        kept, held = f["phases"]
+        self.assertEqual(kept["integral_support"], "QUALIFIED")
+        self.assertEqual(held["integral_support"], "HELD_MISSING_RECORDED_VOLTAGE_TURN")
+        self.assertEqual(held["missed_recorded_voltage_turns"], 1)
+        self.assertIsNone(held["area_minus_full_A_V"])
+        self.assertEqual(held["peak_A"], "4")
+        self.assertEqual(f["peak_fraction_range"], cap_only["factors"][0]["peak_fraction_range"])
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            audit(raw, [2], require_recorded_voltage_turns=1)
+
+    def test_turn_support_matches_exhaustive_recorded_run_oracle(self):
+        # A turn is an interior constant run flanked by values on the same side.
+        # Brute-force spans and explicit retained-set intersection avoid shared logic.
+        for volts in itertools.product(range(3), repeat=5):
+            turns = []
+            for lo in range(1, 4):
+                for hi in range(lo, 4):
+                    level = volts[lo]
+                    if set(volts[lo:hi+1]) == {level} and (
+                            (volts[lo-1]-level) * (volts[hi+1]-level) > 0):
+                        turns.append(set(range(lo, hi+1)))
+            out = audit(trace(volts, [1, 2, 3, 4, 5]), [2, 3],
+                        require_recorded_voltage_turns=True)
+            self.assertEqual(out["full"]["recorded_voltage_turn_runs"], len(turns))
+            for f in out["factors"]:
+                for phase in f["phases"]:
+                    retained = {0, 4} | {i for i in range(1, 4) if i % f["factor"] == phase["phase"]}
+                    missed = sum(not (turn & retained) for turn in turns)
+                    self.assertEqual(phase["missed_recorded_voltage_turns"], missed)
+                    self.assertEqual(phase["area_A_V"] is None, missed > 0)
+
     def test_bad_schema_numbers_order_and_factor(self):
         valid = trace([0, 1, 2, 1, 0], [0, 2, -8, 4, 0])
         for raw in (valid.replace(b"time_s", b"time"), valid.replace(b"-8", b"nan"),
@@ -87,8 +127,8 @@ class TracePhaseDecimation(unittest.TestCase):
             tr.write_bytes(raw)
             tr_pin = hashlib.sha256(raw).hexdigest()
 
-            def run(ref, mutate=False):
-                contents = json.dumps({"factors": [2, 3], "trace_sha256": ref}).encode()
+            def run(ref, mutate=False, **policy):
+                contents = json.dumps({"factors": [2, 3], "trace_sha256": ref, **policy}).encode()
                 plan.write_bytes(contents + (b" " if mutate else b""))
                 return subprocess.run([sys.executable, "-m", "tools.audit_trace_phase_decimation",
                     str(tr), str(plan), "--expected-trace-sha256", tr_pin,
@@ -98,7 +138,11 @@ class TracePhaseDecimation(unittest.TestCase):
             ok = run(tr_pin)
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(json.loads(ok.stdout)["trace_sha256"], tr_pin)
-            for bad in (run("0" * 64), run(tr_pin, mutate=True)):
+            turns = run(tr_pin, require_recorded_voltage_turns=True)
+            self.assertEqual(turns.returncode, 0, turns.stderr)
+            self.assertEqual(json.loads(turns.stdout)["full"]["recorded_voltage_turn_runs"], 1)
+            for bad in (run("0" * 64), run(tr_pin, mutate=True),
+                        run(tr_pin, require_recorded_voltage_turns=None)):
                 self.assertEqual(bad.returncode, 2)
                 self.assertEqual(bad.stdout, "")
             tr.write_bytes(raw + b" ")
