@@ -15,6 +15,10 @@ interval must exclude zero to order the pair; a tie never implies SAME_ROW.
 A bridge orders its endpoints and consequences, not a whole epoch.
 If a boundary touching zero contradicts a strict path, the HOLD report
 identifies a reproducible path of real rows and the evidence for each hop.
+A strictly ordering timing certificate can also close a cycle against an
+existing strict return path. In that case a cycle witness isolates the
+timing edge and a replayable return path, without attributing unrelated
+cycles to the timing certificate.
 
 Optional plan.latency_bridge freezes endpoint_order (exactly two row IDs),
 host_receipts_sha256 and latency_bounds_sha256. Supply the corresponding JSON
@@ -857,7 +861,21 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                 queue.append(nxt)
 
     if visited != len(indegree):
-        return {**report, "status": "HOLD", "reason": "CYCLIC_PRECEDENCE"}
+        out = {**report, "status": "HOLD", "reason": "CYCLIC_PRECEDENCE"}
+        if timing_pair is not None:
+            a, b = timing_pair
+            # a→b cannot occur on a path to a if the search stops on
+            # reaching a. This witnesses a reverse path independent of
+            # the newly added timing edge, even if other cycles exist.
+            return_path = conflicting_path(b, a)
+            if return_path is not None:
+                basis = ("RATE_ENCLOSURE" if rate_mode else
+                         "QUANTIZATION_ENCLOSURE" if quant_mode else "LATENCY_ENCLOSURE")
+                out["contradictory_timing_cycle"] = {
+                    "timing_edge": {"before": a, "after": b, "basis": basis},
+                    "declared_return_path": return_path,
+                }
+        return out
     if mask != 3:
         return {**report, "status": "HOLD", "reason": "MISSING_MARKER",
                 "observed_mask": mask}
