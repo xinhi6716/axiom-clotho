@@ -369,3 +369,99 @@ class RootDeviceTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, status, proc.stderr)
                 self.assertEqual(json.loads(proc.stdout)["declared_ancestry_ready"] if status < 2
                                  else proc.stdout, status == 0 if status < 2 else "")
+
+
+class ScoredDeviceRosterTests(unittest.TestCase):
+    HEADER = "split,device_id"
+    PLAN = [("train", "chip1"), ("test", "chip2"), ("test", "chip3")]
+    REGISTRY = [("hidden", "chip1", "train"), ("other", "chip2", "test"),
+                ("unused", "chip3", "test")]
+
+    def check_roster(self, plan=PLAN, registry=REGISTRY, setup=RootDeviceTests.SETUP):
+        device_raw, device_pin = manifest(RootDeviceTests.HEADER, registry)
+        scored_device_raw, scored_device_pin = manifest(self.HEADER, plan)
+        return audit(*setup, device_raw=device_raw, device_pin=device_pin,
+                     scored_device_raw=scored_device_raw, scored_device_pin=scored_device_pin)
+
+    def test_dormant_replacement_and_repeated_acquisitions(self):
+        dev, pin = manifest(RootDeviceTests.HEADER, self.REGISTRY)
+        self.assertTrue(audit(*RootDeviceTests.SETUP, device_raw=dev, device_pin=pin)
+                        ["declared_ancestry_ready"])
+        lost = self.check_roster()
+        self.assertTrue(lost["declared_root_device_partition_holds"])
+        self.assertFalse(lost["declared_ancestry_ready"])
+        self.assertEqual(lost["scored_device_roster_missing_by_split"], {"test": ["chip3"]})
+        self.assertEqual(lost["observed_scored_devices_by_split"], {"test": 1, "train": 1})
+        swapped = self.check_roster(registry=[self.REGISTRY[0], ("other", "chip4", "test"),
+                                             self.REGISTRY[2]])
+        self.assertTrue(swapped["declared_root_device_partition_holds"])
+        self.assertEqual(swapped["scored_device_roster_missing_by_split"], {"test": ["chip2", "chip3"]})
+        self.assertEqual(swapped["scored_device_roster_unexpected_witness_by_split"],
+                         {"test": {"chip4": "eval"}})
+        complete = args([("train", "hidden"), ("train", "z"), ("test", "other"), ("test", "unused")],
+                        [("hidden", ""), ("z", ""), ("other", ""), ("unused", "")])
+        got = self.check_roster(registry=[*self.REGISTRY, ("z", "chip1", "train")], setup=complete)
+        self.assertEqual(got["observed_scored_devices_by_split"], {"test": 2, "train": 1})
+        self.assertTrue(got["declared_ancestry_ready"])
+
+    def test_missing_registry_of_scored_ancestor_cannot_certify_an_exact_roster(self):
+        setup = args([("train", "hidden"), ("test", "other"), ("test", "u")],
+                     [("hidden", ""), ("other", ""), ("u", "")])
+        got = self.check_roster(plan=self.PLAN[:2], registry=self.REGISTRY[:2], setup=setup)
+        self.assertEqual(got["scored_device_roster_missing_by_split"], {})
+        self.assertEqual(got["scored_device_roster_unexpected_witness_by_split"], {})
+        self.assertEqual(got["scored_device_roster_unresolved_roots"], ["u"])
+        self.assertFalse(got["declared_scored_device_roster_matches"])
+        self.assertFalse(got["declared_ancestry_ready"])
+
+    def test_roster_validation_and_exact_role_set_matches(self):
+        from itertools import product
+        assignment = ("train", "test", "test", "cal")
+        names = ("a", "b", "c", "d")
+        registry = [(r, "device_" + r, role) for r, role in zip(names, assignment)]
+        graph = [(r, "") for r in names]
+        for observed, expected in product(range(1, 16), repeat=2):
+            got = {(s, "device_"+r): r for i, (r, s) in enumerate(zip(names, assignment))
+                   if observed & (1 << i)}
+            want = {(s, "device_"+r) for i, (r, s) in enumerate(zip(names, assignment))
+                    if expected & (1 << i)}
+            if len({s for s, _ in got}) < 2 or len({s for s, _ in want}) < 2:
+                continue
+            out = self.check_roster(sorted(want), registry,
+                                    args([(s, got[s, d]) for s, d in got], graph))
+            missing = {(s, d) for s, devices in out["scored_device_roster_missing_by_split"].items()
+                       for d in devices}
+            unexpected = {(s, d): r for s, w in out["scored_device_roster_unexpected_witness_by_split"].items()
+                          for d, r in w.items()}
+            self.assertEqual(missing, want - got.keys())
+            self.assertEqual(unexpected, {k: got[k] for k in got.keys()-want})
+            self.assertEqual(out["declared_ancestry_ready"], want == got.keys())
+        for invalid in (self.PLAN+[("cal","chip3")], [("train","chip1")],
+                        [("train","chip1"),("test","../bad")]):
+            with self.assertRaises(ValueError):
+                self.check_roster(plan=invalid)
+
+    def test_cli_distinguishes_pass_hold_and_tampered_roster(self):
+        script = Path(__file__).resolve().parents[1]/"tools/audit_trace_split_ancestry.py"
+        with TemporaryDirectory() as tmp:
+            ps, pg, pd, pr = [Path(tmp)/n for n in ("splits", "graph", "devices", "roster")]
+            x, xp, y, yp = RootDeviceTests.SETUP
+            ps.write_bytes(x)
+            pg.write_bytes(y)
+            dr, dp = manifest(RootDeviceTests.HEADER, self.REGISTRY)
+            pd.write_bytes(dr)
+            command = [sys.executable, str(script), "--splits", str(ps), "--splits-sha256", xp,
+                       "--ancestry", str(pg), "--ancestry-sha256", yp,
+                       "--root-devices", str(pd), "--root-devices-sha256", dp,
+                       "--scored-devices", str(pr)]
+            for plan, status in ((self.PLAN[:2], 0), (self.PLAN, 1), (self.PLAN, 2)):
+                raw, pin = manifest(self.HEADER, plan)
+                pr.write_bytes(raw)
+                proc = subprocess.run([*command,"--scored-devices-sha256", pin if status < 2 else "0"*64],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, status, proc.stderr)
+            raw,pin = manifest(self.HEADER, self.PLAN)
+            with self.assertRaisesRegex(ValueError, "root device manifest"):
+                audit(*RootDeviceTests.SETUP, scored_device_raw=raw, scored_device_pin=pin)
+            with self.assertRaisesRegex(ValueError, "required together"):
+                audit(*RootDeviceTests.SETUP, scored_device_raw=raw)
