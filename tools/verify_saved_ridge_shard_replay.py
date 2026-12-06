@@ -2,6 +2,8 @@
 """Replay exact saved Ridge arithmetic on pinned query bytes without refitting.
 
 A report with an internally consistent digest can still claim wrong numbers.
+Claims are compared coordinate by coordinate; a mismatch never requires
+materializing the full recomputed prediction table.
 Replay validates every supplied query row, but evaluates the saved weights only
 for claimed rows. Unreported owners remain missing in the frozen denominator.
 To verify the entire frozen denominator against actual query files, also
@@ -27,23 +29,24 @@ Exit 0 means complete, 1 means consistent but incomplete, and 2 means invalid.
 """
 import argparse
 import csv
+from fractions import Fraction
 import io
 from hashlib import sha256
 import sys
 from pathlib import Path
 
 if __package__:
-    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from .predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from .merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, SOURCE, merge, read_roster, serialize_receipt, verify_query_roster
+    from .predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, read_artifact, read_bounded
 else:
-    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, merge, read_roster, serialize_receipt, verify_query_roster
-    from predict_curve_from_saved_ridge import IDENT, PIN, fields, items, match, pinned, predict_saved, query_number, read_artifact, read_bounded
+    from merge_saved_curve_prediction_shards import MAX_CELLS, MAX_DEVICES, MAX_REPLAY_WORK, MAX_SHARDS, SOURCE, merge, read_roster, serialize_receipt, verify_query_roster
+    from predict_curve_from_saved_ridge import IDENT, PIN, exact, fields, items, match, pinned, query_number, read_artifact, read_bounded
 
 
 def verify(plan, artifact, inputs):
     """Consume (query pin, parsed query, report pin, parsed report) tuples."""
     shards, owners = read_roster(plan)
-    names, _, models = read_artifact(artifact)
+    names, scales, models = read_artifact(artifact)
     if len(owners) * len(models) > MAX_CELLS:
         raise ValueError("frozen roster coordinate limit exceeded")
     seen = set()
@@ -65,14 +68,16 @@ def verify(plan, artifact, inputs):
                 k = row["device_id"]
                 if type(k) is not str or k not in ids or k in actual:
                     raise ValueError("query IDs do not match frozen shard owners")
-                for value in items(row["x"], len(names), len(names)):
-                    query_number(value)
-                actual[k] = row
+                actual[k] = tuple(map(query_number, items(row["x"], len(names), len(names))))
             fields(report, {"scope", "artifact_sha256", "queries_sha256", "grid", "curves"})
             if report["queries_sha256"] != query_pin:
                 raise ValueError("report does not cite supplied frozen query SHA-256")
+            if report["scope"] != SOURCE or report["artifact_sha256"] != plan["artifact_sha256"]:
+                raise ValueError("prediction scope or artifact SHA-256 does not match roster")
+            if report["grid"] != artifact["grid"]:
+                raise ValueError("prediction grid does not match saved artifact")
             claimed_rows = items(report["curves"], 1, len(ids))
-            selected = {}
+            selected = set()
             for claimed in claimed_rows:
                 fields(claimed, {"device_id", "curve"})
                 key = claimed["device_id"]
@@ -80,20 +85,27 @@ def verify(plan, artifact, inputs):
                     raise ValueError("prediction ID is not in replayed query shard")
                 if key in selected:
                     raise ValueError("duplicate prediction ID")
-                selected[key] = actual[key]
+                selected.add(key)
             work += len(selected) * len(models) * len(names)
             if work > MAX_REPLAY_WORK:
                 raise ValueError("aggregate replay work limit exceeded")
             # Re-evaluate exactly what's claimed. An unreported row may have
             # been omitted because the arithmetic exceeds the runtime budget;
             # it is not evidence against distinct rows that were delivered.
-            subset = {"features": names, "rows": list(selected.values())}
-            expected = {r["device_id"]: r["curve"] for r in predict_saved(artifact, subset)["curves"]}
             for claimed in claimed_rows:
                 key = claimed["device_id"]
-                for i, (got, want) in enumerate(zip(
-                    items(claimed["curve"], len(models), len(models)), expected[key], strict=True
-                )):
+                vals = items(claimed["curve"], len(models), len(models))
+                xs = tuple(x / scale for x, scale in zip(actual[key], scales, strict=True))
+                for i, (got, model) in enumerate(zip(vals, models, strict=True)):
+                    if model is None:
+                        want = None
+                    else:
+                        intercept, weights = model
+                        total = Fraction(0)
+                        # Preserve the producer's arithmetic order and checks.
+                        for x, weight in zip(xs, weights, strict=True):
+                            total = exact(total + x * weight)
+                        want = str(exact(intercept + total))
                     if got != want:
                         raise ValueError(f"exact prediction mismatch for {key!r} at coordinate {i}")
             # Existing reconciliation separately verifies scope, artifact digest,

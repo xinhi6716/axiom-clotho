@@ -404,6 +404,33 @@ class ShardReplayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("bounded exact query number", result.stderr)
 
+    def test_first_mismatch_does_not_evaluate_out_of_budget_later_coordinate(self):
+        # The first claimed value is wrong, while the later model is legal to
+        # store but exceeds the arithmetic budget when multiplied by this x.
+        self.artifact["weights"][1] = {
+            "intercept": "0", "coefficients": [str(2**2047)]}
+        self.q1["rows"][0]["x"] = [16]
+        self.r1["curves"] = [{"device_id": "A", "curve": ["0", "0"]}]
+        with self.assertRaisesRegex(ValueError, "mismatch for 'A' at coordinate 0"):
+            replay.verify(self.plan, self.artifact, [
+                (self.q1_pin, self.q1, "c" * 64, self.r1)])
+        self.r1["curves"][0]["curve"][0] = "37/3"
+        with self.assertRaisesRegex(ValueError, "arithmetic budget"):
+            replay.verify(self.plan, self.artifact, [
+                (self.q1_pin, self.q1, "c" * 64, self.r1)])
+
+    def test_bad_report_envelope_is_rejected_before_prediction_arithmetic(self):
+        for field, value, error in (
+            ("scope", "mislabeled", "scope"),
+            ("artifact_sha256", "0" * 64, "artifact"),
+            ("grid", [], "grid"),
+        ):
+            bad = {**self.r1, field: value}
+            with self.subTest(field=field), patch.object(replay, "exact", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, error):
+                    replay.verify(self.plan, self.artifact, [
+                        (self.q1_pin, self.q1, "c" * 64, bad)])
+
     def test_enforces_global_replay_budget_not_just_per_shard(self):
         with patch.object(replay, "MAX_REPLAY_WORK", 5):
             with self.assertRaisesRegex(ValueError, "aggregate replay work"):
