@@ -5,6 +5,8 @@ The mathematical target is second minus first at the SAME uncertain feature
 vector. Extrema of separate endpoint predictions may occur at incompatible
 vectors. A box is a deterministic input set, not a confidence region, and
 bounds the fitted affine map rather than the unknown physical response.
+Coordinates can cite any exact canonical voltage already in the pinned grid;
+alternative numeric spellings must fit the bounded query-number grammar.
 The output-row budget covers all requested contrasts, including unfitted
 endpoints. The arithmetic budget covers nonzero shared-contrast features
 after exact cancellation, at both extremal corners for each bound row.
@@ -76,14 +78,25 @@ def audit(artifact, plan):
     if n > MAX_ROWS:
         raise ValueError("shared input box output row budget exceeded")
     lookup = {coordinate(row, Fraction): i for i, row in enumerate(artifact["grid"])}
+    canonical = {coordinate(row, str): i for i, row in enumerate(artifact["grid"])}
+
+    def resolve(row):
+        # An artifact coordinate is an identity, not a feature value. Literal
+        # membership in the validated pinned grid permits copying its exact
+        # spelling even when the rational exceeds the feature-query grammar.
+        branch, voltage = coordinate(row, lambda value: value)
+        if type(voltage) is str and (branch, voltage) in canonical:
+            return canonical[branch, voltage]
+        key = branch, query_number(voltage)
+        if key not in lookup:
+            raise ValueError("contrast coordinate not present in artifact grid")
+        return lookup[key]
     for k in boxes:
         boxes[k] = box_row(boxes[k], p)
     coeffs = {}
     for contrast, pair in contrasts.items():
-        first, second = (coordinate(pair[k], query_number) for k in ("first", "second"))
-        if first not in lookup or second not in lookup:
-            raise ValueError("contrast coordinate not present in artifact grid")
-        fa, fb = models[lookup[first]], models[lookup[second]]
+        first, second = (resolve(pair[k]) for k in ("first", "second"))
+        fa, fb = models[first], models[second]
         if fa is None or fb is None:
             coeffs[contrast] = None
         else:

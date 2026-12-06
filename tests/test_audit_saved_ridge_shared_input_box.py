@@ -95,6 +95,32 @@ class SharedInputBox(unittest.TestCase):
             with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "bounded"):
                 query_number(invalid)
 
+    def test_artifact_grid_voltage_identity_can_exceed_feature_grammar(self):
+        a, b = fixture()
+        # These voltages would collapse to the same binary float, but select
+        # different fitted coordinates on the same branch.
+        a["grid"][0].update(branch="return", voltage=f"1/{10**50 + 1}")
+        a["grid"][1]["voltage"] = f"1/{10**50 + 3}"
+        first = a["grid"][0]["voltage"]
+        self.assertEqual(float(Fraction(first)), float(Fraction(a["grid"][1]["voltage"])))
+        row = audit(a, deepcopy(b))["rows"][0]
+        self.assertEqual((row["lower"], row["upper"], row["sign"]), ("1", "1", "POSITIVE"))
+
+        q = {"features": b["features"], "rows": [{"device_id": "witness", "x": row["argmax"]}]}
+        replay = predict_saved(a, q)
+        self.assertEqual(replay["grid"], a["grid"])
+        lo, hi, _ = replay["curves"][0]["curve"]
+        self.assertEqual(Fraction(hi) - Fraction(lo), Fraction(row["upper"]))
+
+        missing = deepcopy(b)
+        missing["contrasts"][0]["first"]["voltage"] = f"1/{10**50 + 2}"
+        with self.assertRaises(ValueError):
+            audit(a, missing)
+        not_a_feature = deepcopy(b)
+        not_a_feature["device_boxes"][0]["lo"][0] = first
+        with self.assertRaisesRegex(ValueError, "bounded exact query number"):
+            audit(a, not_a_feature)
+
     def test_missing_fit_is_not_zero_and_unknown_coordinate_fails(self):
         a, b = fixture()
         b["contrasts"][0]["second"] = a["grid"][2]
@@ -156,6 +182,7 @@ class SharedInputBox(unittest.TestCase):
 
     def test_both_actual_byte_pins_and_cli_no_output_on_failure(self):
         a, b = fixture()
+        a["grid"][0]["voltage"] = f"1/{10**50 + 1}"
         with tempfile.TemporaryDirectory() as tmp:
             artifact, plan = Path(tmp) / "model.json", Path(tmp) / "box.json"
             for value, path in ((a, artifact), (b, plan)):
