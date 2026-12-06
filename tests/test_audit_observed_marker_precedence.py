@@ -485,6 +485,27 @@ class TestObservedPrecedence(unittest.TestCase):
         out = timed(*timing_fixture(("10", "13"), edges=[("r0", "r2")]))
         self.assertEqual(out["certified_class"], "A_FIRST")
 
+    def test_boundary_conflict_reports_real_replayable_hops(self):
+        inputs, records = timing_fixture(("10", "12"), edges=[("r3", "r1")])
+        # r2 -> one of two tied rows -> r3 -> r1 -> r0.
+        for rows in (("extra-a", "extra-b"), ("extra-b", "extra-a")):
+            docs = deepcopy(inputs)
+            docs[0]["row_bins"]["r3"] = 2
+            docs[0]["row_bins"]["r0"] = 1
+            for row in rows:
+                docs[0]["row_bins"][row] = 1
+                docs[0]["row_epochs"][row] = "y"
+                docs[1]["marker_bits"][row] = 0
+            docs[2]["edges"] = [["r1", "r0"]]
+            out = timed(docs, records)
+            self.assertEqual(out["reason"], "CONTRADICTS_LATENCY_ENCLOSURE")
+            self.assertEqual(out["conflicting_strict_path"], [
+                {"before": "r2", "after": "extra-a", "basis": "STRICT_WITHIN_EPOCH_BIN_ORDER"},
+                {"before": "extra-a", "after": "r3", "basis": "STRICT_WITHIN_EPOCH_BIN_ORDER"},
+                {"before": "r3", "after": "r1", "basis": "DECLARED_EPOCH_BRIDGE"},
+                {"before": "r1", "after": "r0", "basis": "DECLARED_WITHIN_BIN_EDGE"},
+            ])
+
     def test_latency_bridge_rejects_wrong_identity_domain_or_missing_bytes(self):
         a, r = timing_fixture()
         args, host, latency = timed_bytes(a, r)

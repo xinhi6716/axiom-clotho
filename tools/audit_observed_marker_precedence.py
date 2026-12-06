@@ -13,6 +13,8 @@ per-route delays to the same acquisition-start event in the same tick unit.
 Any common additive host clock origin cancels. The entire exact difference
 interval must exclude zero to order the pair; a tie never implies SAME_ROW.
 A bridge orders its endpoints and consequences, not a whole epoch.
+If a boundary touching zero contradicts a strict path, the HOLD report
+identifies a reproducible path of real rows and the evidence for each hop.
 
 Optional plan.latency_bridge freezes endpoint_order (exactly two row IDs),
 host_receipts_sha256 and latency_bounds_sha256. Supply the corresponding JSON
@@ -76,6 +78,7 @@ This verifies conditional evidence and does not attest instrument behavior.
 """
 
 import argparse
+from collections import deque
 from fractions import Fraction
 import hashlib
 import json
@@ -646,23 +649,42 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     for a, b in bridge_pairs:
         connect(a, b)
 
-    def reaches(start, end):
-        todo, seen = [start], {start}
-        while todo:
-            node = todo.pop()
-            for nxt in children[node]:
-                if nxt == end:
-                    return True
-                if nxt not in seen:
-                    seen.add(nxt)
+    def conflicting_path(start, end):
+        # Search the existing compressed graph. Bin barriers are internal
+        # vertices; crossing one is one independently declared bin-order hop.
+        todo, parent = deque([start]), {start: None}
+        while todo and end not in parent:
+            node = todo.popleft()
+            for nxt in sorted(children[node], key=lambda key: (isinstance(key, tuple), key)):
+                if nxt not in parent:
+                    parent[nxt] = node
                     todo.append(nxt)
-        return False
+        if end not in parent:
+            return None
+        path = []
+        node = end
+        while node is not None:
+            if isinstance(node, str):
+                path.append(node)
+            node = parent[node]
+        path.reverse()
+        return [
+            {"before": a, "after": b, "basis": (
+                "DECLARED_EPOCH_BRIDGE" if (a, b) in bridge_pairs else
+                "DECLARED_WITHIN_BIN_EDGE" if (a, b) in pairs and rows[a] == rows[b] else
+                "STRICT_WITHIN_EPOCH_BIN_ORDER"
+            )}
+            for a, b in zip(path, path[1:])
+        ]
 
-    if any(reaches(a, b) for a, b in weak_conflicts):
-        reason = ("CONTRADICTS_RATE_ENCLOSURE" if rate_mode else
-                  "CONTRADICTS_QUANTIZATION_ENCLOSURE" if quant_mode else
-                  "CONTRADICTS_LATENCY_ENCLOSURE")
-        return {**report, "status": "HOLD", "reason": reason}
+    for a, b in weak_conflicts:
+        witness = conflicting_path(a, b)
+        if witness is not None:
+            reason = ("CONTRADICTS_RATE_ENCLOSURE" if rate_mode else
+                      "CONTRADICTS_QUANTIZATION_ENCLOSURE" if quant_mode else
+                      "CONTRADICTS_LATENCY_ENCLOSURE")
+            return {**report, "status": "HOLD", "reason": reason,
+                    "conflicting_strict_path": witness}
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
     mask = 0
