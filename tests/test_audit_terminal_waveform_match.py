@@ -57,6 +57,32 @@ class TerminalWaveformMatch(unittest.TestCase):
         self.assertEqual(out["coverage_a"]["over_gap_s"], "1/20")
         self.assertIsNone(out["match_accepted"])
 
+    def test_partial_support_can_refute_but_cannot_certify_match(self):
+        raw = receipt(a=((0, -2), (1, -2), (3, 2), (4, 2)),
+                      b=((0, 0), (1, 0), (2, 0), (3, 0), (4, 0)),
+                      window=(0, 4), caps=(1, 1), tolerances=(2, 3))
+        self.assertIsNone(audit(raw)["match_accepted"])  # legacy contract
+        raw["certify_partial_mismatch"] = True
+        out = audit(raw)
+        self.assertFalse(out["complete"])
+        self.assertIs(out["match_accepted"], False)
+        self.assertIsNone(out["complete_window_metrics"])
+        self.assertEqual(out["partial_mismatch_certificate"], {
+            "admitted_linf_lower_bound_v": "2", "admitted_abs_integral_lower_bound_vs": "4",
+            "admitted_peak_time_s": "0", "violations": ["abs_integral_vs"]})
+        # Opposite-signed observed lobes cannot cancel an absolute measure.
+        raw["max_abs_integral_vs"] = "4"
+        self.assertIsNone(audit(raw)["match_accepted"])
+        raw["max_linf_v"] = "1"
+        self.assertEqual(audit(raw)["partial_mismatch_certificate"]["violations"], ["linf_v"])
+        raw["window_s"] = ["1.5", "2.5"]
+        out = audit(raw)
+        self.assertIsNone(out["match_accepted"])
+        self.assertIsNone(out["partial_mismatch_certificate"])
+        raw["certify_partial_mismatch"] = 1
+        with self.assertRaisesRegex(ValueError, "must be true"):
+            audit(raw)
+
     def test_exact_exhaustive_against_root_partition(self):
         def sample_row(points, t):
             for (l, lv), (r, rv) in zip(points, points[1:]):

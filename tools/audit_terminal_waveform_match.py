@@ -3,7 +3,10 @@
 
 Inputs are exact decimal strings in SI units, already in a common time
 coordinate. This does not align clocks, bound the analog signal between
-samples, or infer a device's internal voltage. Exit 0 for accepted, 1 for
+samples, or infer a device's internal voltage. An opt-in can certify a
+mismatch from the observed common subset even when full window coverage
+is unavailable. Only nonnegative lower bounds are used; missing support
+cannot certify a match. Exit 0 for accepted, 1 for
 incomplete or failing the declared tolerances, and 2 for malformed input.
 """
 import argparse
@@ -81,8 +84,12 @@ def _budget(*values):
 
 
 def audit(receipt):
-    if not isinstance(receipt, dict) or receipt.keys() != FIELDS:
+    partial_key = "certify_partial_mismatch"
+    if not isinstance(receipt, dict) or receipt.keys() not in (FIELDS, FIELDS | {partial_key}):
         raise ValueError("unexpected or missing receipt fields")
+    partial = partial_key in receipt
+    if partial and receipt[partial_key] is not True:
+        raise ValueError("partial mismatch certificate opt-in must be true")
     a, b = _rows(receipt["observed_a"]), _rows(receipt["observed_b"])
     lo, hi = _pair(receipt["window_s"])
     cap_a, cap_b = (decimal(receipt[key]) for key in ("max_gap_a_s", "max_gap_b_s"))
@@ -108,20 +115,34 @@ def audit(receipt):
 
     complete = common == hi - lo
     metrics = accepted = None
-    if complete:
+    partial_result = None
+    if complete or (partial and matched):
+        peak_time = matched[0][0]
         for left, right, va, vb in matched:
             width = right - left
             d0 = _voltage(va, left) - _voltage(vb, left)
             d1 = _voltage(va, right) - _voltage(vb, right)
-            peak = max(peak, abs(d0), abs(d1))
+            for sample_time, deviation in ((left, d0), (right, d1)):
+                if abs(deviation) > peak:
+                    peak, peak_time = abs(deviation), sample_time
             area += _abs_area(d0, d1, width)
             signed += width * (d0 + d1) / 2
             over += _above(d0, d1, tol, width) + _above(-d0, -d1, tol, width)
             _budget(peak, area, signed, over)
-        metrics = {"linf_v": str(peak), "abs_integral_vs": str(area),
-                   "signed_integral_vs": str(signed),
-                   "strictly_above_linf_tolerance_s": str(over)}
-        accepted = peak <= tol and area <= tol_area
+        if complete:
+            metrics = {"linf_v": str(peak), "abs_integral_vs": str(area),
+                       "signed_integral_vs": str(signed),
+                       "strictly_above_linf_tolerance_s": str(over)}
+            accepted = peak <= tol and area <= tol_area
+        else:
+            violations = [name for name, certain in (
+                ("linf_v", peak > tol), ("abs_integral_vs", area > tol_area)) if certain]
+            partial_result = {"admitted_linf_lower_bound_v": str(peak),
+                              "admitted_abs_integral_lower_bound_vs": str(area),
+                              "admitted_peak_time_s": str(peak_time),
+                              "violations": violations}
+            if violations:
+                accepted = False
 
     def coverage(mapping):
         return {key + "_s": str(value) for key, value in mapping.items()}
@@ -134,6 +155,7 @@ def audit(receipt):
         "coverage_a": coverage(cov_a), "coverage_b": coverage(cov_b),
         "common_admitted_s": str(common), "complete": complete,
         "complete_window_metrics": metrics, "match_accepted": accepted,
+        **({"partial_mismatch_certificate": partial_result} if partial and not complete else {}),
     }
 
 
