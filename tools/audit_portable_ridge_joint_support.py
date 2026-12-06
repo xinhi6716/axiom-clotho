@@ -13,6 +13,10 @@ disjoint, or partially supported. Boundary contact counts as intersection.
 Box schema: {"features":["X","Y"], "rows":[{"device_id":"p",
 "bounds":[["0","1"],["-2","0"]]}]}; each nominal point must lie in its box.
 These are projected deterministic support statements, not coverage or error.
+With --simultaneous-box-support, distinguish a single query in all fitted
+projected hulls from different queries satisfying each hull separately.
+Unfitted coordinates are not certified, and a shared point can use
+different training-device mixtures at different fitted coordinates.
 """
 import argparse
 from itertools import product
@@ -140,6 +144,54 @@ def query_box_status(hull, spans, axes):
     return "BOX_PARTLY_INSIDE_PROJECTED_HULL"
 
 
+def halfspaces(hull):
+    """Represent a nonempty convex hull, including degenerate segments."""
+    if len(hull) == 1:
+        (x, y), = hull
+        return [((1, 0), x), ((-1, 0), -x), ((0, 1), y), ((0, -1), -y)]
+    if len(hull) == 2:
+        a, b = hull
+        dx, dy = sub(b, a)
+        normals = ((dy, -dx), (-dy, dx), (-dx, -dy), (dx, dy))
+        return [(n, dot(n, p)) for n, p in zip(normals, (a, a, a, b), strict=True)]
+    return [((dy, -dx), dot((dy, -dx), a))
+            for a, b in zip(hull, hull[1:] + hull[:1], strict=True)
+            for dx, dy in [sub(b, a)]]
+
+
+def clip_closed(polygon, normal, limit):
+    """Clip a cyclic polygon, segment or point without losing tangencies."""
+    out = []
+    for a, b in zip(polygon, polygon[1:] + polygon[:1], strict=True):
+        da, db = dot(normal, a) - limit, dot(normal, b) - limit
+        if (da < 0 < db) or (db < 0 < da):
+            w = Fraction(da, da - db)
+            point = tuple(x + w * (y - x) for x, y in zip(a, b, strict=True))
+            if not out or point != out[-1]:
+                out.append(point)
+        if db <= 0 and (not out or b != out[-1]):
+            out.append(b)
+    if len(out) > 1 and out[-1] == out[0]:
+        out.pop()
+    return out
+
+
+def simultaneous_box_status(spans, constraints, checks):
+    if not constraints:
+        return {"status": "HOLD_NO_FITTED_MODEL"}
+    region = convex_hull(product(*spans))
+    entire = all(c.get("query_box_status") == "ENTIRE_BOX_INSIDE_PROJECTED_HULL"
+                 for c in checks if c["status"] != "NO_FITTED_MODEL")
+    if not entire:
+        for normal, limit in constraints:
+            region = clip_closed(region, normal, limit)
+            if not region:
+                return {"status": "NO_COMMON_POINT_IN_PROJECTED_HULLS"}
+    return {"status": ("ENTIRE_BOX_IN_ALL_FITTED_PROJECTED_HULLS" if entire
+                       else "SOME_COMMON_POINT_IN_FITTED_PROJECTED_HULLS"),
+            "projected_witness": list(map(str, min(region)))}
+
+
 def read_query_boxes(doc, pair, frozen):
     fields(doc, {"features", "rows"})
     if doc["features"] != list(pair):
@@ -159,7 +211,9 @@ def read_query_boxes(doc, pair, frozen):
 
 
 def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
-          query_boxes=None):
+          query_boxes=None, simultaneous_box_support=False):
+    if simultaneous_box_support and query_boxes is None:
+        raise ValueError("simultaneous box support requires pinned query boxes")
     # Reuse the established pin, artifact, train mask, schema, identity and
     # work-limit checks instead of accepting separately supplied hull vertices.
     marginal = audit_marginal(artifact, report, train, queries, train_sha256=train_sha256)
@@ -190,6 +244,12 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
         edge_checks += sum(max(1, len(hull) - 2) for hull in hulls if hull is not None)
     if spans_by_query is not None:
         edge_checks += 7 * sum(max(1, len(hull)) for hull in hulls if hull is not None)
+    constraints = []
+    if simultaneous_box_support:
+        constraints = [c for hull in hulls if hull is not None for c in halfspaces(hull)]
+        # A nonempty convex intersection gains at most one vertex per cut.
+        n = len(constraints)
+        edge_checks += 2 * (4 * n + n * (n - 1) // 2)
     if len(frozen) * edge_checks > MAX_EDGE_CHECKS:
         raise ValueError("joint support edge comparison work limit exceeded")
 
@@ -227,6 +287,9 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
         row = {"device_id": key, "status": status, "coordinates": checks}
         if spans_by_query is not None:
             row["query_box_bounds"] = [list(map(str, s)) for s in spans_by_query[key]]
+        if simultaneous_box_support:
+            row["simultaneous_projected_box_support"] = simultaneous_box_status(
+                spans_by_query[key], constraints, checks)
         outcomes.append(row)
     return {"scope": "PORTABLE_MASKED_RIDGE_TWO_FEATURE_HULL_NOT_FULL_SUPPORT",
             "features": list(pair), "fitted_coordinates": marginal["fitted_coordinates"],
@@ -243,7 +306,10 @@ def main(argv=None):
     parser.add_argument("--certify-inside", action="store_true")
     parser.add_argument("--query-boxes", type=Path)
     parser.add_argument("--expected-query-boxes-sha256")
+    parser.add_argument("--simultaneous-box-support", action="store_true")
     args = parser.parse_args(argv)
+    if args.simultaneous_box_support and args.query_boxes is None:
+        parser.error("--simultaneous-box-support requires --query-boxes")
     if (args.query_boxes is None) != (args.expected_query_boxes_sha256 is None):
         parser.error("--query-boxes and --expected-query-boxes-sha256 require each other")
     pins = {name + "_sha256": getattr(args, "expected_" + name + "_sha256") for name in names}
@@ -256,7 +322,8 @@ def main(argv=None):
             if box_doc is None:
                 raise ValueError("query box document cannot be null")
         result = audit(*docs, pair=args.features, train_sha256=pins["train_sha256"],
-                       certify_inside=args.certify_inside, query_boxes=box_doc)
+                       certify_inside=args.certify_inside, query_boxes=box_doc,
+                       simultaneous_box_support=args.simultaneous_box_support)
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge joint audit unavailable: {exc}\n")
     print(json.dumps({**result, **pins}, sort_keys=True, separators=(",", ":")))

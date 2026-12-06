@@ -9,8 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, query_box_status, separator
+from tools.audit_portable_ridge_joint_support import audit, convex_certificate, convex_hull, halfspaces, query_box_status, separator, simultaneous_box_status
 from tools.predict_curve_from_saved_ridge import export
+from tools.predict_curve_masked_ridge import predict
 from test_audit_portable_ridge_query_support import data, encode, pin
 
 
@@ -154,6 +155,69 @@ class JointRidgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_audit((a,r,t,q), query_boxes=mutation)
 
+    def test_simultaneous_box_support_is_not_per_coordinate_intersection(self):
+        plan = {"features":[{"name":n,"scale":1} for n in ("power","temperature")],
+                "grid":[{"branch":"up","voltage":i} for i in range(3)],
+                "alpha":1,"min_devices":2}
+        train = {"rows": [
+            {"device_id":"a","x":[0,0],"y":[1,None,0]},
+            {"device_id":"b","x":[2,0],"y":[2,None,None]},
+            {"device_id":"c","x":[0,2],"y":[None,1,None]},
+            {"device_id":"d","x":[2,2],"y":[None,2,None]},
+        ]}
+        queries = {"features":["power","temperature"],"rows":[{"device_id":"z","x":[1,1]}]}
+        prediction_query = {"rows":queries["rows"]}
+        report = {**predict(plan,train,prediction_query), "plan_sha256":pin(plan),
+                  "train_sha256":pin(train),"queries_sha256":pin(prediction_query)}
+        box = {"features":queries["features"], "rows":[{"device_id":"z","bounds":[[0,2],[0,2]]}]}
+        docs = export(report), report, train, queries
+        out = self.run_audit(docs, query_boxes=box, simultaneous_box_support=True)
+        row = out["queries"][0]
+        self.assertEqual([x.get("query_box_status") for x in row["coordinates"]],
+                         ["BOX_PARTLY_INSIDE_PROJECTED_HULL"]*2+[None])
+        self.assertEqual(row["simultaneous_projected_box_support"],
+                         {"status":"NO_COMMON_POINT_IN_PROJECTED_HULLS"})
+        self.assertNotIn("simultaneous_projected_box_support",
+                         self.run_audit(docs, query_boxes=box)["queries"][0])
+        with self.assertRaisesRegex(ValueError, "requires.*boxes"):
+            self.run_audit(docs, simultaneous_box_support=True)
+        with patch("tools.audit_portable_ridge_joint_support.MAX_EDGE_CHECKS", 100):
+            self.run_audit(docs, query_boxes=box)
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                self.run_audit(docs, query_boxes=box, simultaneous_box_support=True)
+
+    def test_shared_witness_at_closed_boundary_and_no_model(self):
+        a,r,t,q = data()
+        q["rows"] = [{"device_id":"z","x":[1,1]}]
+        box = {"features":q["features"], "rows":[{"device_id":"z","bounds":[[0,2],[0,2]]}]}
+        res = self.run_audit((a,r,t,q), query_boxes=box, simultaneous_box_support=True)
+        self.assertEqual(res["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"SOME_COMMON_POINT_IN_FITTED_PROJECTED_HULLS",
+                          "projected_witness":["2","2"]})
+        q["rows"][0]["x"]=[2,2]
+        box["rows"][0]["bounds"]=[[2,2],[2,2]]
+        res = self.run_audit((a,r,t,q), query_boxes=box, simultaneous_box_support=True)
+        self.assertEqual(res["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"ENTIRE_BOX_IN_ALL_FITTED_PROJECTED_HULLS",
+                          "projected_witness":["2","2"]})
+        r["min_devices"] = 3
+        for row in r["models"]:
+            row.update(intercept=None, coefficients=None)
+        res = self.run_audit((export(r),r,t,q), query_boxes=box, simultaneous_box_support=True)
+        self.assertEqual(res["queries"][0]["simultaneous_projected_box_support"],
+                         {"status":"HOLD_NO_FITTED_MODEL"})
+
+    def test_three_pairwise_nonempty_hulls_need_not_have_common_point(self):
+        hulls = [convex_hull(k) for k in (
+            [(0,0),(0,2)],[(0,0),(2,0)],[(0,2),(2,0)])]
+        spans = ((0,2),(0,2))
+        def result(selected):
+            return simultaneous_box_status(spans,[s for h in selected for s in halfspaces(h)],
+                    [{"status":"INSIDE_PROJECTED_HULL",
+                      "query_box_status":"BOX_PARTLY_INSIDE_PROJECTED_HULL"} for _ in selected])
+        self.assertTrue(all("projected_witness" in result(h) for h in combinations(hulls,2)))
+        self.assertEqual(result(hulls),{"status":"NO_COMMON_POINT_IN_PROJECTED_HULLS"})
+
     def test_polygon_and_degenerate_box_geometry(self):
         def classify(points, rect):
             return query_box_status(convex_hull(points), rect,
@@ -194,6 +258,13 @@ class JointRidgeTests(unittest.TestCase):
             box_args = ["--query-boxes", str(box_path), "--expected-query-boxes-sha256", pin(boxes)]
             checked = subprocess.run(cmd + box_args, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(checked.stdout)["query_boxes_sha256"], pin(boxes))
+            simultaneous = subprocess.run(cmd + box_args + ["--simultaneous-box-support"],
+                                          check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(simultaneous.stdout)["queries"][0]
+                             ["simultaneous_projected_box_support"]["projected_witness"], ["2","2"])
+            no_boxes = subprocess.run(cmd + ["--simultaneous-box-support"],
+                                      capture_output=True, text=True)
+            self.assertEqual(no_boxes.returncode, 2)
             box_path.write_bytes(encode(boxes) + b" ")
             wrong_pin = subprocess.run(cmd + box_args, capture_output=True, text=True)
             self.assertEqual(wrong_pin.returncode, 2)
