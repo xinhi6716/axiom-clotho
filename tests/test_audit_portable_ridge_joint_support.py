@@ -207,6 +207,61 @@ class JointRidgeTests(unittest.TestCase):
         self.assertEqual(res["queries"][0]["simultaneous_projected_box_support"],
                          {"status":"HOLD_NO_FITTED_MODEL"})
 
+    def test_shared_witness_certificates_reconstruct_fractional_non_nominal_point(self):
+        plan = {"features": [{"name": n, "scale": 1} for n in ("power", "temperature")],
+                "grid": [{"branch": "up", "voltage": i} for i in range(3)],
+                "alpha": 1, "min_devices": 2}
+        train = {"rows": [
+            {"device_id": "a", "x": [0, 0], "y": [1, None, 0]},
+            {"device_id": "b", "x": [2, 2], "y": [2, None, None]},
+            {"device_id": "c", "x": [0, 1], "y": [None, 1, None]},
+            {"device_id": "d", "x": [3, 0], "y": [None, 2, None]},
+        ]}
+        q = {"features": ["power", "temperature"], "rows": [{"device_id": "z", "x": [2, 1]}]}
+        pred_q = {"rows": q["rows"]}
+        report = {**predict(plan, train, pred_q), "plan_sha256": pin(plan),
+                  "train_sha256": pin(train), "queries_sha256": pin(pred_q)}
+        artifact = export(report)
+        docs = artifact, report, train, q
+        box = {"features": q["features"], "rows": [{"device_id": "z", "bounds": [[0, 2], [0, 2]]}]}
+        flags = {"query_boxes": box, "simultaneous_box_support": True}
+        baseline = self.run_audit(docs, **flags)
+        result = self.run_audit(docs, **flags, certify_inside=True)
+        row = result["queries"][0]
+        self.assertEqual([c["status"] for c in row["coordinates"]],
+                         ["OUTSIDE_PROJECTED_HULL"] * 2 + ["NO_FITTED_MODEL"])
+        self.assertTrue(all("convex_certificate" not in c for c in row["coordinates"]))
+        joint = row["simultaneous_projected_box_support"]
+        self.assertEqual(joint["projected_witness"], ["3/4", "3/4"])
+        certs = joint.pop("projected_witness_certificates")
+        self.assertEqual(result, baseline)
+        self.assertEqual([c["coordinate_index"] for c in certs], [0, 1])
+        self.assertEqual([[r["weight"] for r in c["convex_certificate"]] for c in certs],
+                         [["5/8", "3/8"], ["3/4", "1/4"]])
+        for cert in certs:
+            vertices = result["coordinates"][cert["coordinate_index"]]["vertices"]
+            weighted = [(Fraction(r["weight"]), vertices[r["vertex_index"]])
+                        for r in cert["convex_certificate"]]
+            self.assertTrue(all(w > 0 for w, _ in weighted))
+            self.assertEqual(sum(w for w, _ in weighted), 1)
+            self.assertEqual([sum(w * Fraction(v[d]) for w, v in weighted) for d in (0, 1)],
+                             list(map(Fraction, joint["projected_witness"])))
+        for roster, expected in (([artifact["grid"][1]], [1]), (artifact["grid"], [])):
+            outcome = self.run_audit(docs, **flags, certify_inside=True,
+                                     required_coordinates={"coordinates": roster})
+            child = outcome["queries"][0]["simultaneous_projected_box_support"]
+            self.assertEqual([c["coordinate_index"] for c in child.get("projected_witness_certificates", [])],
+                             expected)
+        # 155 nominal-plus-clipping checks fit; two common certificate checks do not.
+        with patch("tools.audit_portable_ridge_joint_support.MAX_EDGE_CHECKS", 155):
+            self.run_audit(docs, **flags)
+            with self.assertRaisesRegex(ValueError, "work limit"):
+                self.run_audit(docs, **flags, certify_inside=True)
+        bad = {"status": "SOME_COMMON_POINT_IN_FITTED_PROJECTED_HULLS", "projected_witness": ["-1", "0"]}
+        with patch("tools.audit_portable_ridge_joint_support.simultaneous_box_status", return_value=bad):
+            with self.assertRaisesRegex(ValueError, "outside the frozen query box"):
+                self.run_audit(docs, **flags, certify_inside=True)
+
     def test_three_pairwise_nonempty_hulls_need_not_have_common_point(self):
         hulls = [convex_hull(k) for k in (
             [(0,0),(0,2)],[(0,0),(2,0)],[(0,2),(2,0)])]
@@ -292,10 +347,12 @@ class JointRidgeTests(unittest.TestCase):
             box_args = ["--query-boxes", str(box_path), "--expected-query-boxes-sha256", pin(boxes)]
             checked = subprocess.run(cmd + box_args, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(checked.stdout)["query_boxes_sha256"], pin(boxes))
-            simultaneous = subprocess.run(cmd + box_args + ["--simultaneous-box-support"],
+            simultaneous = subprocess.run(cmd + box_args + ["--simultaneous-box-support", "--certify-inside"],
                                           check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(simultaneous.stdout)["queries"][0]
                              ["simultaneous_projected_box_support"]["projected_witness"], ["2","2"])
+            self.assertEqual(len(json.loads(simultaneous.stdout)["queries"][0]
+                                 ["simultaneous_projected_box_support"]["projected_witness_certificates"]), 2)
             req = {"coordinates":[data()[0]["grid"][2]]}
             req_path = Path(tmp) / "required"
             req_path.write_bytes(encode(req))

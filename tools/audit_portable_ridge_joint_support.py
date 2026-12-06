@@ -16,7 +16,9 @@ These are projected deterministic support statements, not coverage or error.
 With --simultaneous-box-support, distinguish a single query in all fitted
 projected hulls from different queries satisfying each hull separately.
 Unfitted coordinates are not certified, and a shared point can use
-different training-device mixtures at different fitted coordinates.
+different training-device mixtures at different fitted coordinates. With
+--certify-inside, emit separate convex certificates for the shared witness
+at every included coordinate, even if the nominal query was outside.
 With --required-coordinates and its pin, check simultaneous support only at
 the independently frozen score-critical grid roster. Any required coordinate
 without a fitted model yields HOLD and no projected witness. The roster is
@@ -278,6 +280,9 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
         # A nonempty convex intersection gains at most one vertex per cut.
         n = len(constraints)
         edge_checks += 2 * (4 * n + n * (n - 1) // 2)
+        if certify_inside:
+            edge_checks += sum(max(1, len(hulls[i]) - 2) for i in support_indices
+                               if hulls[i] is not None)
     if len(frozen) * edge_checks > MAX_EDGE_CHECKS:
         raise ValueError("joint support edge comparison work limit exceeded")
 
@@ -327,6 +332,15 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
                         "SOME_COMMON_POINT_IN_FITTED_PROJECTED_HULLS": "SOME_COMMON_POINT_IN_REQUIRED_PROJECTED_HULLS",
                         "NO_COMMON_POINT_IN_PROJECTED_HULLS": "NO_COMMON_POINT_IN_REQUIRED_PROJECTED_HULLS",
                     }[joint["status"]]
+            if certify_inside and "projected_witness" in joint:
+                point = tuple(map(Fraction, joint["projected_witness"]))
+                if any(not lo <= v <= hi for v, (lo, hi) in
+                       zip(point, spans_by_query[key], strict=True)):
+                    raise ValueError("projected witness outside the frozen query box")
+                joint["projected_witness_certificates"] = [
+                    {"coordinate_index": i, "convex_certificate": convex_certificate(hulls[i], point)}
+                    for i in support_indices if hulls[i] is not None
+                ]
             row["simultaneous_projected_box_support"] = joint
         outcomes.append(row)
     result = {"scope": "PORTABLE_MASKED_RIDGE_TWO_FEATURE_HULL_NOT_FULL_SUPPORT",
