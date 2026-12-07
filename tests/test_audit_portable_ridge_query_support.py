@@ -9,6 +9,7 @@ import unittest
 
 from tools.audit_portable_ridge_query_support import (
     _deletion_query_results, audit, owner_deletion_intersection,
+    process_and_owner_deletion_intersection, process_deletion_intersection,
 )
 from tools.predict_curve_from_saved_ridge import export
 from tools.predict_curve_masked_ridge import predict
@@ -46,6 +47,58 @@ def data():
 
 
 class PortableRidgeSupportTests(unittest.TestCase):
+    def test_simultaneous_deletion_reveals_a_gap_missed_by_both_separate_audits(self):
+        rows = [(owner, (value,)) for owner, value in zip("abc", (0,1,2))]
+        groups = dict(zip("abc", "XYZ"))
+        separate = process_deletion_intersection([(groups[o], x) for o,x in rows], ["x"])
+        self.assertEqual(separate, owner_deletion_intersection(rows, ["x"]))
+        self.assertEqual(separate["features"][0]["lower"], "1")
+        self.assertEqual(separate["features"][0]["upper"], "1")
+        combined = process_and_owner_deletion_intersection(rows, ["x"], groups)
+        self.assertEqual(combined["eligible_deletion_pairs"], 6)
+        self.assertEqual(combined["features"][0], {
+            "feature":"x", "lower":"2", "upper":"0", "status":"EMPTY"})
+
+    def test_joint_deletion_matches_literal_scenarios_with_aliases(self):
+        from itertools import product
+        owners = ("a","b","c","d")
+        for labels in product("XYZ", repeat=4):
+            mapping = dict(zip(owners, labels, strict=True))
+            for values in product(range(3), repeat=4):
+                rows = list(zip(owners, [(v, 3-v) for v in values], strict=True))
+                rows += [("a", (2,5)), ("c", (1,1))]
+                remaining = [
+                    [v for who,v in rows if mapping[who] != group and who != owner]
+                    for group in sorted(set(labels)) for owner in owners
+                    if mapping[owner] != group]
+                result = process_and_owner_deletion_intersection(rows, ["x","y"], mapping)
+                self.assertEqual(result["eligible_deletion_pairs"], len(remaining))
+                if not remaining or not all(remaining):
+                    self.assertIsNone(result["features"])
+                    self.assertEqual(result["status"], ("HOLD_A_JOINT_DELETION_LEAVES_NO_LOCAL_DONORS"
+                        if remaining else "HOLD_NO_ELIGIBLE_PROCESS_OWNER_PAIR"))
+                    continue
+                for k, f in enumerate(result["features"]):
+                    lo = max(min(v[k] for v in scenario) for scenario in remaining)
+                    hi = min(max(v[k] for v in scenario) for scenario in remaining)
+                    self.assertEqual((f["lower"], f["upper"]), (str(lo),str(hi)))
+
+    def test_joint_audit_only_observed_donors_and_no_default_change(self):
+        docs = data()
+        ids = {k:k for k in "ABCDJRZ"}
+        lineage = {"device_to_physical_owner": ids, "physical_owner_to_process_group": ids}
+        flags = dict(train_sha256=pin(docs[2]), owner_map=lineage)
+        got = audit(*docs, **flags, audit_process_and_owner_deletion=True)
+        ranges = got.pop("leave_one_process_and_other_owner_out_ranges")
+        self.assertEqual(got, audit(*docs, **flags))
+        # Masked-out owners for each coordinate cannot serve as backups.
+        for index in (0,1):
+            self.assertEqual(ranges[index]["eligible_deletion_pairs"], 2)
+            self.assertEqual(ranges[index]["status"], "HOLD_A_JOINT_DELETION_LEAVES_NO_LOCAL_DONORS")
+        self.assertEqual(ranges[2]["status"], "HOLD_NO_FITTED_MODEL")
+        with self.assertRaisesRegex(ValueError, "owner-to-process"):
+            audit(*docs, train_sha256=pin(docs[2]), audit_process_and_owner_deletion=True)
+
     def run_audit(self, docs):
         return audit(*docs, train_sha256=pin(docs[2]))
 

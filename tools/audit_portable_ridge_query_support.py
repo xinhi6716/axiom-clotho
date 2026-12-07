@@ -22,6 +22,9 @@ coordinate; otherwise insufficient local donors holds the decision. Neither
 diagnostic is a validation split or evidence of predictive accuracy.
 The explicit witness option adds the lexicographically first declared
 deletion label excluding each violated side, and its surviving endpoint.
+The separate process-plus-owner diagnostic removes a whole local process and
+one owner from a different local process in the same scenario. Its marginal
+intersection describes only the recorded training geometry, not performance.
 """
 import argparse
 import json
@@ -73,8 +76,7 @@ def physical_owner_partition(doc, training_ids, query_ids):
     return result
 
 
-def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status, witnesses=False):
-    """Return the closed marginal intersection under any one label deletion."""
+def _label_extrema(labeled_rows):
     extrema = {}
     for label, row in labeled_rows:
         if label not in extrema:
@@ -83,6 +85,12 @@ def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status, 
         lows, highs = extrema[label]
         for k, x in enumerate(row):
             lows[k], highs[k] = min(lows[k], x), max(highs[k], x)
+    return extrema
+
+
+def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status, witnesses=False):
+    """Return the closed marginal intersection under any one label deletion."""
+    extrema = _label_extrema(labeled_rows)
     if len(extrema) < 2:
         return {"status": insufficient_status, "features": None,
                 **({"_local_labels": sorted(extrema)} if witnesses else {})}
@@ -112,6 +120,43 @@ def owner_deletion_intersection(labeled_rows, names, *, witnesses=False):
 def process_deletion_intersection(labeled_rows, names, *, witnesses=False):
     return _grouped_deletion_intersection(
         labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_PROCESS_GROUPS", witnesses=witnesses)
+
+
+def process_and_owner_deletion_intersection(labeled_rows, names, owner_to_process):
+    """Intersect ranges across joint loss of one process and another owner."""
+    extrema = _label_extrema(labeled_rows)
+    processes = {}
+    for owner in extrema:
+        group = owner_to_process[owner]
+        processes[group] = processes.get(group, 0) + 1
+    scenarios = max(0, len(processes)-1) * len(extrema)
+    result = {"eligible_deletion_pairs": scenarios}
+    if not scenarios:
+        return {**result, "status": "HOLD_NO_ELIGIBLE_PROCESS_OWNER_PAIR", "features": None}
+    if len(processes) == 2 and min(processes.values()) == 1:
+        return {**result, "status": "HOLD_A_JOINT_DELETION_LEAVES_NO_LOCAL_DONORS", "features": None}
+
+    def worst_min(values):
+        first = nsmallest(2, values)
+        # If the deleted process includes neither of the first two owners,
+        # the surviving minimum after another owner deletion is still second.
+        # Only at most two process labels can change that endpoint.
+        affected = {group for _, group, _ in first}
+        candidates = [nsmallest(2, (v for v in values if v[1] != gone))[1][0]
+                      for gone in affected]
+        if len(affected) != len(processes):
+            candidates.append(first[1][0])
+        return max(candidates)
+
+    features = []
+    for k, name in enumerate(names):
+        lo = worst_min([(e[0][k], owner_to_process[o], o) for o,e in extrema.items()])
+        hi = -worst_min([(-e[1][k], owner_to_process[o], o) for o,e in extrema.items()])
+        features.append({"feature": name, "lower": str(lo), "upper": str(hi),
+                         "status": "NONEMPTY" if lo <= hi else "EMPTY"})
+    return {**result, "features": features,
+            "status": ("EMPTY_MARGINAL_INTERSECTION" if any(x["status"] == "EMPTY" for x in features)
+                       else "NONEMPTY_MARGINAL_INTERSECTION")}
 
 
 def _failure_witnesses(value, evidence):
@@ -185,7 +230,9 @@ def _deletion_query_results(coordinates, frozen, *, witnesses=False):
 
 def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
           audit_owner_deletion=False, audit_process_deletion=False,
-          audit_deletion_witnesses=False):
+          audit_deletion_witnesses=False, audit_process_and_owner_deletion=False):
+    if type(audit_process_and_owner_deletion) is not bool:
+        raise ValueError("expected boolean process-plus-owner deletion audit flag")
     if type(audit_deletion_witnesses) is not bool:
         raise ValueError("expected boolean deletion witness flag")
     if audit_deletion_witnesses and not (audit_owner_deletion or audit_process_deletion):
@@ -220,10 +267,10 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
 
     partition = (None if owner_map is None else
                  physical_owner_partition(owner_map, set(training), set(frozen)))
-    observed_support, owner_deletion, process_deletion = [], [], []
+    observed_support, owner_deletion, process_deletion, joint_deletion = [], [], [], []
     owners = {} if partition is None else owner_map["device_to_physical_owner"]
     groups = None if partition is None else owner_map.get("physical_owner_to_process_group")
-    if audit_process_deletion and groups is None:
+    if (audit_process_deletion or audit_process_and_owner_deletion) and groups is None:
         raise ValueError("process-deletion audit requires a pinned owner-to-process map")
     ranges, query_outcomes = [], {key: [] for key in sorted(frozen)}
     for i, (grid, model, recorded) in enumerate(
@@ -236,7 +283,7 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
                 observed.append(x)
                 if partition is not None:
                     donating_owners.add(owners[key])
-                    if audit_owner_deletion:
+                    if audit_owner_deletion or audit_process_and_owner_deletion:
                         labeled_rows.append((owners[key], x))
                     if audit_process_deletion:
                         process_rows.append((groups[owners[key]], x))
@@ -261,6 +308,10 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
             diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
                           if model is None else process_deletion_intersection(process_rows, names, witnesses=audit_deletion_witnesses))
             process_deletion.append({"coordinate_index": i, **diagnostic})
+        if audit_process_and_owner_deletion:
+            diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
+                          if model is None else process_and_owner_deletion_intersection(labeled_rows, names, groups))
+            joint_deletion.append({"coordinate_index": i, **diagnostic})
         if model is None:
             ranges.append({**grid, "status": "NO_FITTED_MODEL",
                            "observed_devices": len(observed), "ranges": None})
@@ -306,6 +357,8 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
         result["leave_one_declared_process_group_out_ranges"] = process_deletion
         result["leave_one_declared_process_group_out_queries"] = _deletion_query_results(
             process_deletion, frozen, witnesses=audit_deletion_witnesses)
+    if audit_process_and_owner_deletion:
+        result["leave_one_process_and_other_owner_out_ranges"] = joint_deletion
     for coord in owner_deletion + process_deletion:
         coord.pop("_local_labels", None)
         coord.pop("_witness_evidence", None)
@@ -323,6 +376,7 @@ def main(argv=None):
     parser.add_argument("--audit-owner-deletion", action="store_true")
     parser.add_argument("--audit-process-deletion", action="store_true")
     parser.add_argument("--audit-deletion-witnesses", action="store_true")
+    parser.add_argument("--audit-process-and-owner-deletion", action="store_true")
     a = parser.parse_args(argv)
     if (a.physical_owner_map is None) != (a.expected_physical_owner_map_sha256 is None):
         parser.error("physical owner map and SHA-256 must be supplied together")
@@ -338,7 +392,8 @@ def main(argv=None):
         result = {**audit(*docs, train_sha256=pins["train_sha256"], owner_map=scope,
                           audit_owner_deletion=a.audit_owner_deletion,
                           audit_process_deletion=a.audit_process_deletion,
-                          audit_deletion_witnesses=a.audit_deletion_witnesses), **pins}
+                          audit_deletion_witnesses=a.audit_deletion_witnesses,
+                          audit_process_and_owner_deletion=a.audit_process_and_owner_deletion), **pins}
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge range audit unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
