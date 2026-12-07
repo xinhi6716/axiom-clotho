@@ -10,7 +10,9 @@ than joining samples across unsupported spans. Discrete peaks remain valid
 within each recorded subset; the gap cap is a declared interpolation policy.
 An independent frozen voltage-step cap bounds the absolute voltage span of
 each adjacent chord. A fast monotone sweep can meet the time cap but skip
-too much voltage to justify scoring. Neither cap bounds hidden analog paths.
+too much voltage to justify scoring. Both caps report the earliest maximizing
+chord by original one-based data-record ordinals, even when another gate
+takes precedence. Neither cap bounds hidden analog paths.
 An optional frozen voltage-turn policy also withholds path scores when thinning
 removes every recorded sample of an observed reversal (including flat extrema).
 Preserving voltage turns does not imply current or hidden analog fidelity.
@@ -110,12 +112,14 @@ def limits(values):
     return {"min": str(min(values)), "max": str(max(values))}
 
 
-def _gap(rows):
-    return max(right[0] - left[0] for left, right in zip(rows, rows[1:]))
-
-
-def _voltage_step(rows):
-    return max(abs(right[1] - left[1]) for left, right in zip(rows, rows[1:]))
+def _largest_chord(rows, indices, coordinate):
+    """Return the exact maximum span and earliest original-record witness."""
+    value, left, right = max(
+        ((abs(rows[j][coordinate] - rows[i][coordinate]), i, j)
+         for i, j in zip(indices, indices[1:])),
+        key=lambda chord: chord[0],
+    )
+    return value, [left + 1, right + 1]
 
 
 def _positive_cap(value, name):
@@ -240,8 +244,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                or voltage_residual_cap is not None or require_recorded_voltage_turns
                or require_recorded_voltage_turn_edges or require_recorded_voltage_hold_edges
                or require_recorded_current_crossing_edges or anchors is not None)
-    full_gap = _gap(rows) if cap is not None else None
-    full_voltage_step = _voltage_step(rows) if voltage_cap is not None else None
+    source_indices = range(len(rows))
+    full_gap, full_gap_chord = (_largest_chord(rows, source_indices, 0)
+                                if cap is not None else (None, None))
+    full_voltage_step, full_voltage_chord = (_largest_chord(rows, source_indices, 1)
+                                             if voltage_cap is not None else (None, None))
     full_support = ("HELD_SOURCE_GAP" if cap is not None and full_gap > cap else
                     "HELD_SOURCE_VOLTAGE_STEP" if voltage_cap is not None
                     and full_voltage_step > voltage_cap else "QUALIFIED")
@@ -285,9 +292,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             first = phase if phase else k
             indices = [0, *range(first, end, k), end]
             retained = [rows[j] for j in indices]
-            retained_gap = _gap(retained) if cap is not None else None
-            retained_voltage_step = (_voltage_step(retained)
-                                     if voltage_cap is not None else None)
+            retained_gap, retained_gap_chord = (_largest_chord(rows, indices, 0)
+                                                if cap is not None else (None, None))
+            retained_voltage_step, retained_voltage_chord = (
+                _largest_chord(rows, indices, 1) if voltage_cap is not None else (None, None))
             # The first index congruent to phase on each inclusive run suffices.
             missed = (sum(start + (phase - start) % k > stop for start, stop in turns)
                       if require_recorded_voltage_turns else 0)
@@ -353,9 +361,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            "area_minus_full_A_V": str(delta) if supported else None,
                            "normalized_absolute_area_error": str(norm) if norm is not None else None,
                            "peak_fraction": str(peak_fraction[-1]) if peak else None,
-                           **({"largest_retained_gap_s": str(retained_gap)} if cap is not None else {}),
-                           **({"largest_retained_voltage_step_v": str(retained_voltage_step)}
-                              if voltage_cap is not None else {}),
+                           **({"largest_retained_gap_s": str(retained_gap),
+                               "largest_retained_gap_chord_ordinals": retained_gap_chord}
+                              if cap is not None else {}),
+                           **({"largest_retained_voltage_step_v": str(retained_voltage_step),
+                               "largest_retained_voltage_step_chord_ordinals":
+                                   retained_voltage_chord} if voltage_cap is not None else {}),
                            **({"missed_recorded_voltage_turns": missed}
                               if require_recorded_voltage_turns else {}),
                            **({"missed_recorded_voltage_turn_edges": missed_edges}
@@ -408,9 +419,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             "full": {"recorded_rows": len(rows), "area_A_V": str(area) if full_supported else None,
                      "peak_A": str(peak),
                      "absolute_trapezoid_terms_A_V": str(abs_terms) if full_supported else None,
-                     **({"largest_observed_gap_s": str(full_gap), "gap_cap_s": str(cap)}
+                     **({"largest_observed_gap_s": str(full_gap), "gap_cap_s": str(cap),
+                         "largest_observed_gap_chord_ordinals": full_gap_chord}
                         if cap is not None else {}),
                      **({"largest_observed_voltage_step_v": str(full_voltage_step),
+                         "largest_observed_voltage_step_chord_ordinals": full_voltage_chord,
                          "voltage_step_cap_v": str(voltage_cap)} if voltage_cap is not None else {}),
                      **({"recorded_voltage_turn_runs": len(turns)}
                         if require_recorded_voltage_turns else {}),

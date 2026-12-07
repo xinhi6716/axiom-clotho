@@ -11,9 +11,10 @@ import unittest
 from tools.audit_trace_phase_decimation import audit
 
 
-def trace(v, i):
+def trace(v, i, *, times=None):
     return ("time_s,voltage_v,current_a\n" +
-            "".join(f"{k},{x},{y}\n" for k, (x, y) in enumerate(zip(v, i)))).encode()
+            "".join(f"{t},{x},{y}\n" for t, x, y in
+                    zip(range(len(v)) if times is None else times, v, i))).encode()
 
 
 class TracePhaseDecimation(unittest.TestCase):
@@ -198,6 +199,46 @@ class TracePhaseDecimation(unittest.TestCase):
         for bad in (False, "0", "-1", "nan"):
             with self.assertRaisesRegex(ValueError, "positive exact decimal"):
                 audit(raw, [2], max_observed_gap_s=bad)
+
+    def test_cap_witnesses_distinguish_both_axes_under_source_and_phase_holds(self):
+        raw = trace([0, 5, 8, 7, 4, 0, 0], [1]*7, times=[0, 1, 2, 4, 5, 8, 9])
+        out = audit(raw, [2], max_observed_gap_s="2", max_observed_voltage_step_v="4")
+        self.assertEqual(out["full"]["integral_support"], "HELD_SOURCE_GAP")
+        self.assertEqual(out["full"]["largest_observed_gap_chord_ordinals"], [5, 6])
+        self.assertEqual(out["full"]["largest_observed_voltage_step_chord_ordinals"], [1, 2])
+        first, second = out["factors"][0]["phases"]
+        self.assertEqual(first["largest_retained_gap_chord_ordinals"], [5, 7])
+        self.assertEqual(first["largest_retained_voltage_step_chord_ordinals"], [1, 3])
+        self.assertEqual(second["largest_retained_gap_chord_ordinals"], [4, 6])
+        self.assertEqual(second["largest_retained_voltage_step_chord_ordinals"], [4, 6])
+        self.assertIsNone(first["area_A_V"])
+        held = audit(raw, [2], max_observed_gap_s="3", max_observed_voltage_step_v="5")
+        self.assertEqual(held["full"]["integral_support"], "QUALIFIED")
+        self.assertEqual(held["factors"][0]["phases"][0]["integral_support"], "HELD_THINNED_GAP")
+        legacy = audit(raw, [2])
+        self.assertNotIn("largest_observed_gap_chord_ordinals", legacy["full"])
+        self.assertNotIn("largest_retained_voltage_step_chord_ordinals",
+                         legacy["factors"][0]["phases"][0])
+
+    def test_chord_cap_witnesses_match_exact_earliest_raw_pairs(self):
+        times = [0, 1, 2, 4, 6, 7]
+        for voltage in itertools.product((-1, 0, 1), repeat=6):
+            out = audit(trace(voltage, [1]*6, times=times), [2, 3, 4],
+                        max_observed_gap_s="3", max_observed_voltage_step_v="1")
+            def check(result, indices, prefix):
+                chords = list(zip(indices, indices[1:]))
+                gap = max(chords, key=lambda pair: times[pair[1]] - times[pair[0]])
+                step = max(chords, key=lambda pair: abs(voltage[pair[1]] - voltage[pair[0]]))
+                self.assertEqual(result[f"largest_{prefix}_gap_chord_ordinals"],
+                                 [g+1 for g in gap])
+                self.assertEqual(result[f"largest_{prefix}_voltage_step_chord_ordinals"],
+                                 [g+1 for g in step])
+            check(out["full"], range(6), "observed")
+            for factor in out["factors"]:
+                k = factor["factor"]
+                for row in factor["phases"]:
+                    indices = [i for i in range(6) if i in (0, 5) or i % k == row["phase"]]
+                    check(row, indices, "retained")
 
     def test_frozen_voltage_step_cap_independent_of_timing_and_other_gates(self):
         raw = trace(["0", ".6", "1.2", "1.3", "1.5"], [1, 2, 8, 4, 1])
