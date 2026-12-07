@@ -94,6 +94,67 @@ def envelope_oracle(times, values, indices, threshold):
 
 
 class TraceThresholdDwellTests(unittest.TestCase):
+    def test_band_plateau_can_bound_an_unattained_difference(self):
+        raw = trace(range(5), (0,0,0,1,1))
+        key = "piecewise_linear_dwell_delta_threshold_band"
+        band = "current_dwell_threshold_band_a"
+        one = audit(raw,[2],**{band:["0","2"]})["factors"][0]["phases"][0][key]
+        self.assertEqual(one, {"status":"QUALIFIED","bounds_s":[
+            {"dwell_delta_s":"-1","threshold_a":"1","side":"LEFT_LIMIT"},
+            {"dwell_delta_s":"0","threshold_a":"0","side":"EXACT"},
+        ]})
+        same = audit(raw,[2],**{band:["1","1"]})["factors"][0]["phases"][0][key]
+        self.assertEqual([d["dwell_delta_s"] for d in same["bounds_s"]],["0","0"])
+
+    def test_band_exact_bounds_from_independent_open_cell_extrapolation(self):
+        band = "current_dwell_threshold_band_a"
+        key = "piecewise_linear_dwell_delta_threshold_band"
+        times = [1,2,4,5,9]
+        for currents in product((-1,0,1), repeat=5):
+            raw = trace(times,currents)
+            for window in ((),(Q(1,2),Q(5))):
+                extra = {WINDOW:[".5","5"]} if window else {}
+                got = audit(raw,[2],**{band:["-.5","1"], **extra})
+                for phase, ret in enumerate(([0,2,4],[0,1,3,4])):
+                    def diff(h):
+                        return (oracle(times,currents,ret,h,window=window) -
+                                oracle(times,currents,range(5),h,window=window))
+                    levels = {Q(-1,2),Q(1)}
+                    for ids in (range(5),ret):
+                        for i,j in zip(ids,ids[1:]):
+                            a,b = times[i]-times[0],times[j]-times[0]
+                            aa,bb = (max(a,window[0]),min(b,window[1])) if window else (a,b)
+                            if aa < bb:
+                                for t in (aa,bb):
+                                    level = currents[i]+Q(currents[j]-currents[i],b-a)*(t-a)
+                                    if Q(-1,2) <= level <= Q(1):
+                                        levels.add(level)
+                    k = sorted(levels)
+                    possibilities = [diff(h) for h in k]
+                    for a,b in zip(k,k[1:]):
+                        x,y = (2*a+b)/3,(a+2*b)/3
+                        possibilities.append(2*diff(y)-diff(x))
+                    r = got["factors"][0]["phases"][phase][key]
+                    self.assertEqual([Q(d["dwell_delta_s"]) for d in r["bounds_s"]],
+                                     [min(possibilities),max(possibilities)])
+
+    def test_band_fail_closed_and_preserves_base_on_budget_hold(self):
+        raw = trace(range(5),(0,0,0,1,1))
+        opts = {"current_dwell_threshold_band_a":["0","2"]}
+        key = "piecewise_linear_dwell_delta_threshold_band"
+        for invalid in (["2","0"], ["0"], [None,"0"], [0,1]):
+            with self.assertRaises(ValueError):
+                audit(raw,[2],current_dwell_threshold_band_a=invalid)
+        with patch("tools.audit_trace_phase_decimation.MAX_THRESHOLD_BAND_WORK",0):
+            got = audit(raw,[2],**opts)
+        for p in got["factors"][0]["phases"]:
+            self.assertEqual(p.pop(key),{"status":"HOLD_WORK_LIMIT","bounds_s":None})
+        got["full"].pop("current_dwell_threshold_band_a")
+        self.assertEqual(got,audit(raw,[2]))
+        outside = audit(raw,[2],current_dwell_window_elapsed_s=["0","5"],**opts)
+        self.assertEqual(outside["factors"][0]["phases"][0][key]["status"],
+                         "HOLD_WINDOW_OUTSIDE_RECORDED_SPAN")
+
     def test_equal_global_metrics_can_hide_window_specific_underestimation(self):
         values = (1,-2,-2,0,1,1,1,0,-2,-2,1)
         for epoch in (0, 10**20, -(10**20)):

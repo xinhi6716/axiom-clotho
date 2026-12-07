@@ -63,6 +63,10 @@ negative charge on each retained time chord against the recorded polygon
 restricted to the same span. Summed absolute polarity errors can reveal
 redistribution despite identical total positive, negative and net charge.
 It inherits all existing path gates and does not establish analog timing.
+An optional current_dwell_threshold_band_a closed range reports sharp infimum
+and supremum of strict-dwell differences under the SAME threshold for both
+reconstructions. A plateau may make a bound a one-sided limit, not attained.
+The range uses the frozen elapsed window when supplied; no extrapolation.
 An optional current_dwell_window_elapsed_s pair is a frozen, positive-length
 elapsed interval from the first recorded timestamp. Compare only the strict
 above-threshold time within that common interval, clipping exact crossing
@@ -119,6 +123,7 @@ MAX_ROWS = 10_000
 MAX_FACTOR = 64
 MAX_FACTORS = 12
 MAX_LINEAR_ABSOLUTE_AREA_BITS = 4096
+MAX_THRESHOLD_BAND_WORK = 120_000
 
 
 def parse_trace(raw):
@@ -201,6 +206,48 @@ def _window_threshold_dwell(rows, threshold, window, supported):
         return {"status": "HOLD_WINDOW_OUTSIDE_RECORDED_SPAN", "dwell_s": None}
     dwell, _ = _threshold_dwell_centroid(rows, threshold, window)
     return {"status": "QUALIFIED", "dwell_s": str(dwell)}
+
+
+def _dwell_band_delta(full, thin, band, window):
+    """Exact infimum/supremum of thin minus full at the SAME strict threshold."""
+    events = {h: [Fraction(0), Fraction(0)] for h in band}
+    # A nonflat segment changes dwell linearly between its endpoint currents.
+    # A flat segment drops at its own current: strict superlevel is right-continuous.
+    for rows, sign in ((full,-1),(thin,1)):
+        origin = rows[0][0]
+        for left,right in zip(rows,rows[1:]):
+            a,b = left[0]-origin,right[0]-origin
+            u,v = (max(a,window[0]),min(b,window[1])) if window is not None else (a,b)
+            if u >= v:
+                continue
+            slope = (right[2]-left[2])/(b-a)
+            x,y = sorted((left[2]+slope*(u-a),left[2]+slope*(v-a)))
+            if x == y:
+                node = events.setdefault(x,[Fraction(0),Fraction(0)])
+                node[1] = _bounded_linear_area(node[1]-sign*(v-u))
+            else:
+                q = sign*(v-u)/(y-x)
+                for h,d in ((x,-q),(y,q)):
+                    node = events.setdefault(h,[Fraction(0),Fraction(0)])
+                    node[0] = _bounded_linear_area(node[0]+d)
+    out = []
+    delta = slope = Fraction(0)
+    prev = min(events)
+    for h,(ds,jump) in sorted(events.items()):
+        if h > band[1]:
+            break
+        delta = _bounded_linear_area(delta+slope*(h-prev))
+        if band[0] < h:
+            out.append((delta,h,"LEFT_LIMIT"))
+        delta = _bounded_linear_area(delta+jump)
+        if band[0] <= h:
+            out.append((delta,h,"EXACT"))
+        slope = _bounded_linear_area(slope+ds)
+        prev = h
+    lower = min(out,key=lambda p:(p[0],p[2]!="EXACT",p[1]))
+    upper = min(out,key=lambda p:(-p[0],p[2]!="EXACT",p[1]))
+    return [{"dwell_delta_s":str(x),"threshold_a":str(h),"side":side}
+            for x,h,side in (lower,upper)]
 
 
 def _strict_threshold_episodes(rows, threshold):
@@ -409,7 +456,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
           max_omitted_current_residual_a=None, max_omitted_voltage_residual_v=None,
           report_piecewise_linear_absolute_area=False, report_time_charge=False,
           report_local_time_charge_distortion=False, current_dwell_threshold_a=None,
-          current_dwell_window_elapsed_s=None):
+          current_dwell_window_elapsed_s=None, current_dwell_threshold_band_a=None):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -448,10 +495,20 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected a signed exact decimal current dwell threshold")
     threshold = (Fraction(current_dwell_threshold_a)
                  if current_dwell_threshold_a is not None else None)
+    band = None
+    if current_dwell_threshold_band_a is not None:
+        spec = current_dwell_threshold_band_a
+        if (type(spec) is not list or len(spec) != 2
+                or any(type(x) is not str or not DECIMAL.fullmatch(x) for x in spec)):
+            raise ValueError("expected two exact decimal current threshold band endpoints")
+        band = tuple(map(Fraction,spec))
+        if band[1] < band[0]:
+            raise ValueError("expected an ordered closed current threshold band")
+    band_within_budget = len(rows)*sum(factors) <= MAX_THRESHOLD_BAND_WORK
     window = None
     if current_dwell_window_elapsed_s is not None:
         spec = current_dwell_window_elapsed_s
-        if (threshold is None or type(spec) is not list or len(spec) != 2
+        if ((threshold is None and band is None) or type(spec) is not list or len(spec) != 2
                 or any(type(x) is not str or not DECIMAL.fullmatch(x) for x in spec)):
             raise ValueError("expected two exact decimal elapsed window endpoints and a threshold")
         window = tuple(map(Fraction, spec))
@@ -508,7 +565,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     full_envelope = (_strict_threshold_envelope(rows, threshold)
                      if threshold is not None and full_supported else None)
     full_window = (_window_threshold_dwell(rows, threshold, window, full_supported)
-                   if window is not None else None)
+                   if window is not None and threshold is not None else None)
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -589,7 +646,20 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             charge_error_sum = charge_error_max = charge_error_worst = None
             thin_dwell = dwell_delta = thin_episodes = episode_delta = thin_envelope = None
             thin_centroid = centroid_delta = None
-            if window is not None:
+            if band is not None:
+                band_result = {"status":"QUALIFIED","bounds_s":None}
+                if not supported:
+                    band_result["status"] = "HOLD_UNQUALIFIED_RECONSTRUCTION"
+                elif window is not None and window[1] > rows[-1][0]-rows[0][0]:
+                    band_result["status"] = "HOLD_WINDOW_OUTSIDE_RECORDED_SPAN"
+                elif not band_within_budget:
+                    band_result["status"] = "HOLD_WORK_LIMIT"
+                else:
+                    try:
+                        band_result["bounds_s"] = _dwell_band_delta(rows,retained,band,window)
+                    except ValueError:
+                        band_result["status"] = "HOLD_EXACT_ARITHMETIC_LIMIT"
+            if full_window is not None:
                 thin_window = _window_threshold_dwell(retained, threshold, window, supported)
                 a, b = thin_window["dwell_s"], full_window["dwell_s"]
                 thin_window["minus_full_s"] = (
@@ -727,7 +797,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                    _threshold_envelope_shift(thin_envelope, full_envelope)}
                               if threshold is not None else {}),
                            **({"piecewise_linear_above_current_window": thin_window}
-                              if window is not None else {}),
+                              if full_window is not None else {}),
+                           **({"piecewise_linear_dwell_delta_threshold_band": band_result}
+                              if band is not None else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
                         "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
@@ -808,9 +880,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                          "piecewise_linear_above_current_envelope":
                              _threshold_envelope_json(full_envelope, full_supported)}
                         if threshold is not None else {}),
-                     **({"current_dwell_window_elapsed_s": list(map(str, window)),
-                         "piecewise_linear_above_current_window": full_window}
+                     **({"current_dwell_window_elapsed_s": list(map(str, window))}
                         if window is not None else {}),
+                     **({"piecewise_linear_above_current_window": full_window}
+                        if full_window is not None else {}),
+                     **({"current_dwell_threshold_band_a": list(map(str,band))}
+                        if band is not None else {}),
                      **({"integral_support": full_support}
                         if qualify else {})},
             "factors": reports}
@@ -850,15 +925,16 @@ def main():
         local_charge_key = "report_local_time_charge_distortion"
         threshold_key = "current_dwell_threshold_a"
         window_key = "current_dwell_window_elapsed_s"
+        band_key = "current_dwell_threshold_band_a"
         optional = {gap_key, voltage_step_key, turns_key, edges_key, hold_edges_key, local_key,
                     variation_key, anchors_key, crossing_key, current_residual_key,
                     current_residual_cap_key, voltage_residual_cap_key, linear_abs_key, charge_key,
-                    local_charge_key, threshold_key, window_key}
+                    local_charge_key, threshold_key, window_key, band_key}
         if (type(plan) is not dict
                 or not required <= plan.keys() <= required | optional
                 or any(key in plan and plan[key] is None
                        for key in (gap_key, voltage_step_key, anchors_key, current_residual_cap_key,
-                                   voltage_residual_cap_key, threshold_key, window_key))):
+                                   voltage_residual_cap_key, threshold_key, window_key, band_key))):
             raise ValueError("expected frozen factors, trace_sha256 and optional path policies")
         if plan["trace_sha256"] != args.expected_trace_sha256:
             raise ValueError("frozen plan references different trace bytes")
@@ -878,7 +954,8 @@ def main():
                        report_time_charge=plan.get(charge_key, False),
                        report_local_time_charge_distortion=plan.get(local_charge_key, False),
                        current_dwell_threshold_a=plan.get(threshold_key),
-                       current_dwell_window_elapsed_s=plan.get(window_key))
+                       current_dwell_window_elapsed_s=plan.get(window_key),
+                       current_dwell_threshold_band_a=plan.get(band_key))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,
