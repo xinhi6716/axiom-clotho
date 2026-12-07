@@ -1,4 +1,5 @@
 from hashlib import sha256
+from copy import deepcopy
 import itertools
 import json
 from pathlib import Path
@@ -85,6 +86,41 @@ class LatchedEvent(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 decode(p, r)
+
+    def test_opt_in_frozen_episode_and_per_read_acquisition(self):
+        p, r = plan(), receipt(b=False, c=True, end=None)
+        binding = dict(program_episode_id="program-1", capture_source_id="original-capture")
+        p["acquisition_binding"] = dict(binding)
+        r["acquisition_binding"] = dict(binding)
+        for row in p["reads"] + r["rows"]:
+            row["acquisition_id"] = "original-" + row["read_id"]
+        out = decode(p, r)
+        self.assertEqual(out["state"], "INTERVAL")
+        self.assertEqual(out["acquisition_binding"], binding)
+        self.assertEqual([row["acquisition_id"] for row in out["reads"]],
+                         ["original-a", "original-b", "original-c", "original-end"])
+        self.assertEqual([row["receipt_present"] for row in out["reads"]],
+                         [False, True, True, True])
+        self.assertIsNone(out["reads"][-1]["flag"])
+        for name in binding:
+            stale = deepcopy(r)
+            stale["acquisition_binding"][name] = "other-episode-or-source"
+            with self.assertRaisesRegex(ValueError, "acquisition binding differs"):
+                decode(p, stale)
+        for idx in range(len(r["rows"])):
+            retry = deepcopy(r)
+            retry["rows"][idx]["acquisition_id"] = "retry"
+            with self.assertRaisesRegex(ValueError, "does not match frozen acquisition"):
+                decode(p, retry)
+        duplicate = deepcopy(p)
+        duplicate["reads"][0]["acquisition_id"] = "original-end"
+        with self.assertRaisesRegex(ValueError, "acquisition IDs must be unique"):
+            decode(duplicate, r)
+        with self.assertRaises(ValueError):
+            decode(p, receipt(b=False, c=True))
+        with self.assertRaises(ValueError):
+            decode(plan(), r)
+        self.assertNotIn("acquisition_binding", decode(plan(), receipt(b=False, c=True)))
 
     def test_cli_pins_and_hold_json(self):
         tool = Path(__file__).resolve().parents[1] / "tools/decode_observed_latched_event_censor.py"
