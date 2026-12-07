@@ -10,7 +10,10 @@ inclusive. When epoch linkage is ambiguous, an independently certified
 exhaustive lineage model can supply several fixed record-to-epoch assignments
 and their offset boxes. We union whole scenarios, never mix epochs between
 hypotheses or choose the first plausible one. This neither identifies the
-intended read nor permits replacing it.
+intended read nor permits replacing it. An optional independent primary-read
+receipt binds the planned attempt and active revision to one record, then
+reports that record's timing projection even when the two-record answer is
+ambiguous. It does not infer that an eligible retry is a substitute.
 """
 
 import argparse
@@ -195,10 +198,51 @@ def _audit_hypotheses(data):
                 witnesses={str(m):witnesses[str(m)] for m in masks}, unique_eligible_record_id=unique)
 
 
+def _primary_timing(data, receipt, out):
+    required = ("scope_id", "tick_unit", "source_id", "program_record_id", "primary_record_id",
+                "attempt_id", "active_revision_id", "independently_certified")
+    _fields(receipt, required)
+    source = _identity(receipt["source_id"])
+    certified = {data["timing_source_id"]}
+    if "lineage_model" in data:
+        model = data["lineage_model"]
+        certified.add(model["source_id"])
+        certified.update(h["clock_model"]["source_id"] for h in model["hypotheses"])
+    else:
+        certified.add(data["clock_model"]["source_id"])
+    if (receipt["independently_certified"] is not True or source in certified
+            or _identity(receipt["scope_id"]) != out["scope_id"]
+            or _identity(receipt["tick_unit"]) != out["tick_unit"]
+            or _identity(receipt["program_record_id"]) != out["program_record_id"]):
+        raise ValueError("require a separate qualified same-scope primary-read receipt")
+    record = _identity(receipt["primary_record_id"])
+    if record not in out["candidate_record_ids"]:
+        raise ValueError("primary-read receipt does not identify a supplied candidate")
+    attempt = _identity(receipt["attempt_id"])
+    revision = _identity(receipt["active_revision_id"])
+    bit = 1 << out["candidate_record_ids"].index(record)
+    examples = {"in_window": None, "outside_window": None}
+    for mask in out["eligible_masks"]:
+        key = "in_window" if mask & bit else "outside_window"
+        if examples[key] is None:
+            examples[key] = dict(mask=mask, **out["witnesses"][str(mask)])
+    status = ("OUTSIDE_WINDOW_ALL" if examples["in_window"] is None else
+              "IN_WINDOW_ALL" if examples["outside_window"] is None else "AMBIGUOUS")
+    return dict(source_id=source, primary_record_id=record, attempt_id=attempt,
+                active_revision_id=revision, status=status,
+                substitution_allowed=False, witnesses=examples)
+
+
 def audit(data):
-    if type(data) is dict and "lineage_model" in data:
-        return _audit_hypotheses(data)
-    return _audit_fixed(data)
+    primary_present = type(data) is dict and "primary_receipt" in data
+    if primary_present:
+        receipt = data["primary_receipt"]
+        data = {k:v for k,v in data.items() if k != "primary_receipt"}
+    out = (_audit_hypotheses(data) if type(data) is dict and "lineage_model" in data
+           else _audit_fixed(data))
+    if primary_present:
+        out["primary_timing"] = _primary_timing(data, receipt, out)
+    return out
 
 
 def main(argv=None):
