@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_portable_ridge_query_support import audit, owner_deletion_intersection
+from tools.audit_portable_ridge_query_support import (
+    _deletion_query_results, audit, owner_deletion_intersection,
+)
 from tools.predict_curve_from_saved_ridge import export
 from tools.predict_curve_masked_ridge import predict
 
@@ -233,6 +235,14 @@ class PortableRidgeSupportTests(unittest.TestCase):
             {"coordinate_index": 1, "status": "HOLD_FEWER_THAN_TWO_OWNERS", "features": None},
             {"coordinate_index": 2, "status": "HOLD_NO_FITTED_MODEL", "features": None},
         ])
+        decisions = got.pop("leave_one_declared_owner_out_queries")
+        self.assertEqual([q["device_id"] for q in decisions], ["J", "R", "Z"])
+        for query in decisions:
+            self.assertEqual(query["status"], "OUTSIDE_SINGLE_DELETION_MARGINAL_SUPPORT")
+            self.assertEqual(query["held_fitted_coordinates"], [1])
+            self.assertEqual(query["violations"], [{"coordinate_index": 0, "gaps": [
+                {"feature": f, "side": "empty_intersection"} for f in ("power", "temperature")
+            ]}])
         self.assertEqual(got, audit(*docs, **options))
         with self.assertRaisesRegex(ValueError, "requires.*owner map"):
             audit(*docs, train_sha256=pin(docs[2]), audit_owner_deletion=True)
@@ -258,12 +268,58 @@ class PortableRidgeSupportTests(unittest.TestCase):
         ])
         self.assertEqual(result["leave_one_declared_owner_out_ranges"][0]["status"],
                          "EMPTY_MARGINAL_INTERSECTION")
+        decisions = result.pop("leave_one_declared_process_group_out_queries")
+        self.assertTrue(all(q["status"] == "OUTSIDE_SINGLE_DELETION_MARGINAL_SUPPORT"
+                            and q["held_fitted_coordinates"] == [0]
+                            and q["violations"][0]["coordinate_index"] == 1 for q in decisions))
         self.assertEqual(result, audit(*docs, **opts))
         for invalid in (None, {"device_to_physical_owner": owners},
                         {**scope, "physical_owner_to_process_group": {"A": "g"}}):
             with self.assertRaises(ValueError):
                 audit(*docs, train_sha256=pin(docs[2]), owner_map=invalid,
                       audit_process_deletion=True)
+
+    def test_query_membership_matches_literal_group_deletions(self):
+        from itertools import product
+        names = ("power", "temperature")
+        candidates = {str(i): (i, i+1) for i in range(-1, 4)}
+        for labels in product("abc", repeat=3):
+            donors = sorted(set(labels))
+            for values in product(range(3), repeat=3):
+                points = list(zip(labels, ((v, v+1) for v in values), strict=True))
+                bounds = owner_deletion_intersection(points, names)
+                decisions = _deletion_query_results([{**bounds, "coordinate_index": 0}], candidates)
+                for result in decisions:
+                    x = candidates[result["device_id"]]
+                    if len(donors) < 2:
+                        expected = "HOLD_INSUFFICIENT_DELETION_DONORS"
+                    else:
+                        remaining = [[p for g,p in points if g != deleted] for deleted in donors]
+                        inside = all(min(p[j] for p in keep) <= v <= max(p[j] for p in keep)
+                                     for keep in remaining for j, v in enumerate(x))
+                        expected = ("INSIDE_ALL_SINGLE_DELETION_MARGINAL_RANGES" if inside
+                                    else "OUTSIDE_SINGLE_DELETION_MARGINAL_SUPPORT")
+                    self.assertEqual(result["status"], expected)
+
+    def test_diagnostic_exact_nonempty_gaps_hold_and_unfitted_are_distinct(self):
+        from fractions import Fraction
+        query = {"Q": (Fraction(3,2),)}
+        known = {"coordinate_index": 0, "status": "NONEMPTY_MARGINAL_INTERSECTION",
+                 "features": [{"feature": "f", "lower": "1/6", "upper": "3/2"}]}
+        held = {"coordinate_index": 1, "status": "HOLD_FEWER_THAN_TWO_PROCESS_GROUPS",
+                "features": None}
+        nofit = {"coordinate_index": 2, "status": "HOLD_NO_FITTED_MODEL", "features": None}
+        self.assertEqual(_deletion_query_results([nofit], query)[0]["status"], "HOLD_NO_FITTED_MODEL")
+        self.assertEqual(_deletion_query_results([known, nofit], query)[0]["status"],
+                         "INSIDE_ALL_SINGLE_DELETION_MARGINAL_RANGES")
+        self.assertEqual(_deletion_query_results([known, held, nofit], query)[0]["status"],
+                         "HOLD_INSUFFICIENT_DELETION_DONORS")
+        known["features"][0]["upper"] = "4/3"
+        result = _deletion_query_results([known, held, nofit], query)[0]
+        self.assertEqual(result, {"device_id": "Q", "status": "OUTSIDE_SINGLE_DELETION_MARGINAL_SUPPORT",
+                                 "held_fitted_coordinates": [1], "violations": [
+            {"coordinate_index": 0, "gaps": [{"feature": "f", "side": "above", "gap": "1/6"}]}
+        ]})
 
     def test_cli_pins_owner_crosswalk_and_rejects_foreign_alias(self):
         repo = Path(__file__).resolve().parents[1]

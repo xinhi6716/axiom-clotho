@@ -16,10 +16,14 @@ The explicit owner-deletion diagnostic intersects marginal ranges after
 removing all rows of each declared owner in turn, without refitting.
 The separate process-deletion diagnostic deletes each whole declared process
 group in turn, including all owners and aliases that belong to that group.
-Neither diagnostic is a validation split or evidence of predictive accuracy.
+Each requested deletion audit also reports which queries survive all such
+deletions at all fitted coordinates. A known violation dominates an unknown
+coordinate; otherwise insufficient local donors holds the decision. Neither
+diagnostic is a validation split or evidence of predictive accuracy.
 """
 import argparse
 import json
+from fractions import Fraction
 from heapq import nlargest, nsmallest
 from pathlib import Path
 
@@ -99,6 +103,48 @@ def owner_deletion_intersection(labeled_rows, names):
 def process_deletion_intersection(labeled_rows, names):
     return _grouped_deletion_intersection(
         labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_PROCESS_GROUPS")
+
+
+def _deletion_query_results(coordinates, frozen):
+    """Evaluate intersection membership without changing the original queries."""
+    available = []
+    holds = []
+    fitted = False
+    for coord in coordinates:
+        index = coord["coordinate_index"]
+        if coord["status"] == "HOLD_NO_FITTED_MODEL":
+            continue
+        fitted = True
+        if coord["features"] is None:
+            holds.append(index)
+            continue
+        available.append((index, [
+            (f["feature"], Fraction(f["lower"]), Fraction(f["upper"]))
+            for f in coord["features"]
+        ]))
+    out = []
+    for key, x in sorted(frozen.items()):
+        failures = []
+        for index, bounds in available:
+            gaps = []
+            for val, (name, lo, hi) in zip(x, bounds, strict=True):
+                if lo > hi:
+                    gaps.append({"feature": name, "side": "empty_intersection"})
+                elif val < lo:
+                    gaps.append({"feature": name, "side": "below", "gap": str(lo-val)})
+                elif val > hi:
+                    gaps.append({"feature": name, "side": "above", "gap": str(val-hi)})
+            if gaps:
+                failures.append({"coordinate_index": index, "gaps": gaps})
+        status = (
+            "OUTSIDE_SINGLE_DELETION_MARGINAL_SUPPORT" if failures else
+            "HOLD_NO_FITTED_MODEL" if not fitted else
+            "HOLD_INSUFFICIENT_DELETION_DONORS" if holds else
+            "INSIDE_ALL_SINGLE_DELETION_MARGINAL_RANGES"
+        )
+        out.append({"device_id": key, "status": status, "violations": failures,
+                    "held_fitted_coordinates": holds})
+    return out
 
 
 def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
@@ -213,8 +259,10 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
         result["physical_owner_coordinate_support"] = observed_support
     if audit_owner_deletion:
         result["leave_one_declared_owner_out_ranges"] = owner_deletion
+        result["leave_one_declared_owner_out_queries"] = _deletion_query_results(owner_deletion, frozen)
     if audit_process_deletion:
         result["leave_one_declared_process_group_out_ranges"] = process_deletion
+        result["leave_one_declared_process_group_out_queries"] = _deletion_query_results(process_deletion, frozen)
     return result
 
 
