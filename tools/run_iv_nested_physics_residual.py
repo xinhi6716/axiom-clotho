@@ -190,7 +190,7 @@ class Forecast:
         return ({_key(q): values[_key(q)]["residual_asinh"] if _key(q) in values else None
                  for q in queries}, raw["fitted_model_sha256"], _canonical_hash(fit))
 
-    def execute(self):
+    def choose_shrinkage(self):
         train_ids = self.outer["train_device_ids"]
         held = self.outer["test_device_ids"]
         past, receipts = [], []
@@ -230,7 +230,12 @@ class Forecast:
                         past.append(dict(_point(*at), baseline_asinh=_z(current, self.scale),
                                          truth_asinh=_z(y, self.scale), gate=r is not None,
                                          residual_asinh=r))
-        selection = select(selection_plan, past)
+        return select(selection_plan, past), receipts
+
+    def execute(self):
+        train_ids = self.outer["train_device_ids"]
+        held = self.outer["test_device_ids"]
+        selection, receipts = self.choose_shrinkage()
         lam = selection["lambda"]
         baseline = self.physics_forecast(train_ids, held)
         forecast = self.grid_rows(held)
