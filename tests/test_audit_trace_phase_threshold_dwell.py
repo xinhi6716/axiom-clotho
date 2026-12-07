@@ -20,6 +20,8 @@ ENVELOPE = "piecewise_linear_above_current_envelope"
 SHIFT = ENVELOPE + "_minus_full_s"
 CENTROID = "piecewise_linear_above_current_centroid_elapsed_s"
 C_DELTA = "piecewise_linear_above_current_centroid_minus_full_s"
+WIN = "piecewise_linear_above_current_window"
+WINDOW = "current_dwell_window_elapsed_s"
 
 
 def trace(times, currents):
@@ -27,7 +29,7 @@ def trace(times, currents):
         f"{t},0,{i}\n" for t, i in zip(times, currents, strict=True))).encode()
 
 
-def oracle(times, values, indices, threshold, *, centroid=False):
+def oracle(times, values, indices, threshold, *, centroid=False, window=()):
     total = first_moment = Q(0)
     origin = Q(times[indices[0]])
     for n, m in zip(indices, indices[1:]):
@@ -39,8 +41,11 @@ def oracle(times, values, indices, threshold, *, centroid=False):
             cross = t + (threshold - x) / slope
             if t < cross < u:
                 knots.insert(1, cross)
+        knots = sorted(set(knots + [origin + edge for edge in window if t < origin + edge < u]))
         for a, b in zip(knots, knots[1:]):
-            if x + slope * ((a+b)/2-t) > threshold:
+            mid = (a+b)/2
+            if ((not window or window[0] < mid-origin < window[1])
+                    and x + slope * (mid-t) > threshold):
                 total += b-a
                 first_moment += (b-origin)**2/2 - (a-origin)**2/2
     return (first_moment / total if total else None) if centroid else total
@@ -89,6 +94,55 @@ def envelope_oracle(times, values, indices, threshold):
 
 
 class TraceThresholdDwellTests(unittest.TestCase):
+    def test_equal_global_metrics_can_hide_window_specific_underestimation(self):
+        values = (1,-2,-2,0,1,1,1,0,-2,-2,1)
+        for epoch in (0, 10**20, -(10**20)):
+            raw = trace(range(epoch,epoch+len(values)), values)
+            r = audit(raw,[2],current_dwell_threshold_a="0",
+                      current_dwell_window_elapsed_s=["2","5"])
+            full, phase = r["full"], r["factors"][0]["phases"][0]
+            self.assertEqual(tuple(full[k] for k in (DWELL,EPISODES,CENTROID,ENVELOPE)),
+                             tuple(phase[k] for k in (DWELL,EPISODES,CENTROID,ENVELOPE)))
+            self.assertEqual(full[WIN], {"status":"QUALIFIED", "dwell_s":"2"})
+            self.assertEqual(phase[WIN], {"status":"QUALIFIED", "dwell_s":"5/3",
+                                          "minus_full_s":"-1/3"})
+            self.assertNotIn(WIN, audit(raw,[2],current_dwell_threshold_a="0")["full"])
+
+    def test_independent_window_midpoint_clips_both_boundary_and_threshold_crossing(self):
+        times = [5,6,8,9,12]
+        bounds = (Q("0.5"),Q("3.25"))
+        for values in product((-1,0,1), repeat=len(times)):
+            for threshold in ("0","0.5"):
+                ans = audit(trace(times,values),[2,3],current_dwell_threshold_a=threshold,
+                            current_dwell_window_elapsed_s=["0.5","3.25"])
+                expected = oracle(times,values,range(len(times)),Q(threshold),window=bounds)
+                self.assertEqual(Q(ans["full"][WIN]["dwell_s"]),expected)
+                for factor in ans["factors"]:
+                    k = factor["factor"]
+                    for phase,row in enumerate(factor["phases"]):
+                        idx = [0,*[j for j in range(1,4) if j%k==phase],4]
+                        dwell = oracle(times,values,idx,Q(threshold),window=bounds)
+                        self.assertEqual(Q(row[WIN]["dwell_s"]),dwell)
+                        self.assertEqual(Q(row[WIN]["minus_full_s"]),dwell-expected)
+
+    def test_window_exceeds_support_does_not_change_global_or_invent_partial_result(self):
+        raw = trace(range(5), [0, 3, 0, 0, 0])
+        r = audit(raw,[2],current_dwell_threshold_a="1",current_dwell_window_elapsed_s=["0","4.1"])
+        self.assertEqual(r["full"][DWELL],"4/3")
+        self.assertEqual(r["full"][WIN],{"status":"HOLD_WINDOW_OUTSIDE_RECORDED_SPAN",
+                                        "dwell_s":None})
+        self.assertIsNone(r["factors"][0]["phases"][0][WIN]["minus_full_s"])
+        r = audit(raw,[2],current_dwell_threshold_a="1",current_dwell_window_elapsed_s=["0","4"],
+                  max_observed_gap_s="1")
+        self.assertEqual(r["factors"][0]["phases"][0][WIN],
+                         {"status":"HOLD_UNQUALIFIED_RECONSTRUCTION","dwell_s":None,
+                          "minus_full_s":None})
+        for bounds in (["-.1","2"],["1","1"],["2","1"],["0",2],[0,1],["0"],"00"):
+            with self.subTest(bounds=bounds), self.assertRaises(ValueError):
+                audit(raw,[2],current_dwell_threshold_a="1",current_dwell_window_elapsed_s=bounds)
+        with self.assertRaisesRegex(ValueError,"threshold"):
+            audit(raw,[2],current_dwell_window_elapsed_s=["0","1"])
+
     def test_unchanged_dwell_count_and_envelope_can_hide_centroid_shift(self):
         currents = [-1, 0, 1, -1, -1, 1, 1]
         for epoch in (0, 10**20, -(10**20)):
@@ -243,13 +297,15 @@ class TraceThresholdDwellTests(unittest.TestCase):
             good_pin = None
             for threshold in ("-1", "0", None, 0, True, "NaN", "+1/2", " 0"):
                 plan.write_text(json.dumps({"trace_sha256": trace_pin, "factors": [2],
-                                            THRESHOLD: threshold}))
+                                            THRESHOLD: threshold, WINDOW: ["0","2"]}))
                 digest = sha256(plan.read_bytes()).hexdigest()
                 result = subprocess.run(common+[digest], capture_output=True, text=True)
                 if threshold in ("-1", "0"):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout)["full"][DWELL],
                                      "4" if threshold == "-1" else "0")
+                    self.assertEqual(json.loads(result.stdout)["full"][WIN]["dwell_s"],
+                                     "2" if threshold == "-1" else "0")
                     if good_pin is not None:
                         bad_pin = subprocess.run(common+[good_pin], capture_output=True, text=True)
                         self.assertEqual(bad_pin.returncode, 2)
