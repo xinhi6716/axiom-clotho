@@ -46,6 +46,7 @@ This is discrete trapezoid arithmetic, not continuous absolute integration.
 Optional frozen report_piecewise_linear_absolute_area instead splits a chord
 at its linearly interpolated current zero before integrating |I| |dV|.
 It reports absolute area and recovery error for the polygonal trace model,
+plus non-canceling local error and the earliest worst retained chord,
 not the unknown analog signal or dissipated energy. For opposite current
 signs, one signed trapezoid can be zero while this area is positive.
 Highly heterogeneous zero-crossing denominators may exceed the exact rational
@@ -111,20 +112,43 @@ def _trapezoid(left, right):
     return (left[2] + right[2]) * (right[1] - left[1]) / 2
 
 
-def _piecewise_absolute_area(rows):
-    area = Fraction(0)
+def _bounded_linear_area(value):
+    # Zero-crossing division introduces arbitrary rational denominators.
+    # Bound exact accumulation, never round or certify a partial area.
+    if max(value.numerator.bit_length(), value.denominator.bit_length()) > MAX_LINEAR_ABSOLUTE_AREA_BITS:
+        raise ValueError("piecewise linear absolute area exceeds exact rational work limit")
+    return value
+
+
+def _piecewise_absolute_chord(left, right):
+    a, b = abs(left[2]), abs(right[2])
+    width = abs(right[1] - left[1])
+    if left[2] * right[2] < 0:
+        return width * (a*a + b*b) / (2*(a+b))
+    return width * (a+b) / 2
+
+
+def _linear_absolute_prefix(rows):
+    prefix = [Fraction(0)]
     for left, right in zip(rows, rows[1:]):
-        a, b = abs(left[2]), abs(right[2])
-        width = abs(right[1] - left[1])
-        if left[2] * right[2] < 0:
-            area += width * (a*a + b*b) / (2*(a+b))
-        else:
-            area += width * (a+b) / 2
-        # Zero-crossing division introduces arbitrary rational denominators.
-        # Bound exact accumulation, never round or certify a partial area.
-        if max(area.numerator.bit_length(), area.denominator.bit_length()) > MAX_LINEAR_ABSOLUTE_AREA_BITS:
-            raise ValueError("piecewise linear absolute area exceeds exact rational work limit")
-    return area
+        prefix.append(_bounded_linear_area(prefix[-1] + _piecewise_absolute_chord(left, right)))
+    return prefix
+
+
+def _linear_absolute_phase(rows, indices, prefix):
+    area = total_error = max_error = Fraction(0)
+    worst = None
+    for i, j in zip(indices, indices[1:]):
+        chord = _piecewise_absolute_chord(rows[i], rows[j])
+        area = _bounded_linear_area(area + chord)
+        reference = _bounded_linear_area(prefix[j] - prefix[i])
+        error = _bounded_linear_area(abs(chord - reference))
+        total_error = _bounded_linear_area(total_error + error)
+        if worst is None or error > max_error:
+            max_error = error
+            worst = dict(chord_ordinals=[i+1,j+1], thinned_area_A_V=str(chord),
+                         recorded_area_A_V=str(reference))
+    return area, total_error, max_error, worst
 
 
 def path_stats(rows):
@@ -285,8 +309,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     else:
         area = abs_terms = None
         peak = max(abs(row[2]) for row in rows)
-    full_linear_abs = (_piecewise_absolute_area(rows)
-                       if report_piecewise_linear_absolute_area and full_supported else None)
+    linear_prefix = (_linear_absolute_prefix(rows)
+                     if report_piecewise_linear_absolute_area and full_supported else None)
+    full_linear_abs = linear_prefix[-1] if linear_prefix is not None else None
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -301,7 +326,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         phases, signed_delta, area_scaled, peak_fraction = [], [], [], []
         local_sums, local_maxima = [], []
         variation_sums, variation_maxima = [], []
-        linear_abs_deltas = []
+        linear_abs_deltas, linear_local_sums, linear_local_maxima = [], [], []
         current_residuals, voltage_residuals = [], []
         anchors_retained = [0] * k
         if anchors is not None:
@@ -359,12 +384,15 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                     support = "HELD_THINNED_VOLTAGE_RESIDUAL"
             supported = support == "QUALIFIED"
             norm = delta = thin_area = local_sum = local_max = variation_sum = variation_max = None
-            thin_linear_abs = linear_abs_delta = None
+            thin_linear_abs = linear_abs_delta = linear_local_sum = linear_local_max = linear_worst = None
             if supported:
                 if report_piecewise_linear_absolute_area:
-                    thin_linear_abs = _piecewise_absolute_area(retained)
-                    linear_abs_delta = thin_linear_abs - full_linear_abs
+                    thin_linear_abs, linear_local_sum, linear_local_max, linear_worst = (
+                        _linear_absolute_phase(rows, indices, linear_prefix))
+                    linear_abs_delta = _bounded_linear_area(thin_linear_abs - full_linear_abs)
                     linear_abs_deltas.append(linear_abs_delta)
+                    linear_local_sums.append(linear_local_sum)
+                    linear_local_maxima.append(linear_local_max)
                 thin_area, thin_peak, _ = path_stats(retained)
                 delta = thin_area - area
                 signed_delta.append(delta)
@@ -432,7 +460,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            **({"piecewise_linear_absolute_area_A_V":
                                    str(thin_linear_abs) if supported else None,
                                "piecewise_linear_absolute_area_minus_full_A_V":
-                                   str(linear_abs_delta) if supported else None}
+                                   str(linear_abs_delta) if supported else None,
+                               "piecewise_linear_absolute_chord_error_sum_A_V":
+                                   str(linear_local_sum) if supported else None,
+                               "piecewise_linear_absolute_chord_error_max_A_V":
+                                   str(linear_local_max) if supported else None,
+                               "piecewise_linear_absolute_worst_chord": linear_worst}
                               if report_piecewise_linear_absolute_area else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
@@ -454,7 +487,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                 limits(voltage_residuals) if voltage_residuals else None}
                            if voltage_residual_cap is not None else {}),
                         **({"piecewise_linear_absolute_area_minus_full_A_V_range":
-                                limits(linear_abs_deltas) if linear_abs_deltas else None}
+                                limits(linear_abs_deltas) if linear_abs_deltas else None,
+                            "piecewise_linear_absolute_chord_error_sum_A_V_range":
+                                limits(linear_local_sums) if linear_local_sums else None,
+                            "piecewise_linear_absolute_chord_error_max_A_V_range":
+                                limits(linear_local_maxima) if linear_local_maxima else None}
                            if report_piecewise_linear_absolute_area else {}),
                         **({"integral_qualified_phases": len(signed_delta),
                             "total_phases": k} if qualify else {})})

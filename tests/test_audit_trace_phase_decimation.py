@@ -41,6 +41,22 @@ class TracePhaseDecimation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean"):
             audit(raw, [2], report_piecewise_linear_absolute_area=1)
 
+    def test_polygonal_area_local_error_survives_exact_global_cancellation(self):
+        raw = trace([0, 1, 2, 3, 4], [-4, -4, -3, 0, 1])
+        out = audit(raw, [2], report_piecewise_linear_absolute_area=True)
+        phase = out["factors"][0]["phases"][0]
+        self.assertEqual(phase["piecewise_linear_absolute_area_A_V"], "19/2")
+        self.assertEqual(phase["piecewise_linear_absolute_area_minus_full_A_V"], "0")
+        self.assertEqual(phase["piecewise_linear_absolute_chord_error_sum_A_V"], "1")
+        self.assertEqual(phase["piecewise_linear_absolute_chord_error_max_A_V"], "1/2")
+        self.assertEqual(phase["piecewise_linear_absolute_worst_chord"],
+                         dict(chord_ordinals=[1,3],thinned_area_A_V="7",recorded_area_A_V="15/2"))
+        held = audit(raw, [2], max_observed_gap_s="1",
+                     report_piecewise_linear_absolute_area=True)["factors"][0]
+        self.assertIsNone(held["piecewise_linear_absolute_chord_error_max_A_V_range"])
+        self.assertIsNone(held["phases"][0]["piecewise_linear_absolute_worst_chord"])
+        self.assertEqual(held["phases"][0]["peak_A"], "4")
+
     def test_piecewise_absolute_area_replays_direct_chord_primitive(self):
         from itertools import product
 
@@ -65,8 +81,19 @@ class TracePhaseDecimation(unittest.TestCase):
                 for report in out["factors"]:
                     k = report["factor"]
                     for item in report["phases"]:
-                        keep = [value for j,value in enumerate(points)
-                                if j in (0,4) or j % k == item["phase"]]
+                        indices = [j for j in range(5) if j in (0,4) or j % k == item["phase"]]
+                        keep = [points[j] for j in indices]
+                        local = []
+                        for i,j in zip(indices, indices[1:]):
+                            thin, full = exact([points[i],points[j]]), exact(points[i:j+1])
+                            local.append((abs(thin-full), [i+1,j+1], thin, full))
+                        err, ordinals, thin, full = max(local, key=lambda item:item[0])
+                        self.assertEqual(Fraction(item["piecewise_linear_absolute_chord_error_sum_A_V"]),
+                                         sum(x[0] for x in local))
+                        self.assertEqual(Fraction(item["piecewise_linear_absolute_chord_error_max_A_V"]),err)
+                        self.assertEqual(item["piecewise_linear_absolute_worst_chord"],
+                                         dict(chord_ordinals=ordinals,thinned_area_A_V=str(thin),
+                                              recorded_area_A_V=str(full)))
                         v = exact(keep)
                         self.assertEqual(Fraction(item[key]),v)
                         self.assertEqual(Fraction(item["piecewise_linear_absolute_area_minus_full_A_V"]),
