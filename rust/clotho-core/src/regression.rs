@@ -84,6 +84,34 @@ impl MeanRegressor {
     }
 }
 
+/// Numerical inference state for one ordered feature. Values preserve the
+/// original transform order (subtract, scale, center, standardize).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RidgeFeatureScalerSummary {
+    pub origin: f64,
+    pub magnitude: f64,
+    pub mean_delta: f64,
+    pub deviation: f64,
+}
+
+/// Numerical inverse transform for the normalized ridge target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RidgeTargetScalerSummary {
+    pub origin: f64,
+    pub magnitude: f64,
+    pub deviation: f64,
+}
+
+/// Row-free fitted state in feature order, not a confidentiality guarantee.
+/// Coefficients and intercept are in normalized target coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RidgeInferenceSummary {
+    pub feature_scalers: Vec<RidgeFeatureScalerSummary>,
+    pub coefficients: Vec<f64>,
+    pub intercept: f64,
+    pub target_scaler: RidgeTargetScalerSummary,
+}
+
 /// Linear ridge regression with an unpenalized intercept.
 ///
 /// Uses column-pivoted Householder QR on an augmented least-squares system,
@@ -109,6 +137,83 @@ pub struct RidgeRegressor {
 }
 
 impl RidgeRegressor {
+    /// Export fitted numerical state without retaining training rows or labels.
+    pub fn inference_summary(&self) -> RidgeInferenceSummary {
+        RidgeInferenceSummary {
+            feature_scalers: self
+                .scalers
+                .iter()
+                .map(|x| RidgeFeatureScalerSummary {
+                    origin: x.origin,
+                    magnitude: x.magnitude,
+                    mean_delta: x.mean_delta,
+                    deviation: x.deviation,
+                })
+                .collect(),
+            coefficients: self.coefficients.clone(),
+            intercept: self.intercept,
+            target_scaler: RidgeTargetScalerSummary {
+                origin: self.targets.origin,
+                magnitude: self.targets.magnitude,
+                deviation: self.targets.deviation,
+            },
+        }
+    }
+
+    /// Restore validated prediction state without rerunning the fit.
+    /// This validates numeric domains, not how or on which data it was fitted.
+    pub fn from_inference_summary(summary: RidgeInferenceSummary) -> Result<Self, RegressionError> {
+        let width = summary.feature_scalers.len();
+        if width == 0 || width != summary.coefficients.len() {
+            return Err(RegressionError::Shape);
+        }
+        if width > MAX_FEATURES {
+            return Err(RegressionError::Capacity);
+        }
+        let target = summary.target_scaler;
+        if !summary.intercept.is_finite()
+            || summary.coefficients.iter().any(|x| !x.is_finite())
+            || [target.origin, target.magnitude, target.deviation]
+                .iter()
+                .any(|x| !x.is_finite())
+            || summary.feature_scalers.iter().any(|x| {
+                [x.origin, x.magnitude, x.mean_delta, x.deviation]
+                    .iter()
+                    .any(|v| !v.is_finite())
+            })
+        {
+            return Err(RegressionError::NonFinite);
+        }
+        if target.magnitude <= 0.0
+            || target.deviation <= 0.0
+            || summary
+                .feature_scalers
+                .iter()
+                .any(|x| x.magnitude <= 0.0 || x.deviation <= 0.0)
+        {
+            return Err(RegressionError::NumericFailure);
+        }
+        Ok(Self {
+            scalers: summary
+                .feature_scalers
+                .into_iter()
+                .map(|x| FeatureScaler {
+                    origin: x.origin,
+                    magnitude: x.magnitude,
+                    mean_delta: x.mean_delta,
+                    deviation: x.deviation,
+                })
+                .collect(),
+            coefficients: summary.coefficients,
+            intercept: summary.intercept,
+            targets: TargetScaler {
+                origin: target.origin,
+                magnitude: target.magnitude,
+                deviation: target.deviation,
+            },
+        })
+    }
+
     pub fn fit(x: &[Vec<f64>], y: &[f64], alpha: f64) -> Result<Self, RegressionError> {
         let width = validate_training(x, y, true)?;
         if !alpha.is_finite() || alpha < 0.0 {
