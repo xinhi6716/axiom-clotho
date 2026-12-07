@@ -43,7 +43,8 @@ counted as repaired evidence. Qualify these exclusions independently.
 With a pinned map, per-space expected coverage counts only independently
 mapped, exact, unique ledger rows. Duplicate local claims and competing
 mapped claims at one ordinal cannot represent an expected slot. Missing
-coverage is reported as compact half-open runs, with counts and first ledger
+coverage is reported as compact half-open runs. The by-reason partition
+splits those runs at reason transitions, with counts and first ledger
 witnesses for absent, contested, wrong-lineage and duplicate local claims.
 Reasons are exclusive in that order of evaluation: no claim, competing
 distinct claims, wrong roster lineage, then repeated expected local tuple.
@@ -271,7 +272,7 @@ def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
         # capacity nor the interior of an entirely absent run is expanded.
         ordinals = sorted(indexed[axis])
         planned_count = sum(stop - start for start, stop, *_ in intervals)
-        gaps, j, represented_count = [], 0, 0
+        gaps, reason_runs, j, represented_count = [], [], 0, 0
         reasons = {code: {"count": 0, "first_witness": None} for code in
                    ("NO_MAPPED_CLAIM", "CONTESTED_ORDINAL", "WRONG_LINEAGE", "DUPLICATE_LOCAL_POINT")}
 
@@ -282,6 +283,13 @@ def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
                 gaps[-1][1] = hi
             else:
                 gaps.append([lo, hi])
+            if (reason_runs and reason_runs[-1]["end_native_index_exclusive"] == lo
+                    and reason_runs[-1]["reason"] == reason):
+                reason_runs[-1]["end_native_index_exclusive"] = hi
+            else:
+                reason_runs.append({"first_native_index": lo,
+                                    "end_native_index_exclusive": hi,
+                                    "reason": reason})
             item = reasons[reason]
             item["count"] += hi - lo
             if item["first_witness"] is None:
@@ -337,6 +345,7 @@ def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
             "unrepresented_expected_ordinal_count": planned_count - represented_count,
             "unrepresented_expected_ordinal_ranges": gaps,
             "unrepresented_expected_ordinal_reasons": reasons,
+            "unrepresented_expected_ordinal_reason_runs": reason_runs,
             "declared_capacity_span": capacity_span,
             "available_in_declared_capacity_after_pinned_holes": availability,
             "available_outside_frozen_plan_after_pinned_holes": outside_plan,

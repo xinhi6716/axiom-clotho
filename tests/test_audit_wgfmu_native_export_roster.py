@@ -1,6 +1,6 @@
 import csv
 from hashlib import sha256
-from itertools import product
+from itertools import groupby, product
 import json
 from pathlib import Path
 import subprocess
@@ -468,6 +468,7 @@ class TestNativeExportRoster(unittest.TestCase):
             expected_reasons = {name: {"count": 0, "first_witness": None} for name in
                                 ("NO_MAPPED_CLAIM", "CONTESTED_ORDINAL", "WRONG_LINEAGE",
                                  "DUPLICATE_LOCAL_POINT")}
+            per_index_labels = {}
             for index in sorted(missing):
                 slots = sorted({r[:4] for r in ledger_rows
                                 if r[4] == index and (r[0],r[2]) in allowed})
@@ -478,6 +479,7 @@ class TestNativeExportRoster(unittest.TestCase):
                     label = "DUPLICATE_LOCAL_POINT"
                 else:
                     label = "CONTESTED_ORDINAL" if len(slots) > 1 else "WRONG_LINEAGE"
+                per_index_labels[index] = label
                 item = expected_reasons[label]
                 item["count"] += 1
                 if item["first_witness"] is None:
@@ -491,6 +493,13 @@ class TestNativeExportRoster(unittest.TestCase):
                             for c in slots[:2]
                         ],
                     }
+            runs = []
+            for (label, _), group in groupby(enumerate(sorted(missing)),
+                    key=lambda kv: (per_index_labels[kv[1]], kv[1] - kv[0])):
+                seq = [index for _,index in group]
+                runs.append({"first_native_index": seq[0],
+                             "end_native_index_exclusive": seq[-1] + 1,
+                             "reason": label})
             self.assertEqual(result, {
                 "ordinal_space_id": "same", "expected_ordinal_count": 3,
                 "uniquely_represented_expected_ordinal_count": len(represented),
@@ -499,6 +508,7 @@ class TestNativeExportRoster(unittest.TestCase):
                     [[i, j] for i,j in ((11,12), (15,17)) if set(range(i,j)) <= missing] +
                     ([] if {15,16} <= missing else [[i,i+1] for i in (15,16) if i in missing]),
                 "unrepresented_expected_ordinal_reasons": expected_reasons,
+                "unrepresented_expected_ordinal_reason_runs": runs,
                 "declared_capacity_span": 8,
                 "available_in_declared_capacity_after_pinned_holes": 4,
                 "available_outside_frozen_plan_after_pinned_holes": 1,
@@ -528,6 +538,31 @@ class TestNativeExportRoster(unittest.TestCase):
         self.assertEqual(reasons["NO_MAPPED_CLAIM"]["first_witness"]["native_point_index"],16)
         self.assertEqual(sum(v["count"] for v in reasons.values()),
                          result["unrepresented_expected_ordinal_count"])
+
+    def test_homogeneous_reason_runs_split_one_gap_and_merge_across_events(self):
+        roster, mapping, _ = self.capacity_fixture(10, 14, count_a=4, count_b=4)
+        cap, holes = self.hole_artifacts(mapping, [])
+        rows = ("A,0,RAW,2,12", "B,7,AVERAGED,0,12",
+                "A,0,RAW,3,13", "B,7,AVERAGED,1,13",
+                "B,7,AVERAGED,2,14", "B,7,AVERAGED,3,15",
+                "B,0,AVERAGED,2,16", "B,0,AVERAGED,2,16",
+                "B,0,AVERAGED,3,17", "B,0,AVERAGED,3,17")
+        def inspect(ledger_rows):
+            raw = (HEADER.rstrip()+",native_point_index\n" +
+                   "".join(row+"\n" for row in ledger_rows)).encode()
+            result, = self.check_holes(roster, mapping, cap, holes, raw)[
+                "declared_ordinal_space_coverage"]
+            return result
+        result = inspect(rows)
+        self.assertEqual(result, inspect(reversed(rows)))
+        self.assertEqual(result["unrepresented_expected_ordinal_ranges"], [[10,18]])
+        self.assertEqual(result["unrepresented_expected_ordinal_reason_runs"], [
+            dict(first_native_index=lo, end_native_index_exclusive=hi, reason=label)
+            for lo,hi,label in ((10,12,"NO_MAPPED_CLAIM"),(12,14,"CONTESTED_ORDINAL"),
+                                (14,16,"WRONG_LINEAGE"),(16,18,"DUPLICATE_LOCAL_POINT"))])
+        absent = inspect([])
+        self.assertEqual(absent["unrepresented_expected_ordinal_reason_runs"], [
+            dict(first_native_index=10, end_native_index_exclusive=18, reason="NO_MAPPED_CLAIM")])
 
     def test_coverage_preserves_distinct_spaces_and_does_not_expand_large_capacity(self):
         roster, common, _ = self.capacity_fixture(9_999_999_997, 9_999_999_997)
