@@ -18,6 +18,88 @@ def trace(v, i, *, times=None):
 
 
 class TracePhaseDecimation(unittest.TestCase):
+    def test_piecewise_absolute_area_splits_opposite_polarity_chords(self):
+        raw = trace([0, 1, 2, 3, 4], [1, -1, 1, -1, 1])
+        key = "piecewise_linear_absolute_area_A_V"
+        delta = "piecewise_linear_absolute_area_minus_full_A_V"
+        self.assertEqual(audit(raw, [2]), audit(raw, [2], report_piecewise_linear_absolute_area=False))
+        out = audit(raw, [2], report_piecewise_linear_absolute_area=True)
+        self.assertEqual(out["full"]["absolute_trapezoid_terms_A_V"], "0")
+        self.assertEqual(out["full"][key], "2")
+        factor = out["factors"][0]
+        self.assertEqual([(p[key], p[delta]) for p in factor["phases"]], [("4","2"),("3","1")])
+        self.assertEqual(factor[delta+"_range"], {"min":"1","max":"2"})
+        held_phase = audit(raw, [2], max_observed_gap_s="1",
+                           report_piecewise_linear_absolute_area=True)
+        self.assertEqual(held_phase["full"][key], "2")
+        self.assertIsNone(held_phase["factors"][0][delta+"_range"])
+        self.assertTrue(all(p[key] is None and p["peak_A"]=="1"
+                            for p in held_phase["factors"][0]["phases"]))
+        held_source = audit(raw, [2], max_observed_gap_s="0.9",
+                            report_piecewise_linear_absolute_area=True)
+        self.assertIsNone(held_source["full"][key])
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            audit(raw, [2], report_piecewise_linear_absolute_area=1)
+
+    def test_piecewise_absolute_area_replays_direct_chord_primitive(self):
+        from itertools import product
+
+        def exact(points):
+            total = Fraction(0)
+            for (x,y),(u,v) in zip(points, points[1:]):
+                c = v-y
+                root = -Fraction(y,c) if c else None
+                ticks = [0, root, 1] if root is not None and 0 < root < 1 else [0,1]
+                total += abs(u-x)*sum(abs(y*(b-a)+Fraction(c,2)*(b*b-a*a))
+                                      for a,b in zip(ticks,ticks[1:]))
+            return total
+
+        for volts in ([0,2,1,-3,2],[1,1,-2,3,3]):
+            for current in product((-2,0,1), repeat=5):
+                points = list(zip(volts,current))
+                out = audit(trace(volts,current),[2,3],report_piecewise_linear_absolute_area=True)
+                key = "piecewise_linear_absolute_area_A_V"
+                expected = exact(points)
+                self.assertEqual(Fraction(out["full"][key]),expected)
+                self.assertGreaterEqual(expected,Fraction(out["full"]["absolute_trapezoid_terms_A_V"]))
+                for report in out["factors"]:
+                    k = report["factor"]
+                    for item in report["phases"]:
+                        keep = [value for j,value in enumerate(points)
+                                if j in (0,4) or j % k == item["phase"]]
+                        v = exact(keep)
+                        self.assertEqual(Fraction(item[key]),v)
+                        self.assertEqual(Fraction(item["piecewise_linear_absolute_area_minus_full_A_V"]),
+                                         v-expected)
+
+    def test_piecewise_area_exact_work_cap_and_frozen_cli(self):
+        from unittest.mock import patch
+
+        raw = trace([0,1,2,3,4],[1,-2,4,-8,16])
+        with patch("tools.audit_trace_phase_decimation.MAX_LINEAR_ABSOLUTE_AREA_BITS", 3):
+            with self.assertRaisesRegex(ValueError, "exact rational work limit"):
+                audit(raw,[2], report_piecewise_linear_absolute_area=True)
+            self.assertIn("full", audit(raw,[2]))
+        with tempfile.TemporaryDirectory() as tmp:
+            trace_path, plan_path = Path(tmp)/"trace.csv", Path(tmp)/"plan.json"
+            trace_path.write_bytes(raw)
+            digest = hashlib.sha256(raw).hexdigest()
+            plan = dict(trace_sha256=digest,factors=[2],report_piecewise_linear_absolute_area=True)
+            plan_bytes = json.dumps(plan).encode()
+            plan_path.write_bytes(plan_bytes)
+            cli = Path(__file__).resolve().parents[1]/"tools/audit_trace_phase_decimation.py"
+            args = [sys.executable,str(cli),str(trace_path),str(plan_path),
+                    "--expected-trace-sha256",digest,"--expected-plan-sha256",
+                    hashlib.sha256(plan_bytes).hexdigest()]
+            out = subprocess.run(args,check=True,capture_output=True,text=True)
+            self.assertEqual(json.loads(out.stdout)["full"]["piecewise_linear_absolute_area_A_V"],
+                             "25/2")
+            plan["report_piecewise_linear_absolute_area"] = False
+            plan_path.write_text(json.dumps(plan))
+            bad = subprocess.run(args,capture_output=True,text=True)
+            self.assertEqual(bad.returncode,2)
+            self.assertIn("external SHA-256 mismatch",bad.stderr)
+
     def test_reversal_and_phase_peak_loss(self):
         result = audit(trace([0, 1, 2, 1, 0], [0, 2, 8, 4, 0]), [2])
         self.assertEqual(result["full"], {"recorded_rows": 5, "area_A_V": "-2", "peak_A": "8",
