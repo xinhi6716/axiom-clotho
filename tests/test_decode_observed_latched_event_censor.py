@@ -557,9 +557,26 @@ class LatchedEvent(unittest.TestCase):
             self.assertEqual(actual["status"],"WIDENED" if new else "STABLE")
             self.assertEqual(actual["eligible_read_count"],len(eligible))
             self.assertEqual(actual["feasible_patterns"],expected)
-            self.assertEqual(actual["newly_feasible_pattern_witnesses"],
-                [{"pattern":patt,"omitted_read_id":new[tuple(patt)]}
-                 for patt in expected if tuple(patt) in new])
+            witnesses = actual["newly_feasible_pattern_witnesses"]
+            self.assertEqual([(w["pattern"],w["omitted_read_id"]) for w in witnesses],
+                [(patt,new[tuple(patt)]) for patt in expected if tuple(patt) in new])
+            for w in witnesses:
+                rid = w["omitted_read_id"]
+                t = w["event_time_s"]
+                if t is None:
+                    self.assertEqual(w["event_kind"],"NO_EVENT_EVER")
+                    labels = ["NO_EVENT_EVER"]*len(lands)
+                else:
+                    self.assertEqual(w["event_kind"],"FINITE_EVENT")
+                    t = F(t)
+                    self.assertGreaterEqual(t,0)
+                    labels = ["BEFORE_END" if t < h else "AT_END" if t == h
+                              else "AFTER_END" for h in lands]
+                self.assertEqual(labels,w["pattern"])
+                for k,flag in used.items():
+                    if flag is not None:
+                        self.assertEqual(t is not None and t <= times[k],
+                                         flag if k != rid else not flag)
             del p["audit_one_qualified_read_removal"]
             report.pop("one_qualified_read_removal_diagnostic")
             self.assertEqual(report,decode(p,r))

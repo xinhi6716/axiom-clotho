@@ -31,7 +31,7 @@ into ordered joint category patterns. They never multiply marginal choices
 into possibilities requiring separate events. A rejected primary evidence
 chain cannot furnish this diagnostic. When both opt-ins are supplied, the
 combined sensitivity returns full joint patterns compatible with the intact
-evidence or one eligible omission, with an actual read ID for each added
+evidence or one eligible omission, with an actual read ID and a replayable latent event for each added
 pattern. It never combines categories from different omissions. An administratively unresolved
 label stays unresolved. These checks do not validate clock calibration,
 latch reset, or authenticity.
@@ -129,6 +129,31 @@ def _one_read_sensitivity(horizon, count, candidates, nominal):
             "new_category_read_witnesses": witnesses}
 
 
+def _latent_event_witness(horizons, pattern, bounds):
+    """Choose an exact time in a feasible atom, or the distinct never sentinel."""
+    lower, upper = bounds
+    after = pattern.count("AFTER_END")
+    if pattern[0] == "NO_EVENT_EVER":
+        return {"event_kind": "NO_EVENT_EVER", "event_time_s": None}
+    if after < len(horizons) and pattern[after] == "AT_END":
+        t = horizons[after]
+    else:
+        if after:
+            previous = horizons[after-1]
+            lower = previous if lower is None else max(lower, previous)
+        next_horizon = horizons[after] if after < len(horizons) else None
+        if lower is None:
+            # Elapsed origin is included only if there is no strict lower bound.
+            t = 0
+        elif upper is not None and (next_horizon is None or upper < next_horizon):
+            t = upper  # measured upper endpoint is inclusive
+        elif next_horizon is not None:
+            t = (lower + next_horizon) / 2
+        else:
+            t = lower + 1
+    return {"event_kind": "FINITE_EVENT", "event_time_s": str(t)}
+
+
 def _joint_removal(horizons, status, count=None, candidates=(), nominal=()):
     patterns = None
     added = []
@@ -139,13 +164,14 @@ def _joint_removal(horizons, status, count=None, candidates=(), nominal=()):
             for labels in _joint_horizon_diagnostic(horizons, status, *bounds)["feasible_patterns"]:
                 pattern = tuple(labels)
                 if pattern not in intact:
-                    witnessed.setdefault(pattern, rid)
+                    witnessed.setdefault(pattern, (rid, bounds))
         # With landmarks sorted, lexicographic category rank orders finite
         # event atoms chronologically and places the never sentinel last.
         rank = {label: k for k,label in enumerate(HORIZON_CATEGORIES)}
         ordered = sorted(intact | witnessed.keys(), key=lambda seq: tuple(map(rank.__getitem__,seq)))
         patterns = [list(seq) for seq in ordered]
-        added = [{"pattern": list(seq), "omitted_read_id": witnessed[seq]}
+        added = [{"pattern": list(seq), "omitted_read_id": witnessed[seq][0],
+                  **_latent_event_witness(horizons, seq, witnessed[seq][1])}
                  for seq in ordered if seq in witnessed]
         status = "WIDENED" if added else "STABLE"
     return {"status": status, "eligible_read_count": count,
