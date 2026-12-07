@@ -9,6 +9,9 @@ rejects aliases of the same physical device appearing on opposite sides;
 validated declarations are not independent authentication of device identity.
 An optional complete owner-to-process-group declaration separately enforces a
 held-process split. A held device alone does not establish a held process.
+The same declaration permits a coordinate-local donor census under the exact
+fit mask. Counts neither change the fitted model nor certify independent
+donors, adequate statistical support, or predictive performance.
 """
 import argparse
 import json
@@ -83,13 +86,33 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
 
     partition = (None if owner_map is None else
                  physical_owner_partition(owner_map, set(training), set(frozen)))
+    observed_support = []
+    owners = {} if partition is None else owner_map["device_to_physical_owner"]
+    groups = None if partition is None else owner_map.get("physical_owner_to_process_group")
     ranges, query_outcomes = [], {key: [] for key in sorted(frozen)}
     for i, (grid, model, recorded) in enumerate(
         zip(artifact["grid"], weights, report["models"], strict=True)
     ):
-        observed = [x for x, y in training.values() if y[i] is not None]
+        observed = []
+        donating_owners = set()
+        for key, (x, y) in training.items():
+            if y[i] is not None:
+                observed.append(x)
+                if partition is not None:
+                    donating_owners.add(owners[key])
         if len(observed) != recorded["observed_devices"]:
             raise ValueError("training mask does not match fitted report counts")
+        if partition is not None:
+            support = {
+                "coordinate_index": i,
+                "observed_rows": len(observed),
+                "declared_physical_owners": len(donating_owners),
+                "fitted_row_minimum_met_by_declared_owner_count":
+                    len(donating_owners) >= report["min_devices"],
+            }
+            if groups is not None:
+                support["declared_process_groups"] = len({groups[o] for o in donating_owners})
+            observed_support.append(support)
         if model is None:
             ranges.append({**grid, "status": "NO_FITTED_MODEL",
                            "observed_devices": len(observed), "ranges": None})
@@ -126,6 +149,7 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
     }
     if partition is not None:
         result["physical_owner_partition"] = partition
+        result["physical_owner_coordinate_support"] = observed_support
     return result
 
 

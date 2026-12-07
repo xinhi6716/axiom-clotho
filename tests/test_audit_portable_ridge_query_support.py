@@ -125,6 +125,12 @@ class PortableRidgeSupportTests(unittest.TestCase):
         self.assertEqual(result["physical_owner_partition"], {
             "status": "DISJOINT_DECLARED_PHYSICAL_OWNERS", "training_owners": 3,
             "query_owners": 2})
+        self.assertEqual(result.pop("physical_owner_coordinate_support"), [
+            {"coordinate_index": i, "observed_rows": n,
+             "declared_physical_owners": o,
+             "fitted_row_minimum_met_by_declared_owner_count": o >= 2}
+            for i, (n, o) in enumerate(((2, 1), (2, 2), (1, 1)))
+        ])
         del result["physical_owner_partition"]
         self.assertEqual(result, self.run_audit(docs))
         for k in ("A", "D"):
@@ -155,6 +161,36 @@ class PortableRidgeSupportTests(unittest.TestCase):
                 self.assertEqual(got["physical_owner_partition"]["process_group_partition"],
                     {"status": "DISJOINT_DECLARED_PROCESS_GROUPS",
                      "training_groups": len(fit), "query_groups": len(held)})
+
+    def test_local_fit_mask_and_process_census_are_separate_from_partition(self):
+        docs = data()
+        owners = dict(A="a", B="b", C="c", D="d", J="j", R="j", Z="z")
+        crosswalk = {
+            "device_to_physical_owner": owners,
+            "physical_owner_to_process_group": dict(a="X", b="X", c="Y", d="Z", j="Q", z="Q"),
+        }
+        result = audit(*docs, train_sha256=pin(docs[2]), owner_map=crosswalk)
+        self.assertEqual(result["physical_owner_partition"]["process_group_partition"]["training_groups"], 3)
+        support = result["physical_owner_coordinate_support"]
+        self.assertEqual([c["declared_physical_owners"] for c in support], [2, 2, 1])
+        self.assertEqual([c["declared_process_groups"] for c in support], [1, 2, 1])
+        self.assertEqual(result["fitted_coordinates"], 2)
+        self.assertEqual(result["coordinates"], self.run_audit(docs)["coordinates"])
+
+    def test_no_donors_in_one_coordinate_reports_zero_not_missing_scope(self):
+        _, report, train, queries = data()
+        train["rows"][0]["y"][2] = None
+        report["models"][2]["observed_devices"] = 0
+        report["train_sha256"] = pin(train)
+        owners = {k: k for k in "ABCDJRZ"}
+        crosswalk = {"device_to_physical_owner": owners,
+                     "physical_owner_to_process_group": owners}
+        result = audit(export(report), report, train, queries, train_sha256=pin(train),
+                       owner_map=crosswalk)
+        self.assertEqual(result["physical_owner_coordinate_support"][-1], {
+            "coordinate_index": 2, "observed_rows": 0, "declared_physical_owners": 0,
+            "fitted_row_minimum_met_by_declared_owner_count": False, "declared_process_groups": 0,
+        })
 
     def test_held_process_group_declaration_requires_all_owners_including_masked_rows(self):
         docs = data()
