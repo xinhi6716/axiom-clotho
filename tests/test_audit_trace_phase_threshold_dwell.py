@@ -93,6 +93,10 @@ def envelope_oracle(times, values, indices, threshold):
             "infimum_included": pieces[0][2], "supremum_included": pieces[-1][3]}
 
 
+def zero_piece(lo, hi, left=True, right=True):
+    return dict(lower_a=lo,upper_a=hi,lower_included=left,upper_included=right)
+
+
 class TraceThresholdDwellTests(unittest.TestCase):
     def test_band_plateau_can_bound_an_unattained_difference(self):
         raw = trace(range(5), (0,0,0,1,1))
@@ -102,7 +106,8 @@ class TraceThresholdDwellTests(unittest.TestCase):
         self.assertEqual(one, {"status":"QUALIFIED","bounds_s":[
             {"dwell_delta_s":"-1","threshold_a":"1","side":"LEFT_LIMIT"},
             {"dwell_delta_s":"0","threshold_a":"0","side":"EXACT"},
-        ], "zero_attainability":{"status":"ATTAINABLE","threshold_a":"0"}})
+        ], "zero_attainability":{"status":"ATTAINABLE","threshold_a":"0",
+                                 "threshold_support":[zero_piece("0","0"),zero_piece("1","2")]}})
         same = audit(raw,[2],**{band:["1","1"]})["factors"][0]["phases"][0][key]
         self.assertEqual([d["dwell_delta_s"] for d in same["bounds_s"]],["0","0"])
 
@@ -121,14 +126,27 @@ class TraceThresholdDwellTests(unittest.TestCase):
                 self.assertEqual(tuple(x["dwell_delta_s"] for x in phase["bounds_s"]),limits)
                 self.assertEqual(phase["zero_attainability"],{
                     "status":"ATTAINABLE" if witness is not None else "UNATTAINABLE",
-                    "threshold_a":witness})
+                    "threshold_a":witness,
+                    "threshold_support":[zero_piece("-1","-1"),zero_piece("0","1/2")]
+                    if witness is not None else []})
         # A degenerate closed band includes its exact threshold but not its
         # left limit, even if a plateau ends there.
         raw = trace(range(5), cases[1][0])
         phase = audit(raw,[2],current_dwell_threshold_band_a=["-1","-1"])[
             "factors"][0]["phases"][0][key]
         self.assertEqual(phase["zero_attainability"],{
-            "status":"UNATTAINABLE","threshold_a":None})
+            "status":"UNATTAINABLE","threshold_a":None,"threshold_support":[]})
+
+    def test_band_zero_support_retains_open_plateau_edge_and_disconnected_points(self):
+        key = "piecewise_linear_dwell_delta_threshold_band"
+        def support(currents):
+            r = audit(trace(range(5),currents),[2],current_dwell_threshold_band_a=["-3","2"])
+            return r["factors"][0]["phases"][0][key]["zero_attainability"]["threshold_support"]
+        self.assertEqual(support((-2,-2,-2,-2,-1)),
+                         [zero_piece("-3","-2",right=False),zero_piece("-1","2")])
+        self.assertEqual(support((-2,-1,-1,0,0)),
+                         [zero_piece("-3","-2"),zero_piece("-1","-1"),zero_piece("0","2")])
+        self.assertEqual(support((0,0,0,0,0)),[zero_piece("-3","2")])
 
     def test_band_exact_bounds_from_independent_open_cell_extrapolation(self):
         band = "current_dwell_threshold_band_a"
@@ -154,6 +172,7 @@ class TraceThresholdDwellTests(unittest.TestCase):
                                     if Q(-1,2) <= level <= Q(1):
                                         levels.add(level)
                     k = sorted(levels)
+                    probes = set(k)
                     possibilities = [diff(h) for h in k]
                     tie = 0 in possibilities
                     for a,b in zip(k,k[1:]):
@@ -164,12 +183,34 @@ class TraceThresholdDwellTests(unittest.TestCase):
                             tie |= xx == 0
                         else:
                             candidate = x - xx*(y-x)/(yy-xx)
-                            tie |= a < candidate < b
+                            if a < candidate < b:
+                                probes.add(candidate)
+                                tie = True
                     r = got["factors"][0]["phases"][phase][key]
                     self.assertEqual([Q(d["dwell_delta_s"]) for d in r["bounds_s"]],
                                      [min(possibilities),max(possibilities)])
                     z = r["zero_attainability"]
                     self.assertEqual(z["status"],"ATTAINABLE" if tie else "UNATTAINABLE")
+                    pieces = [(Q(o["lower_a"]),Q(o["upper_a"]),
+                               o["lower_included"],o["upper_included"])
+                              for o in z["threshold_support"]]
+                    previous = None
+                    for lo,hi,left,right in pieces:
+                        self.assertTrue(k[0] <= lo <= hi <= k[-1])
+                        if lo == hi:
+                            self.assertTrue(left and right)
+                        if previous is not None:
+                            end, included = previous
+                            self.assertTrue(end < lo or (end==lo and not included and not left))
+                        previous = hi,right
+                        probes.update((lo,hi))
+                    anchors = sorted(probes)
+                    probes.update((a+b)/2 for a,b in zip(anchors,anchors[1:]))
+                    for h in probes:
+                        reported = any((lo < h or (left and h == lo)) and
+                                       (h < hi or (right and h == hi))
+                                       for lo,hi,left,right in pieces)
+                        self.assertEqual(reported,diff(h)==0)
                     if tie:
                         h = Q(z["threshold_a"])
                         self.assertTrue(k[0] <= h <= k[-1])

@@ -236,7 +236,15 @@ def _dwell_band_delta(full, thin, band, window):
     delta = slope = Fraction(0)
     prev = min(events)
     zero = None
+    support = []
     zero_arithmetic_hold = False
+
+    def add_zero(lo, hi, left, right):
+        # Sweep order supplies disjoint pieces. Merge only when a common
+        # boundary belongs to at least one of them, not across a missing point.
+        if support and support[-1][1] == lo and (support[-1][3] or left):
+            lo, _, left, _ = support.pop()
+        support.append((lo, hi, left, right))
     for h,(ds,jump) in sorted(events.items()):
         if h > band[1]:
             break
@@ -244,21 +252,26 @@ def _dwell_band_delta(full, thin, band, window):
         delta = _bounded_linear_area(delta+slope*(h-prev))
         if band[0] < h:
             out.append((delta,h,"LEFT_LIMIT"))
-            # An open affine cell contains a root iff its endpoint values
-            # strictly straddle zero, or both are zero. The latter case
-            # already supplies the exact previous breakpoint as witness.
-            # Never treat a zero only in the left limit at h as a root.
-            if (zero is None and band[0] <= prev < h and
-                    (before < 0 < delta or delta < 0 < before)):
-                try:
-                    zero = _bounded_linear_area(prev-before/slope)
-                except ValueError:
-                    zero_arithmetic_hold = True
+            if band[0] <= prev < h:
+                # The open cell excludes the current breakpoint, whose
+                # exact value can jump away from its left limit.
+                if before == delta == 0:
+                    add_zero(prev,h,False,False)
+                elif before < 0 < delta or delta < 0 < before:
+                    try:
+                        root = _bounded_linear_area(prev-before/slope)
+                        add_zero(root,root,True,True)
+                        if zero is None:
+                            zero = root
+                    except ValueError:
+                        zero_arithmetic_hold = True
         delta = _bounded_linear_area(delta+jump)
         if band[0] <= h:
             out.append((delta,h,"EXACT"))
-            if zero is None and delta == 0:
-                zero = h
+            if delta == 0:
+                add_zero(h,h,True,True)
+                if zero is None:
+                    zero = h
         slope = _bounded_linear_area(slope+ds)
         prev = h
     lower = min(out,key=lambda p:(p[0],p[2]!="EXACT",p[1]))
@@ -268,7 +281,11 @@ def _dwell_band_delta(full, thin, band, window):
     status = ("ATTAINABLE" if zero is not None else
               "UNASSESSED_EXACT_ARITHMETIC_LIMIT" if zero_arithmetic_hold else
               "UNATTAINABLE")
-    return bounds, {"status":status, "threshold_a":str(zero) if zero is not None else None}
+    pieces = None if zero_arithmetic_hold else [
+        {"lower_a":str(lo), "upper_a":str(hi), "lower_included":left, "upper_included":right}
+        for lo,hi,left,right in support]
+    return bounds, {"status":status, "threshold_a":str(zero) if zero is not None else None,
+                    "threshold_support":pieces}
 
 
 def _strict_threshold_episodes(rows, threshold):
