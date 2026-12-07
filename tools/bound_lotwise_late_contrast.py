@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Audit equal-lot and all-lot late-success contrasts for a frozen roster.
+
+Each cell has two preassigned, defined binary outcomes under A and B; null
+means that *original* outcome was not observed. Never encode a replacement
+retry as the primary. Without additional qualified constraints the support
+allows all binary completions. Keep every enrolled cell, weight lots equally
+in the main average, and report all-lot strict direction separately. Neither
+an unweighted finite roster nor independent logical completion implies
+independent sampling or generalization to new lots. Receipt assertions
+declare provenance; they cannot independently authenticate it.
+"""
+
+import argparse
+from fractions import Fraction
+import json
+from pathlib import Path
+
+try:
+    from .audit_late_stratum_success_contrast import _fields, _identity, _unique_fields
+except ImportError:
+    from audit_late_stratum_success_contrast import _fields, _identity, _unique_fields
+
+
+MAX_BYTES = 1_000_000
+MAX_LOTS = 128
+MAX_CELLS = 4096
+
+
+def _id(raw):
+    value = _identity(raw)
+    if value != value.strip() or not value.isprintable():
+        raise ValueError("noncanonical identity")
+    return value
+
+
+def _binary(x):
+    if x is not None and (type(x) is not int or x not in (0, 1)):
+        raise ValueError("primary outcomes must be 0, 1, or null")
+    return x
+
+
+def _direction(lo, hi):
+    if lo > 0:
+        return "A_GREATER"
+    if hi < 0:
+        return "B_GREATER"
+    if lo == hi == 0:
+        return "TIE"
+    return None
+
+
+def _bounds(lo, hi):
+    return [str(lo), str(hi)]
+
+
+def audit(data):
+    _fields(data, ("roster_id", "endpoint_scope_id", "a_condition_id",
+                   "b_condition_id", "frozen_disjoint_exhaustive_lots",
+                   "primary_outcomes_defined_binary", "lots"))
+    scopes = {k: _id(data[k]) for k in ("roster_id", "endpoint_scope_id",
+                                      "a_condition_id", "b_condition_id")}
+    if scopes["a_condition_id"] == scopes["b_condition_id"]:
+        raise ValueError("A and B conditions must differ")
+    if data["frozen_disjoint_exhaustive_lots"] is not True:
+        raise ValueError("require frozen, disjoint, exhaustive lot membership")
+    if data["primary_outcomes_defined_binary"] is not True:
+        raise ValueError("require defined binary primary outcomes")
+    lots = data["lots"]
+    if type(lots) is not list or not 1 <= len(lots) <= MAX_LOTS:
+        raise ValueError("invalid number of enrolled lots")
+    lot_ids, cell_ids = set(), set()
+    summaries, lower_witness, upper_witness = [], [], []
+    intervals = []
+    low_total = high_total = 0
+    for lot in lots:
+        _fields(lot, ("lot_id", "cells"))
+        lid = _id(lot["lot_id"])
+        if lid in lot_ids:
+            raise ValueError("duplicate lot identity")
+        lot_ids.add(lid)
+        cells = lot["cells"]
+        if type(cells) is not list or not 1 <= len(cells) <= MAX_CELLS-len(cell_ids):
+            raise ValueError("invalid enrolled cell count")
+        lo_sum = hi_sum = missing = 0
+        for cell in cells:
+            _fields(cell, ("cell_id", "a_primary", "b_primary"))
+            cid = _id(cell["cell_id"])
+            if cid in cell_ids:
+                raise ValueError("duplicate physical cell identity")
+            cell_ids.add(cid)
+            a, b = _binary(cell["a_primary"]), _binary(cell["b_primary"])
+            lo_a, hi_a = (0, 1) if a is None else (a, a)
+            lo_b, hi_b = (0, 1) if b is None else (b, b)
+            lo_sum += lo_a-hi_b
+            hi_sum += hi_a-lo_b
+            # Only assignments absent from the receipt appear in witnesses.
+            for arm, value, low, high in (("A", a, lo_a, hi_a), ("B", b, hi_b, lo_b)):
+                if value is None:
+                    missing += 1
+                    lower_witness.append(dict(cell_id=cid, arm=arm, value=low))
+                    upper_witness.append(dict(cell_id=cid, arm=arm, value=high))
+        lo, hi = Fraction(lo_sum, len(cells)), Fraction(hi_sum, len(cells))
+        intervals.append((lo, hi))
+        summaries.append(dict(lot_id=lid, enrolled_cells=len(cells),
+                              missing_primary_outcomes=missing, bounds=_bounds(lo, hi),
+                              direction=_direction(lo, hi)))
+        low_total += lo_sum
+        high_total += hi_sum
+
+    lows, highs = zip(*intervals)
+    equal_lo, equal_hi = sum(lows)/len(lots), sum(highs)/len(lots)
+    n = len(cell_ids)
+    pooled_lo, pooled_hi = Fraction(low_total, n), Fraction(high_total, n)
+    # All adverse (favorable) assignments attain every lower (upper) lot
+    # bound simultaneously, including the earliest limiting lot.
+    uniform = ("A_GREATER" if min(lows) > 0 else
+               "B_GREATER" if max(highs) < 0 else None)
+    return dict(
+        **scopes, enrolled_cells=n, lot_results=summaries,
+        equal_lot=dict(bounds=_bounds(equal_lo, equal_hi),
+                       direction=_direction(equal_lo, equal_hi)),
+        pooled_cell=dict(bounds=_bounds(pooled_lo, pooled_hi),
+                         direction=_direction(pooled_lo, pooled_hi)),
+        all_lots=dict(strict_direction=uniform,
+                      all_a_greater_possible=min(highs) > 0,
+                      all_b_greater_possible=max(lows) < 0,
+                      minimum_lot_bounds=_bounds(min(lows), min(highs)),
+                      maximum_lot_bounds=_bounds(max(lows), max(highs))),
+        endpoint_witnesses=dict(lower=lower_witness, upper=upper_witness),
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("receipt", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        with args.receipt.open("rb") as stream:
+            payload = stream.read(MAX_BYTES+1)
+        if len(payload) > MAX_BYTES:
+            raise ValueError("receipt exceeds byte limit")
+        data = json.loads(payload, object_pairs_hook=_unique_fields)
+        result = audit(data)
+    except (OSError, ValueError, RecursionError) as exc:
+        parser.exit(2, f"receipt rejected: {exc}\n")
+    print(json.dumps(result, indent=2, ensure_ascii=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

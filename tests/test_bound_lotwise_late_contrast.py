@@ -1,0 +1,134 @@
+from copy import deepcopy
+from fractions import Fraction
+from itertools import product
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools.bound_lotwise_late_contrast import audit
+
+
+def receipt(*lots):
+    return dict(
+        roster_id="roster-v1", endpoint_scope_id="fixed-100ks",
+        a_condition_id="condition-A", b_condition_id="condition-B",
+        frozen_disjoint_exhaustive_lots=True, primary_outcomes_defined_binary=True,
+        lots=[
+            dict(lot_id=f"lot-{i}", cells=[
+                dict(cell_id=f"cell-{i}-{j}", a_primary=a, b_primary=b)
+                for j, (a, b) in enumerate(lot)
+            ]) for i, lot in enumerate(lots)
+        ],
+    )
+
+
+def literal(rows, assignment):
+    numbers = iter(assignment)
+    terms = [
+        [tuple(next(numbers) if outcome is None else outcome for outcome in cell)
+         for cell in lot] for lot in rows
+    ]
+    sums = [sum(a-b for a,b in lot) for lot in terms]
+    lots = [Fraction(s,len(lot)) for s,lot in zip(sums,terms)]
+    return (sum(lots)/len(lots), Fraction(sum(sums),sum(map(len,terms))),
+            min(lots), max(lots))
+
+
+class LotwiseContrastTest(unittest.TestCase):
+    def test_pooled_can_reverse_equal_lot(self):
+        r = audit(receipt([(1,0)], [(0,1),(0,1),(1,1)]))
+        self.assertEqual(r["equal_lot"], {"bounds": ["1/6"]*2, "direction": "A_GREATER"})
+        self.assertEqual(r["pooled_cell"], {"bounds": ["-1/4"]*2, "direction": "B_GREATER"})
+        self.assertEqual(r["all_lots"], {
+            "strict_direction":None, "all_a_greater_possible":False,
+            "all_b_greater_possible":False, "minimum_lot_bounds":["-2/3"]*2,
+            "maximum_lot_bounds":["1"]*2,
+        })
+
+    def test_one_lot_and_no_primary_substitution(self):
+        r = audit(receipt([(None,0),(1,1)]))
+        self.assertEqual(r["enrolled_cells"], 2)
+        self.assertEqual(r["lot_results"][0]["missing_primary_outcomes"], 1)
+        self.assertEqual(r["equal_lot"], r["pooled_cell"])
+        self.assertEqual(r["equal_lot"], {"bounds": ["0","1/2"], "direction": None})
+        self.assertIsNone(r["all_lots"]["strict_direction"])
+        self.assertTrue(r["all_lots"]["all_a_greater_possible"])
+
+    def test_equal_lot_direction_is_not_uniform(self):
+        r = audit(receipt([(1,0)], [(None,0),(1,None)]))
+        self.assertEqual(r["equal_lot"]["direction"], "A_GREATER")
+        self.assertIsNone(r["all_lots"]["strict_direction"])
+
+    def test_strict_uniform_b_and_exact_tie(self):
+        r = audit(receipt([(0,1),(0,None)], [(0,1)]))
+        self.assertEqual(r["all_lots"]["strict_direction"], "B_GREATER")
+        r = audit(receipt([(0,0),(1,1)]))
+        self.assertEqual(r["equal_lot"]["direction"], "TIE")
+        self.assertIsNone(r["all_lots"]["strict_direction"])
+
+    def test_frozen_scope_and_unique_identity(self):
+        bad = [
+            {"frozen_disjoint_exhaustive_lots": 1},
+            {"primary_outcomes_defined_binary": False},
+            {"a_condition_id":"condition-B"},
+            {"roster_id":" roster-v1"},
+            {"lots":[]},
+            {"x":True},
+        ]
+        for updates in bad:
+            with self.subTest(updates=updates), self.assertRaises(ValueError):
+                audit({**receipt([(1,0)]), **updates})
+        original = receipt([(1,0)], [(None,0)])
+        for parent, index, patch in (
+            ("cell",1,{"cell_id":"cell-0-0"}),
+            ("cell",1,{"a_primary":True}),
+            ("cell",1,{"a_primary":-1}),
+            ("cell",1,{"retry":1}),
+            ("lot",1,{"lot_id":"lot-0"}),
+            ("lot",1,{"cells":[]}),
+        ):
+            r = deepcopy(original)
+            entry = r["lots"][index]
+            if parent == "cell":
+                entry = entry["cells"][0]
+            entry.update(patch)
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                audit(r)
+
+    def test_all_729_receipts_against_literal_completions(self):
+        for vals in product((0,1,None), repeat=6):
+            cells = tuple(zip(vals[::2],vals[1::2]))
+            rows = (cells[:1],cells[1:])
+            r = audit(receipt(*rows))
+            truth = [literal(rows, world) for world in product((0,1), repeat=vals.count(None))]
+            metrics = (
+                r["equal_lot"]["bounds"], r["pooled_cell"]["bounds"],
+                r["all_lots"]["minimum_lot_bounds"], r["all_lots"]["maximum_lot_bounds"],
+            )
+            for bounds, column in zip(metrics, zip(*truth)):
+                self.assertEqual(tuple(map(Fraction,bounds)), (min(column), max(column)))
+            self.assertEqual(r["all_lots"]["all_a_greater_possible"], any(w[2]>0 for w in truth))
+            self.assertEqual(r["all_lots"]["all_b_greater_possible"], any(w[3]<0 for w in truth))
+            expected = ("A_GREATER" if all(w[2]>0 for w in truth) else
+                        "B_GREATER" if all(w[3]<0 for w in truth) else None)
+            self.assertEqual(r["all_lots"]["strict_direction"], expected)
+            expected_ids = [(f"cell-{i}-{j}", arm)
+                            for i, lot in enumerate(rows) for j, cell in enumerate(lot)
+                            for arm, value in zip(("A","B"), cell) if value is None]
+            for key, fn, idx in (("lower",min,0),("upper",max,1)):
+                witness = r["endpoint_witnesses"][key]
+                self.assertEqual([(w["cell_id"],w["arm"]) for w in witness],expected_ids)
+                got = literal(rows,[w["value"] for w in witness])
+                self.assertEqual(got,tuple(Fraction(b[idx]) for b in metrics))
+
+    def test_cli_duplicate_key_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp)/"r.json"
+            file.write_text('{"roster_id":"scope-1","roster_id":"scope-2"}')
+            script = Path(__file__).resolve().parents[1]/"tools"/"bound_lotwise_late_contrast.py"
+            p = subprocess.run([sys.executable,str(script),str(file)], capture_output=True)
+            self.assertEqual(p.returncode, 2)
+            self.assertEqual(p.stdout, b"")
+            self.assertIn(b"duplicate JSON field",p.stderr)
