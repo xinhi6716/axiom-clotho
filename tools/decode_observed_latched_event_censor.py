@@ -14,6 +14,10 @@ flag needs its own captured aperture wholly inside the planned aperture on
 that origin. A plan may additionally require a designated observed clear
 latch at exactly elapsed zero. With that requirement, a missing or already
 positive baseline cannot establish the start of a new latched episode.
+When other timing receipts are quarantined, a separate qualified-subset
+diagnostic preserves compatible observed bounds without upgrading HOLD or
+assigning a primary censoring label. A qualified reversal leaves no such
+bound; an unqualified mandatory origin blocks even the subset diagnostic.
 These checks do not validate clock calibration, latch reset, or authenticity.
 """
 import argparse
@@ -167,6 +171,23 @@ def decode(plan, receipt):
             return result
     if timing_reasons:
         result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
+        # All names used here were selected above *after* filtering by timing
+        # and the mandatory-origin gate. Do not expose a bracket if those
+        # same qualified reads already contradict a monotone latch.
+        subset = {
+            "status": ("CONTRADICTION" if contradiction is not None else
+                       "OBSERVED_BOUNDS" if last_negative or first_positive else
+                       "NO_QUALIFIED_OBSERVED_FLAGS"),
+            "quarantined_read_ids": [rid for rid in apertures if rid in timing_reasons],
+            "lower_exclusive_s": None,
+            "upper_inclusive_s": None,
+        }
+        if contradiction is None:
+            if last_negative is not None:
+                subset["lower_exclusive_s"] = str(captured[last_negative][0])
+            if first_positive is not None:
+                subset["upper_inclusive_s"] = str(captured[first_positive][1])
+        result["qualified_subset_diagnostic"] = subset
         return result
     if contradiction is not None:
         result.update(state="CONTRADICTION", reason="POSITIVE_FOLLOWED_BY_NEGATIVE")

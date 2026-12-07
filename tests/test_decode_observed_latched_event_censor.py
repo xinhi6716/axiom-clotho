@@ -172,6 +172,53 @@ class LatchedEvent(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode(p, r)
 
+    def test_timing_quarantine_retains_exact_qualified_subset_not_a_primary_label(self):
+        order = ("a", "b", "c", "d")
+        times = dict(zip(order, (2, 4, 6, 8), strict=True))
+        for flags in itertools.product((False, True, None), repeat=4):
+            for mask in range(1, 16):
+                p, r = self.timed(plan(tuple((k, (t, t)) for k, t in times.items())),
+                                  receipt(**dict(zip(order, flags, strict=True))),
+                                  {k: [t, t] for k, t in times.items()})
+                p["administrative_end_s"] = 5  # Deliberately cuts through some bounds.
+                quarantined = [k for i, k in enumerate(order) if mask & (1 << i)]
+                good = {times[k]: flag for k, flag in zip(order, flags, strict=True)
+                        if k not in quarantined and flag is not None}
+                for row in r["rows"]:
+                    if row["read_id"] in quarantined:
+                        row["elapsed_origin_id"] = "other-origin"
+                r["rows"].reverse()
+                report = decode(p, r)
+                fits = [e for e in range(10)
+                        if all((e <= t) == flag for t, flag in good.items())]
+                lo = (str(min(fits) - 1) if fits and False in good.values() else None)
+                hi = (str(max(fits)) if fits and True in good.values() else None)
+                status = ("CONTRADICTION" if not fits else "OBSERVED_BOUNDS" if good
+                          else "NO_QUALIFIED_OBSERVED_FLAGS")
+                self.assertEqual(report["qualified_subset_diagnostic"], {
+                    "status": status, "quarantined_read_ids": quarantined,
+                    "lower_exclusive_s": lo, "upper_inclusive_s": hi})
+                self.assertEqual((report["status"], report["state"]), ("HOLD", "UNRESOLVED"))
+                for key in ("lower_exclusive_s", "upper_inclusive_s",
+                            "observed_lower_exclusive_s", "observed_upper_inclusive_s"):
+                    self.assertIsNone(report[key])
+
+    def test_quarantined_bounds_do_not_bypass_mandatory_clear_origin(self):
+        for flag in (None, True, False):
+            p, r = self.timed(plan((("origin", (0, 0)), ("middle", (1, 1)), ("end", (2, 2)))),
+                              receipt(origin=flag, middle=False, end=True),
+                              {"origin": [0, 0], "middle": None, "end": [2, 2]})
+            p["required_clear_origin_read_id"] = "origin"
+            got = decode(p, r)
+            if flag is False:
+                self.assertEqual(got["qualified_subset_diagnostic"], {
+                    "status": "OBSERVED_BOUNDS", "quarantined_read_ids": ["middle"],
+                    "lower_exclusive_s": "0", "upper_inclusive_s": "2"})
+                r["rows"][0]["elapsed_origin_id"] = "wrong-origin"
+                self.assertNotIn("qualified_subset_diagnostic", decode(p, r))
+            else:
+                self.assertNotIn("qualified_subset_diagnostic", got)
+
     def test_exact_point_read_report_agrees_with_enumerated_latent_event_times(self):
         from fractions import Fraction as F
         possible_times = tuple(F(x, 100) for x in range(131))
