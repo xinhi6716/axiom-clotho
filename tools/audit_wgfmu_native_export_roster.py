@@ -39,6 +39,13 @@ that exact capacity SHA and lists sorted, disjoint, half-open unavailable
 ranges in the same explicit native ordinal units. Planned ranges cannot
 cross holes. Observed ordinals inside holes are flagged, never remapped or
 counted as repaired evidence. Qualify these exclusions independently.
+
+With a pinned map, per-space expected coverage counts only independently
+mapped, exact, unique ledger rows. Duplicate local claims and competing
+mapped claims at one ordinal cannot represent an expected slot. Missing
+coverage is reported as compact half-open runs. A capacity without an
+explicit holes artifact is only a declared span, not an available-slot
+denominator. This report does not attest measured/acquired samples.
 """
 import argparse
 from bisect import bisect_left
@@ -244,6 +251,72 @@ def _axis_holes(raw, capacity_sha, capacities, aliases, expected):
     return holes
 
 
+def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
+    planned = defaultdict(list)
+    for (channel, _), (mode, count, start) in expected.items():
+        planned[aliases[(channel, mode)]].append((start, start + count))
+
+    represented = defaultdict(list)
+    for (axis, ordinal), claims in by_axis_index.items():
+        # Even if one claim has the expected ordinal, do not attribute it
+        # when a different channel, event, mode or point claims it too.
+        if len(claims) != 1:
+            continue
+        channel, event, mode, point = claims[0]
+        spec = expected.get((channel, event))
+        if spec is None:
+            continue
+        wanted_mode, count, start = spec
+        if (mode == wanted_mode and point < count and ordinal == start + point
+                and observed[(channel, event, mode)][point] == 1):
+            represented[axis].append(ordinal)
+
+    result = []
+    for axis, intervals in sorted(planned.items()):
+        # Ranges have already been qualified as sorted-compatible/disjoint,
+        # inside capacity and outside any pinned holes. No expansion needed.
+        ordinals = sorted(represented[axis])
+        planned_count = sum(stop - start for start, stop in intervals)
+        gaps, j = [], 0
+
+        def add_gap(start, stop):
+            if start == stop:
+                return
+            if gaps and gaps[-1][1] == start:
+                gaps[-1][1] = stop
+            else:
+                gaps.append([start, stop])
+
+        for start, stop in sorted(intervals):
+            cursor = start
+            while j < len(ordinals) and ordinals[j] < stop:
+                ordinal = ordinals[j]
+                add_gap(cursor, ordinal)
+                cursor, j = ordinal + 1, j + 1
+            add_gap(cursor, stop)
+
+        capacity_span = None
+        availability = None
+        outside_plan = None
+        if capacities is not None:
+            start, stop = capacities[axis]
+            capacity_span = stop - start
+        if holes is not None:
+            availability = capacity_span - sum(stop - start for start, stop in holes[axis])
+            outside_plan = availability - planned_count
+        result.append({
+            "ordinal_space_id": axis,
+            "expected_ordinal_count": planned_count,
+            "uniquely_represented_expected_ordinal_count": len(ordinals),
+            "unrepresented_expected_ordinal_count": planned_count - len(ordinals),
+            "unrepresented_expected_ordinal_ranges": gaps,
+            "declared_capacity_span": capacity_span,
+            "available_in_declared_capacity_after_pinned_holes": availability,
+            "available_outside_frozen_plan_after_pinned_holes": outside_plan,
+        })
+    return result
+
+
 def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
           require_native_axis=False, native_axis_map=None, expected_native_axis_map_sha256=None,
           native_axis_capacity=None, expected_native_axis_capacity_sha256=None,
@@ -341,10 +414,14 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
                 blocked.append([axis, index, *hole, sorted(rows)])
         issues["native_ordinals_in_unavailable_ranges"] = blocked
         scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_CAPACITY_AND_HOLES_ONLY"
+    coverage = {}
+    if aliases is not None:
+        coverage["declared_ordinal_space_coverage"] = _coverage(
+            expected, observed, aliases, capacities, holes, by_axis_index)
     return {"status": "HOLD" if any(issues.values()) else "PASS",
             "scope": scope,
             "expected_rows": sum(count for _, count, _ in expected.values()),
-            "observed_rows": total_rows, **issues}
+            "observed_rows": total_rows, **issues, **coverage}
 
 
 def _read(path):

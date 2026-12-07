@@ -430,3 +430,74 @@ class TestNativeExportRoster(unittest.TestCase):
             held = subprocess.run(cmd,capture_output=True,text=True)
             self.assertEqual(held.returncode,2)
             self.assertRegex(json.loads(held.stdout)["reason"],"native-axis holes SHA-256")
+
+    def test_ordinal_coverage_agrees_with_literal_claim_multisets(self):
+        roster, mapping, _ = self.capacity_fixture(11, 15)
+        cap, holes = self.hole_artifacts(mapping, [[10,11], [12,14], [17,18]])
+        rows = [
+            ("A",0,"RAW",0,11),         # correct, expected at 11
+            ("B",0,"AVERAGED",0,15),    # correct, expected at 15
+            ("B",0,"AVERAGED",1,16),    # correct, expected at 16
+            ("A",0,"RAW",0,15),         # conflicts locally with A and on-axis with B
+            ("B",0,"AVERAGED",1,10),    # conflicting local point in unavailable hole
+            ("B",9,"AVERAGED",0,11),    # unexpected event competing at 11
+            ("B",0,"RAW",1,16),         # unmapped mode can never supply coverage
+        ]
+        correct = dict(zip((11,15,16), rows[:3]))
+        allowed = {(r[0],r[2]) for r in rows[:3]}
+        for counts in product(range(3), repeat=len(rows)):
+            ledger_rows = [r for r,n in zip(rows,counts) for _ in range(n)]
+            raw = (HEADER.rstrip()+",native_point_index\n"+
+                   "".join(",".join(map(str,row))+"\n" for row in reversed(ledger_rows))).encode()
+            got = self.check_holes(roster, mapping, cap, holes, raw)
+            represented = set()
+            for ordinal, row in correct.items():
+                matching_point = [candidate for candidate in ledger_rows if candidate[:4] == row[:4]]
+                matching_ordinal = [candidate for candidate in ledger_rows
+                                    if (candidate[0],candidate[2]) in allowed and candidate[4] == ordinal]
+                if matching_point == matching_ordinal == [row]:
+                    represented.add(ordinal)
+            result, = got["declared_ordinal_space_coverage"]
+            missing = set(correct) - represented
+            actual = {i for start,stop in result["unrepresented_expected_ordinal_ranges"]
+                      for i in range(start,stop)}
+            self.assertEqual((got["observed_rows"], actual), (len(ledger_rows), missing))
+            self.assertEqual(result, {
+                "ordinal_space_id": "same", "expected_ordinal_count": 3,
+                "uniquely_represented_expected_ordinal_count": len(represented),
+                "unrepresented_expected_ordinal_count": len(missing),
+                "unrepresented_expected_ordinal_ranges":
+                    [[i, j] for i,j in ((11,12), (15,17)) if set(range(i,j)) <= missing] +
+                    ([] if {15,16} <= missing else [[i,i+1] for i in (15,16) if i in missing]),
+                "declared_capacity_span": 8,
+                "available_in_declared_capacity_after_pinned_holes": 4,
+                "available_outside_frozen_plan_after_pinned_holes": 1,
+            })
+
+    def test_coverage_preserves_distinct_spaces_and_does_not_expand_large_capacity(self):
+        roster, common, _ = self.capacity_fixture(9_999_999_997, 9_999_999_997)
+        mapping = json.loads(common)
+        mapping["axes"][0]["ordinal_space_id"] = "other"
+        mapping = json.dumps(mapping).encode()
+        capacity = json.dumps({
+            "native_axis_map_sha256": pin(mapping), "unit": "NATIVE_POINT_ORDINAL",
+            "spaces": [{"ordinal_space_id": name, "first_native_index": 0,
+                        "end_native_index_exclusive": 10_000_000_000}
+                       for name in ("same", "other")],
+        }).encode()
+        rows = (HEADER.rstrip()+",native_point_index\nA,0,RAW,0,9999999997\n").encode()
+        result = audit(rows, pin(rows), roster, pin(roster),
+                       native_axis_map=mapping, expected_native_axis_map_sha256=pin(mapping),
+                       native_axis_capacity=capacity,
+                       expected_native_axis_capacity_sha256=pin(capacity))
+        self.assertEqual(result["status"],"HOLD")
+        other,same = result["declared_ordinal_space_coverage"]
+        self.assertEqual((other["ordinal_space_id"],other["uniquely_represented_expected_ordinal_count"],
+                          same["ordinal_space_id"],same["uniquely_represented_expected_ordinal_count"]),
+                         ("other",1,"same",0))
+        self.assertEqual(same["unrepresented_expected_ordinal_ranges"],[[9_999_999_997,9_999_999_999]])
+        for item in (other,same):
+            self.assertEqual(item["declared_capacity_span"],10_000_000_000)
+            self.assertIsNone(item["available_in_declared_capacity_after_pinned_holes"])
+            self.assertIsNone(item["available_outside_frozen_plan_after_pinned_holes"])
+        self.assertNotIn("declared_ordinal_space_coverage", check(rows,roster))
