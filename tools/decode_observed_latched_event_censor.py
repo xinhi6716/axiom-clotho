@@ -26,7 +26,12 @@ Optional one-read removal sensitivity retains the required clear-origin read
 and reports which horizon categories could be added by omitting one other
 qualified acquisition. It does not repair contradictory or unqualified
 evidence, change the primary censoring result, or designate a bad read.
-These checks do not validate clock calibration, latch reset, or authenticity.
+Optional secondary horizons partition the very same feasible event time
+into ordered joint category patterns. They never multiply marginal choices
+into possibilities requiring separate events. A rejected primary evidence
+chain cannot furnish this diagnostic, and an administratively unresolved
+label stays unresolved. These checks do not validate clock calibration,
+latch reset, or authenticity.
 """
 import argparse
 import json
@@ -38,6 +43,7 @@ else:
     from evaluate_curve_population_contrast import _id, _keys, _num, _pinned
 
 MAX_READS = 4096
+MAX_SECONDARY_HORIZONS = 32
 HORIZON_CATEGORIES = ("BEFORE_END", "AT_END", "AFTER_END", "NO_EVENT_EVER")
 
 
@@ -54,6 +60,29 @@ def _horizon_event_possibilities(horizon, lower, upper):
         ("AFTER_END", could_follow),
         ("NO_EVENT_EVER", upper is None),
     ) if possible]
+
+
+def _joint_horizon_diagnostic(horizons, status, lower=None, upper=None):
+    patterns = None
+    if status == "JOINT_SUPPORT":
+        patterns = []
+        count = len(horizons)
+        # Finite atoms occur in time order: the gap before each landmark,
+        # the exact landmark, then the remaining tail. The first gap starts
+        # at the elapsed origin inclusively; all landmarks are positive.
+        for i, t in enumerate(horizons):
+            gap_has_event = ((lower is None or lower < t)
+                             and (i == 0 or upper is None or upper > horizons[i-1]))
+            if gap_has_event:
+                patterns.append(["AFTER_END"]*i + ["BEFORE_END"]*(count-i))
+            if (lower is None or lower < t) and (upper is None or upper >= t):
+                patterns.append(["AFTER_END"]*i + ["AT_END"] + ["BEFORE_END"]*(count-i-1))
+        if upper is None or upper > horizons[-1]:
+            patterns.append(["AFTER_END"]*count)
+        if upper is None:
+            patterns.append(["NO_EVENT_EVER"]*count)
+    return {"status": status, "horizons_s": [str(t) for t in horizons],
+            "feasible_patterns": patterns}
 
 
 def _removal_hold(status):
@@ -102,8 +131,10 @@ def decode(plan, receipt):
     baseline_key = ("required_clear_origin_read_id",) if has_baseline else ()
     sensitivity = type(plan) is dict and "audit_one_qualified_read_removal" in plan
     sensitivity_key = ("audit_one_qualified_read_removal",) if sensitivity else ()
+    has_secondary = type(plan) is dict and "secondary_horizons_s" in plan
+    secondary_key = ("secondary_horizons_s",) if has_secondary else ()
     _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key, *baseline_key,
-                 *sensitivity_key))
+                 *sensitivity_key, *secondary_key))
     if sensitivity and (plan["audit_one_qualified_read_removal"] is not True or not has_baseline):
         raise ValueError("one-read removal audit requires true and a required clear origin")
     _keys(receipt, ("arm", "rows", *binding_key))
@@ -128,6 +159,16 @@ def decode(plan, receipt):
     horizon = _num(plan["administrative_end_s"])
     if horizon <= 0:
         raise ValueError("administrative horizon must be positive")
+    horizons = None
+    if has_secondary:
+        other = plan["secondary_horizons_s"]
+        if type(other) is not list or not 1 <= len(other) <= MAX_SECONDARY_HORIZONS:
+            raise ValueError("expected a nonempty bounded list of secondary horizons")
+        secondary = list(map(_num, other))
+        if (secondary[0] <= 0 or horizon in secondary
+                or any(a >= b for a, b in zip(secondary, secondary[1:]))):
+            raise ValueError("secondary horizons must be positive, strictly ordered and distinct from the primary")
+        horizons = sorted([horizon, *secondary])
     readings = plan["reads"]
     if type(readings) is not list or not 1 <= len(readings) <= MAX_READS:
         raise ValueError("expected a nonempty bounded read roster")
@@ -239,6 +280,9 @@ def decode(plan, receipt):
             if sensitivity:
                 result["one_qualified_read_removal_diagnostic"] = _removal_hold(
                     "HOLD_UNQUALIFIED_BASELINE")
+            if has_secondary:
+                result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
+                    horizons, "HOLD_UNQUALIFIED_BASELINE")
             return result
     if timing_reasons:
         result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
@@ -267,12 +311,18 @@ def decode(plan, receipt):
         if sensitivity:
             result["one_qualified_read_removal_diagnostic"] = _removal_hold(
                 "HOLD_UNQUALIFIED_TIMING")
+        if has_secondary:
+            result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
+                horizons, "HOLD_UNQUALIFIED_TIMING")
         return result
     if contradiction is not None:
         result.update(state="CONTRADICTION", reason="POSITIVE_FOLLOWED_BY_NEGATIVE")
         if sensitivity:
             result["one_qualified_read_removal_diagnostic"] = _removal_hold(
                 "HOLD_CONTRADICTION")
+        if has_secondary:
+            result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
+                horizons, "HOLD_CONTRADICTION")
         return result
 
     used_apertures = captured if timed else apertures
@@ -282,6 +332,9 @@ def decode(plan, receipt):
     if sensitivity:
         result["one_qualified_read_removal_diagnostic"] = _one_read_sensitivity(
             horizon, apertures, flags, captured, baseline, result["horizon_event_possibilities"])
+    if has_secondary:
+        result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
+            horizons, "JOINT_SUPPORT", lower, upper)
     if lower is not None:
         result["observed_lower_exclusive_s"] = str(lower)
     if upper is not None:

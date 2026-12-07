@@ -25,6 +25,67 @@ def receipt(**rows):
 
 
 class LatchedEvent(unittest.TestCase):
+    def test_joint_horizons_match_literal_single_event_worlds(self):
+        for windows in (((0, 0), (1, 1), (2, 2), (3, 3)),
+                        ((0, "1/3"), ("1/2", "3/4"), ("3/2", 2), (3, 4))):
+            ids = ("a", "b", "c", "late")
+            original = plan(tuple(zip(ids, windows)))
+            for secondaries in (["1/2", 2], [2, 3], ["1/2", 2, 3], [2]):
+                frozen = dict(original, secondary_horizons_s=secondaries)
+                horizons = sorted(map(Fraction, [1, *secondaries]))
+                landmarks = sorted({*horizons, *(Fraction(t) for w in windows for t in w)})
+                atoms = sorted({*landmarks, *( (a+b)/2 for a,b in zip(landmarks,landmarks[1:]) ),
+                               landmarks[-1]+1})
+                for flags in itertools.product((True,False,None), repeat=4):
+                    r = receipt(**dict(zip(ids, flags)))
+                    got = decode(frozen, r)
+                    joint = got.pop("joint_horizon_event_diagnostic")
+                    self.assertEqual(got, decode(original,r))
+                    self.assertEqual(joint["horizons_s"], list(map(str,horizons)))
+                    if got["state"] == "CONTRADICTION":
+                        self.assertEqual((joint["status"],joint["feasible_patterns"]),
+                                         ("HOLD_CONTRADICTION",None))
+                        continue
+                    expected = []
+                    for t in atoms:
+                        if all(flag is None or (t<=Fraction(hi) if flag else t>Fraction(lo))
+                               for flag,(lo,hi) in zip(flags,windows)):
+                            labels = ["BEFORE_END" if t<h else "AT_END" if t==h else "AFTER_END"
+                                      for h in horizons]
+                            if labels not in expected:
+                                expected.append(labels)
+                    if True not in flags:
+                        expected.append(["NO_EVENT_EVER"]*len(horizons))
+                    self.assertEqual(joint["status"],"JOINT_SUPPORT")
+                    self.assertEqual(joint["feasible_patterns"],expected)
+
+    def test_joint_horizons_qualification_and_validation(self):
+        p = plan((("clear",(0,0)),("late",(2,2))))
+        binding = dict(program_episode_id="prog",capture_source_id="orig",elapsed_origin_id="clock")
+        p.update(acquisition_binding=binding,required_clear_origin_read_id="clear",
+                 secondary_horizons_s=["1/2",2])
+        for row in p["reads"]:
+            row["acquisition_id"] = row["read_id"]
+        r = dict(receipt(clear=False,late=True),acquisition_binding=binding)
+        for row,t in zip(r["rows"],(0,2)):
+            row.update(acquisition_id=row["read_id"],elapsed_origin_id="clock",
+                       captured_aperture_s=[t,t])
+        out = decode(p,r)
+        self.assertEqual(out["status"], "HOLD")
+        self.assertIn(["AFTER_END","AFTER_END","AT_END"],
+                      out["joint_horizon_event_diagnostic"]["feasible_patterns"])
+        for t, status in (("clear","HOLD_UNQUALIFIED_BASELINE"),
+                          ("late","HOLD_UNQUALIFIED_TIMING")):
+            broken = deepcopy(r)
+            next(row for row in broken["rows"] if row["read_id"] == t)["elapsed_origin_id"] = "other"
+            out = decode(p,broken)
+            self.assertEqual(out["status"],"HOLD")
+            self.assertEqual(out["joint_horizon_event_diagnostic"]["status"],status)
+            self.assertIsNone(out["joint_horizon_event_diagnostic"]["feasible_patterns"])
+        for bad in ([],None,[0],[1],["1/2","2/4"],[3,2],[True],list(range(2,35))):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                decode(dict(p,secondary_horizons_s=bad),r)
+
     def test_left_and_interval_use_conservative_aperture_edges(self):
         left = decode(plan(), receipt(b=True))
         self.assertEqual((left["state"], left["lower_exclusive_s"],
