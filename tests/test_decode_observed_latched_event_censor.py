@@ -1,3 +1,4 @@
+from fractions import Fraction
 from hashlib import sha256
 from copy import deepcopy
 import itertools
@@ -340,6 +341,77 @@ class LatchedEvent(unittest.TestCase):
                 decode(invalid, r)
         with self.assertRaisesRegex(ValueError, "timed read at elapsed zero"):
             decode(dict(plan((origin, later)), required_clear_origin_read_id="reset"), receipt())
+
+    def test_remove_one_qualified_read_matches_literal_latent_event_worlds(self):
+        absent = object()
+        order = ("BEFORE_END", "AT_END", "AFTER_END", "NO_EVENT_EVER")
+        times = dict(zero=0, a=Fraction(1,4), b=Fraction(1,2),
+                     c=1, d=Fraction(3,2), e=2)
+        points = tuple((rid, (str(time), str(time))) for rid, time in times.items())
+        apertures = {rid: list(aperture) for rid, aperture in points}
+        latent = [Fraction(i,8) for i in range(18)] + [None]
+
+        def world_labels(observed):
+            out = set()
+            for event in latent:
+                if all((event is not None and event <= times[rid]) is value
+                       for rid, value in observed.items()):
+                    out.add("NO_EVENT_EVER" if event is None else "BEFORE_END" if event < 1
+                            else "AT_END" if event == 1 else "AFTER_END")
+            return out
+
+        for flags in itertools.product((True, False, None, absent), repeat=5):
+            all_rows = dict(zero=False, **{rid: flag for rid, flag in
+                            zip(tuple(times)[1:], flags, strict=True) if flag is not absent})
+            observed = {rid: v for rid, v in all_rows.items() if v is not None}
+            p, r = self.timed(plan(points), receipt(**all_rows), apertures)
+            p["required_clear_origin_read_id"] = "zero"
+            plain = decode(p,r)
+            p["audit_one_qualified_read_removal"] = True
+            actual = decode(p,r)
+            diagnostic = actual.pop("one_qualified_read_removal_diagnostic")
+            self.assertEqual(actual, plain)
+            nominal = world_labels(observed)
+            eligible = [rid for rid in observed if rid != "zero"]
+            if not nominal:
+                self.assertEqual(diagnostic["status"], "HOLD_CONTRADICTION")
+                self.assertIsNone(diagnostic["horizon_event_possibilities"])
+                continue
+            if not eligible:
+                self.assertEqual(diagnostic["status"], "HOLD_NO_ELIGIBLE_READ")
+                self.assertEqual(diagnostic["eligible_read_count"], 0)
+                self.assertIsNone(diagnostic["horizon_event_possibilities"])
+                continue
+            witnesses = {}
+            for omitted in eligible:
+                for category in world_labels({rid: v for rid, v in observed.items()
+                                              if rid != omitted}) - nominal:
+                    witnesses.setdefault(category, omitted)
+            self.assertEqual(diagnostic, {
+                "status": "WIDENED" if witnesses else "STABLE",
+                "eligible_read_count": len(eligible),
+                "horizon_event_possibilities": [k for k in order if k in nominal or k in witnesses],
+                "new_category_read_witnesses": witnesses})
+
+    def test_remove_one_opt_in_rejects_unbound_and_never_uses_quarantined_reads(self):
+        points = (("zero", (0,0)), ("hit", (1,1)), ("later", (2,2)))
+        p, r = self.timed(plan(points), receipt(zero=False,hit=True,later=True),
+                          {name:list(aperture) for name,aperture in points})
+        p.update(required_clear_origin_read_id="zero", audit_one_qualified_read_removal=True)
+        assert decode(p, r)["state"] == "INTERVAL"
+        for idx, reason in ((0, "HOLD_UNQUALIFIED_BASELINE"),
+                            (2, "HOLD_UNQUALIFIED_TIMING")):
+            bad = deepcopy(r)
+            bad["rows"][idx]["elapsed_origin_id"]="wrong-origin"
+            out=decode(p,bad)
+            self.assertEqual(out["status"],"HOLD")
+            self.assertEqual(out["one_qualified_read_removal_diagnostic"]["status"],reason)
+            self.assertIsNone(out["one_qualified_read_removal_diagnostic"]["horizon_event_possibilities"])
+        for value in (False, None, 1, "true"):
+            with self.assertRaisesRegex(ValueError,"requires true"):
+                decode(dict(p,audit_one_qualified_read_removal=value), r)
+        with self.assertRaisesRegex(ValueError,"required clear origin"):
+            decode({k:v for k,v in p.items() if k!="required_clear_origin_read_id"}, r)
 
     def test_cli_clear_origin_reports_positive_baseline_without_event_label(self):
         tool = Path(__file__).resolve().parents[1] / "tools/decode_observed_latched_event_censor.py"

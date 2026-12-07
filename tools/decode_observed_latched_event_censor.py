@@ -22,6 +22,10 @@ The feasible event-time categories separately distinguish strictly before,
 exactly at, and strictly after the horizon, and a never-occurring event.
 They describe compatible worlds, not probabilities or eventual-event
 predictions; no finite observed upper bound cannot rule out no event ever.
+Optional one-read removal sensitivity retains the required clear-origin read
+and reports which horizon categories could be added by omitting one other
+qualified acquisition. It does not repair contradictory or unqualified
+evidence, change the primary censoring result, or designate a bad read.
 These checks do not validate clock calibration, latch reset, or authenticity.
 """
 import argparse
@@ -34,6 +38,7 @@ else:
     from evaluate_curve_population_contrast import _id, _keys, _num, _pinned
 
 MAX_READS = 4096
+HORIZON_CATEGORIES = ("BEFORE_END", "AT_END", "AFTER_END", "NO_EVENT_EVER")
 
 
 def _horizon_event_possibilities(horizon, lower, upper):
@@ -51,13 +56,56 @@ def _horizon_event_possibilities(horizon, lower, upper):
     ) if possible]
 
 
+def _removal_hold(status):
+    return {"status": status, "eligible_read_count": None,
+            "horizon_event_possibilities": None, "new_category_read_witnesses": {}}
+
+
+def _one_read_sensitivity(horizon, apertures, flags, captured, baseline, nominal):
+    positives = [rid for rid in apertures if flags.get(rid) is True]
+    negatives = [rid for rid in apertures if flags.get(rid) is False]
+    count = len(positives) + len(negatives) - 1  # required clear baseline
+    if count == 0:
+        return {**_removal_hold("HOLD_NO_ELIGIBLE_READ"), "eligible_read_count": 0}
+
+    # Strictly disjoint ordered windows make only the earliest positive
+    # and latest negative influential. Deleting any other read leaves
+    # exactly the original interval. The clear origin is never deleted.
+    witnesses = {}
+    latest = negatives[-1]
+    earliest = positives[0] if positives else None
+    nominal_lower = captured[latest][0]
+    nominal_upper = captured[earliest][1] if earliest is not None else None
+    candidates = {}
+    if earliest is not None:
+        candidates[earliest] = (nominal_lower,
+                                captured[positives[1]][1] if len(positives) > 1 else None)
+    if latest != baseline:
+        candidates[latest] = (captured[negatives[-2]][0], nominal_upper)
+    for rid in apertures:
+        if rid in candidates:
+            for label in _horizon_event_possibilities(horizon, *candidates[rid]):
+                if label not in nominal:
+                    witnesses.setdefault(label, rid)
+    return {"status": "WIDENED" if witnesses else "STABLE",
+            "eligible_read_count": count,
+            "horizon_event_possibilities": [
+                label for label in HORIZON_CATEGORIES if label in nominal or label in witnesses],
+            "new_category_read_witnesses": witnesses}
+
+
 def decode(plan, receipt):
     """Keep all planned reads and bound the event using only observed flags."""
     bound = type(plan) is dict and "acquisition_binding" in plan
     binding_key = ("acquisition_binding",) if bound else ()
     has_baseline = type(plan) is dict and "required_clear_origin_read_id" in plan
     baseline_key = ("required_clear_origin_read_id",) if has_baseline else ()
-    _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key, *baseline_key))
+    sensitivity = type(plan) is dict and "audit_one_qualified_read_removal" in plan
+    sensitivity_key = ("audit_one_qualified_read_removal",) if sensitivity else ()
+    _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key, *baseline_key,
+                 *sensitivity_key))
+    if sensitivity and (plan["audit_one_qualified_read_removal"] is not True or not has_baseline):
+        raise ValueError("one-read removal audit requires true and a required clear origin")
     _keys(receipt, ("arm", "rows", *binding_key))
     binding = None
     timed = False
@@ -188,6 +236,9 @@ def decode(plan, receipt):
                 result["reason"] = "ALREADY_LATCHED_AT_ORIGIN"
             else:
                 result["reason"] = "CLEAR_ORIGIN_NOT_OBSERVED"
+            if sensitivity:
+                result["one_qualified_read_removal_diagnostic"] = _removal_hold(
+                    "HOLD_UNQUALIFIED_BASELINE")
             return result
     if timing_reasons:
         result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
@@ -213,15 +264,24 @@ def decode(plan, receipt):
             subset["horizon_event_possibilities"] = _horizon_event_possibilities(
                 horizon, lower, upper)
         result["qualified_subset_diagnostic"] = subset
+        if sensitivity:
+            result["one_qualified_read_removal_diagnostic"] = _removal_hold(
+                "HOLD_UNQUALIFIED_TIMING")
         return result
     if contradiction is not None:
         result.update(state="CONTRADICTION", reason="POSITIVE_FOLLOWED_BY_NEGATIVE")
+        if sensitivity:
+            result["one_qualified_read_removal_diagnostic"] = _removal_hold(
+                "HOLD_CONTRADICTION")
         return result
 
     used_apertures = captured if timed else apertures
     lower = used_apertures[last_negative][0] if last_negative is not None else None
     upper = used_apertures[first_positive][1] if first_positive is not None else None
     result["horizon_event_possibilities"] = _horizon_event_possibilities(horizon, lower, upper)
+    if sensitivity:
+        result["one_qualified_read_removal_diagnostic"] = _one_read_sensitivity(
+            horizon, apertures, flags, captured, baseline, result["horizon_event_possibilities"])
     if lower is not None:
         result["observed_lower_exclusive_s"] = str(lower)
     if upper is not None:
