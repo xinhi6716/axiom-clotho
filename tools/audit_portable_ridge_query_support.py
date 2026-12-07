@@ -4,6 +4,9 @@
 Only devices with a non-null target at a coordinate contribute to that
 coordinate's ranges, matching the fit mask. A range pass is not joint support,
 physical lineage, prediction accuracy, or a verification of training itself.
+Optionally pin a separate complete device-to-physical-owner crosswalk. This
+rejects aliases of the same physical device appearing on opposite sides;
+validated declarations are not independent authentication of device identity.
 """
 import argparse
 import json
@@ -23,7 +26,21 @@ else:
 MAX_WORK = 250_000
 
 
-def audit(artifact, report, train, queries, *, train_sha256):
+def physical_owner_partition(doc, training_ids, query_ids):
+    fields(doc, {"device_to_physical_owner"})
+    owners = doc["device_to_physical_owner"]
+    fields(owners, training_ids | query_ids)
+    if any(not match(owner, IDENT) for owner in owners.values()):
+        raise ValueError("invalid physical owner identifier")
+    train_owners = {owners[k] for k in training_ids}
+    query_owners = {owners[k] for k in query_ids}
+    if train_owners & query_owners:
+        raise ValueError("training and query physical owner overlap")
+    return {"status": "DISJOINT_DECLARED_PHYSICAL_OWNERS",
+            "training_owners": len(train_owners), "query_owners": len(query_owners)}
+
+
+def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
     names, _, weights = read_artifact(artifact)
     if artifact != export(report) or report.get("train_sha256") != train_sha256:
         raise ValueError("artifact or training bytes do not match fitted report")
@@ -46,6 +63,8 @@ def audit(artifact, report, train, queries, *, train_sha256):
             raise ValueError("query and training canonical device overlap")
         frozen[key] = tuple(map(query_number, items(row["x"], p, p)))
 
+    partition = (None if owner_map is None else
+                 physical_owner_partition(owner_map, set(training), set(frozen)))
     ranges, query_outcomes = [], {key: [] for key in sorted(frozen)}
     for i, (grid, model, recorded) in enumerate(
         zip(artifact["grid"], weights, report["models"], strict=True)
@@ -74,7 +93,7 @@ def audit(artifact, report, train, queries, *, train_sha256):
                 violations.append({"coordinate_index": i, "gaps": gaps})
 
     fitted = sum(model is not None for model in weights)
-    return {
+    result = {
         "scope": "PORTABLE_MASKED_RIDGE_MARGINAL_QUERY_SUPPORT_NOT_JOINT",
         "fitted_coordinates": fitted,
         "coordinates": ranges,
@@ -87,6 +106,9 @@ def audit(artifact, report, train, queries, *, train_sha256):
             for key, gaps in query_outcomes.items()
         ],
     }
+    if partition is not None:
+        result["physical_owner_partition"] = partition
+    return result
 
 
 def main(argv=None):
@@ -95,11 +117,21 @@ def main(argv=None):
     for name in names:
         parser.add_argument(name, type=Path)
         parser.add_argument(f"--expected-{name}-sha256", required=True)
+    parser.add_argument("--physical-owner-map", type=Path)
+    parser.add_argument("--expected-physical-owner-map-sha256")
     a = parser.parse_args(argv)
+    if (a.physical_owner_map is None) != (a.expected_physical_owner_map_sha256 is None):
+        parser.error("physical owner map and SHA-256 must be supplied together")
     pins = {name + "_sha256": getattr(a, "expected_" + name + "_sha256") for name in names}
     try:
         docs = [pinned(getattr(a, name), pins[name + "_sha256"]) for name in names]
-        result = {**audit(*docs, train_sha256=pins["train_sha256"]), **pins}
+        scope = None
+        if a.physical_owner_map is not None:
+            scope = pinned(a.physical_owner_map, a.expected_physical_owner_map_sha256)
+            if scope is None:
+                raise ValueError("expected a physical owner crosswalk object")
+            pins["physical_owner_map_sha256"] = a.expected_physical_owner_map_sha256
+        result = {**audit(*docs, train_sha256=pins["train_sha256"], owner_map=scope), **pins}
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge range audit unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

@@ -115,6 +115,57 @@ class PortableRidgeSupportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     self.run_audit((artifact, report, train, queries))
 
+    def test_exact_owner_partition_rejects_alias_overlap_even_on_unobserved_training_row(self):
+        docs = data()
+        owners = dict(A="train-a", B="train-a", C="train-c", D="train-d",
+                      J="test-j", R="test-j", Z="test-z")
+        crosswalk = {"device_to_physical_owner": owners}
+        self.assertNotIn("physical_owner_partition", self.run_audit(docs))
+        result = audit(*docs, train_sha256=pin(docs[2]), owner_map=crosswalk)
+        self.assertEqual(result["physical_owner_partition"], {
+            "status": "DISJOINT_DECLARED_PHYSICAL_OWNERS", "training_owners": 3,
+            "query_owners": 2})
+        del result["physical_owner_partition"]
+        self.assertEqual(result, self.run_audit(docs))
+        for k in ("A", "D"):
+            new = dict(owners, J=owners[k])
+            with self.subTest(k=k), self.assertRaisesRegex(ValueError, "physical owner overlap"):
+                audit(*docs, train_sha256=pin(docs[2]),
+                      owner_map={"device_to_physical_owner": new})
+        for new in (dict(owners, extra="x"), {k:v for k,v in owners.items() if k != "D"},
+                    dict(owners, R=["test-j"]), dict(owners, R="test j")):
+            with self.assertRaises(ValueError):
+                audit(*docs, train_sha256=pin(docs[2]),
+                      owner_map={"device_to_physical_owner": new})
+
+    def test_cli_pins_owner_crosswalk_and_rejects_foreign_alias(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, flags = [], []
+            for name, obj in zip(("artifact", "report", "train", "queries"), data(), strict=True):
+                path = Path(tmp) / name
+                path.write_bytes(encode(obj))
+                paths.append(str(path))
+                flags.extend(["--expected-" + name + "-sha256", pin(obj)])
+            path = Path(tmp) / "owners"
+            crosswalk = {"device_to_physical_owner": {k:k for k in "ABCDJRZ"}}
+            path.write_bytes(encode(crosswalk))
+            cmd = [sys.executable, str(repo / "tools/audit_portable_ridge_query_support.py"),
+                   *paths, *flags, "--physical-owner-map", str(path),
+                   "--expected-physical-owner-map-sha256"]
+            first = json.loads(subprocess.run(cmd+[pin(crosswalk)], check=True,
+                                              capture_output=True, text=True).stdout)
+            self.assertEqual(first["physical_owner_map_sha256"], pin(crosswalk))
+            crosswalk["device_to_physical_owner"]["J"] = "A"
+            old = first["physical_owner_map_sha256"]
+            path.write_bytes(encode(crosswalk))
+            for digest, error in ((old,"SHA-256 mismatch"),
+                                   (pin(crosswalk),"physical owner overlap")):
+                r = subprocess.run(cmd+[digest], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(r.stdout, "")
+                self.assertIn(error, r.stderr)
+
     def test_cli_reads_pinned_bytes_rejects_mutation(self):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
