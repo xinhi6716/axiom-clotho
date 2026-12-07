@@ -2,6 +2,8 @@
 """Audit current-derived charge in declared windows without bridging long gaps.
 
 Usage: python -m tools.audit_recorded_charge_windows receipt.json
+Signed-prefix extrema start at each declared window boundary and are emitted
+only for complete coverage; no extrapolation or stitching through gaps.
 Exit 0 if all windows have complete interpolant coverage, 1 if any is
 incomplete, and 2 for invalid input. Exact outputs are rational strings.
 """
@@ -59,9 +61,33 @@ def _channels(positive, negative):
     }
 
 
+def _prefix_report(minimum, maximum, terminal):
+    # Tuples carry exact signed charge and earliest time for ties.
+    peak = min((minimum, maximum), key=lambda x: (-abs(x[0]), x[1]))
+    backlash = abs(peak[0]) - abs(terminal)
+    reversal = None
+    if minimum[0] < 0 < maximum[0]:
+        reversal = [_prefix_point(x) for x in sorted((minimum, maximum), key=lambda x: x[1])]
+    return {
+        "minimum": _prefix_point(minimum),
+        "maximum": _prefix_point(maximum),
+        "peak_absolute_witness": _prefix_point(peak),
+        "peak_absolute_c": str(abs(peak[0])),
+        "endpoint_cancellation_c": str(backlash),
+        "opposite_sign_witnesses_in_time_order": reversal,
+    }
+
+
+def _prefix_point(point):
+    charge, time = point
+    return {"t_s": str(time), "signed_c": str(charge)}
+
+
 def _window(rows, times, lo, hi, cap):
     usable = denied = positive = negative = Fraction(0)
     admitted_segments = denied_segments = 0
+    prefix_unbroken = times[0] <= lo and hi <= times[-1]
+    minimum = maximum = (Fraction(0), lo)
     j = max(0, bisect_right(times, lo) - 1)
     while j + 1 < len(rows) and times[j] < hi:
         t0, i0 = rows[j]
@@ -74,9 +100,12 @@ def _window(rows, times, lo, hi, cap):
         if dt > cap:  # The ORIGINAL sample gap governs, not its clipped width.
             denied += b - a
             denied_segments += 1
+            prefix_unbroken = False
             continue
         slope = (i1 - i0) / dt
-        p, n = _charge(i0 + (a - t0) * slope, i0 + (b - t0) * slope, b - a)
+        ia, ib = i0 + (a - t0) * slope, i0 + (b - t0) * slope
+        p, n = _charge(ia, ib, b - a)
+        prefix_before = positive - negative
         usable += b - a
         positive += p
         negative += n
@@ -84,6 +113,22 @@ def _window(rows, times, lo, hi, cap):
         if any(max(x.numerator.bit_length(), x.denominator.bit_length()) > MAX_BITS
                for x in (positive, negative)):
             raise ValueError("exact accumulated charge exceeded arithmetic budget")
+        if prefix_unbroken:
+            end = (positive - negative, b)
+            extrema = [end]
+            # Signed charge has derivative I(t). The only interior extremum on
+            # a nonconstant affine segment is its exact current-zero time.
+            if ia * ib < 0:
+                zero = a - ia / slope
+                extrema.append((prefix_before + ia * (zero - a) / 2, zero))
+            for q, time in extrema:
+                if any(max(v.numerator.bit_length(), v.denominator.bit_length()) > MAX_BITS
+                       for v in (q, time)):
+                    raise ValueError("exact prefix extremum exceeded arithmetic budget")
+                if q < minimum[0] or (q == minimum[0] and time < minimum[1]):
+                    minimum = (q, time)
+                if q > maximum[0] or (q == maximum[0] and time < maximum[1]):
+                    maximum = (q, time)
     duration = hi - lo
     complete = usable == duration
     charge = _channels(positive, negative) if usable else None
@@ -97,6 +142,8 @@ def _window(rows, times, lo, hi, cap):
         "over_gap_segment_count": denied_segments,
         "admitted_charge": charge,
         "complete_window_charge": charge if complete else None,
+        "complete_window_signed_prefix": _prefix_report(minimum, maximum, positive - negative)
+        if complete else None,
         "complete_interpolant_coverage": complete,
     }
 

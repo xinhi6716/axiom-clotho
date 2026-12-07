@@ -31,6 +31,48 @@ class ChargeWindowsTests(unittest.TestCase):
             "negative_magnitude_c": "1/2", "absolute_c": "1",
         })
 
+    def test_signed_prefix_extrema_find_a_fractional_interior_current_zero(self):
+        x, = audit(receipt([(0, 1), (2, -2)], [(0, 2)], 2))["windows"]
+        self.assertEqual(x["complete_window_signed_prefix"], {
+            "minimum": {"t_s": "2", "signed_c": "-1"},
+            "maximum": {"t_s": "2/3", "signed_c": "1/3"},
+            "peak_absolute_witness": {"t_s": "2", "signed_c": "-1"},
+            "peak_absolute_c": "1",
+            "endpoint_cancellation_c": "0",
+            "opposite_sign_witnesses_in_time_order": [
+                {"t_s": "2/3", "signed_c": "1/3"}, {"t_s": "2", "signed_c": "-1"}],
+        })
+
+    def test_equal_totals_hide_opposite_order_and_earliest_ties(self):
+        reports = []
+        for scale in (1, -1):
+            rows = [(t, scale * i) for t, i in enumerate((0, 2, 0, -2, 0, -2, 0, 2, 0))]
+            x, = audit(receipt(rows, [(0, 8)], 1))["windows"]
+            reports.append(x)
+        self.assertEqual(reports[0]["complete_window_charge"], reports[1]["complete_window_charge"])
+        for sign, x in zip((1, -1), reports):
+            p = x["complete_window_signed_prefix"]
+            expected = [{"t_s": "2", "signed_c": str(2 * sign)},
+                        {"t_s": "6", "signed_c": str(-2 * sign)}]
+            self.assertEqual(p["opposite_sign_witnesses_in_time_order"], expected)
+            self.assertEqual(p["peak_absolute_witness"], expected[0])
+            self.assertEqual(p["endpoint_cancellation_c"], "2")
+
+    def test_freeze_window_origin_not_trace_origin_and_never_stitch_gaps(self):
+        rows = [(0, 2), (4, -2), (7, 4), (11, 4)]
+        x, y, z = audit(receipt(rows, [(-1, 1), (1, 3), (3, 8)], 3))["windows"]
+        self.assertTrue(all(w["complete_window_signed_prefix"] is None for w in (x, y, z)))
+        x, y, z = audit(receipt(rows, [(-1, 1), (1, 3), (3, 8)], 4))["windows"]
+        self.assertIsNone(x["complete_window_signed_prefix"])
+        self.assertEqual(y["complete_window_signed_prefix"]["minimum"],
+                         {"t_s": "1", "signed_c": "0"})
+        self.assertEqual(y["complete_window_signed_prefix"]["maximum"],
+                         {"t_s": "2", "signed_c": "1/2"})
+        self.assertEqual(z["complete_window_signed_prefix"]["minimum"],
+                         {"t_s": "5", "signed_c": "-5/2"})
+        self.assertEqual(z["complete_window_signed_prefix"]["maximum"],
+                         {"t_s": "8", "signed_c": "11/2"})
+
     def test_gap_cap_applies_before_clipping_and_no_extrapolation(self):
         report = audit(receipt([(0, 2), (1, 2), (6, 2), (7, 2)],
                                [(-2, 2), (2, 3), (6, 7), (8, 9)], 1))
@@ -69,6 +111,39 @@ class ChargeWindowsTests(unittest.TestCase):
                                   ("negative_magnitude_c", "negative_polygon_charge_magnitude_c")):
                 total = sum(Fraction(w["complete_window_charge"][k]) for w in result["windows"])
                 self.assertEqual(total, Fraction(baseline[baseline_k]), (currents, k))
+
+    def test_prefix_extrema_match_whole_trace_primitive_differences_at_breakpoints_and_roots(self):
+        # Oracle evaluates a global trace primitive independently, then recenters it.
+        times = [0, 2, 3, 5, 7]
+        for currents in product((-3, 0, 2), repeat=len(times)):
+            rows = list(zip(times, currents))
+
+            def primitive(t):
+                q = Fraction(0)
+                for (a, i), (b, j) in zip(rows, rows[1:]):
+                    if t <= a:
+                        break
+                    dx = min(t, b) - a
+                    q += i * dx + Fraction(j - i, 2 * (b - a)) * dx ** 2
+                return q
+
+            roots = {Fraction(a * j - b * i, j - i)
+                     for (a, i), (b, j) in zip(rows, rows[1:]) if i * j < 0}
+            oracle_pts = set(map(Fraction, times)) | roots
+            windows = [(1, 4), (4, 6)]
+            for w, (lo, hi) in zip(audit(receipt(rows, windows, 2))["windows"], windows):
+                lo, hi = Fraction(lo), Fraction(hi)
+                qs = [(primitive(t) - primitive(lo), t)
+                      for t in (oracle_pts | {lo, hi}) if lo <= t <= hi]
+                minimum = min(qs)
+                maximum = min(qs, key=lambda x: (-x[0], x[1]))
+                peak = min(qs, key=lambda x: (-abs(x[0]), x[1]))
+                report = w["complete_window_signed_prefix"]
+                for key, (q, t) in (("minimum", minimum), ("maximum", maximum),
+                                    ("peak_absolute_witness", peak)):
+                    self.assertEqual(report[key], {"t_s": str(t), "signed_c": str(q)})
+                self.assertEqual(Fraction(report["endpoint_cancellation_c"]),
+                                 abs(peak[0]) - abs(primitive(hi) - primitive(lo)))
 
     def test_reject_invalid_timeline_even_if_bad_segment_is_outside_window(self):
         with self.assertRaisesRegex(ValueError, "timestamps"):
