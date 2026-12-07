@@ -24,6 +24,12 @@ Each row must satisfy native_point_index == native_start_index + point_index.
 Expected ranges cannot overlap on the same channel/mode axis; gaps are
 allowed for events not in the scoped plan. --require-native-axis rejects
 legacy plans when the independent global binding is required.
+
+An optional separately pinned native-axis map binds the exact roster SHA and
+every channel/mode pair to a declared common ordinal space. Pairs sharing an
+ordinal space must count distinct native indices. RAW and AVERAGED are never
+assumed to share a space; qualify the coordinate systems independently first.
+The map checks declared index identity only, not hardware source identity.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -130,12 +136,46 @@ def _rows(raw, native):
     return observed, count, native_indices
 
 
-def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *, require_native_axis=False):
+def _alias_axes(raw, roster_sha, expected):
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if (type(doc) is not dict or doc.keys() != {"roster_sha256", "axes"} or
+            doc["roster_sha256"] != roster_sha or type(doc["axes"]) is not list or
+            not 1 <= len(doc["axes"]) <= MAX_ROWS):
+        raise ValueError("invalid native-axis map or roster scope")
+    aliases = {}
+    for row in doc["axes"]:
+        if type(row) is not dict or row.keys() != {"channel_id", "export_mode", "ordinal_space_id"}:
+            raise ValueError("invalid native-axis map row")
+        channel, mode, axis = row["channel_id"], row["export_mode"], row["ordinal_space_id"]
+        _identity(channel, 0, mode)
+        if type(axis) is not str or not PORT.fullmatch(axis) or (channel, mode) in aliases:
+            raise ValueError("invalid or duplicate declared native-axis identity")
+        aliases[(channel, mode)] = axis
+    if aliases.keys() != {(channel, mode) for (channel, _), (mode, _, _) in expected.items()}:
+        raise ValueError("native-axis map must cover exactly the frozen axes")
+    spaces = defaultdict(list)
+    for (channel, _), (mode, count, start) in expected.items():
+        spaces[aliases[(channel, mode)]].append((start, start + count))
+    for intervals in spaces.values():
+        ordered = sorted(intervals)
+        if any(end > next_start for (_, end), (next_start, _) in zip(ordered, ordered[1:])):
+            raise ValueError("overlapping frozen native ranges in a declared shared ordinal space")
+    return aliases
+
+
+def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
+          require_native_axis=False, native_axis_map=None, expected_native_axis_map_sha256=None):
     _pin(ledger, expected_ledger_sha256, "ledger")
     _pin(roster, expected_roster_sha256, "roster")
     expected, native = _plan(roster)
     if require_native_axis and not native:
         raise ValueError("required frozen native index basis is absent")
+    aliases = None
+    if native_axis_map is not None or expected_native_axis_map_sha256 is not None:
+        if not native:
+            raise ValueError("native-axis map requires a frozen native index basis")
+        _pin(native_axis_map, expected_native_axis_map_sha256, "native-axis map")
+        aliases = _alias_axes(native_axis_map, expected_roster_sha256, expected)
     observed, total_rows, native_indices = _rows(ledger, native)
     found = defaultdict(set)
     for channel, event, mode in observed:
@@ -176,6 +216,19 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *, req
     if native:
         issues["native_point_index_mismatches"] = native_mismatches
     scope = "PINNED_EXPORTED_ROW_WITH_NATIVE_AXIS_LEDGER_ONLY" if native else "PINNED_EXPORTED_ROW_LEDGER_ONLY"
+    if aliases is not None:
+        by_axis_index = defaultdict(list)
+        for (channel, event, mode), indices in native_indices.items():
+            axis = aliases.get((channel, mode))
+            if axis is None:
+                continue
+            for point, ordinal in indices:
+                by_axis_index[(axis, ordinal)].append([channel, event, mode, point])
+        issues["shared_native_ordinal_collisions"] = [
+            [axis, index, sorted(rows)] for (axis, index), rows in sorted(by_axis_index.items())
+            if len({(c, m) for c, _, m, _ in rows}) > 1
+        ]
+        scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_SPACES_ONLY"
     return {"status": "HOLD" if any(issues.values()) else "PASS",
             "scope": scope,
             "expected_rows": sum(count for _, count, _ in expected.values()),
@@ -194,11 +247,15 @@ def main(argv=None):
     p.add_argument("--expected-ledger-sha256", required=True)
     p.add_argument("--expected-roster-sha256", required=True)
     p.add_argument("--require-native-axis", action="store_true")
+    p.add_argument("--native-axis-map", type=Path)
+    p.add_argument("--expected-native-axis-map-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.ledger), args.expected_ledger_sha256,
                     _read(args.roster), args.expected_roster_sha256,
-                    require_native_axis=args.require_native_axis)
+                    require_native_axis=args.require_native_axis,
+                    native_axis_map=_read(args.native_axis_map) if args.native_axis_map else None,
+                    expected_native_axis_map_sha256=args.expected_native_axis_map_sha256)
     except (OSError, ValueError, csv.Error, RecursionError) as exc:
         print(json.dumps({"status": "INVALID", "reason": str(exc)}, sort_keys=True))
         return 2

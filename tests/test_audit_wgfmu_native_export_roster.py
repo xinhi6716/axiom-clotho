@@ -174,3 +174,80 @@ class TestNativeExportRoster(unittest.TestCase):
         data["events"][1]["native_start_index"] = 9_999_999_999
         with self.assertRaisesRegex(ValueError,"invalid native_start_index or native range"):
             check(csv_bytes, json.dumps(data).encode())
+
+    def test_shared_axis_checks_literal_overlap_without_assuming_labels_or_modes(self):
+        header = HEADER.strip() + ",native_point_index\n"
+        for start_a, start_b, count_a, count_b, shared in product(
+                range(4), range(4), (1,2), (1,2), (False, True)):
+            data = json.loads(plan([("A",0,"RAW"),("B",0,"AVERAGED")], (count_a,count_b)))
+            data["index_basis"] = "CHANNEL_MODE_GLOBAL"
+            for event, start in zip(data["events"], (start_a,start_b)):
+                event["native_start_index"] = start
+            roster = json.dumps(data).encode()
+            mapping = json.dumps({"roster_sha256":pin(roster), "axes":[
+                {"channel_id":"A","export_mode":"RAW","ordinal_space_id":"shared"},
+                {"channel_id":"B","export_mode":"AVERAGED","ordinal_space_id":
+                    "shared" if shared else "separate"}]}).encode()
+            values_a = list(range(start_a,start_a+count_a))
+            values_b = list(range(start_b,start_b+count_b))
+            make_rows = lambda rhs: (header + "".join(
+                f"{c},0,{mode},{i},{v}\n" for c,mode,values in (
+                    ("A","RAW",values_a), ("B","AVERAGED",rhs))
+                for i,v in enumerate(values))).encode()
+            def checked(rows):
+                return audit(rows,pin(rows),roster,pin(roster),native_axis_map=mapping,
+                             expected_native_axis_map_sha256=pin(mapping))
+            rows = make_rows(values_b)
+            self.assertEqual(check(rows,roster)["status"],"PASS")
+            if shared and set(values_a) & set(values_b):
+                with self.assertRaisesRegex(ValueError,"shared ordinal space"):
+                    checked(rows)
+                continue
+            self.assertEqual(checked(rows)["status"],"PASS")
+            for shift in (-1,0,1,2):
+                altered = [i+shift for i in values_b]
+                if min(altered) < 0:
+                    continue
+                collisions = sorted(set(altered) & set(values_a)) if shared else []
+                actual = checked(make_rows(altered))
+                self.assertEqual(actual["shared_native_ordinal_collisions"], [
+                    ["shared",i,[["A",0,"RAW",values_a.index(i)],
+                                 ["B",0,"AVERAGED",altered.index(i)]]] for i in collisions
+                ])
+
+    def test_axis_map_roster_scope_and_exact_membership_with_cli_pin(self):
+        data = json.loads(plan([("A",0,"RAW"),("B",0,"RAW")],(1,1)))
+        data["index_basis"] = "CHANNEL_MODE_GLOBAL"
+        for event,start in zip(data["events"],(0,2)):
+            event["native_start_index"] = start
+        roster = json.dumps(data).encode()
+        rows = (HEADER.strip()+",native_point_index\nA,0,RAW,0,0\nB,0,RAW,0,2\n").encode()
+        axes = [{"channel_id":k,"export_mode":"RAW","ordinal_space_id":"same"} for k in "AB"]
+        doc = {"roster_sha256":pin(roster),"axes":axes}
+        def checked(mapping, digest=None):
+            raw = json.dumps(mapping).encode()
+            return audit(rows,pin(rows),roster,pin(roster),native_axis_map=raw,
+                         expected_native_axis_map_sha256=digest or pin(raw))
+        for invalid in ({**doc,"roster_sha256":"a"*64}, {**doc,"axes":axes[:1]},
+                        {**doc,"axes":axes+[axes[1]]},
+                        {**doc,"axes":[axes[0],{**axes[1],"export_mode":"AVERAGED"}]},
+                        {**doc,"axes":[axes[0],{**axes[1],"ordinal_space_id":True}]}):
+            with self.assertRaises(ValueError):
+                checked(invalid)
+        with self.assertRaisesRegex(ValueError,"native-axis map SHA-256"):
+            checked(doc,"b"*64)
+        with self.assertRaisesRegex(ValueError,"requires a frozen native index basis"):
+            audit(ledger(),pin(ledger()),plan(),pin(plan()),
+                  native_axis_map=json.dumps(doc).encode(),
+                  expected_native_axis_map_sha256=pin(json.dumps(doc).encode()))
+        with TemporaryDirectory() as tmp:
+            raw = json.dumps(doc).encode()
+            paths = [Path(tmp,name) for name in ("ledger","roster","map")]
+            for path,payload in zip(paths,(rows,roster,raw)):
+                path.write_bytes(payload)
+            script = Path(__file__).resolve().parents[1] / "tools/audit_wgfmu_native_export_roster.py"
+            cmd = [sys.executable,str(script),*map(str,paths[:2]),
+                   "--expected-ledger-sha256",pin(rows),"--expected-roster-sha256",pin(roster),
+                   "--native-axis-map",str(paths[2]),"--expected-native-axis-map-sha256",pin(raw)]
+            got = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(got.stdout), checked(doc))
