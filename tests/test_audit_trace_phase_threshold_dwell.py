@@ -18,6 +18,8 @@ EPISODES = "piecewise_linear_above_current_episodes"
 E_DELTA = EPISODES + "_minus_full"
 ENVELOPE = "piecewise_linear_above_current_envelope"
 SHIFT = ENVELOPE + "_minus_full_s"
+CENTROID = "piecewise_linear_above_current_centroid_elapsed_s"
+C_DELTA = "piecewise_linear_above_current_centroid_minus_full_s"
 
 
 def trace(times, currents):
@@ -25,8 +27,9 @@ def trace(times, currents):
         f"{t},0,{i}\n" for t, i in zip(times, currents, strict=True))).encode()
 
 
-def oracle(times, values, indices, threshold):
-    total = Q(0)
+def oracle(times, values, indices, threshold, *, centroid=False):
+    total = first_moment = Q(0)
+    origin = Q(times[indices[0]])
     for n, m in zip(indices, indices[1:]):
         t, u = Q(times[n]), Q(times[m])
         x, y = Q(values[n]), Q(values[m])
@@ -39,7 +42,8 @@ def oracle(times, values, indices, threshold):
         for a, b in zip(knots, knots[1:]):
             if x + slope * ((a+b)/2-t) > threshold:
                 total += b-a
-    return total
+                first_moment += (b-origin)**2/2 - (a-origin)**2/2
+    return (first_moment / total if total else None) if centroid else total
 
 
 def connected_episode_oracle(times, values, indices, threshold):
@@ -85,6 +89,18 @@ def envelope_oracle(times, values, indices, threshold):
 
 
 class TraceThresholdDwellTests(unittest.TestCase):
+    def test_unchanged_dwell_count_and_envelope_can_hide_centroid_shift(self):
+        currents = [-1, 0, 1, -1, -1, 1, 1]
+        for epoch in (0, 10**20, -(10**20)):
+            raw = trace(range(epoch, epoch+7), currents)
+            got = audit(raw, [2], current_dwell_threshold_a="0")
+            full, phase = got["full"], got["factors"][0]["phases"][0]
+            for field in (DWELL, EPISODES, ENVELOPE):
+                self.assertEqual(full[field], phase[field])
+            self.assertEqual((full[CENTROID], phase[CENTROID], phase[C_DELTA]),
+                             ("7/2", "19/6", "-1/3"))
+            self.assertNotIn(CENTROID, audit(raw, [2])["full"])
+
     def test_same_dwell_and_episode_count_can_hide_shifted_boundaries(self):
         raw = trace(range(5), [-2, -2, 1, 0, -2])
         baseline = audit(raw, [2])
@@ -151,16 +167,26 @@ class TraceThresholdDwellTests(unittest.TestCase):
                                current_dwell_threshold_a=threshold)
                 ref = oracle(times, values, list(range(5)), q)
                 self.assertEqual(Q(output["full"][DWELL]), ref)
+                ref_center = oracle(times, values, list(range(5)), q, centroid=True)
+                self.assertEqual(output["full"][CENTROID],
+                                 str(ref_center) if ref_center is not None else None)
                 ref_episodes = connected_episode_oracle(times, values, list(range(5)), q)
                 self.assertEqual(output["full"][EPISODES], ref_episodes)
                 ref_env = envelope_oracle(times, values, list(range(5)), q)
                 self.assertEqual(output["full"][ENVELOPE], ref_env)
                 for factor in output["factors"]:
                     k = factor["factor"]
-                    diffs, e_diffs = [], []
+                    diffs, e_diffs, c_diffs = [], [], []
                     for phase, row in enumerate(factor["phases"]):
                         indices = [0, *[j for j in range(1, 4) if j%k == phase], 4]
                         expected = oracle(times, values, indices, q)
+                        center = oracle(times, values, indices, q, centroid=True)
+                        self.assertEqual(row[CENTROID], str(center) if center is not None else None)
+                        c_delta = (center-ref_center
+                                   if center is not None and ref_center is not None else None)
+                        self.assertEqual(row[C_DELTA], str(c_delta) if c_delta is not None else None)
+                        if c_delta is not None:
+                            c_diffs.append(c_delta)
                         self.assertEqual(Q(row[DWELL]), expected)
                         self.assertEqual(Q(row[DELTA]), expected - ref)
                         diffs.append(expected-ref)
@@ -176,6 +202,9 @@ class TraceThresholdDwellTests(unittest.TestCase):
                         self.assertEqual(row[SHIFT], shifts)
                     self.assertEqual(factor[DELTA+"_range"],
                                      {"min": str(min(diffs)), "max": str(max(diffs))})
+                    self.assertEqual(factor[C_DELTA+"_range"],
+                                     {"min": str(min(c_diffs)), "max": str(max(c_diffs))}
+                                     if c_diffs else None)
                     self.assertEqual(factor[E_DELTA+"_range"],
                                      {"min": min(e_diffs), "max": max(e_diffs)})
 
@@ -188,6 +217,8 @@ class TraceThresholdDwellTests(unittest.TestCase):
             self.assertTrue(held["integral_support"].startswith("HELD_"))
             self.assertIsNone(held[DWELL])
             self.assertIsNone(held[DELTA])
+            self.assertIsNone(held[CENTROID])
+            self.assertIsNone(held[C_DELTA])
             self.assertIsNone(held[EPISODES])
             self.assertIsNone(held[E_DELTA])
         got = audit(raw, [2], current_dwell_threshold_a="1", max_observed_gap_s=".1")

@@ -68,6 +68,9 @@ above a signed current threshold on the recorded and retained time
 polygons over their common endpoint span. A threshold-equal plateau earns
 zero time; isolated crossings contribute no duration. This describes
 reconstructed traces, not true physical dwell or a switching decision.
+The temporal centroid averages elapsed times on the strict superlevel
+set relative to the common first timestamp, not current amplitudes.
+It is undefined for zero reconstructed dwell.
 It also counts connected strict-above-threshold episodes on that span.
 A single touch at threshold separates episodes, even at unchanged dwell.
 It also reports the first/last envelope in the recorded time coordinates:
@@ -163,17 +166,23 @@ def _polarity_strings(pair):
             if pair is not None else None)
 
 
-def _time_above_threshold(rows, threshold):
-    total = Fraction(0)
+def _threshold_dwell_centroid(rows, threshold):
+    # Offset within the common observed span, not the timestamp epoch.
+    origin = rows[0][0]
+    total = moment = Fraction(0)
     for left, right in zip(rows, rows[1:]):
         x, y = left[2] - threshold, right[2] - threshold
-        duration = right[0] - left[0]
         if max(x, y) <= 0:
             continue
-        if min(x, y) < 0:
-            duration *= max(x, y) / abs(y - x)
+        a, b = left[0] - origin, right[0] - origin
+        if x < 0:
+            a += (b - a) * (-x) / (y - x)
+        elif y < 0:
+            b = a + (b - a) * x / (x - y)
+        duration = b - a
         total = _bounded_linear_area(total + duration)
-    return total
+        moment = _bounded_linear_area(moment + duration * (a + b) / 2)
+    return total, _bounded_linear_area(moment / total) if total else None
 
 
 def _strict_threshold_episodes(rows, threshold):
@@ -464,8 +473,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     charge = _time_charge(rows) if report_time_charge and full_supported else None
     time_charge_prefix = (_time_charge_prefix(rows)
                           if report_local_time_charge_distortion and full_supported else None)
-    full_dwell = (_time_above_threshold(rows, threshold)
-                  if threshold is not None and full_supported else None)
+    full_dwell, full_centroid = (_threshold_dwell_centroid(rows, threshold)
+                  if threshold is not None and full_supported else (None, None))
     full_episodes = (_strict_threshold_episodes(rows, threshold)
                      if threshold is not None and full_supported else None)
     full_envelope = (_strict_threshold_envelope(rows, threshold)
@@ -487,7 +496,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         linear_abs_deltas, linear_local_sums, linear_local_maxima = [], [], []
         current_residuals, voltage_residuals = [], []
         charge_error_sums, charge_error_maxima = [], []
-        dwell_deltas, episode_deltas = [], []
+        dwell_deltas, episode_deltas, centroid_deltas = [], [], []
         anchors_retained = [0] * k
         if anchors is not None:
             for ordinal in anchors:
@@ -549,9 +558,13 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_charge = charge_delta = None
             charge_error_sum = charge_error_max = charge_error_worst = None
             thin_dwell = dwell_delta = thin_episodes = episode_delta = thin_envelope = None
+            thin_centroid = centroid_delta = None
             if supported:
                 if threshold is not None:
-                    thin_dwell = _time_above_threshold(retained, threshold)
+                    thin_dwell, thin_centroid = _threshold_dwell_centroid(retained, threshold)
+                    if thin_centroid is not None and full_centroid is not None:
+                        centroid_delta = _bounded_linear_area(thin_centroid - full_centroid)
+                        centroid_deltas.append(centroid_delta)
                     dwell_delta = _bounded_linear_area(thin_dwell - full_dwell)
                     dwell_deltas.append(dwell_delta)
                     thin_episodes = _strict_threshold_episodes(retained, threshold)
@@ -666,6 +679,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                    str(thin_dwell) if supported else None,
                                "piecewise_linear_time_above_current_minus_full_s":
                                    str(dwell_delta) if supported else None,
+                               "piecewise_linear_above_current_centroid_elapsed_s":
+                                   str(thin_centroid) if thin_centroid is not None else None,
+                               "piecewise_linear_above_current_centroid_minus_full_s":
+                                   str(centroid_delta) if centroid_delta is not None else None,
                                "piecewise_linear_above_current_episodes": thin_episodes,
                                "piecewise_linear_above_current_episodes_minus_full": episode_delta,
                                "piecewise_linear_above_current_envelope":
@@ -706,6 +723,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            if report_local_time_charge_distortion else {}),
                         **({"piecewise_linear_time_above_current_minus_full_s_range":
                                 limits(dwell_deltas) if dwell_deltas else None,
+                            "piecewise_linear_above_current_centroid_minus_full_s_range":
+                                limits(centroid_deltas) if centroid_deltas else None,
                             "piecewise_linear_above_current_episodes_minus_full_range":
                                 {"min": min(episode_deltas), "max": max(episode_deltas)}
                                 if episode_deltas else None}
@@ -745,6 +764,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                      **({"current_dwell_threshold_a": str(threshold),
                          "piecewise_linear_time_above_current_s":
                              str(full_dwell) if full_supported else None,
+                         "piecewise_linear_above_current_centroid_elapsed_s":
+                             str(full_centroid) if full_centroid is not None else None,
                          "piecewise_linear_above_current_episodes": full_episodes,
                          "piecewise_linear_above_current_envelope":
                              _threshold_envelope_json(full_envelope, full_supported)}
