@@ -9,7 +9,9 @@ by this decoder. Elapsed time starts at zero. An event after the declared
 administrative horizon cannot become a within-window event label merely
 because a later read is positive. A frozen optional acquisition binding
 requires the same program episode, capture source and original acquisition
-for each read. Matching identifiers does not authenticate the receipt.
+for each read. If the binding also freezes an elapsed origin, each non-null
+flag needs its own captured aperture wholly inside the planned aperture on
+that origin. This checks consistency, not clock calibration or authenticity.
 """
 import argparse
 import json
@@ -30,8 +32,13 @@ def decode(plan, receipt):
     _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key))
     _keys(receipt, ("arm", "rows", *binding_key))
     binding = None
+    timed = False
     if bound:
+        candidate = plan["acquisition_binding"]
+        timed = type(candidate) is dict and "elapsed_origin_id" in candidate
         fields = ("program_episode_id", "capture_source_id")
+        if timed:
+            fields += ("elapsed_origin_id",)
         for source in (plan, receipt):
             _keys(source["acquisition_binding"], fields)
             for name in fields:
@@ -75,8 +82,11 @@ def decode(plan, receipt):
     if type(rows) is not list or len(rows) > len(apertures):
         raise ValueError("unexpected read receipt roster")
     flags = {}
+    captured = {}
+    timing_reasons = {}
+    timing_key = ("elapsed_origin_id", "captured_aperture_s") if timed else ()
     for row in rows:
-        _keys(row, ("read_id", "flag", *acquisition_key))
+        _keys(row, ("read_id", "flag", *acquisition_key, *timing_key))
         rid = _id(row["read_id"])
         flag = row["flag"]
         if rid not in apertures or rid in flags:
@@ -85,6 +95,22 @@ def decode(plan, receipt):
             raise ValueError("read receipt does not match frozen acquisition ID")
         if flag is not None and type(flag) is not bool:
             raise ValueError("read flag must be boolean or null")
+        if timed:
+            origin = _id(row["elapsed_origin_id"])
+            window = row["captured_aperture_s"]
+            if window is not None:
+                if type(window) is not list or len(window) != 2:
+                    raise ValueError("captured aperture must contain two exact endpoints")
+                low, high = map(_num, window)
+                if not 0 <= low <= high:
+                    raise ValueError("captured aperture endpoints must be nonnegative and ordered")
+                captured[rid] = (low, high)
+            if origin != binding["elapsed_origin_id"]:
+                timing_reasons[rid] = "ELAPSED_ORIGIN_MISMATCH"
+            elif window is None and flag is not None:
+                timing_reasons[rid] = "CAPTURED_APERTURE_MISSING"
+            elif window is not None and not apertures[rid][0] <= low <= high <= apertures[rid][1]:
+                timing_reasons[rid] = "CAPTURED_APERTURE_OUTSIDE_FROZEN_READ"
         flags[rid] = flag
 
     first_positive = last_negative = None
@@ -96,6 +122,12 @@ def decode(plan, receipt):
                          "flag": flag, "receipt_present": rid in flags})
         if bound:
             evidence[-1]["acquisition_id"] = acquisitions[rid]
+        if timed:
+            evidence[-1]["captured_aperture_s"] = (
+                list(map(str, captured[rid])) if rid in captured else None)
+            evidence[-1]["timing_issue"] = timing_reasons.get(rid)
+        if rid in timing_reasons:
+            continue
         if flag is True and first_positive is None:
             first_positive = rid
         elif flag is False:
@@ -114,12 +146,16 @@ def decode(plan, receipt):
     }
     if bound:
         result["acquisition_binding"] = dict(binding)
+    if timing_reasons:
+        result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
+        return result
     if contradiction is not None:
         result.update(state="CONTRADICTION", reason="POSITIVE_FOLLOWED_BY_NEGATIVE")
         return result
 
-    lower = apertures[last_negative][0] if last_negative is not None else None
-    upper = apertures[first_positive][1] if first_positive is not None else None
+    used_apertures = captured if timed else apertures
+    lower = used_apertures[last_negative][0] if last_negative is not None else None
+    upper = used_apertures[first_positive][1] if first_positive is not None else None
     if lower is not None:
         result["observed_lower_exclusive_s"] = str(lower)
     if upper is not None:

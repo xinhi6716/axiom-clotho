@@ -122,6 +122,90 @@ class LatchedEvent(unittest.TestCase):
             decode(plan(), r)
         self.assertNotIn("acquisition_binding", decode(plan(), receipt(b=False, c=True)))
 
+    def timed(self, p, r, apertures):
+        for obj, key in ((p, "reads"), (r, "rows")):
+            obj["acquisition_binding"] = {
+                "program_episode_id": "program-1", "capture_source_id": "original",
+                "elapsed_origin_id": "first-program-trigger"}
+            for row in obj[key]:
+                row["acquisition_id"] = "original-" + row["read_id"]
+                if key == "rows":
+                    row["elapsed_origin_id"] = "first-program-trigger"
+                    row["captured_aperture_s"] = apertures[row["read_id"]]
+        return p, r
+
+    def test_captured_aperture_can_resolve_overlapping_horizon(self):
+        ambiguous = (("edge", ("9/10", "11/10")),)
+        for flag, window, state, field, bound in (
+                (True, ["19/20", 1], "LEFT", "upper_inclusive_s", "1"),
+                (False, [1, "21/20"], "RIGHT_ADMINISTRATIVE", "lower_exclusive_s", "1"),
+                (True, ["19/20", "21/20"], "UNRESOLVED", "upper_inclusive_s", None),
+                (False, ["19/20", "21/20"], "UNRESOLVED", "lower_exclusive_s", None)):
+            p, r = self.timed(plan(ambiguous), receipt(edge=flag), {"edge": window})
+            with self.subTest(flag=flag, window=window):
+                out = decode(p, r)
+                self.assertEqual((out["state"], out[field]), (state, bound))
+                self.assertEqual(out["reads"][0]["aperture_s"], ["9/10", "11/10"])
+                self.assertEqual(out["reads"][0]["captured_aperture_s"], list(map(str, window)))
+
+    def test_identity_does_not_override_invalid_capture_timing(self):
+        p, original = self.timed(plan(), receipt(b=False, c=True),
+                                 {"b": ["2/5", "1/2"], "c": ["3/4", "4/5"]})
+        self.assertEqual(decode(p, original)["lower_exclusive_s"], "2/5")
+        for field, bad, issue in (
+                ("elapsed_origin_id", "clock-epoch-after-reset", "ELAPSED_ORIGIN_MISMATCH"),
+                ("captured_aperture_s", None, "CAPTURED_APERTURE_MISSING"),
+                ("captured_aperture_s", ["7/10", "3/4"], "CAPTURED_APERTURE_OUTSIDE_FROZEN_READ"),
+                ("captured_aperture_s", ["3/4", "11/10"], "CAPTURED_APERTURE_OUTSIDE_FROZEN_READ")):
+            r = deepcopy(original)
+            r["rows"][1][field] = bad
+            out = decode(p, r)
+            self.assertEqual((out["status"], out["state"], out["reason"]),
+                             ("HOLD", "UNRESOLVED", "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"))
+            self.assertEqual(out["reads"][2]["timing_issue"], issue)
+            self.assertTrue(out["reads"][2]["flag"])
+            self.assertIsNone(out["observed_upper_inclusive_s"])
+            self.assertIsNone(out["first_positive_read"])
+        for bad in (["1", "3/4"], [True, "4/5"], ["-1/5", "3/4"], ["3/4"]):
+            r = deepcopy(original)
+            r["rows"][1]["captured_aperture_s"] = bad
+            with self.assertRaises(ValueError):
+                decode(p, r)
+
+    def test_exact_point_read_report_agrees_with_enumerated_latent_event_times(self):
+        from fractions import Fraction as F
+        possible_times = tuple(F(x, 100) for x in range(131))
+        ids = ("early", "edge", "late")
+        for edge, flags in itertools.product(("9/10", "1", "11/10"),
+                                             itertools.product((None, False, True), repeat=3)):
+            points = dict(zip(ids, ("1/2", edge, "6/5")))
+            p, r = self.timed(
+                plan((("early", ("1/2", "1/2")), ("edge", ("9/10", "11/10")),
+                      ("late", ("6/5", "6/5")))),
+                receipt(**dict(zip(ids, flags))),
+                {rid: [at, at] if flag is not None else None
+                 for (rid, at), flag in zip(points.items(), flags)})
+            feasible = [t for t in possible_times if all(
+                flag is None or ((t <= F(points[rid])) == flag)
+                for rid, flag in zip(ids, flags))]
+            out = decode(p, r)
+            if not feasible:
+                self.assertEqual(out["state"], "CONTRADICTION")
+            elif all(t > 1 for t in feasible):
+                self.assertEqual(out["state"], "RIGHT_ADMINISTRATIVE")
+            elif all(t <= 1 for t in feasible):
+                self.assertIn(out["state"], ("INTERVAL", "LEFT"))
+            else:
+                self.assertEqual(out["state"], "UNRESOLVED")
+
+    def test_explicit_null_is_not_a_timing_assertion(self):
+        p, r = self.timed(plan(), receipt(c=True, end=None),
+                          {"c": ["3/4", "4/5"], "end": None})
+        out = decode(p, r)
+        self.assertEqual(out["state"], "LEFT")
+        self.assertTrue(out["reads"][-1]["receipt_present"])
+        self.assertIsNone(out["reads"][-1]["timing_issue"])
+
     def test_cli_pins_and_hold_json(self):
         tool = Path(__file__).resolve().parents[1] / "tools/decode_observed_latched_event_censor.py"
         with tempfile.TemporaryDirectory() as d:
