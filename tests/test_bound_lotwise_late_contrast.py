@@ -38,6 +38,64 @@ def literal(rows, assignment):
 
 
 class LotwiseContrastTest(unittest.TestCase):
+    @staticmethod
+    def with_total(data, total, **changes):
+        data["pooled_primary_total"] = {k:data[k] for k in (
+            "roster_id", "endpoint_scope_id", "a_condition_id", "b_condition_id")}
+        data["pooled_primary_total"].update(
+            same_frozen_roster_primary_outcomes=True, signed_primary_total=total, **changes)
+        return data
+
+    def test_conditional_total_extrema_and_replay_on_all_literal_completions(self):
+        cell_types = tuple(product((0,1,None), repeat=2))
+        for triad in product(cell_types, repeat=3):
+            rows = (triad[:1], triad[1:])
+            triples = []
+            for missing in product((0,1),repeat=sum(x is None for c in triad for x in c)):
+                pos = iter(missing)
+                sums = []
+                for lot in rows:
+                    cells = [[next(pos) if x is None else x for x in cell] for cell in lot]
+                    sums.append(sum(a-b for a,b in cells))
+                triples.append((sum(sums), Fraction(sums[0],1), Fraction(sums[1],2)))
+            doc = receipt(*rows)
+            default = audit(doc)
+            for count in sorted({g[0] for g in triples}):
+                eligible = [(a,b) for x,a,b in triples if x == count]
+                means = [(a+b)/2 for a,b in eligible]
+                out = audit(self.with_total(doc,count))
+                conditioned = out.pop("given_pooled_primary_total")
+                self.assertEqual(out,default)
+                self.assertEqual(conditioned["equal_lot_bounds"],[str(min(means)),str(max(means))])
+                self.assertEqual(conditioned["per_lot_bounds_in_input_order"],
+                    [[str(min(s)),str(max(s))] for s in zip(*eligible)])
+                uniform = ("A_GREATER" if all(min(x)>0 for x in eligible) else
+                           "B_GREATER" if all(max(x)<0 for x in eligible) else None)
+                self.assertEqual(conditioned["all_lots_strict_direction"],uniform)
+                for end, expected in (("lower",min(means)),("upper",max(means))):
+                    witness = {(r["cell_id"],r["arm"]):r["value"]
+                               for r in conditioned["endpoint_witnesses"][end]}
+                    miss = [(f"cell-{i}-{j}",arm) for i,lot in enumerate(rows)
+                            for j,cell in enumerate(lot) for x,arm in zip(cell,("A","B"))
+                            if x is None]
+                    self.assertEqual(set(witness), set(miss))
+                    actual = literal(rows,[witness[k] for k in miss])
+                    self.assertEqual((actual[0],actual[1]),(expected,Fraction(count,3)))
+
+    def test_total_qualifies_same_original_roster_and_wrong_total_can_remain_feasible(self):
+        rows = ([(None,None),(0,1)], [(1,1),(None,None),(1,0)])
+        doc = receipt(*rows)
+        out = audit(self.with_total(doc,1))
+        self.assertEqual(out["given_pooled_primary_total"]["equal_lot_bounds"],["1/12","1/6"])
+        for key,wrong in (("roster_id","wrong"),("endpoint_scope_id","wrong"),
+                          ("a_condition_id","wrong"),("b_condition_id","wrong"),
+                          ("same_frozen_roster_primary_outcomes",False),
+                          ("signed_primary_total",True),("signed_primary_total",3)):
+            obj=self.with_total(receipt(*rows),1)
+            obj["pooled_primary_total"][key]=wrong
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                audit(obj)
+
     def test_pooled_can_reverse_equal_lot(self):
         r = audit(receipt([(1,0)], [(0,1),(0,1),(1,1)]))
         self.assertEqual(r["equal_lot"], {"bounds": ["1/6"]*2, "direction": "A_GREATER"})

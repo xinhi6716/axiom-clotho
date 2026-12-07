@@ -8,7 +8,11 @@ allows all binary completions. Keep every enrolled cell, weight lots equally
 in the main average, and report all-lot strict direction separately. Neither
 an unweighted finite roster nor independent logical completion implies
 independent sampling or generalization to new lots. Receipt assertions
-declare provenance; they cannot independently authenticate it. The discrete
+declare provenance; they cannot independently authenticate it.
+An optional separately scoped pooled signed primary total constrains rather
+than replaces the equal-lot estimand. A qualified-but-wrong total can exclude
+truth without making the receipt algebraically inconsistent.
+ The discrete
 equal-lot tie diagnostic is separate from direction: when zero is unattainable
 but both signs are possible, no strict direction is supported. Large discrete
 searches can be unassessed without changing the existing exact bounds. If a
@@ -145,10 +149,63 @@ def _nearest_signed(lots, lower, lower_witness, upper_witness):
                 positive=side(min(total for total in states if total > target)))
 
 
+def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
+                       lower_witness, upper_witness):
+    """Constrain the finite completion set by a separately declared original total."""
+    _fields(raw, (*scopes, "same_frozen_roster_primary_outcomes", "signed_primary_total"))
+    if any(_id(raw[k]) != v for k, v in scopes.items()):
+        raise ValueError("pooled signed total scope differs from frozen roster or conditions")
+    if raw["same_frozen_roster_primary_outcomes"] is not True:
+        raise ValueError("pooled signed total requires the same original primary roster")
+    total = raw["signed_primary_total"]
+    if type(total) is not int or not low_total <= total <= high_total:
+        raise ValueError("pooled signed total incompatible with original primary receipts")
+    need = total - low_total
+    starts, offset = [], 0
+    for size, missing in sizes:
+        starts.append(offset)
+        offset += missing
+    base = sum(lo for lo, _ in intervals)
+    def extremum(maximize):
+        # Unit adjustments share a positive unit pooled cost, but have
+        # equal-lot value 1/size. Greedy by weight is exact.
+        left, shift = need, Fraction(0)
+        flips = {}
+        for i in sorted(range(len(sizes)), key=lambda j: sizes[j][0],
+                        reverse=not maximize):
+            size, missing = sizes[i]
+            take = min(left, missing)
+            shift += Fraction(take, size)
+            left -= take
+            flips[i] = take
+        witness = []
+        for i, (_, count) in enumerate(sizes):
+            start = starts[i]
+            change = flips[i]
+            witness.extend(upper_witness[start:start+change])
+            witness.extend(lower_witness[start+change:start+count])
+        return (base+shift)/len(sizes), witness
+    lo, lw = extremum(False)
+    hi, hw = extremum(True)
+    per_lot = []
+    for (size, missing), (baseline, _) in zip(sizes, intervals, strict=True):
+        least = max(0, need - (high_total-low_total-missing))
+        most = min(missing, need)
+        per_lot.append((baseline+Fraction(least,size), baseline+Fraction(most,size)))
+    uniform = ("A_GREATER" if all(a > 0 for a,_ in per_lot) else
+               "B_GREATER" if all(b < 0 for _,b in per_lot) else None)
+    return {"status": "CONDITIONAL_ON_DECLARED_EXACT_PRIMARY_TOTAL",
+            "signed_pooled_total": total, "equal_lot_bounds": _bounds(lo, hi),
+            "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
+            "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],
+            "endpoint_witnesses": {"lower": lw, "upper": hw}}
+
+
 def audit(data):
-    _fields(data, ("roster_id", "endpoint_scope_id", "a_condition_id",
-                   "b_condition_id", "frozen_disjoint_exhaustive_lots",
-                   "primary_outcomes_defined_binary", "lots"))
+    required = ("roster_id", "endpoint_scope_id", "a_condition_id", "b_condition_id",
+                "frozen_disjoint_exhaustive_lots", "primary_outcomes_defined_binary", "lots")
+    has_total = type(data) is dict and "pooled_primary_total" in data
+    _fields(data, required+("pooled_primary_total",) if has_total else required)
     scopes = {k: _id(data[k]) for k in ("roster_id", "endpoint_scope_id",
                                       "a_condition_id", "b_condition_id")}
     if scopes["a_condition_id"] == scopes["b_condition_id"]:
@@ -213,7 +270,7 @@ def audit(data):
     # bound simultaneously, including the earliest limiting lot.
     uniform = ("A_GREATER" if min(lows) > 0 else
                "B_GREATER" if max(highs) < 0 else None)
-    return dict(
+    result = dict(
         **scopes, enrolled_cells=n, lot_results=summaries,
         equal_lot=dict(bounds=_bounds(equal_lo, equal_hi),
                        direction=_direction(equal_lo, equal_hi)),
@@ -227,6 +284,11 @@ def audit(data):
                       maximum_lot_bounds=_bounds(max(lows), max(highs))),
         endpoint_witnesses=dict(lower=lower_witness, upper=upper_witness),
     )
+    if has_total:
+        result["given_pooled_primary_total"] = _conditional_total(
+            data["pooled_primary_total"], scopes, lot_sizes_and_missing, intervals,
+            low_total, high_total, lower_witness, upper_witness)
+    return result
 
 
 def main(argv=None):
