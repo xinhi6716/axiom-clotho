@@ -237,6 +237,34 @@ class PortableRidgeSupportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires.*owner map"):
             audit(*docs, train_sha256=pin(docs[2]), audit_owner_deletion=True)
 
+    def test_process_deletion_groups_distinct_owners_without_using_masked_group(self):
+        docs = data()
+        owners = {k: k for k in "ABCDJRZ"}
+        scope = {
+            "device_to_physical_owner": owners,
+            "physical_owner_to_process_group": dict(A="g", B="g", C="h", D="unused",
+                                                    J="query", R="query", Z="query"),
+        }
+        opts = {"train_sha256": pin(docs[2]), "owner_map": scope, "audit_owner_deletion": True}
+        result = audit(*docs, **opts, audit_process_deletion=True)
+        diagnostic = result.pop("leave_one_declared_process_group_out_ranges")
+        self.assertEqual(diagnostic, [
+            {"coordinate_index": 0, "status": "HOLD_FEWER_THAN_TWO_PROCESS_GROUPS",
+             "features": None},
+            {"coordinate_index": 1, "status": "EMPTY_MARGINAL_INTERSECTION",
+             "features": [{"feature": f, "lower": "4", "upper": "2", "status": "EMPTY"}
+                          for f in ("power", "temperature")]},
+            {"coordinate_index": 2, "status": "HOLD_NO_FITTED_MODEL", "features": None},
+        ])
+        self.assertEqual(result["leave_one_declared_owner_out_ranges"][0]["status"],
+                         "EMPTY_MARGINAL_INTERSECTION")
+        self.assertEqual(result, audit(*docs, **opts))
+        for invalid in (None, {"device_to_physical_owner": owners},
+                        {**scope, "physical_owner_to_process_group": {"A": "g"}}):
+            with self.assertRaises(ValueError):
+                audit(*docs, train_sha256=pin(docs[2]), owner_map=invalid,
+                      audit_process_deletion=True)
+
     def test_cli_pins_owner_crosswalk_and_rejects_foreign_alias(self):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
