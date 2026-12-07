@@ -58,6 +58,11 @@ Optional frozen report_time_charge integrates the recorded piecewise-linear
 current model over elapsed time rather than voltage travel. It contrasts
 positive charge, negative charge magnitude and net charge (A·s) across
 qualified phases; it does not infer unrecorded analog behavior or energy.
+Optional frozen report_local_time_charge_distortion compares positive and
+negative charge on each retained time chord against the recorded polygon
+restricted to the same span. Summed absolute polarity errors can reveal
+redistribution despite identical total positive, negative and net charge.
+It inherits all existing path gates and does not establish analog timing.
 Optional frozen report_omitted_current_residual evaluates linear time chords
 only at omitted recorded timestamps. It reports the maximum absolute current
 error and earliest one-based record attaining a nonzero maximum. This is an
@@ -151,6 +156,30 @@ def _time_charge(rows):
     for left, right in zip(rows, rows[1:]):
         parts = _add_polarities(parts, _piecewise_polarity_chord(left, right, axis=0))
     return (*parts, _bounded_linear_area(parts[0] - parts[1]))
+
+
+def _time_charge_prefix(rows):
+    prefix = [(Fraction(0), Fraction(0))]
+    for left, right in zip(rows, rows[1:]):
+        prefix.append(_add_polarities(prefix[-1], _piecewise_polarity_chord(left, right, axis=0)))
+    return prefix
+
+
+def _local_time_charge_distortion(rows, indices, prefix):
+    total = largest = Fraction(0)
+    witness = None
+    for i, j in zip(indices, indices[1:]):
+        thinned = _piecewise_polarity_chord(rows[i], rows[j], axis=0)
+        reference = _add_polarities(prefix[j], (-x for x in prefix[i]))
+        error = _bounded_linear_area(sum(abs(_bounded_linear_area(a - b))
+                                         for a, b in zip(thinned, reference)))
+        total = _bounded_linear_area(total + error)
+        if error > largest:
+            largest = error
+            witness = {"chord_ordinals": [i + 1, j + 1],
+                       "retained_polarity_charge_C": _polarity_strings(thinned),
+                       "recorded_polarity_charge_C": _polarity_strings(reference)}
+    return total, largest, witness
 
 
 def _charge_strings(values):
@@ -279,7 +308,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
           require_recorded_voltage_hold_edges=False, require_recorded_current_crossing_edges=False,
           max_observed_voltage_step_v=None, report_omitted_current_residual=False,
           max_omitted_current_residual_a=None, max_omitted_voltage_residual_v=None,
-          report_piecewise_linear_absolute_area=False, report_time_charge=False):
+          report_piecewise_linear_absolute_area=False, report_time_charge=False,
+          report_local_time_charge_distortion=False):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -310,6 +340,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected boolean piecewise-linear-absolute-area policy")
     if type(report_time_charge) is not bool:
         raise ValueError("expected boolean time-charge policy")
+    if type(report_local_time_charge_distortion) is not bool:
+        raise ValueError("expected boolean local-time-charge-distortion policy")
     anchors = required_path_record_ordinals
     if anchors is not None:
         if (type(anchors) is not list or not 1 <= len(anchors) <= len(rows) - 2
@@ -352,6 +384,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         and full_supported else (None, None))
     full_linear_abs = linear_prefix[-1] if linear_prefix is not None else None
     charge = _time_charge(rows) if report_time_charge and full_supported else None
+    time_charge_prefix = (_time_charge_prefix(rows)
+                          if report_local_time_charge_distortion and full_supported else None)
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -368,6 +402,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         variation_sums, variation_maxima = [], []
         linear_abs_deltas, linear_local_sums, linear_local_maxima = [], [], []
         current_residuals, voltage_residuals = [], []
+        charge_error_sums, charge_error_maxima = [], []
         anchors_retained = [0] * k
         if anchors is not None:
             for ordinal in anchors:
@@ -427,11 +462,17 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_linear_abs = linear_abs_delta = linear_local_sum = linear_local_max = linear_worst = None
             thin_polarities = polarity_delta = None
             thin_charge = charge_delta = None
+            charge_error_sum = charge_error_max = charge_error_worst = None
             if supported:
                 if report_time_charge:
                     thin_charge = _time_charge(retained)
                     charge_delta = tuple(_bounded_linear_area(x - y)
                                          for x, y in zip(thin_charge, charge))
+                if report_local_time_charge_distortion:
+                    charge_error_sum, charge_error_max, charge_error_worst = (
+                        _local_time_charge_distortion(rows, indices, time_charge_prefix))
+                    charge_error_sums.append(charge_error_sum)
+                    charge_error_maxima.append(charge_error_max)
                 if report_piecewise_linear_absolute_area:
                     (thin_linear_abs, linear_local_sum, linear_local_max,
                      linear_worst, thin_polarities) = _linear_absolute_phase(rows, indices, linear_prefix)
@@ -521,6 +562,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            **({"piecewise_linear_time_charge_C": _charge_strings(thin_charge),
                                "piecewise_linear_time_charge_minus_full_C": _charge_strings(charge_delta)}
                               if report_time_charge else {}),
+                           **({"absolute_chord_polarity_charge_error_sum_C":
+                                   str(charge_error_sum) if supported else None,
+                               "absolute_chord_polarity_charge_error_max_C":
+                                   str(charge_error_max) if supported else None,
+                               "absolute_chord_polarity_charge_worst_chord": charge_error_worst}
+                              if report_local_time_charge_distortion else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
                         "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
@@ -547,6 +594,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                             "piecewise_linear_absolute_chord_error_max_A_V_range":
                                 limits(linear_local_maxima) if linear_local_maxima else None}
                            if report_piecewise_linear_absolute_area else {}),
+                        **({"absolute_chord_polarity_charge_error_sum_C_range":
+                                limits(charge_error_sums) if charge_error_sums else None,
+                            "absolute_chord_polarity_charge_error_max_C_range":
+                                limits(charge_error_maxima) if charge_error_maxima else None}
+                           if report_local_time_charge_distortion else {}),
                         **({"integral_qualified_phases": len(signed_delta),
                             "total_phases": k} if qualify else {})})
     return {"scope": "ONE_RECORDED_TRACE_PHASE_SENSITIVITY_NOT_ENERGY_OR_KINETICS",
@@ -615,9 +667,11 @@ def main():
         voltage_residual_cap_key = "max_omitted_voltage_residual_v"
         linear_abs_key = "report_piecewise_linear_absolute_area"
         charge_key = "report_time_charge"
+        local_charge_key = "report_local_time_charge_distortion"
         optional = {gap_key, voltage_step_key, turns_key, edges_key, hold_edges_key, local_key,
                     variation_key, anchors_key, crossing_key, current_residual_key,
-                    current_residual_cap_key, voltage_residual_cap_key, linear_abs_key, charge_key}
+                    current_residual_cap_key, voltage_residual_cap_key, linear_abs_key, charge_key,
+                    local_charge_key}
         if (type(plan) is not dict
                 or not required <= plan.keys() <= required | optional
                 or any(key in plan and plan[key] is None
@@ -639,7 +693,8 @@ def main():
                        max_omitted_current_residual_a=plan.get(current_residual_cap_key),
                        max_omitted_voltage_residual_v=plan.get(voltage_residual_cap_key),
                        report_piecewise_linear_absolute_area=plan.get(linear_abs_key, False),
-                       report_time_charge=plan.get(charge_key, False))
+                       report_time_charge=plan.get(charge_key, False),
+                       report_local_time_charge_distortion=plan.get(local_charge_key, False))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,
