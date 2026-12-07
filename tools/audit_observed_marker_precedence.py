@@ -13,8 +13,9 @@ per-route delays to the same acquisition-start event in the same tick unit.
 Any common additive host clock origin cancels. The entire exact difference
 interval must exclude zero to order the pair; a tie never implies SAME_ROW.
 A bridge orders its endpoints and consequences, not a whole epoch. An
-exact included zero difference shares strict relationships to other rows
-without ordering the coincident endpoints or merging their marker bits.
+included zero boundary transfers strict relationships through its weak
+orientation; an exact zero does so in both directions. Neither inserts a
+strict endpoint edge or merges marker bits.
 If a boundary touching zero contradicts a strict path, the HOLD report
 identifies a reproducible path of real rows and the evidence for each hop.
 A strictly ordering timing certificate can also close a cycle against an
@@ -790,7 +791,7 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     children = {k: [] for k in rows}
     indegree = dict.fromkeys(rows, 0)
     graph_bits = dict(bits)
-    parents = {k: [] for k in rows} if prefix or exact_tie is not None else None
+    parents = {k: [] for k in rows} if prefix or weak_conflicts else None
 
     def connect(a, b):
         children[a].append(b)
@@ -857,24 +858,21 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                       "CONTRADICTS_LATENCY_ENCLOSURE")
             return {**report, "status": "HOLD", "reason": reason,
                     "conflicting_strict_path": witness}
+    # A closed boundary certifies a weak edge opposite each forbidden
+    # strict path. For a <= b, propagate x < a to x < b, and b < y to
+    # a < y. Snapshot both orientations before connecting to avoid a
+    # direct endpoint edge: a legal timestamp tie is not strict order.
+    inherited = set()
+    for b, a in weak_conflicts:
+        inherited.update((previous, b) for previous in set(parents[a])-set(parents[b])
+                         if previous != b)
+        inherited.update((a, following) for following in set(children[b])-set(children[a])
+                         if following != a)
+    for a, b in sorted(inherited, key=lambda edge: tuple(
+            (isinstance(key, tuple), key) for key in edge)):
+        connect(a, b)
     if exact_tie is not None:
-        a, b = exact_tie
-        # Conflict against either strict endpoint order has already been
-        # checked on the original graph. A certified equality transfers
-        # strict incoming and outgoing relations, even through bin barriers.
-        # Snapshot edges before adding the mirrored relations; never insert
-        # an edge between the endpoints or merge their row identities.
-        a_in, b_in = set(parents[a]), set(parents[b])
-        a_out, b_out = set(children[a]), set(children[b])
-        for previous in a_in-b_in:
-            connect(previous, b)
-        for previous in b_in-a_in:
-            connect(previous, a)
-        for following in a_out-b_out:
-            connect(b, following)
-        for following in b_out-a_out:
-            connect(a, following)
-        report["coincident_acquisition_rows"] = [a, b]
+        report["coincident_acquisition_rows"] = list(exact_tie)
     queue = [k for k in indegree if indegree[k] == 0]
     seen_mark = dict.fromkeys(indegree, False)
     depth = dict.fromkeys(indegree, 0) if prefix else None

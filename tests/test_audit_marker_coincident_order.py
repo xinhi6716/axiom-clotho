@@ -4,7 +4,7 @@ from itertools import permutations, product
 import unittest
 
 from tests.test_audit_observed_marker_precedence import (
-    NAMES, naive, rate_fixture, rated, timed, timing_fixture,
+    NAMES, app, naive, quant_fixture, quantized, rate_fixture, rated, timed, timing_fixture,
 )
 
 
@@ -25,7 +25,8 @@ class CoincidentAcquisitionOrder(unittest.TestCase):
         out = timed(docs, receipts)
         self.assertNotIn("coincident_acquisition_rows", out)
         self.assertIn("first_marker_order_prefixes", out)
-        self.assertEqual(out["possible_classes"], ["A_FIRST", "B_FIRST"])
+        self.assertEqual(out["possible_classes"], ["A_FIRST"])
+        self.assertIsNone(out["latency_bridge"]["strict_edge"])
 
         # r1 < r0 in epoch x; r0 coincides with r2 in epoch y.
         docs, receipts = rate_fixture(elapsed=(0, 0))
@@ -45,11 +46,36 @@ class CoincidentAcquisitionOrder(unittest.TestCase):
         self.assertNotIn("first_marker_order_prefixes", out)
         self.assertIn("coincident_acquisition_rows", out)
 
-    def test_against_literal_equal_timestamp_assignments_with_real_prefixes(self):
+    def test_rate_and_quantized_weak_order_transfer_only_strict_neighbors(self):
+        cases = (
+            (rated, *rate_fixture(elapsed=(9, 11)), "rate_bridge"),
+            (quantized, *quant_fixture(codes=(0, 2), widths=(2, 4), phases=(7, 0),
+                                       semantics=(app._NEAREST_EVEN, app._FLOOR)),
+             "quantization_bridge"),
+        )
+        for check, docs, receipts, bridge in cases:
+            bare = check(docs, receipts)
+            self.assertEqual(bare["possible_classes"], ["A_FIRST", "B_FIRST"])
+            self.assertIsNone(bare[bridge]["strict_edge"])
+            docs[0]["row_bins"].update(r1=0, r0=1)
+            docs[0]["report_first_marker_prefixes"] = True
+            docs[1]["marker_bits"].update(r0=0, r1=1, r2=2, r3=0)
+            out = check(docs, receipts)
+            self.assertEqual(out["first_marker_order_prefixes"], {"A_FIRST": ["r1"]})
+            self.assertNotIn("coincident_acquisition_rows", out)
+            self.assertIsNone(out[bridge]["strict_edge"])
+
+    def test_against_literal_timestamp_assignments_with_real_prefixes(self):
         # Four original rows, two independently pinned epochs. Enumerate
         # every timestamp placement over four distinct ranks; any feasible
         # strict DAG on four rows admits such a rank representation.
-        ranks = tuple(t for t in product(range(4), repeat=4) if t[0] == t[2])
+        for direction in (0, 1, -1):
+            self.check_literal_timestamp_assignments(direction)
+
+    def check_literal_timestamp_assignments(self, direction):
+        ranks = tuple(t for t in product(range(4), repeat=4)
+                      if (t[0] == t[2] if not direction else direction*(t[2]-t[0]) >= 0))
+        delays = (("0","3" if direction==1 else "0"),("0","3" if direction==-1 else "0"))
         permutations_ = tuple(permutations(range(4)))
         for bx, by in product((0, 1, 2), repeat=2):
             local = [(k, k+1) if b==1 else (k+1,k)
@@ -58,7 +84,7 @@ class CoincidentAcquisitionOrder(unittest.TestCase):
                 valid = [t for t in ranks if all(t[x] < t[y] for x,y in local+list(cross))]
                 orders = [o for o in permutations_ if any(
                     all(t[x] <= t[y] for x,y in zip(o,o[1:])) for t in valid)]
-                docs, receipts = timing_fixture(("0","0"), (("0","0"),("0","0")),
+                docs, receipts = timing_fixture(("0","0"), delays,
                                                [(NAMES[x],NAMES[y]) for x,y in cross])
                 docs[0]["row_bins"] = dict(zip(NAMES, (int(bx==2), int(bx==1),
                                                         int(by==2), int(by==1))))
