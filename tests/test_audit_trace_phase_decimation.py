@@ -18,6 +18,29 @@ def trace(v, i, *, times=None):
 
 
 class TracePhaseDecimation(unittest.TestCase):
+    def test_flat_voltage_hides_time_charge_error(self):
+        raw = trace([1]*5, [1, -1, 1, -1, 1], times=[0, 1, 3, 4, 8])
+        opts = dict(report_piecewise_linear_absolute_area=True)
+        legacy = audit(raw, [2], **opts)
+        self.assertEqual(legacy, audit(raw, [2], report_time_charge=False, **opts))
+        out = audit(raw, [2], report_time_charge=True, **opts)
+        key = "piecewise_linear_time_charge_C"
+        delta = "piecewise_linear_time_charge_minus_full_C"
+        self.assertEqual(out["full"][key], {"positive":"2", "negative":"2", "net":"0"})
+        p0, p1 = out["factors"][0]["phases"]
+        self.assertTrue(all(p["piecewise_linear_absolute_area_A_V"] == "0" and p["peak_A"] == "1"
+                            for p in (p0,p1)))
+        self.assertEqual(p0[key], {"positive":"8","negative":"0","net":"8"})
+        self.assertEqual(p0[delta], {"positive":"6","negative":"-2","net":"8"})
+        self.assertEqual(p1[key], {"positive":"5/4","negative":"17/4","net":"-3"})
+        held = audit(raw, [2], report_time_charge=True, max_observed_gap_s="4")
+        self.assertEqual(held["full"][key],out["full"][key])
+        self.assertIsNone(held["factors"][0]["phases"][0][key])
+        held = audit(raw, [2], report_time_charge=True, max_observed_gap_s="3")
+        self.assertIsNone(held["full"][key])
+        with self.assertRaisesRegex(ValueError,"boolean time-charge"):
+            audit(raw, [2], report_time_charge=1)
+
     def test_piecewise_absolute_area_splits_opposite_polarity_chords(self):
         raw = trace([0, 1, 2, 3, 4], [1, -1, 1, -1, 1])
         key = "piecewise_linear_absolute_area_A_V"
@@ -138,12 +161,15 @@ class TracePhaseDecimation(unittest.TestCase):
         with patch("tools.audit_trace_phase_decimation.MAX_LINEAR_ABSOLUTE_AREA_BITS", 3):
             with self.assertRaisesRegex(ValueError, "exact rational work limit"):
                 audit(raw,[2], report_piecewise_linear_absolute_area=True)
+            with self.assertRaisesRegex(ValueError, "exact rational work limit"):
+                audit(raw,[2], report_time_charge=True)
             self.assertIn("full", audit(raw,[2]))
         with tempfile.TemporaryDirectory() as tmp:
             trace_path, plan_path = Path(tmp)/"trace.csv", Path(tmp)/"plan.json"
             trace_path.write_bytes(raw)
             digest = hashlib.sha256(raw).hexdigest()
-            plan = dict(trace_sha256=digest,factors=[2],report_piecewise_linear_absolute_area=True)
+            plan = dict(trace_sha256=digest,factors=[2],report_piecewise_linear_absolute_area=True,
+                        report_time_charge=True)
             plan_bytes = json.dumps(plan).encode()
             plan_path.write_bytes(plan_bytes)
             cli = Path(__file__).resolve().parents[1]/"tools/audit_trace_phase_decimation.py"
@@ -153,6 +179,8 @@ class TracePhaseDecimation(unittest.TestCase):
             out = subprocess.run(args,check=True,capture_output=True,text=True)
             self.assertEqual(json.loads(out.stdout)["full"]["piecewise_linear_absolute_area_A_V"],
                              "25/2")
+            self.assertEqual(json.loads(out.stdout)["full"]["piecewise_linear_time_charge_C"],
+                             {"positive":"15/2", "negative":"5", "net":"5/2"})
             plan["report_piecewise_linear_absolute_area"] = False
             plan_path.write_text(json.dumps(plan))
             bad = subprocess.run(args,capture_output=True,text=True)
