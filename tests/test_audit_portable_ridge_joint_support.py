@@ -61,6 +61,119 @@ class JointRidgeTests(unittest.TestCase):
         reversed_result = self.run_audit((artifact, report, train, queries), ("temperature", "power"))
         self.assertEqual(reversed_result["queries"][1]["coordinates"][0]["witness"]["normal"], ["2", "-2"])
 
+    def test_owner_deletion_replays_physical_rows_and_exact_2d_geometry(self):
+        plan = {
+            "features":[{"name":"power","scale":3},{"name":"temperature","scale":2}],
+            "grid":[{"branch":"up","voltage":i} for i in range(3)],
+            "alpha":1, "min_devices":2,
+        }
+        # Q=(0,0) passes both surviving marginal intervals after P's
+        # deletion, but lies strictly outside the projected triangle.
+        donors = [
+            ("A", "P", (0,0), [0,0,None]),
+            ("Alias", "P", (0,0), [1,1,None]),
+            ("B", "B", (-1,2), [0,None,None]),
+            ("C", "C", (2,-1), [1,1,None]),
+            ("D", "D", (3,3), [2,None,None]),
+            ("Dup", "C", (2,-1), [1,None,None]),
+            ("Unused", "U", (0,0), [None,None,None]),
+        ]
+        train = {"rows":[{"device_id":key,"x":list(x),"y":y} for key,_,x,y in donors]}
+        predict_queries = {"rows":[{"device_id":"test","x":[0,0]}]}
+        report = {**predict(plan, train, predict_queries), "plan_sha256":pin(plan),
+                  "train_sha256":pin(train), "queries_sha256":pin(predict_queries)}
+        roster = [(f"q{i}",(x,y)) for i,(x,y) in enumerate(product(range(-1,4),repeat=2))]
+        queries = {"features":["power","temperature"], "rows":[
+            {"device_id":k,"x":list(x)} for k,x in roster]}
+        owners = {"device_to_physical_owner":{
+            **{key:owner for key,owner,_,_ in donors}, **{key:key for key,_ in roster}}}
+        docs = (export(report), report, train, queries)
+        result = self.run_audit(docs,owner_map=owners,audit_owner_deletion=True)
+        for row in result["queries"]:
+            q = dict(roster)[row["device_id"]]
+            for coord in row["nominal_projected_owner_deletion"]:
+                i = coord["coordinate_index"]
+                if i == 2:
+                    self.assertEqual(coord, {"coordinate_index":2,"status":"NO_FITTED_MODEL",
+                                             "scenarios":None})
+                    continue
+                local = [(key,owner,x) for key,owner,x,y in donors if y[i] is not None]
+                self.assertEqual([x["removed_owner"] for x in coord["scenarios"]],
+                                 sorted({d[1] for d in local}))
+                failures = []
+                for case in coord["scenarios"]:
+                    removed = case["removed_owner"]
+                    remaining = [(key,owner,x) for key,owner,x in local if owner != removed]
+                    points = sorted({d[2] for d in remaining})
+                    if inside_simplex(points,q):
+                        self.assertEqual(case["status"],"INSIDE_SURVIVING_PROJECTED_HULL")
+                        cert = case["donor_certificate"]
+                        w = [Fraction(t["weight"]) for t in cert]
+                        surviving = {key:(owner,x) for key,owner,x in remaining}
+                        self.assertTrue(all(t["physical_owner"] == surviving[t["device_id"]][0]
+                                            for t in cert))
+                        self.assertTrue(all(t>0 for t in w))
+                        self.assertEqual(sum(w),1)
+                        self.assertEqual(tuple(sum(weight*surviving[t["device_id"]][1][axis]
+                                                   for t,weight in zip(cert,w))
+                                               for axis in range(2)),q)
+                    else:
+                        failures.append(removed)
+                        self.assertEqual(case["status"],"OUTSIDE_SURVIVING_PROJECTED_HULL")
+                        cert = case["witness"]
+                        a,b = map(Fraction,cert["normal"])
+                        c = Fraction(cert["training_max"])
+                        self.assertEqual(c,max(a*x+b*y for x,y in points))
+                        self.assertEqual(Fraction(cert["strict_gap"]),a*q[0]+b*q[1]-c)
+                        self.assertGreater(Fraction(cert["strict_gap"]),0)
+                inside = inside_simplex(sorted({d[2] for d in local}),q)
+                self.assertEqual(coord["necessary_owners_for_projected_membership"],
+                                 failures if inside else None)
+                self.assertEqual(coord["status"],
+                    ("ALREADY_OUTSIDE_PROJECTED_HULL" if not inside else
+                     "OWNER_DEPENDENT_PROJECTED_MEMBERSHIP" if failures else
+                     "SURVIVES_EVERY_SINGLE_DECLARED_DONOR_OWNER_DELETION"))
+            if q == (0,0):
+                self.assertEqual(row["nominal_projected_owner_deletion"][0]
+                                     ["necessary_owners_for_projected_membership"],["P"])
+        with patch("tools.audit_portable_ridge_joint_support.MAX_EDGE_CHECKS",200):
+            with self.assertRaisesRegex(ValueError,"owner-deletion work limit"):
+                self.run_audit(docs,owner_map=owners,audit_owner_deletion=True)
+
+    def test_owner_deletion_cannot_link_training_and_query_or_count_aliases(self):
+        a,r,t,q = data()
+        q["rows"] = [{"device_id":"Q","x":[1,1]}]
+        owners = {"device_to_physical_owner":{"A":"P","B":"P","C":"S","D":"Unused","Q":"Q"}}
+        result = self.run_audit((a,r,t,q),owner_map=owners,audit_owner_deletion=True)
+        coord = result["queries"][0]["nominal_projected_owner_deletion"][0]
+        self.assertEqual(coord["necessary_owners_for_projected_membership"],["P"])
+        self.assertEqual(coord["scenarios"],
+                         [{"removed_owner":"P","status":"NO_SURVIVING_OBSERVED_DONORS"}])
+        with self.assertRaisesRegex(ValueError,"pinned physical owner"):
+            self.run_audit((a,r,t,q),audit_owner_deletion=True)
+        owners["device_to_physical_owner"]["Q"] = "P"
+        with self.assertRaisesRegex(ValueError,"physical owner overlap"):
+            self.run_audit((a,r,t,q),owner_map=owners,audit_owner_deletion=True)
+
+    def test_duplicate_location_survives_removing_either_distinct_physical_owner(self):
+        _,r,t,q = data()
+        plan = {"features":[{"name":"power","scale":3},{"name":"temperature","scale":2}],
+                "grid":[{"branch":"up","voltage":i} for i in range(3)],
+                "alpha":1,"min_devices":2}
+        t["rows"][0]["x"] = [2,2]
+        q["rows"] = [{"device_id":"Q","x":[2,2]}]
+        baseline = {"rows":[{"device_id":"Baseline","x":[0,0]}]}
+        r = {**predict(plan,t,baseline),"plan_sha256":pin(plan),
+             "train_sha256":pin(t),"queries_sha256":pin(baseline)}
+        owners = {"device_to_physical_owner":{c:c for c in "ABCDQ"}}
+        out = self.run_audit((export(r),r,t,q),owner_map=owners,audit_owner_deletion=True)
+        coord = out["queries"][0]["nominal_projected_owner_deletion"][0]
+        self.assertEqual(coord["status"],"SURVIVES_EVERY_SINGLE_DECLARED_DONOR_OWNER_DELETION")
+        self.assertEqual(coord["necessary_owners_for_projected_membership"],[])
+        self.assertEqual([c["donor_certificate"] for c in coord["scenarios"]],
+                         [[{"device_id":other,"physical_owner":other,"weight":"1"}]
+                          for other in "BA"])
+
     def test_all_no_fitted_is_hold(self):
         _, report, train, queries = data()
         report["min_devices"] = 3
@@ -443,6 +556,22 @@ class JointRidgeTests(unittest.TestCase):
                    *paths, *flags, "--features", "power", "temperature"]
             first = subprocess.run(cmd, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(first.stdout)["queries_sha256"], flags[-1])
+            owner_doc = {"device_to_physical_owner":
+                         dict(zip("ABCDZJR", ("P","P","C","D","Z","J","R"),strict=True))}
+            owner_path = Path(tmp) / "owners"
+            owner_path.write_bytes(encode(owner_doc))
+            owner_args = ["--audit-owner-deletion","--physical-owner-map",str(owner_path),
+                          "--expected-physical-owner-map-sha256",pin(owner_doc)]
+            pinned_owner_result = subprocess.run(cmd + owner_args,check=True,
+                                                capture_output=True,text=True)
+            payload = json.loads(pinned_owner_result.stdout)
+            self.assertEqual(payload["physical_owner_map_sha256"],pin(owner_doc))
+            self.assertIn("nominal_projected_owner_deletion",payload["queries"][0])
+            bad_owner = subprocess.run(cmd + owner_args[:-1] + ["0"*64],
+                                       capture_output=True,text=True)
+            self.assertEqual(bad_owner.returncode,2)
+            self.assertIn("SHA-256 mismatch",bad_owner.stderr)
+            self.assertFalse(bad_owner.stdout)
             certified = subprocess.run(cmd + ["--certify-inside"], check=True,
                                        capture_output=True, text=True)
             self.assertEqual(json.loads(certified.stdout)["queries_sha256"], flags[-1])
