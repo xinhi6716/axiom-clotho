@@ -26,9 +26,9 @@ rows. Use --require-complete-merged-receipt to additionally check whether
 the downstream receipt for the entire frozen cohort would fit. Individually
 replayable shards may not fit together. With --require-any-merged-receipt,
 also bound every possible partial receipt: missing owner IDs can consume
-more bytes than their numerical curves. This conservative bound ignores only
-optional decimal-width savings, never counts delivery, and can withhold a
-cohort within four bytes of the cap.
+more bytes than their numerical curves. At the size limit, an exact bounded
+check accounts for changes in the lengths of the numeric receipt fields.
+This never counts delivery.
 Byte verification alone covers compiler input limits and representation, not prediction
 arithmetic for undelivered rows.
 Source validation is bounded by
@@ -165,19 +165,51 @@ def complete_receipt_scaffold_bytes(plan, artifact):
     return len(serialize_receipt(scaffold))
 
 
-def shard_partial_growth(curves):
-    """Largest possible shard growth versus full delivery, ignoring header widths."""
+def shard_partial_options(curves):
+    """Return best growth and non-dominated near-optimal loss/empty/missing states."""
     # In a missing row the status grows by 9 bytes and the curve becomes
-    # four-byte null. Its ASCII identifier is also added to the shard's
-    # missing list (two quotes plus one comma except the first).
+    # four-byte null. Its ASCII identifier is added to the shard's missing
+    # list (two quotes plus one comma except the first).
     drops = sorted((len(device_id) + 16 - size for device_id, size in curves),
                    reverse=True)
-    best, running = 0, 0
+    growth, running = [0], 0
     for k, delta in enumerate(drops, 1):
         running += delta
         # Emptying a shard also replaces the 66-byte quoted report pin with null.
-        best = max(best, running - 1 - (62 if k == len(drops) else 0))
-    return best
+        growth.append(running - 1 - (62 if k == len(drops) else 0))
+    best = max(growth)
+    options = {}
+    for k, v in enumerate(growth):
+        loss = best-v
+        if loss <= 4:
+            # Fewer missing owners means no more header digit shrinkage.
+            options.setdefault((loss, int(k == len(drops))), k)
+    return best, options
+
+
+def exact_partial_growth(shards, owner_count):
+    """Worst serialized growth vs COMPLETE, including both decimal field widths."""
+    upper = sum(best for best, _ in shards)
+    if upper <= 4:
+        return 0
+    states = {(0, 0): 0}  # (loss vs shard maxima, emptied shards) -> fewest missing
+    for _, options in shards:
+        combined = {}
+        for (loss, empty), missing in states.items():
+            for (added_loss, added_empty), added_missing in options.items():
+                total_loss = loss+added_loss
+                if total_loss <= 4:
+                    key = (total_loss, empty+added_empty)
+                    n = missing+added_missing
+                    combined[key] = min(n, combined.get(key, n))
+        states = combined
+    # A state with >4 loss cannot beat the maximum shard growth state:
+    # at most 3 digits of owner count and 1 digit of shard count are lost.
+    shard_count = len(shards)
+    full_width = len(str(owner_count))+len(str(shard_count))
+    return max(0, *(upper-loss-4-full_width+len(str(owner_count-missing))
+                    +len(str(shard_count-empty))
+                    for (loss, empty), missing in states.items() if missing))
 
 
 def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
@@ -200,7 +232,7 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
         verify_aggregate_replay_budget(plan, artifact)
     merged_bytes = (complete_receipt_scaffold_bytes(plan, artifact)
                     if size_preflight else None)
-    partial_growth = 0
+    partial_options = []
     names, _, _ = read_artifact(artifact)
     layouts = {}
     for pin, identity, encoding in source_layouts:
@@ -256,7 +288,7 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
                 raise ValueError("query owner/feature assignment differs from pinned source CSV")
 
     def checked():
-        nonlocal merged_bytes, partial_growth
+        nonlocal merged_bytes
         for pin, doc in queries:
             if pin not in by_query:
                 raise ValueError("unexpected frozen query shard for source verification")
@@ -295,14 +327,18 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
                         if require_any_merged_receipt:
                             lengths.append((row["device_id"], size))
                     if require_any_merged_receipt:
-                        partial_growth += shard_partial_growth(lengths)
+                        partial_options.append(shard_partial_options(lengths))
                 del prediction
 
     verify_query_roster(plan, artifact, checked())
     # HOLD saves four bytes relative to COMPLETE. The two decimal header
     # counts can only shrink (up to 3 + 1 bytes under the roster caps).
-    if require_any_merged_receipt and merged_bytes + max(0, partial_growth - 4) > MAX_BYTES:
-        raise ValueError("cannot certify every partial merged replay receipt within pinned byte limit")
+    if require_any_merged_receipt:
+        coarse = max(0, sum(best for best, _ in partial_options)-4)
+        if merged_bytes+coarse > MAX_BYTES:
+            exact = exact_partial_growth(partial_options, sum(map(len, shards.values())))
+            if merged_bytes+exact > MAX_BYTES:
+                raise ValueError("cannot certify every partial merged replay receipt within pinned byte limit")
 
 
 def verify_eligible_roster(plan, eligible):
@@ -350,7 +386,7 @@ def main(argv=None):
                         help="Require full compiler replayability and check the exact downstream "
                              "byte budget for the entire frozen cohort without counting delivery.")
     parser.add_argument("--require-any-merged-receipt", action="store_true",
-                        help="Require full compiler replayability and conservatively bound "
+                        help="Require full compiler replayability and exactly check "
                              "complete and partial merged receipt sizes without counting delivery.")
     parser.add_argument("--eligible-roster", nargs=2,
                         metavar=("ROSTER", "SHA256"),

@@ -220,7 +220,8 @@ class ShardReplayTests(unittest.TestCase):
     def test_partial_merge_size_can_exceed_complete_even_with_exact_predictions(self):
         docs, sources, queries, inputs = [], [], [], []
         self.plan["shards"] = []
-        for i, ids in enumerate((["retained-A", "x"*80, "z"*80], ["retained-B", "y"*80])):
+        for i, ids in enumerate((["retained-A", "x"*80, "z"*80, "a", "b"],
+                                 ["retained-B", "y"*80, "c", "d", "e"])):
             raw = ("device_id,x\n"+"".join(f"{x},{j}\n" for j,x in enumerate(ids))).encode()
             q = compile_queries(self.artifact, raw)
             content = replay.serialize_receipt(q)
@@ -251,8 +252,13 @@ class ShardReplayTests(unittest.TestCase):
         largest = max(size({x for x, delivered in zip(ids, mask, strict=True) if delivered})
                       for mask in product((False, True), repeat=len(ids)))
         self.assertGreater(largest, full_size)
-        # Below ten devices and shards, no header digit-width savings occur:
-        # the conservative bound is exact here.
+        # Every partial receipt has a one-digit owner count; the previous
+        # upper bound based on the fixed two-digit header rejected this rail.
+        summaries = [replay.shard_partial_options([
+            (row["device_id"], len(json.dumps(row["curve"], separators=(",", ":"))))
+            for row in prediction["curves"]]) for _, _, _, prediction in inputs]
+        self.assertEqual(full_size+sum(best for best, _ in summaries)-4, largest+1)
+        self.assertEqual(full_size+replay.exact_partial_growth(summaries, len(ids)), largest)
         for cap in (largest-1, largest):
             with self.subTest(cap=cap), patch.object(replay, "MAX_BYTES", cap):
                 replay.verify_query_sources(self.plan, self.artifact, docs, sources,
