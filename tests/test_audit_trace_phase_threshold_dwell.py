@@ -102,9 +102,33 @@ class TraceThresholdDwellTests(unittest.TestCase):
         self.assertEqual(one, {"status":"QUALIFIED","bounds_s":[
             {"dwell_delta_s":"-1","threshold_a":"1","side":"LEFT_LIMIT"},
             {"dwell_delta_s":"0","threshold_a":"0","side":"EXACT"},
-        ]})
+        ], "zero_attainability":{"status":"ATTAINABLE","threshold_a":"0"}})
         same = audit(raw,[2],**{band:["1","1"]})["factors"][0]["phases"][0][key]
         self.assertEqual([d["dwell_delta_s"] for d in same["bounds_s"]],["0","0"])
+
+    def test_band_zero_requires_a_real_threshold_not_a_jump_or_limit(self):
+        key = "piecewise_linear_dwell_delta_threshold_band"
+        cases = [
+            ((-2,-2,-1,1,-1), ("-2","1/2"), None),
+            ((-2,-2,-1,-1,1), ("0","1"), None),
+            ((-2,-2,0,0,-2), ("-1","1/2"), "-1"),
+        ]
+        for levels, limits, witness in cases:
+            with self.subTest(levels=levels):
+                raw = trace(range(5), levels)
+                phase = audit(raw,[2],current_dwell_threshold_band_a=["-1.5",".5"])[
+                    "factors"][0]["phases"][0][key]
+                self.assertEqual(tuple(x["dwell_delta_s"] for x in phase["bounds_s"]),limits)
+                self.assertEqual(phase["zero_attainability"],{
+                    "status":"ATTAINABLE" if witness is not None else "UNATTAINABLE",
+                    "threshold_a":witness})
+        # A degenerate closed band includes its exact threshold but not its
+        # left limit, even if a plateau ends there.
+        raw = trace(range(5), cases[1][0])
+        phase = audit(raw,[2],current_dwell_threshold_band_a=["-1","-1"])[
+            "factors"][0]["phases"][0][key]
+        self.assertEqual(phase["zero_attainability"],{
+            "status":"UNATTAINABLE","threshold_a":None})
 
     def test_band_exact_bounds_from_independent_open_cell_extrapolation(self):
         band = "current_dwell_threshold_band_a"
@@ -131,12 +155,27 @@ class TraceThresholdDwellTests(unittest.TestCase):
                                         levels.add(level)
                     k = sorted(levels)
                     possibilities = [diff(h) for h in k]
+                    tie = 0 in possibilities
                     for a,b in zip(k,k[1:]):
                         x,y = (2*a+b)/3,(a+2*b)/3
-                        possibilities.append(2*diff(y)-diff(x))
+                        xx,yy = diff(x),diff(y)
+                        possibilities.append(2*yy-xx)
+                        if xx == yy:
+                            tie |= xx == 0
+                        else:
+                            candidate = x - xx*(y-x)/(yy-xx)
+                            tie |= a < candidate < b
                     r = got["factors"][0]["phases"][phase][key]
                     self.assertEqual([Q(d["dwell_delta_s"]) for d in r["bounds_s"]],
                                      [min(possibilities),max(possibilities)])
+                    z = r["zero_attainability"]
+                    self.assertEqual(z["status"],"ATTAINABLE" if tie else "UNATTAINABLE")
+                    if tie:
+                        h = Q(z["threshold_a"])
+                        self.assertTrue(k[0] <= h <= k[-1])
+                        self.assertEqual(diff(h),0)
+                    else:
+                        self.assertIsNone(z["threshold_a"])
 
     def test_band_fail_closed_and_preserves_base_on_budget_hold(self):
         raw = trace(range(5),(0,0,0,1,1))
@@ -148,12 +187,14 @@ class TraceThresholdDwellTests(unittest.TestCase):
         with patch("tools.audit_trace_phase_decimation.MAX_THRESHOLD_BAND_WORK",0):
             got = audit(raw,[2],**opts)
         for p in got["factors"][0]["phases"]:
-            self.assertEqual(p.pop(key),{"status":"HOLD_WORK_LIMIT","bounds_s":None})
+            self.assertEqual(p.pop(key),{"status":"HOLD_WORK_LIMIT","bounds_s":None,
+                                         "zero_attainability":None})
         got["full"].pop("current_dwell_threshold_band_a")
         self.assertEqual(got,audit(raw,[2]))
         outside = audit(raw,[2],current_dwell_window_elapsed_s=["0","5"],**opts)
         self.assertEqual(outside["factors"][0]["phases"][0][key]["status"],
                          "HOLD_WINDOW_OUTSIDE_RECORDED_SPAN")
+        self.assertIsNone(outside["factors"][0]["phases"][0][key]["zero_attainability"])
 
     def test_equal_global_metrics_can_hide_window_specific_underestimation(self):
         values = (1,-2,-2,0,1,1,1,0,-2,-2,1)

@@ -66,6 +66,8 @@ It inherits all existing path gates and does not establish analog timing.
 An optional current_dwell_threshold_band_a closed range reports sharp infimum
 and supremum of strict-dwell differences under the SAME threshold for both
 reconstructions. A plateau may make a bound a one-sided limit, not attained.
+A separate exact zero test respects plateau jumps and supplies a shared
+threshold witness only when the dwell difference can actually equal zero.
 The range uses the frozen elapsed window when supplied; no extrapolation.
 An optional current_dwell_window_elapsed_s pair is a frozen, positive-length
 elapsed interval from the first recorded timestamp. Compare only the strict
@@ -209,7 +211,7 @@ def _window_threshold_dwell(rows, threshold, window, supported):
 
 
 def _dwell_band_delta(full, thin, band, window):
-    """Exact infimum/supremum of thin minus full at the SAME strict threshold."""
+    """Exact bounds and zero attainability for a common strict threshold."""
     events = {h: [Fraction(0), Fraction(0)] for h in band}
     # A nonflat segment changes dwell linearly between its endpoint currents.
     # A flat segment drops at its own current: strict superlevel is right-continuous.
@@ -233,21 +235,40 @@ def _dwell_band_delta(full, thin, band, window):
     out = []
     delta = slope = Fraction(0)
     prev = min(events)
+    zero = None
+    zero_arithmetic_hold = False
     for h,(ds,jump) in sorted(events.items()):
         if h > band[1]:
             break
+        before = delta
         delta = _bounded_linear_area(delta+slope*(h-prev))
         if band[0] < h:
             out.append((delta,h,"LEFT_LIMIT"))
+            # An open affine cell contains a root iff its endpoint values
+            # strictly straddle zero, or both are zero. The latter case
+            # already supplies the exact previous breakpoint as witness.
+            # Never treat a zero only in the left limit at h as a root.
+            if (zero is None and band[0] <= prev < h and
+                    (before < 0 < delta or delta < 0 < before)):
+                try:
+                    zero = _bounded_linear_area(prev-before/slope)
+                except ValueError:
+                    zero_arithmetic_hold = True
         delta = _bounded_linear_area(delta+jump)
         if band[0] <= h:
             out.append((delta,h,"EXACT"))
+            if zero is None and delta == 0:
+                zero = h
         slope = _bounded_linear_area(slope+ds)
         prev = h
     lower = min(out,key=lambda p:(p[0],p[2]!="EXACT",p[1]))
     upper = min(out,key=lambda p:(-p[0],p[2]!="EXACT",p[1]))
-    return [{"dwell_delta_s":str(x),"threshold_a":str(h),"side":side}
-            for x,h,side in (lower,upper)]
+    bounds = [{"dwell_delta_s":str(x),"threshold_a":str(h),"side":side}
+              for x,h,side in (lower,upper)]
+    status = ("ATTAINABLE" if zero is not None else
+              "UNASSESSED_EXACT_ARITHMETIC_LIMIT" if zero_arithmetic_hold else
+              "UNATTAINABLE")
+    return bounds, {"status":status, "threshold_a":str(zero) if zero is not None else None}
 
 
 def _strict_threshold_episodes(rows, threshold):
@@ -647,7 +668,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_dwell = dwell_delta = thin_episodes = episode_delta = thin_envelope = None
             thin_centroid = centroid_delta = None
             if band is not None:
-                band_result = {"status":"QUALIFIED","bounds_s":None}
+                band_result = {"status":"QUALIFIED","bounds_s":None,"zero_attainability":None}
                 if not supported:
                     band_result["status"] = "HOLD_UNQUALIFIED_RECONSTRUCTION"
                 elif window is not None and window[1] > rows[-1][0]-rows[0][0]:
@@ -656,7 +677,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                     band_result["status"] = "HOLD_WORK_LIMIT"
                 else:
                     try:
-                        band_result["bounds_s"] = _dwell_band_delta(rows,retained,band,window)
+                        bounds, zero = _dwell_band_delta(rows,retained,band,window)
+                        band_result.update(bounds_s=bounds,zero_attainability=zero)
                     except ValueError:
                         band_result["status"] = "HOLD_EXACT_ARITHMETIC_LIMIT"
             if full_window is not None:
