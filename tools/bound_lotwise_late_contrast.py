@@ -221,20 +221,25 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
             witness.extend(lower_witness[start+change:start+count])
         return witness
 
-    def common_sign(positive):
-        limits = []
-        for (size, missing), (baseline, _) in zip(sizes, intervals, strict=True):
-            numerator = int(baseline*size)
-            low, high = ((max(0,1-numerator), missing) if positive else
-                         (0, min(missing,-1-numerator)))
-            if low > high:
-                return {"possible":False, "witness":None, "witness_signed_pooled_total":None}
-            limits.append((low,high))
-        low, high = sum(u for u,_ in limits), sum(v for _,v in limits)
-        target = max(low,need_min)
-        if target > min(high,need_max):
-            return {"possible":False, "witness":None, "witness_signed_pooled_total":None}
-        remainder = target-low
+    numerators = [int(baseline*size) for (size,_),(baseline,_) in
+                  zip(sizes, intervals, strict=True)]
+
+    def sign_limits(i, positive):
+        missing = sizes[i][1]
+        n = numerators[i]
+        return ((max(0,1-n), missing) if positive else
+                (0,min(missing,-1-n)))
+
+    def sign_witness(limits):
+        absent = {"possible":False, "witness":None,
+                  "witness_signed_pooled_total":None}
+        if any(lo > hi for lo,hi in limits):
+            return absent
+        lo, hi = sum(u for u,_ in limits), sum(v for _,v in limits)
+        target = max(lo,need_min)
+        if target > min(hi,need_max):
+            return absent
+        remainder = target-lo
         flips = []
         for u,v in limits:
             extra = min(remainder,v-u)
@@ -242,6 +247,34 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
             remainder -= extra
         return {"possible":True, "witness":completion(flips),
                 "witness_signed_pooled_total":low_total+target}
+
+    def common_sign(positive):
+        return sign_witness([sign_limits(i,positive) for i in range(len(sizes))])
+
+    def opposing_signs():
+        # A and B can each be marginally possible in separate completions.
+        # They coexist only if the two strict restrictions and the remaining
+        # lot capacities can meet the very same pooled total in one world.
+        capacity = high_total-low_total
+        for a_lot, (_,a_count) in enumerate(sizes):
+            a_lo,a_hi = sign_limits(a_lot,True)
+            if a_lo > a_hi:
+                continue
+            for b_lot, (_,b_count) in enumerate(sizes):
+                if a_lot == b_lot:
+                    continue
+                b_lo,b_hi = sign_limits(b_lot,False)
+                if (b_lo > b_hi or a_lo+b_lo > need_max or
+                        a_hi+b_hi+capacity-a_count-b_count < need_min):
+                    continue
+                limits = [(0,m) for _,m in sizes]
+                limits[a_lot] = a_lo,a_hi
+                limits[b_lot] = b_lo,b_hi
+                return {**sign_witness(limits),
+                        "a_lot_input_index":a_lot, "b_lot_input_index":b_lot}
+        return {"possible":False, "witness":None,
+                "witness_signed_pooled_total":None,
+                "a_lot_input_index":None, "b_lot_input_index":None}
 
     def extremum(maximize, need):
         # All unit adjustments have positive equal-lot value, so the
@@ -284,6 +317,7 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
             "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
             "all_lots_common_sign_feasibility": {
                 "a_greater": common_sign(True), "b_greater": common_sign(False)},
+            "opposing_strict_lot_signs_feasibility": opposing_signs(),
             "equal_lot_zero_attainability": {"status": tie_status,
                 "witness_signed_pooled_total": tie_count, "witness": tie_witness},
             "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],

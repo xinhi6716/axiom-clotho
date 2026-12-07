@@ -210,6 +210,50 @@ class LotwiseContrastTest(unittest.TestCase):
                         else:
                             self.assertIsNone(got["witness"])
 
+    def test_opposing_lots_require_strict_signs_in_one_completion(self):
+        rows=([(None,0)],[(0,None),(0,0)],[(None,0)])
+        fixed=self.with_total(receipt(*rows),2)
+        out=audit(fixed)["given_pooled_primary_total"]
+        self.assertFalse(out["opposing_strict_lot_signs_feasibility"]["possible"])
+        self.assertEqual(out["equal_lot_direction"],"A_GREATER")
+        out=audit(self.range_receipt(rows,[1,2]))["given_pooled_primary_total"]
+        witness=out["opposing_strict_lot_signs_feasibility"]
+        self.assertTrue(witness["possible"])
+        self.assertEqual((witness["a_lot_input_index"],witness["b_lot_input_index"]),(0,1))
+        self.assertEqual(witness["witness_signed_pooled_total"],1)
+        self.assertTrue(all(a["value"] == 1 for a in witness["witness"]))
+        self.assertEqual(out["equal_lot_direction"],"A_GREATER")
+
+    def test_opposing_lots_replay_all_eligible_two_lot_patterns(self):
+        cells=tuple(product((0,1,None),repeat=2))
+        for a,b in product(cells,repeat=2):
+            rows=([a],[b,(0,0)])
+            miss=[(f"cell-{i}-0",arm) for i,pair in enumerate((a,b))
+                  for x,arm in zip(pair,("A","B")) if x is None]
+            worlds={}
+            for assignment in product((0,1), repeat=len(miss)):
+                d=dict(zip(miss,assignment))
+                choices=[[d[(f"cell-{i}-0",arm)] if x is None else x
+                          for x,arm in zip(pair,("A","B"))] for i,pair in enumerate((a,b))]
+                sums=tuple(pos-neg for pos,neg in choices)
+                worlds[assignment]=sums
+            for n in range(-2,3):
+                eligible=[v for v in worlds.values() if sum(v)==n]
+                if not eligible:
+                    continue
+                out=audit(self.with_total(receipt(*rows),n))["given_pooled_primary_total"]
+                w=out["opposing_strict_lot_signs_feasibility"]
+                self.assertEqual(w["possible"],any(min(v)<0<max(v) for v in eligible))
+                if w["possible"]:
+                    values={(d["cell_id"],d["arm"]):d["value"] for d in w["witness"]}
+                    self.assertEqual(set(values),set(miss))
+                    re=worlds[tuple(values[k] for k in miss)]
+                    self.assertEqual(sum(re),w["witness_signed_pooled_total"])
+                    self.assertGreater(re[w["a_lot_input_index"]],0)
+                    self.assertLess(re[w["b_lot_input_index"]],0)
+                else:
+                    self.assertIsNone(w["witness"])
+
     def test_total_range_fail_closed_for_malformed_or_dual_specification(self):
         for supplied in ((0,1),[True,1],[2,1],[0],[0,4097],None):
             with self.subTest(supplied=supplied), self.assertRaises(ValueError):
