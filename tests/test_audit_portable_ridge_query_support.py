@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.audit_portable_ridge_query_support import audit
+from tools.audit_portable_ridge_query_support import audit, owner_deletion_intersection
 from tools.predict_curve_from_saved_ridge import export
 from tools.predict_curve_masked_ridge import predict
 
@@ -202,6 +202,40 @@ class PortableRidgeSupportTests(unittest.TestCase):
                 audit(*docs, train_sha256=pin(docs[2]), owner_map={
                     "device_to_physical_owner": owners,
                     "physical_owner_to_process_group": groups})
+
+    def test_literal_deletions_with_tied_endpoints_and_aliased_extremal_rows(self):
+        from itertools import product
+        for labels in product(("a", "b", "c"), repeat=4):
+            ids = sorted(set(labels))
+            for values in product((0, 1, 2), repeat=4):
+                paired = list(zip(labels, ((v, 2-v) for v in values), strict=True))
+                result = owner_deletion_intersection(paired, ("x", "y"))
+                if len(ids) == 1:
+                    self.assertIsNone(result["features"])
+                    continue
+                survivors = [[x for owner, x in paired if owner != k] for k in ids]
+                for i, rec in enumerate(result["features"]):
+                    lo = max(min(x[i] for x in remainder) for remainder in survivors)
+                    hi = min(max(x[i] for x in remainder) for remainder in survivors)
+                    self.assertEqual((rec["lower"], rec["upper"], rec["status"]),
+                                     (str(lo), str(hi), "NONEMPTY" if lo <= hi else "EMPTY"))
+
+    def test_deletion_diagnostic_opt_in_preserves_masks_and_query_calls(self):
+        docs = data()
+        owners = dict(A="fit1", B="fit2", C="fit2", D="unused", J="query", R="query", Z="query")
+        crosswalk = {"device_to_physical_owner": owners}
+        options = {"train_sha256": pin(docs[2]), "owner_map": crosswalk}
+        got = audit(*docs, **options, audit_owner_deletion=True)
+        self.assertEqual(got.pop("leave_one_declared_owner_out_ranges"), [
+            {"coordinate_index": 0, "status": "EMPTY_MARGINAL_INTERSECTION",
+             "features": [{"feature": f, "lower": "2", "upper": "0", "status": "EMPTY"}
+                          for f in ("power", "temperature")]},
+            {"coordinate_index": 1, "status": "HOLD_FEWER_THAN_TWO_OWNERS", "features": None},
+            {"coordinate_index": 2, "status": "HOLD_NO_FITTED_MODEL", "features": None},
+        ])
+        self.assertEqual(got, audit(*docs, **options))
+        with self.assertRaisesRegex(ValueError, "requires.*owner map"):
+            audit(*docs, train_sha256=pin(docs[2]), audit_owner_deletion=True)
 
     def test_cli_pins_owner_crosswalk_and_rejects_foreign_alias(self):
         repo = Path(__file__).resolve().parents[1]

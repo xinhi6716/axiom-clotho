@@ -12,9 +12,12 @@ held-process split. A held device alone does not establish a held process.
 The same declaration permits a coordinate-local donor census under the exact
 fit mask. Counts neither change the fitted model nor certify independent
 donors, adequate statistical support, or predictive performance.
+The explicit owner-deletion diagnostic intersects marginal ranges after
+removing all rows of each declared owner in turn, without refitting.
 """
 import argparse
 import json
+from heapq import nlargest, nsmallest
 from pathlib import Path
 
 if __package__:
@@ -61,7 +64,36 @@ def physical_owner_partition(doc, training_ids, query_ids):
     return result
 
 
-def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
+def owner_deletion_intersection(labeled_rows, names):
+    """Return the closed marginal intersection under any single owner deletion."""
+    extrema = {}
+    for owner, row in labeled_rows:
+        if owner not in extrema:
+            extrema[owner] = [list(row), list(row)]
+            continue
+        lows, highs = extrema[owner]
+        for k, x in enumerate(row):
+            lows[k], highs[k] = min(lows[k], x), max(highs[k], x)
+    if len(extrema) < 2:
+        return {"status": "HOLD_FEWER_THAN_TWO_OWNERS", "features": None}
+    features = []
+    for k, name in enumerate(names):
+        # The adversary removes the owner carrying the smallest minimum
+        # (or largest maximum). Ties from different owners count separately.
+        lo = nsmallest(2, (e[0][k] for e in extrema.values()))[1]
+        hi = nlargest(2, (e[1][k] for e in extrema.values()))[1]
+        features.append({"feature": name, "lower": str(lo), "upper": str(hi),
+                         "status": "NONEMPTY" if lo <= hi else "EMPTY"})
+    return {"status": ("EMPTY_MARGINAL_INTERSECTION" if any(f["status"] == "EMPTY" for f in features)
+                       else "NONEMPTY_MARGINAL_INTERSECTION"), "features": features}
+
+
+def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
+          audit_owner_deletion=False):
+    if type(audit_owner_deletion) is not bool:
+        raise ValueError("expected boolean owner-deletion audit flag")
+    if audit_owner_deletion and owner_map is None:
+        raise ValueError("owner-deletion audit requires a pinned physical owner map")
     names, _, weights = read_artifact(artifact)
     if artifact != export(report) or report.get("train_sha256") != train_sha256:
         raise ValueError("artifact or training bytes do not match fitted report")
@@ -86,20 +118,22 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
 
     partition = (None if owner_map is None else
                  physical_owner_partition(owner_map, set(training), set(frozen)))
-    observed_support = []
+    observed_support, owner_deletion = [], []
     owners = {} if partition is None else owner_map["device_to_physical_owner"]
     groups = None if partition is None else owner_map.get("physical_owner_to_process_group")
     ranges, query_outcomes = [], {key: [] for key in sorted(frozen)}
     for i, (grid, model, recorded) in enumerate(
         zip(artifact["grid"], weights, report["models"], strict=True)
     ):
-        observed = []
+        observed, labeled_rows = [], []
         donating_owners = set()
         for key, (x, y) in training.items():
             if y[i] is not None:
                 observed.append(x)
                 if partition is not None:
                     donating_owners.add(owners[key])
+                    if audit_owner_deletion:
+                        labeled_rows.append((owners[key], x))
         if len(observed) != recorded["observed_devices"]:
             raise ValueError("training mask does not match fitted report counts")
         if partition is not None:
@@ -113,6 +147,10 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
             if groups is not None:
                 support["declared_process_groups"] = len({groups[o] for o in donating_owners})
             observed_support.append(support)
+        if audit_owner_deletion:
+            diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
+                          if model is None else owner_deletion_intersection(labeled_rows, names))
+            owner_deletion.append({"coordinate_index": i, **diagnostic})
         if model is None:
             ranges.append({**grid, "status": "NO_FITTED_MODEL",
                            "observed_devices": len(observed), "ranges": None})
@@ -150,6 +188,8 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
     if partition is not None:
         result["physical_owner_partition"] = partition
         result["physical_owner_coordinate_support"] = observed_support
+    if audit_owner_deletion:
+        result["leave_one_declared_owner_out_ranges"] = owner_deletion
     return result
 
 
@@ -161,6 +201,7 @@ def main(argv=None):
         parser.add_argument(f"--expected-{name}-sha256", required=True)
     parser.add_argument("--physical-owner-map", type=Path)
     parser.add_argument("--expected-physical-owner-map-sha256")
+    parser.add_argument("--audit-owner-deletion", action="store_true")
     a = parser.parse_args(argv)
     if (a.physical_owner_map is None) != (a.expected_physical_owner_map_sha256 is None):
         parser.error("physical owner map and SHA-256 must be supplied together")
@@ -173,7 +214,8 @@ def main(argv=None):
             if scope is None:
                 raise ValueError("expected a physical owner crosswalk object")
             pins["physical_owner_map_sha256"] = a.expected_physical_owner_map_sha256
-        result = {**audit(*docs, train_sha256=pins["train_sha256"], owner_map=scope), **pins}
+        result = {**audit(*docs, train_sha256=pins["train_sha256"], owner_map=scope,
+                          audit_owner_deletion=a.audit_owner_deletion), **pins}
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge range audit unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))
