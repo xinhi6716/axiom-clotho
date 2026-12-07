@@ -251,3 +251,93 @@ class TestNativeExportRoster(unittest.TestCase):
                    "--native-axis-map",str(paths[2]),"--expected-native-axis-map-sha256",pin(raw)]
             got = subprocess.run(cmd, check=True, capture_output=True, text=True)
             self.assertEqual(json.loads(got.stdout), checked(doc))
+
+    @staticmethod
+    def capacity_fixture(start_a, start_b, count_a=1, count_b=2):
+        data = json.loads(plan([("A",0,"RAW"),("B",0,"AVERAGED")],(count_a,count_b)))
+        data["index_basis"] = "CHANNEL_MODE_GLOBAL"
+        for event,start in zip(data["events"],(start_a,start_b)):
+            event["native_start_index"] = start
+        roster = json.dumps(data).encode()
+        axes = [{"channel_id":"A","export_mode":"RAW","ordinal_space_id":"same"},
+                {"channel_id":"B","export_mode":"AVERAGED","ordinal_space_id":"same"}]
+        mapping = json.dumps({"roster_sha256":pin(roster),"axes":axes}).encode()
+        def make_rows(shift_b=0):
+            return (HEADER.strip()+",native_point_index\n"+"".join(
+                f"{c},0,{mode},{i},{start+shift+i}\n"
+                for c,mode,start,count,shift in (
+                    ("A","RAW",start_a,count_a,0),("B","AVERAGED",start_b,count_b,shift_b))
+                for i in range(count))).encode()
+        return roster, mapping, make_rows
+
+    def test_capacity_half_open_matches_literal_membership_with_origin_and_edges(self):
+        for origin,width,start_a,offset in product((0,1,4), (1,2,4), range(4), (1,2,3)):
+            start_b = start_a+offset
+            roster,mapping,make_rows = self.capacity_fixture(start_a,start_b)
+            doc = {"native_axis_map_sha256":pin(mapping),"unit":"NATIVE_POINT_ORDINAL",
+                   "spaces":[{"ordinal_space_id":"same","first_native_index":origin,
+                              "end_native_index_exclusive":origin+width}]}
+            raw = json.dumps(doc).encode()
+            expected = set(range(origin,origin+width))
+            def checked(rows):
+                return audit(rows,pin(rows),roster,pin(roster),native_axis_map=mapping,
+                             expected_native_axis_map_sha256=pin(mapping),native_axis_capacity=raw,
+                             expected_native_axis_capacity_sha256=pin(raw))
+            good = make_rows()
+            if not {start_a,start_b,start_b+1} <= expected:
+                self.assertEqual(check(good,roster)["status"],"PASS")
+                with self.assertRaisesRegex(ValueError,"outside its declared ordinal-space capacity"):
+                    checked(good)
+                continue
+            self.assertEqual(checked(good)["status"],"PASS")
+            for shift in (-1,0,1,2):
+                found = checked(make_rows(shift))
+                self.assertEqual(found["native_ordinals_outside_space_capacity"], [
+                    ["same", index, origin, origin+width, [["B",0,"AVERAGED",point]]]
+                    for point,index in enumerate((start_b+shift,start_b+shift+1))
+                    if index not in expected
+                ])
+                if shift:
+                    self.assertEqual(found["status"],"HOLD")
+                self.assertEqual(found["observed_rows"],3)
+
+    def test_capacity_preserves_maximum_ordinal_and_requires_separate_exact_pin(self):
+        roster,mapping,make_rows = self.capacity_fixture(9_999_999_997,9_999_999_998)
+        rows = make_rows()
+        row = {"ordinal_space_id":"same","first_native_index":9_999_999_997,
+               "end_native_index_exclusive":10_000_000_000}
+        doc = {"native_axis_map_sha256":pin(mapping),"unit":"NATIVE_POINT_ORDINAL","spaces":[row]}
+        def checked(obj, digest=None, map_raw=mapping):
+            raw = json.dumps(obj).encode()
+            return audit(rows,pin(rows),roster,pin(roster),native_axis_map=map_raw,
+                         expected_native_axis_map_sha256=pin(map_raw) if map_raw else None,
+                         native_axis_capacity=raw,
+                         expected_native_axis_capacity_sha256=digest or pin(raw))
+        self.assertEqual(checked(doc)["status"],"PASS")
+        with self.assertRaisesRegex(ValueError,"requires a pinned native-axis map"):
+            checked(doc,map_raw=None)
+        with self.assertRaisesRegex(ValueError,"native-axis capacity SHA-256"):
+            checked(doc,"a"*64)
+        for invalid in ({**doc,"native_axis_map_sha256":"a"*64}, {**doc,"unit":"BYTES"},
+                        {**doc,"spaces":[row,row]}, {**doc,"spaces":[{**row,"ordinal_space_id":"x"}]},
+                        {**doc,"spaces":[{**row,"first_native_index":True}]},
+                        {**doc,"spaces":[{**row,"end_native_index_exclusive":10_000_000_001}]}):
+            with self.assertRaises(ValueError):
+                checked(invalid)
+        with TemporaryDirectory() as tmp:
+            raw = json.dumps(doc).encode()
+            paths = [Path(tmp,name) for name in ("ledger","roster","map","capacity")]
+            for path,payload in zip(paths,(rows,roster,mapping,raw)):
+                path.write_bytes(payload)
+            script = Path(__file__).resolve().parents[1] / "tools/audit_wgfmu_native_export_roster.py"
+            cmd = [sys.executable,str(script),*map(str,paths[:2]),
+                   "--expected-ledger-sha256",pin(rows),"--expected-roster-sha256",pin(roster),
+                   "--native-axis-map",str(paths[2]),"--expected-native-axis-map-sha256",pin(mapping),
+                   "--native-axis-capacity",str(paths[3]),
+                   "--expected-native-axis-capacity-sha256",pin(raw)]
+            got = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(got.stdout),checked(doc))
+            paths[3].write_bytes(raw+b" ")
+            got = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(got.returncode,2)
+            self.assertRegex(json.loads(got.stdout)["reason"],"capacity SHA-256")

@@ -30,6 +30,11 @@ every channel/mode pair to a declared common ordinal space. Pairs sharing an
 ordinal space must count distinct native indices. RAW and AVERAGED are never
 assumed to share a space; qualify the coordinate systems independently first.
 The map checks declared index identity only, not hardware source identity.
+An optional independently pinned capacity artifact binds that exact map SHA,
+with one explicitly qualified half-open range per ordinal space in native
+point ordinal units. The start must be supplied, never inferred. Capacity
+does not require all available ordinals to be delivered or establish their
+availability on actual hardware.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -163,8 +168,36 @@ def _alias_axes(raw, roster_sha, expected):
     return aliases
 
 
+def _axis_capacities(raw, map_sha, aliases, expected):
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if (type(doc) is not dict or doc.keys() != {"native_axis_map_sha256", "unit", "spaces"} or
+            doc["native_axis_map_sha256"] != map_sha or doc["unit"] != "NATIVE_POINT_ORDINAL" or
+            type(doc["spaces"]) is not list or not 1 <= len(doc["spaces"]) <= MAX_ROWS):
+        raise ValueError("invalid native-axis capacity artifact, unit or map scope")
+    capacities = {}
+    for row in doc["spaces"]:
+        if (type(row) is not dict or row.keys() !=
+                {"ordinal_space_id", "first_native_index", "end_native_index_exclusive"}):
+            raise ValueError("invalid native-axis capacity row")
+        axis, start, end = (row[k] for k in
+                            ("ordinal_space_id", "first_native_index", "end_native_index_exclusive"))
+        if (type(axis) is not str or not PORT.fullmatch(axis) or axis in capacities or
+                type(start) is not int or type(end) is not int or
+                not 0 <= start < end <= MAX_INDEX + 1):
+            raise ValueError("invalid or duplicate native-axis capacity")
+        capacities[axis] = (start, end)
+    if capacities.keys() != set(aliases.values()):
+        raise ValueError("native-axis capacity must cover exactly the declared ordinal spaces")
+    for (channel, _), (mode, count, start) in expected.items():
+        lo, hi = capacities[aliases[(channel, mode)]]
+        if start < lo or start + count > hi:
+            raise ValueError("frozen native range outside its declared ordinal-space capacity")
+    return capacities
+
+
 def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
-          require_native_axis=False, native_axis_map=None, expected_native_axis_map_sha256=None):
+          require_native_axis=False, native_axis_map=None, expected_native_axis_map_sha256=None,
+          native_axis_capacity=None, expected_native_axis_capacity_sha256=None):
     _pin(ledger, expected_ledger_sha256, "ledger")
     _pin(roster, expected_roster_sha256, "roster")
     expected, native = _plan(roster)
@@ -176,6 +209,13 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
             raise ValueError("native-axis map requires a frozen native index basis")
         _pin(native_axis_map, expected_native_axis_map_sha256, "native-axis map")
         aliases = _alias_axes(native_axis_map, expected_roster_sha256, expected)
+    capacities = None
+    if native_axis_capacity is not None or expected_native_axis_capacity_sha256 is not None:
+        if aliases is None:
+            raise ValueError("native-axis capacity requires a pinned native-axis map")
+        _pin(native_axis_capacity, expected_native_axis_capacity_sha256, "native-axis capacity")
+        capacities = _axis_capacities(
+            native_axis_capacity, expected_native_axis_map_sha256, aliases, expected)
     observed, total_rows, native_indices = _rows(ledger, native)
     found = defaultdict(set)
     for channel, event, mode in observed:
@@ -229,6 +269,13 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
             if len({(c, m) for c, _, m, _ in rows}) > 1
         ]
         scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_SPACES_ONLY"
+    if capacities is not None:
+        issues["native_ordinals_outside_space_capacity"] = [
+            [axis, index, *capacities[axis], sorted(rows)]
+            for (axis, index), rows in sorted(by_axis_index.items())
+            if not capacities[axis][0] <= index < capacities[axis][1]
+        ]
+        scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_CAPACITY_ONLY"
     return {"status": "HOLD" if any(issues.values()) else "PASS",
             "scope": scope,
             "expected_rows": sum(count for _, count, _ in expected.values()),
@@ -249,13 +296,17 @@ def main(argv=None):
     p.add_argument("--require-native-axis", action="store_true")
     p.add_argument("--native-axis-map", type=Path)
     p.add_argument("--expected-native-axis-map-sha256")
+    p.add_argument("--native-axis-capacity", type=Path)
+    p.add_argument("--expected-native-axis-capacity-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.ledger), args.expected_ledger_sha256,
                     _read(args.roster), args.expected_roster_sha256,
                     require_native_axis=args.require_native_axis,
                     native_axis_map=_read(args.native_axis_map) if args.native_axis_map else None,
-                    expected_native_axis_map_sha256=args.expected_native_axis_map_sha256)
+                    expected_native_axis_map_sha256=args.expected_native_axis_map_sha256,
+                    native_axis_capacity=_read(args.native_axis_capacity) if args.native_axis_capacity else None,
+                    expected_native_axis_capacity_sha256=args.expected_native_axis_capacity_sha256)
     except (OSError, ValueError, csv.Error, RecursionError) as exc:
         print(json.dumps({"status": "INVALID", "reason": str(exc)}, sort_keys=True))
         return 2
