@@ -57,6 +57,26 @@ class TracePhaseDecimation(unittest.TestCase):
         self.assertIsNone(held["phases"][0]["piecewise_linear_absolute_worst_chord"])
         self.assertEqual(held["phases"][0]["peak_A"], "4")
 
+    def test_polarity_area_exposes_transfer_hidden_by_equal_integrals(self):
+        raw = trace([0, 0, 1, 0, 0], [-2, -1, 0, 1, 0])
+        key = "piecewise_linear_area_by_current_polarity_A_V"
+        delta = "piecewise_linear_area_by_current_polarity_minus_full_A_V"
+        out = audit(raw,[2],report_piecewise_linear_absolute_area=True)
+        full, phase = out["full"], out["factors"][0]["phases"][0]
+        for k in ("area_A_V","piecewise_linear_absolute_area_A_V","peak_A"):
+            self.assertEqual(full[k],phase[k])
+        self.assertEqual(full[key],dict(positive="1/2",negative="1/2"))
+        self.assertEqual(phase[key],dict(positive="0",negative="1"))
+        self.assertEqual(phase[delta],dict(positive="-1/2",negative="1/2"))
+        held_phase = audit(raw,[2],max_observed_gap_s="1",
+                           report_piecewise_linear_absolute_area=True)
+        self.assertIsNone(held_phase["factors"][0]["phases"][0][key])
+        self.assertIsNone(held_phase["factors"][0]["phases"][0][delta])
+        held_source = audit(raw,[2],max_observed_gap_s="0.5",
+                            report_piecewise_linear_absolute_area=True)
+        self.assertIsNone(held_source["full"][key])
+        self.assertNotIn(key,audit(raw,[2])["full"])
+
     def test_piecewise_absolute_area_replays_direct_chord_primitive(self):
         from itertools import product
 
@@ -70,12 +90,20 @@ class TracePhaseDecimation(unittest.TestCase):
                                       for a,b in zip(ticks,ticks[1:]))
             return total
 
+        def polarity(points, absolute):
+            neutral = sum(Fraction(abs(u-x)*(y+v),2) for (x,y),(u,v) in zip(points,points[1:]))
+            return (absolute+neutral)/2, (absolute-neutral)/2
+
+        polarity_key = "piecewise_linear_area_by_current_polarity_A_V"
+        polarity_delta_key = "piecewise_linear_area_by_current_polarity_minus_full_A_V"
         for volts in ([0,2,1,-3,2],[1,1,-2,3,3]):
             for current in product((-2,0,1), repeat=5):
                 points = list(zip(volts,current))
                 out = audit(trace(volts,current),[2,3],report_piecewise_linear_absolute_area=True)
                 key = "piecewise_linear_absolute_area_A_V"
                 expected = exact(points)
+                base = polarity(points,expected)
+                self.assertEqual(tuple(map(Fraction,out["full"][polarity_key].values())),base)
                 self.assertEqual(Fraction(out["full"][key]),expected)
                 self.assertGreaterEqual(expected,Fraction(out["full"]["absolute_trapezoid_terms_A_V"]))
                 for report in out["factors"]:
@@ -95,6 +123,10 @@ class TracePhaseDecimation(unittest.TestCase):
                                          dict(chord_ordinals=ordinals,thinned_area_A_V=str(thin),
                                               recorded_area_A_V=str(full)))
                         v = exact(keep)
+                        parts = polarity(keep,v)
+                        self.assertEqual(tuple(map(Fraction,item[polarity_key].values())),parts)
+                        self.assertEqual(tuple(map(Fraction,item[polarity_delta_key].values())),
+                                         tuple(x-y for x,y in zip(parts,base)))
                         self.assertEqual(Fraction(item[key]),v)
                         self.assertEqual(Fraction(item["piecewise_linear_absolute_area_minus_full_A_V"]),
                                          v-expected)

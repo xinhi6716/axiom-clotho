@@ -46,8 +46,11 @@ This is discrete trapezoid arithmetic, not continuous absolute integration.
 Optional frozen report_piecewise_linear_absolute_area instead splits a chord
 at its linearly interpolated current zero before integrating |I| |dV|.
 It reports absolute area and recovery error for the polygonal trace model,
-plus non-canceling local error and the earliest worst retained chord,
-not the unknown analog signal or dissipated energy. For opposite current
+plus non-canceling local error and the earliest worst retained chord.
+Positive and negative current contributions are reported as separate
+nonnegative areas weighted by absolute voltage travel; signed path area
+may hide their redistribution on a voltage reversal. This is not a model
+of the unknown analog signal or dissipated energy. For opposite current
 signs, one signed trapezoid can be zero while this area is positive.
 Highly heterogeneous zero-crossing denominators may exceed the exact rational
 work limit; such an audit is rejected, never rounded or partly scored.
@@ -120,26 +123,43 @@ def _bounded_linear_area(value):
     return value
 
 
-def _piecewise_absolute_chord(left, right):
-    a, b = abs(left[2]), abs(right[2])
+def _piecewise_polarity_chord(left, right):
+    x, y = left[2], right[2]
     width = abs(right[1] - left[1])
-    if left[2] * right[2] < 0:
-        return width * (a*a + b*b) / (2*(a+b))
-    return width * (a+b) / 2
+    if x * y < 0:
+        denominator = 2 * (abs(x) + abs(y))
+        return width * max(x, y)**2 / denominator, width * min(x, y)**2 / denominator
+    signed = width * (x + y) / 2
+    return max(signed, Fraction(0)), max(-signed, Fraction(0))
+
+
+def _add_polarities(total, parts):
+    return tuple(_bounded_linear_area(a + b) for a, b in zip(total, parts))
+
+
+def _polarity_strings(pair):
+    return ({name: str(value) for name, value in zip(("positive", "negative"), pair)}
+            if pair is not None else None)
 
 
 def _linear_absolute_prefix(rows):
     prefix = [Fraction(0)]
+    polarities = (Fraction(0), Fraction(0))
     for left, right in zip(rows, rows[1:]):
-        prefix.append(_bounded_linear_area(prefix[-1] + _piecewise_absolute_chord(left, right)))
-    return prefix
+        parts = _piecewise_polarity_chord(left, right)
+        polarities = _add_polarities(polarities, parts)
+        prefix.append(_bounded_linear_area(prefix[-1] + sum(parts)))
+    return prefix, polarities
 
 
 def _linear_absolute_phase(rows, indices, prefix):
     area = total_error = max_error = Fraction(0)
+    polarities = (Fraction(0), Fraction(0))
     worst = None
     for i, j in zip(indices, indices[1:]):
-        chord = _piecewise_absolute_chord(rows[i], rows[j])
+        parts = _piecewise_polarity_chord(rows[i], rows[j])
+        polarities = _add_polarities(polarities, parts)
+        chord = sum(parts)
         area = _bounded_linear_area(area + chord)
         reference = _bounded_linear_area(prefix[j] - prefix[i])
         error = _bounded_linear_area(abs(chord - reference))
@@ -148,7 +168,7 @@ def _linear_absolute_phase(rows, indices, prefix):
             max_error = error
             worst = dict(chord_ordinals=[i+1,j+1], thinned_area_A_V=str(chord),
                          recorded_area_A_V=str(reference))
-    return area, total_error, max_error, worst
+    return area, total_error, max_error, worst, polarities
 
 
 def path_stats(rows):
@@ -309,8 +329,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     else:
         area = abs_terms = None
         peak = max(abs(row[2]) for row in rows)
-    linear_prefix = (_linear_absolute_prefix(rows)
-                     if report_piecewise_linear_absolute_area and full_supported else None)
+    linear_prefix, full_polarities = (
+        _linear_absolute_prefix(rows) if report_piecewise_linear_absolute_area
+        and full_supported else (None, None))
     full_linear_abs = linear_prefix[-1] if linear_prefix is not None else None
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
@@ -385,10 +406,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             supported = support == "QUALIFIED"
             norm = delta = thin_area = local_sum = local_max = variation_sum = variation_max = None
             thin_linear_abs = linear_abs_delta = linear_local_sum = linear_local_max = linear_worst = None
+            thin_polarities = polarity_delta = None
             if supported:
                 if report_piecewise_linear_absolute_area:
-                    thin_linear_abs, linear_local_sum, linear_local_max, linear_worst = (
-                        _linear_absolute_phase(rows, indices, linear_prefix))
+                    (thin_linear_abs, linear_local_sum, linear_local_max,
+                     linear_worst, thin_polarities) = _linear_absolute_phase(rows, indices, linear_prefix)
+                    polarity_delta = _add_polarities(thin_polarities, (-x for x in full_polarities))
                     linear_abs_delta = _bounded_linear_area(thin_linear_abs - full_linear_abs)
                     linear_abs_deltas.append(linear_abs_delta)
                     linear_local_sums.append(linear_local_sum)
@@ -465,7 +488,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                    str(linear_local_sum) if supported else None,
                                "piecewise_linear_absolute_chord_error_max_A_V":
                                    str(linear_local_max) if supported else None,
-                               "piecewise_linear_absolute_worst_chord": linear_worst}
+                               "piecewise_linear_absolute_worst_chord": linear_worst,
+                               "piecewise_linear_area_by_current_polarity_A_V":
+                                   _polarity_strings(thin_polarities),
+                               "piecewise_linear_area_by_current_polarity_minus_full_A_V":
+                                   _polarity_strings(polarity_delta)}
                               if report_piecewise_linear_absolute_area else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
@@ -519,7 +546,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                      **({"omitted_voltage_residual_cap_V": str(voltage_residual_cap)}
                         if voltage_residual_cap is not None else {}),
                      **({"piecewise_linear_absolute_area_A_V":
-                             str(full_linear_abs) if full_supported else None}
+                             str(full_linear_abs) if full_supported else None,
+                         "piecewise_linear_area_by_current_polarity_A_V":
+                             _polarity_strings(full_polarities)}
                         if report_piecewise_linear_absolute_area else {}),
                      **({"integral_support": full_support}
                         if qualify else {})},
