@@ -45,6 +45,8 @@ class LatchedEvent(unittest.TestCase):
                     if got["state"] == "CONTRADICTION":
                         self.assertEqual((joint["status"],joint["feasible_patterns"]),
                                          ("HOLD_CONTRADICTION",None))
+                        self.assertIsNone(joint["finite_event_atoms"])
+                        self.assertIsNone(joint["no_event_possible"])
                         continue
                     expected = []
                     for t in atoms:
@@ -58,6 +60,48 @@ class LatchedEvent(unittest.TestCase):
                         expected.append(["NO_EVENT_EVER"]*len(horizons))
                     self.assertEqual(joint["status"],"JOINT_SUPPORT")
                     self.assertEqual(joint["feasible_patterns"],expected)
+
+                    finite = joint["finite_event_atoms"]
+                    self.assertEqual(joint["no_event_possible"],True not in flags)
+                    self.assertEqual([x["pattern"] for x in finite],
+                                     [x for x in expected if x[0]!="NO_EVENT_EVER"])
+                    for t in atoms:
+                        actual = []
+                        for a in finite:
+                            lo = Fraction(a["lower_s"])
+                            hi = None if a["upper_s"] is None else Fraction(a["upper_s"])
+                            if (lo < t or lo == t and a["lower_inclusive"]) and (
+                                    hi is None or t < hi or t == hi and a["upper_inclusive"]):
+                                actual.append(a["pattern"])
+                        labels = ["BEFORE_END" if t<h else "AT_END" if t==h else "AFTER_END"
+                                  for h in horizons]
+                        valid = all(flag is None or (t<=Fraction(hi) if flag else t>Fraction(lo))
+                                    for flag,(lo,hi) in zip(flags,windows))
+                        self.assertEqual(actual,[labels] if valid else [])
+
+    def test_timed_joint_atoms_clip_at_captured_edges_without_no_result(self):
+        p,r = self.timed(plan((("origin",(0,0)),("clear",(1,2)),
+                               ("nominal",(3,3)),("first",(4,5)))),
+                         receipt(origin=False,clear=False,nominal=None,first=True),
+                         {"origin":[0,0],"clear":["3/2","7/4"],"nominal":None,
+                          "first":["17/4","9/2"]})
+        p.update(administrative_end_s=3,secondary_horizons_s=["3/2",4,5],
+                 required_clear_origin_read_id="origin")
+        key = "joint_horizon_event_diagnostic"
+        def bounds(diag):
+            return [(a["lower_s"],a["lower_inclusive"],a["upper_s"],a["upper_inclusive"])
+                    for a in diag["finite_event_atoms"]]
+        diag = decode(p,r)[key]
+        self.assertEqual(bounds(diag),[("3/2",False,"3",False),("3",True,"3",True),
+                                     ("3",False,"4",False),("4",True,"4",True),
+                                     ("4",False,"9/2",True)])
+        self.assertFalse(diag["no_event_possible"])
+        r["rows"] = [row for row in r["rows"] if row["read_id"] != "first"]
+        tail = decode(p,r)[key]
+        self.assertEqual(bounds(tail)[:4],bounds(diag)[:4])
+        self.assertEqual(bounds(tail)[-3:],[("4",False,"5",False),("5",True,"5",True),
+                                          ("5",False,None,False)])
+        self.assertTrue(tail["no_event_possible"])
 
     def test_joint_horizons_qualification_and_validation(self):
         p = plan((("clear",(0,0)),("late",(2,2))))

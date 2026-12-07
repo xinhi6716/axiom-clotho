@@ -27,7 +27,9 @@ and reports which horizon categories could be added by omitting one other
 qualified acquisition. It does not repair contradictory or unqualified
 evidence, change the primary censoring result, or designate a bad read.
 Optional secondary horizons partition the very same feasible event time
-into ordered joint category patterns. They never multiply marginal choices
+into ordered joint category patterns with exact finite support intervals,
+keeping a never-event possibility separate from an unbounded finite tail.
+They never multiply marginal choices
 into possibilities requiring separate events. A rejected primary evidence
 chain cannot furnish this diagnostic. When both opt-ins are supplied, the
 combined sensitivity returns full joint patterns compatible with the intact
@@ -66,26 +68,40 @@ def _horizon_event_possibilities(horizon, lower, upper):
 
 
 def _joint_horizon_diagnostic(horizons, status, lower=None, upper=None):
-    patterns = None
+    patterns = finite = no_event = None
     if status == "JOINT_SUPPORT":
-        patterns = []
+        patterns, finite = [], []
+        no_event = upper is None
+
+        def add(pattern, start, stop, start_closed, stop_closed):
+            # Intersect the horizon atom with the qualified evidence
+            # interval. A tie inherits the stricter of the two boundaries.
+            if lower is not None and lower >= start:
+                start, start_closed = lower, False
+            if upper is not None and (stop is None or upper < stop):
+                stop, stop_closed = upper, True
+            if stop is not None and (start > stop or
+                    (start == stop and not (start_closed and stop_closed))):
+                return
+            patterns.append(pattern)
+            finite.append({"pattern": pattern, "lower_s": str(start),
+                           "lower_inclusive": start_closed,
+                           "upper_s": None if stop is None else str(stop),
+                           "upper_inclusive": stop_closed})
+
         count = len(horizons)
-        # Finite atoms occur in time order: the gap before each landmark,
-        # the exact landmark, then the remaining tail. The first gap starts
-        # at the elapsed origin inclusively; all landmarks are positive.
         for i, t in enumerate(horizons):
-            gap_has_event = ((lower is None or lower < t)
-                             and (i == 0 or upper is None or upper > horizons[i-1]))
-            if gap_has_event:
-                patterns.append(["AFTER_END"]*i + ["BEFORE_END"]*(count-i))
-            if (lower is None or lower < t) and (upper is None or upper >= t):
-                patterns.append(["AFTER_END"]*i + ["AT_END"] + ["BEFORE_END"]*(count-i-1))
-        if upper is None or upper > horizons[-1]:
-            patterns.append(["AFTER_END"]*count)
-        if upper is None:
+            prefix = ["AFTER_END"]*i
+            add(prefix + ["BEFORE_END"]*(count-i),
+                0 if i == 0 else horizons[i-1], t, i == 0, False)
+            add(prefix + ["AT_END"] + ["BEFORE_END"]*(count-i-1),
+                t, t, True, True)
+        add(["AFTER_END"]*count, horizons[-1], None, False, False)
+        if no_event:
             patterns.append(["NO_EVENT_EVER"]*count)
     return {"status": status, "horizons_s": [str(t) for t in horizons],
-            "feasible_patterns": patterns}
+            "feasible_patterns": patterns, "finite_event_atoms": finite,
+            "no_event_possible": no_event}
 
 
 def _removal_hold(status):
