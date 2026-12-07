@@ -170,6 +170,46 @@ class LotwiseContrastTest(unittest.TestCase):
         self.assertEqual(limited["equal_lot_bounds"],conditional["equal_lot_bounds"])
         self.assertEqual(limited["equal_lot_zero_attainability"]["status"],"UNASSESSED_WORK_LIMIT")
 
+    def test_common_conditioned_lot_direction_needs_joint_not_marginal_feasibility(self):
+        rows=([(None,0)],[(None,0),(0,0)])
+        got=audit(self.with_total(receipt(*rows),1))["given_pooled_primary_total"]
+        self.assertEqual(got["per_lot_bounds_in_input_order"],[["0","1"],["0","1/2"]])
+        self.assertEqual(got["equal_lot_direction"],"A_GREATER")
+        self.assertIsNone(got["all_lots_strict_direction"])
+        self.assertFalse(got["all_lots_common_sign_feasibility"]["a_greater"]["possible"])
+        larger=audit(self.range_receipt(rows,[1,2]))["given_pooled_primary_total"]
+        tag=larger["all_lots_common_sign_feasibility"]["a_greater"]
+        self.assertTrue(tag["possible"])
+        self.assertEqual(tag["witness_signed_pooled_total"],2)
+        self.assertEqual([x["value"] for x in tag["witness"]],[1,1])
+
+    def test_common_conditional_sign_against_literal_finite_worlds(self):
+        for first,second in product(tuple(product((0,1,None),repeat=2)), repeat=2):
+            rows=([first],[second,(0,0)])
+            missing=[(f"cell-{i}-{j}",a) for i,lot in enumerate(rows)
+                     for j,cell in enumerate(lot) for x,a in zip(cell,("A","B")) if x is None]
+            worlds=[literal(rows,w) for w in product((0,1),repeat=len(missing))]
+            for lo in range(-3,4):
+                for hi in range(lo,4):
+                    eligible=[w for w in worlds if lo <= w[1]*3 <= hi]
+                    if not eligible:
+                        continue
+                    common=audit(self.range_receipt(rows,[lo,hi]))[
+                        "given_pooled_primary_total"]["all_lots_common_sign_feasibility"]
+                    for name, criterion in (("a_greater",lambda w:w[2]>0),
+                                             ("b_greater",lambda w:w[3]<0)):
+                        got=common[name]
+                        self.assertEqual(got["possible"],any(criterion(w) for w in eligible))
+                        if got["possible"]:
+                            tags={(x["cell_id"],x["arm"]):x["value"] for x in got["witness"]}
+                            self.assertEqual(set(tags),set(missing))
+                            w=literal(rows,[tags[k] for k in missing])
+                            self.assertTrue(criterion(w))
+                            self.assertIn(w,eligible)
+                            self.assertEqual(w[1]*3,got["witness_signed_pooled_total"])
+                        else:
+                            self.assertIsNone(got["witness"])
+
     def test_total_range_fail_closed_for_malformed_or_dual_specification(self):
         for supplied in ((0,1),[True,1],[2,1],[0],[0,4097],None):
             with self.subTest(supplied=supplied), self.assertRaises(ValueError):

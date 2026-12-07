@@ -212,6 +212,37 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
         starts.append(offset)
         offset += missing
     base = sum(lo for lo, _ in intervals)
+    def completion(flips):
+        witness = []
+        for i, (_, count) in enumerate(sizes):
+            start = starts[i]
+            change = flips[i]
+            witness.extend(upper_witness[start:start+change])
+            witness.extend(lower_witness[start+change:start+count])
+        return witness
+
+    def common_sign(positive):
+        limits = []
+        for (size, missing), (baseline, _) in zip(sizes, intervals, strict=True):
+            numerator = int(baseline*size)
+            low, high = ((max(0,1-numerator), missing) if positive else
+                         (0, min(missing,-1-numerator)))
+            if low > high:
+                return {"possible":False, "witness":None, "witness_signed_pooled_total":None}
+            limits.append((low,high))
+        low, high = sum(u for u,_ in limits), sum(v for _,v in limits)
+        target = max(low,need_min)
+        if target > min(high,need_max):
+            return {"possible":False, "witness":None, "witness_signed_pooled_total":None}
+        remainder = target-low
+        flips = []
+        for u,v in limits:
+            extra = min(remainder,v-u)
+            flips.append(u+extra)
+            remainder -= extra
+        return {"possible":True, "witness":completion(flips),
+                "witness_signed_pooled_total":low_total+target}
+
     def extremum(maximize, need):
         # All unit adjustments have positive equal-lot value, so the
         # least/greatest feasible totals carry global min/max, respectively.
@@ -225,13 +256,7 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
             shift += Fraction(take, size)
             left -= take
             flips[i] = take
-        witness = []
-        for i, (_, count) in enumerate(sizes):
-            start = starts[i]
-            change = flips[i]
-            witness.extend(upper_witness[start:start+change])
-            witness.extend(lower_witness[start+change:start+count])
-        return (base+shift)/len(sizes), witness
+        return (base+shift)/len(sizes), completion(flips)
     lo, lw = extremum(False, need_min)
     hi, hw = extremum(True, need_max)
     per_lot = []
@@ -257,6 +282,8 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
         tie_status, tie_count, tie_witness = "UNATTAINABLE", None, None
     return {**total_report, "equal_lot_bounds": _bounds(lo, hi),
             "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
+            "all_lots_common_sign_feasibility": {
+                "a_greater": common_sign(True), "b_greater": common_sign(False)},
             "equal_lot_zero_attainability": {"status": tie_status,
                 "witness_signed_pooled_total": tie_count, "witness": tie_witness},
             "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],
