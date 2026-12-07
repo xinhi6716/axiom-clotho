@@ -12,7 +12,10 @@ and independently bounded local effective rates. The latency certificate holds h
 per-route delays to the same acquisition-start event in the same tick unit.
 Any common additive host clock origin cancels. The entire exact difference
 interval must exclude zero to order the pair; a tie never implies SAME_ROW.
-A bridge orders its endpoints and consequences, not a whole epoch. An
+A bridge orders its endpoints and consequences, not a whole epoch.
+When first-marker prefixes are requested, the report also gives a marked
+ancestor example for each present class excluded from first place. Virtual
+bin barriers in that proof are bookkeeping, not acquisition rows. An
 included zero boundary transfers strict relationships through its weak
 orientation; an exact zero does so in both directions. Neither inserts a
 strict endpoint edge or merges marker bits.
@@ -862,14 +865,19 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     # strict path. For a <= b, propagate x < a to x < b, and b < y to
     # a < y. Snapshot both orientations before connecting to avoid a
     # direct endpoint edge: a legal timestamp tie is not strict order.
-    inherited = set()
+    inherited = {}
+
+    def node_order(key):
+        return isinstance(key, tuple), key
+
     for b, a in weak_conflicts:
-        inherited.update((previous, b) for previous in set(parents[a])-set(parents[b])
-                         if previous != b)
-        inherited.update((a, following) for following in set(children[b])-set(children[a])
-                         if following != a)
-    for a, b in sorted(inherited, key=lambda edge: tuple(
-            (isinstance(key, tuple), key) for key in edge)):
+        for previous in set(parents[a])-set(parents[b]):
+            if previous != b:
+                inherited.setdefault((previous, b), ((previous, a), (a, b)))
+        for following in set(children[b])-set(children[a]):
+            if following != a:
+                inherited.setdefault((a, following), ((b, following), (a, b)))
+    for a, b in sorted(inherited, key=lambda edge: tuple(map(node_order, edge))):
         connect(a, b)
     if exact_tie is not None:
         report["coincident_acquisition_rows"] = list(exact_tie)
@@ -937,6 +945,60 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                           key=lambda k: (depth[k], k))
         report["first_marker_order_prefixes"] = {
             label: order_prefix(witnesses[label]) for label in support}
+        # Existing prefixes witness legal possibilities, not why another
+        # present marker class is blocked. This is one explicit example per
+        # excluded class, rather than a certificate about every such row.
+        def named(k):
+            if isinstance(k, tuple):
+                return {"bin_barrier": {"epoch": k[0], "lower_bin": k[1]}}
+            return {"row": k}
+
+        def strict_step(a, b):
+            basis = ("STRICT_WITHIN_EPOCH_BIN_ORDER" if isinstance(a, tuple) or isinstance(b, tuple)
+                     else "DECLARED_WITHIN_BIN_EDGE" if (a, b) in pairs
+                     else "DECLARED_EPOCH_BRIDGE" if (a, b) in bridge_pairs and (a, b) != timing_pair
+                     else "RATE_ENCLOSURE" if rate_mode else
+                          "QUANTIZATION_ENCLOSURE" if quant_mode else "LATENCY_ENCLOSURE")
+            return {"before": named(a), "after": named(b), "basis": basis}
+
+        def blocker(candidate):
+            todo = deque([candidate])
+            onward = {candidate: None}
+            while todo:
+                node = todo.popleft()
+                if node != candidate and graph_bits[node]:
+                    break
+                for previous in sorted(parents[node], key=node_order):
+                    if previous not in onward:
+                        onward[previous] = node
+                        todo.append(previous)
+            else:
+                raise AssertionError("excluded marker must have a blocking marked ancestor")
+            witness = node
+            hops = []
+            while onward[node] is not None:
+                nxt = onward[node]
+                edge = (node, nxt)
+                if edge in inherited:
+                    (sa, sb), weak = inherited[edge]
+                    hops.append({"before": named(node), "after": named(nxt),
+                                 "basis": "STRICT_VIA_CLOSED_WEAK_BOUND",
+                                 "strict_step": strict_step(sa, sb),
+                                 "weak_before_or_equal": list(weak)})
+                else:
+                    hops.append(strict_step(*edge))
+                node = nxt
+            return {"blocked_row": candidate, "blocking_marked_row": witness,
+                    "strict_path": hops}
+
+        excluded = {}
+        for k, bit in bits.items():
+            if bit and LABEL[bit] not in witnesses:
+                label = LABEL[bit]
+                excluded[label] = min(k, excluded.get(label, k))
+        if excluded:
+            report["blocked_first_marker_examples"] = {
+                label: blocker(excluded[label]) for label in sorted(excluded)}
     if not epochs_mode:
         report["earliest_marked_bin"] = earliest
     return {**report, "status": "PASS" if len(support) == 1 else "HOLD",
