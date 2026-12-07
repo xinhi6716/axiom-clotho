@@ -393,3 +393,49 @@ class TestNativeOrdinalExtent(unittest.TestCase):
         ])
         self.assertEqual(report["native_return_count_ordinal_extent_conflicts"], [])
         self.assertEqual(report["uncovered_required_ranges"], {"raw": [[4, 8]]})
+
+    def test_stale_projection_cannot_mask_a_separately_frozen_count_lower_bound(self):
+        def response(rows, mode):
+            return rows + [{"call_id": "tail", "axis_id": "raw",
+                            "attempt_id": "stale" if mode == "retry" else "t",
+                            "first_returned_index": 4, "returned_rows": 3,
+                            "status": "RETRIEVED"}]
+
+        for frozen in (False, True):
+            for projection in ("matching", "retry", "stale-context", "reused"):
+                for fault in ("none", "capture-retry", "capture-plan", "capture-reused",
+                              "native-retry", "native-context"):
+                    with self.subTest(frozen=frozen, projection=projection, fault=fault):
+                        def edit_response(obj):
+                            if projection == "reused":
+                                obj["responses"][0]["attempt_id"] = "t"
+                            if projection == "stale-context":
+                                obj["acquisition_context_sha256"] = "b" * 64
+                            return obj
+
+                        def edit_points(obj):
+                            if fault == "capture-reused":
+                                obj["rows"][0]["attempt_id"] = "t"
+                            return obj
+
+                        altered_capture = {
+                            "capture-retry": {"attempt_id": "wrong"},
+                            "capture-plan": {"call_row_ordinal": 2},
+                        }.get(fault, {})
+                        report = self.run_case(
+                            8, 1, alter_plan=self.freeze_attempts if frozen else lambda p: p,
+                            alter_capture=lambda row: {**row, **altered_capture},
+                            alter_native=lambda row: {**row, "attempt_id": "wrong"}
+                            if fault == "native-retry" else row,
+                            alter_native_object=lambda obj: {**obj, "acquisition_context_sha256": "b" * 64}
+                            if fault == "native-context" else obj,
+                            alter_responses=lambda rows: response(rows, projection),
+                            alter_response_object=edit_response, alter_points=edit_points,
+                        )
+                        proves = frozen and projection != "matching" and fault == "none"
+                        self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
+                                         [["tail", 4, 1]] if proves else [])
+                        self.assertEqual(report["native_return_count_mismatches"], [["tail", 3, 1]])
+                        self.assertFalse(report["verified_clipping"])
+                        self.assertEqual(report["status"], "HOLD")
+                        self.assertEqual(report["uncovered_required_ranges"]["raw"][-1][-1], 8)

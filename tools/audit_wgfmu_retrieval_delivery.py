@@ -634,6 +634,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     needs_record_bytes = "require_point_record_bytes" in declared
     has_points = point_ledger is not None or point_ledger_sha256 is not None
     inconsistent_points = set()
+    inconsistent_capture = set()
     if has_points:
         needs_ordinals = "require_point_ordinals" in declared
         points, ordinals, record_mismatches = _read_points(
@@ -641,20 +642,22 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             needs_record_bytes=needs_record_bytes)
         if manifest_pin is not None:
             details["point_record_mismatches"] = record_mismatches
-            inconsistent_points.update(row[0] for row in record_mismatches)
+            inconsistent_capture.update(row[0] for row in record_mismatches)
         if needs_ordinals:
             ordinal_mismatches = _ordinal_mismatches(ordinals, observed)
             details["point_ordinal_mismatches"] = ordinal_mismatches
             inconsistent_points.update(row[0] for row in ordinal_mismatches)
         plan_points, plan_ordinals = _plan_point_mismatches(points, ordinals, requests)
         details["point_plan_mismatches"] = plan_points
-        inconsistent_points.update(row[0] for row in plan_points)
+        inconsistent_capture.update(row[0] for row in plan_points)
         if needs_ordinals:
             details["point_plan_ordinal_mismatches"] = plan_ordinals
-            inconsistent_points.update(row[0] for row in plan_ordinals)
+            inconsistent_capture.update(row[0] for row in plan_ordinals)
         details.update(_reconcile_points(points, observed))
+        inconsistent_capture.update(row[0] for row in details["duplicate_points_within_call"])
+        inconsistent_points.update(inconsistent_capture)
         inconsistent_points.update(details["missing_point_ranges_by_call"])
-        for key in ("duplicate_points_within_call", "point_axis_mismatches",
+        for key in ("point_axis_mismatches",
                     "points_outside_retrieved_span"):
             inconsistent_points.update(row[0] for row in details[key])
     missing_ledgers = []
@@ -698,6 +701,18 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         if "native_status" in roles
     } if expected_attempts and needs_return_count else {}
     native_token_use = Counter(token for tokens in native_tokens.values() for token in tokens)
+    independent_tokens = {role: {
+        call: roles[role] for call, roles in attempt_tokens.items() if role in roles
+    } for role in ("responses", "point")} if expected_attempts and needs_return_count else {}
+    independent_use = {role: Counter(token for tokens in calls.values() for token in tokens)
+                       for role, calls in independent_tokens.items()}
+
+    def frozen_attempt_qualified(call, role):
+        token = expected_attempts[call]
+        return (role not in binding_mismatches
+                and call not in source_mismatches.get(role, {})
+                and independent_tokens[role].get(call) == {token}
+                and independent_use[role][token] == 1)
     incompatible_native = set()
     if ledger is not None:
         for call in sorted(requests.keys() & ledger.keys()):
@@ -748,26 +763,34 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 native_ceiling_qualified = native_bound_qualified
             if native_ceiling_qualified and native_count > expected:
                 return_count_upper_bound_conflicts.append([call, expected, native_count])
-            # Only native-only lower/ordinal proofs use clean point capture;
-            # they never replace a present projected equality check.
-            if native_bound_qualified and response is None and call not in incompatible_native:
+            # A separately frozen attempt can pair independently clean
+            # capture with native evidence even when the projected ledger
+            # refers to another attempt or an unqualified source/context.
+            # Never use projection-derived point gaps to reject that capture
+            # and never use this fallback in place of a qualified projection.
+            if expected_attempts:
+                lower_qualified = (
+                    native_ceiling_qualified and has_points
+                    and (response is None or not frozen_attempt_qualified(call, "responses"))
+                    and frozen_attempt_qualified(call, "point")
+                    and call not in inconsistent_capture)
+            else:
                 expected_success = "RANGE_CLIPPED" if expected < requested else "OK"
-                # Under the frozen attempt policy the response is not
-                # needed to pair these two records. A successful label
-                # differing only in clipping classification does not make
-                # a same-invocation capture disappear.
-                success_qualified = bool(expected_attempts) or native_outcome == expected_success
-                if (has_points and "point" not in binding_mismatches
-                        and call not in inconsistent_points and success_qualified):
-                    captured_lower_bound = len(points.get(call, {}))
-                    if native_count < captured_lower_bound:
-                        return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
-                    elif "require_point_ordinals" in declared:
-                        captured_extent = 1 + max(
-                            (ordinal for ordinal, _, _ in ordinals.get(call, ())), default=-1)
-                        if native_count < captured_extent:
-                            return_count_ordinal_extent_conflicts.append(
-                                [call, captured_extent, native_count])
+                lower_qualified = (
+                    native_bound_qualified and response is None
+                    and call not in incompatible_native and has_points
+                    and "point" not in binding_mismatches
+                    and call not in inconsistent_points and native_outcome == expected_success)
+            if lower_qualified:
+                captured_lower_bound = len(points.get(call, {}))
+                if native_count < captured_lower_bound:
+                    return_count_lower_bound_conflicts.append([call, captured_lower_bound, native_count])
+                elif "require_point_ordinals" in declared:
+                    captured_extent = 1 + max(
+                        (ordinal for ordinal, _, _ in ordinals.get(call, ())), default=-1)
+                    if native_count < captured_extent:
+                        return_count_ordinal_extent_conflicts.append(
+                            [call, captured_extent, native_count])
     delivered = defaultdict(list)
     for call in sorted(requests.keys() & observed.keys()):
         axis,begin,requested,expected = requests[call]
