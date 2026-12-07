@@ -24,7 +24,8 @@ class TestNativeOrdinalExtent(unittest.TestCase):
     def run_case(self, mask, count, *, ordered=True, alter_capture=lambda row: row,
                  alter_native=lambda row: row, alter_points=lambda obj: obj,
                  alter_responses=lambda rows: rows, alter_plan=lambda plan: plan,
-                 alter_response_object=lambda obj: obj, alter_native_object=lambda obj: obj):
+                 alter_response_object=lambda obj: obj, alter_native_object=lambda obj: obj,
+                 alter_availability=None):
         plan = deepcopy(self.plan)
         if not ordered:
             del plan["require_point_ordinals"]
@@ -55,9 +56,13 @@ class TestNativeOrdinalExtent(unittest.TestCase):
             alter_native({**tail, "outcome": "RANGE_CLIPPED", "native_returned_rows": count,
                           "invoked_request": {"first_index": 4, "requested_rows": 8}}),
         ]}))
+        availability = (None if alter_availability is None else encode(
+            alter_availability({**pin, "axes": [{"axis_id": "raw", "available_length": 8}]})))
         return audit(planned, digest(planned), observed, digest(observed),
                      point_ledger=captured, point_ledger_sha256=digest(captured),
-                     native_status_ledger=native, native_status_ledger_sha256=digest(native))
+                     native_status_ledger=native, native_status_ledger_sha256=digest(native),
+                     axis_availability_ledger=availability,
+                     axis_availability_ledger_sha256=digest(availability) if availability else None)
 
     def test_all_sparse_masks_respect_ordinal_extent_without_delivery(self):
         for mask in range(16):
@@ -311,6 +316,51 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertEqual(report["status"], "PASS" if bad == "none" and count == 4
                                          else "HOLD")
                         self.assertEqual(report["native_return_count_lower_bound_conflicts"], [])
+
+    def test_invocation_ceiling_remains_when_available_span_is_unqualified(self):
+        def plan_with_availability(plan, frozen):
+            plan["require_axis_availability"] = True
+            return self.freeze_attempts(plan) if frozen else plan
+
+        def change_availability(obj, mode):
+            if mode == "different-length":
+                obj["axes"][0]["available_length"] = 3
+            elif mode == "stale-context":
+                obj["acquisition_context_sha256"] = "b" * 64
+            return obj
+
+        def change_native(p, mode):
+            if mode == "retry":
+                p["attempt_id"] = "retry"
+            elif mode == "invocation":
+                p["invoked_request"]["requested_rows"] = 7
+            elif mode == "warning":
+                p["outcome"] = "OTHER_WARNING"
+            return p
+
+        for avail in ("missing", "different-length", "stale-context", "matching"):
+            for fault in ("none", "retry", "invocation", "warning"):
+                for count in (4, 5, 8, 9):
+                    with self.subTest(availability=avail, native=fault, count=count):
+                        report = self.run_case(
+                            8, count, alter_plan=lambda p: plan_with_availability(p, True),
+                            alter_availability=None if avail == "missing" else
+                            lambda obj: change_availability(obj, avail),
+                            alter_native=lambda p: change_native(p, fault))
+                        self.assertEqual(report["native_return_count_upper_bound_conflicts"],
+                                         [["tail", 4, count]]
+                                         if avail == "matching" and fault == "none" and count > 4
+                                         else [])
+                        self.assertEqual(report["native_return_count_invocation_ceiling_conflicts"],
+                                         [["tail", 8, count]]
+                                         if avail != "matching" and fault == "none" and count > 8
+                                         else [])
+                        self.assertEqual(report["missing_responses"], ["tail"])
+                        self.assertEqual(report["verified_clipping"], [])
+                        self.assertEqual(report["status"], "HOLD")
+        legacy = self.run_case(8, 9, alter_plan=lambda p: plan_with_availability(p, False))
+        self.assertNotIn("native_return_count_invocation_ceiling_conflicts", legacy)
+        self.assertEqual(legacy["native_return_count_upper_bound_conflicts"], [])
 
     def test_frozen_expectations_must_be_valid_complete_and_unique(self):
         def options(plan, remove=None, token="t"):

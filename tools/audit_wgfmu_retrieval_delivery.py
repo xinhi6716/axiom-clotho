@@ -108,7 +108,11 @@ unassigned. If the plan freezes attempt IDs, a uniquely matching native
 token and qualified native/availability bindings can prove the ceiling even
 when a different capture or projection is quarantined. Without frozen
 attempt IDs, the cross-ledger attempt and source checks still apply.
-A declared availability gate must pass. The count is a captured
+The available-span ceiling still requires a declared availability gate to
+pass. If that gate fails, independently qualified native evidence can
+still expose the weaker impossibility of returning more rows than the
+actual invoked request asked for. This invocation-only ceiling is reported
+separately and does not resolve availability. The count is a captured
 declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -601,6 +605,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     return_count_mismatches = []
     return_count_lower_bound_conflicts = []
     return_count_upper_bound_conflicts = []
+    return_count_invocation_ceiling_conflicts = []
     return_count_ordinal_extent_conflicts = []
     needs_invoked_request = "require_invoked_request" in declared
     needs_return_count = "require_native_return_count" in declared
@@ -719,20 +724,26 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # value. The native row still needs the frozen axis and invocation.
             native_shape_qualified = (
                 needs_return_count and native_count is not None
-                and axis in admissible_axes and native_axis == axis
+                and native_axis == axis
                 and invocation == [begin, requested]
                 and native_outcome in ("OK", "RANGE_CLIPPED"))
             native_bound_qualified = (
-                native_shape_qualified and not (binding_mismatches.keys() - {"point"})
+                native_shape_qualified and axis in admissible_axes
+                and not (binding_mismatches.keys() - {"point"})
                 and call not in inconsistent_attempts and call not in inconsistent_sources)
             if expected_attempts:
                 expected_token = expected_attempts[call]
-                native_ceiling_qualified = (
-                    native_shape_qualified
-                    and not (binding_mismatches.keys() & {"native_status", "axis_availability"})
+                native_identity_qualified = (
+                    native_shape_qualified and "native_status" not in binding_mismatches
                     and call not in source_mismatches.get("native_status", {})
                     and native_tokens.get(call) == {expected_token}
                     and native_token_use[expected_token] == 1)
+                availability_qualified = (axis in admissible_axes
+                                          and "axis_availability" not in binding_mismatches)
+                native_ceiling_qualified = native_identity_qualified and availability_qualified
+                if (needs_availability and not availability_qualified
+                        and native_identity_qualified and native_count > requested):
+                    return_count_invocation_ceiling_conflicts.append([call, requested, native_count])
             else:
                 native_ceiling_qualified = native_bound_qualified
             if native_ceiling_qualified and native_count > expected:
@@ -810,6 +821,9 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         if "require_point_ordinals" in declared:
             details["native_return_count_ordinal_extent_conflicts"] = return_count_ordinal_extent_conflicts
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_NATIVE_RETURN_COUNT_ONLY"
+    if needs_return_count and expected_attempts and needs_availability:
+        details["native_return_count_invocation_ceiling_conflicts"] = (
+            return_count_invocation_ceiling_conflicts)
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
     if needs_record_bytes:
