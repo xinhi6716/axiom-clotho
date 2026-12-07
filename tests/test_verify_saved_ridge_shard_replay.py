@@ -51,7 +51,7 @@ class ShardReplayTests(unittest.TestCase):
 
     def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
              require_order=False, require_spelling=False, require_compiler_bytes=False,
-             require_compiler_replayable=False):
+             require_compiler_replayable=False, require_complete_merge=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -70,6 +70,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.append("--require-compiler-query-bytes")
         if require_compiler_replayable:
             cmd.append("--require-compiler-replayable")
+        if require_complete_merge:
+            cmd.append("--require-complete-merged-receipt")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -184,6 +186,68 @@ class ShardReplayTests(unittest.TestCase):
 
         missing = self.call(require_compiler_replayable=True)
         self.assertEqual(missing.returncode, 2)
+        self.assertIn("requires --source-csv", missing.stderr)
+
+    def test_merged_size_preflight_distinguishes_individually_replayable_shards(self):
+        self.artifact["grid"] = [{"branch": "up", "voltage": str(i)} for i in range(512)]
+        self.artifact["weights"] = [{"intercept": str(2**2047), "coefficients": ["0"]}] * 512
+        self.a_path, self.a_pin = self.save("large-curve-artifact", self.artifact)
+        self.plan = {"artifact_sha256": self.a_pin, "shards": []}
+        queries, sources = [], []
+        for prefix in ("left", "right"):
+            ids = [f"{prefix}{i}" for i in range(8)]
+            raw = ("device_id,x\n"+"".join(f"{key},1\n" for key in ids)).encode()
+            query_raw = replay.serialize_receipt(compile_queries(self.artifact, raw))
+            query = self.path / (prefix + ".json")
+            query.write_bytes(query_raw)
+            pin = hashlib.sha256(query_raw).hexdigest()
+            self.plan["shards"].append({"queries_sha256": pin, "device_ids": ids})
+            queries.append((str(query), pin))
+            sources.append(self.source(pin, prefix, raw))
+        self.roster_path, self.roster_pin = self.save("large-curve-roster", self.plan)
+        opts = dict(queries=queries, sources=sources)
+        individually = self.call(**opts, require_compiler_replayable=True)
+        self.assertEqual(individually.returncode, 1, individually.stderr)
+        self.assertEqual(json.loads(individually.stdout)["received_devices"], 0)
+        joint = self.call(**opts, require_complete_merge=True)
+        self.assertEqual((joint.returncode, joint.stdout), (2, ""))
+        self.assertIn("complete merged replay receipt exceeds", joint.stderr)
+
+    def test_complete_merge_preflight_measures_exact_boundary_without_credit(self):
+        docs, sources, queries = [], [], []
+        for index, raw in enumerate((b"device_id,x\nA,1/2\n01,3/4\n", b"device_id,x\nB,-1\n")):
+            compiled = compile_queries(self.artifact, raw)
+            query_raw = replay.serialize_receipt(compiled)
+            pin = hashlib.sha256(query_raw).hexdigest()
+            docs.append((pin, compiled))
+            query_path = self.path / f"merge-boundary{index}.json"
+            query_path.write_bytes(query_raw)
+            queries.append((str(query_path), pin))
+            sources.append(self.source(pin, f"merge-boundary{index}", raw))
+            self.plan["shards"][index]["queries_sha256"] = pin
+        reports = [replay.predict_saved(self.artifact, q, receipt_pins={
+            "artifact_sha256": self.a_pin, "queries_sha256": p}) for p, q in docs]
+        true_receipt = replay.verify(self.plan, self.artifact, (
+            (p, q, str(i)*64, report)
+            for i, ((p, q), report) in enumerate(zip(docs, reports, strict=True))))
+        true_receipt["roster_sha256"] = self.roster_pin
+        actual = len(replay.serialize_receipt(true_receipt))
+        for cap in (actual, actual-1):
+            with self.subTest(cap=cap), patch.object(replay, "MAX_BYTES", cap):
+                if cap < actual:
+                    with self.assertRaisesRegex(ValueError, "complete merged replay receipt exceeds"):
+                        replay.verify_query_sources(self.plan, self.artifact, docs, sources,
+                                                    require_complete_merged_receipt=True)
+                else:
+                    replay.verify_query_sources(self.plan, self.artifact, docs, sources,
+                                                require_complete_merged_receipt=True)
+        self.roster_path, self.roster_pin = self.save("exact-merge-boundary", self.plan)
+        ordinary = self.call(queries=queries, sources=sources)
+        qualified = self.call(queries=queries, sources=sources, require_complete_merge=True)
+        self.assertEqual((qualified.returncode, qualified.stdout), (1, ordinary.stdout), qualified.stderr)
+        self.assertEqual(json.loads(qualified.stdout)["received_devices"], 0)
+        missing = self.call(require_complete_merge=True)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
         self.assertIn("requires --source-csv", missing.stderr)
 
     def test_source_layout_replays_compiler_bom_and_custom_identity_only_when_declared(self):
