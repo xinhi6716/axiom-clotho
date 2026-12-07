@@ -96,6 +96,61 @@ class LotwiseContrastTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 audit(obj)
 
+    def range_receipt(self, rows, range_):
+        doc = self.with_total(receipt(*rows), 0)
+        evidence = doc["pooled_primary_total"]
+        del evidence["signed_primary_total"]
+        evidence["signed_primary_total_range"] = range_
+        return doc
+
+    def test_qualified_uncertain_total_keeps_allowed_ties_and_different_endpoint_totals(self):
+        rows = ([(0,1),(None,None)], [(1,0),(1,0),(None,None)])
+        broad = audit(self.range_receipt(rows,[1,2]))["given_pooled_primary_total"]
+        self.assertEqual(broad["equal_lot_bounds"], ["0","1/3"])
+        self.assertIsNone(broad["equal_lot_direction"])
+        clear = audit(self.range_receipt(rows,[2,3]))["given_pooled_primary_total"]
+        self.assertEqual(clear["equal_lot_bounds"], ["1/4","1/2"])
+        self.assertEqual(clear["equal_lot_direction"], "A_GREATER")
+        over = audit(self.range_receipt(rows,[-3,9]))["given_pooled_primary_total"]
+        self.assertEqual(over["declared_signed_pooled_total_range"],[-3,9])
+        self.assertEqual(over["feasible_signed_pooled_total_range"],[-1,3])
+
+    def test_range_exact_bounds_equal_literal_finite_worlds_and_witnesses(self):
+        for left,right in product(tuple(product((0,1,None),repeat=2)), repeat=2):
+            rows = ([left], [right,(0,0)])
+            missing = [(f"cell-{i}-{j}",arm) for i,lot in enumerate(rows)
+                       for j,cell in enumerate(lot) for x,arm in zip(cell,("A","B")) if x is None]
+            worlds = [literal(rows,w) for w in product((0,1),repeat=len(missing))]
+            for lo in range(-3,4):
+                for hi in range(lo,4):
+                    possible = [x for x in worlds if lo <= x[1]*3 <= hi]
+                    doc = self.range_receipt(rows,[lo,hi])
+                    if not possible:
+                        with self.assertRaisesRegex(ValueError, "incompatible"):
+                            audit(doc)
+                        continue
+                    r = audit(doc)["given_pooled_primary_total"]
+                    self.assertEqual(r["feasible_signed_pooled_total_range"],
+                                     [int(f(x[1] for x in possible)*3) for f in (min,max)])
+                    for end, bound, pooled in zip(("lower","upper"), (min,max),
+                                                   r["feasible_signed_pooled_total_range"]):
+                        want = bound(x[0] for x in possible)
+                        self.assertEqual(Fraction(r["equal_lot_bounds"][end=="upper"]), want)
+                        choices = {(x["cell_id"],x["arm"]):x["value"]
+                                   for x in r["endpoint_witnesses"][end]}
+                        self.assertEqual(set(choices),set(missing))
+                        w = literal(rows,[choices[k] for k in missing])
+                        self.assertEqual((w[0],w[1]),(want,Fraction(pooled,3)))
+
+    def test_total_range_fail_closed_for_malformed_or_dual_specification(self):
+        for supplied in ((0,1),[True,1],[2,1],[0],[0,4097],None):
+            with self.subTest(supplied=supplied), self.assertRaises(ValueError):
+                audit(self.range_receipt(([(None,0)],),supplied))
+        doc = self.range_receipt(([(None,0)],),[0,1])
+        doc["pooled_primary_total"]["signed_primary_total"] = 1
+        with self.assertRaises(ValueError):
+            audit(doc)
+
     def test_pooled_can_reverse_equal_lot(self):
         r = audit(receipt([(1,0)], [(0,1),(0,1),(1,1)]))
         self.assertEqual(r["equal_lot"], {"bounds": ["1/6"]*2, "direction": "A_GREATER"})

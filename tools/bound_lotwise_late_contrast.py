@@ -10,7 +10,9 @@ an unweighted finite roster nor independent logical completion implies
 independent sampling or generalization to new lots. Receipt assertions
 declare provenance; they cannot independently authenticate it.
 An optional separately scoped pooled signed primary total constrains rather
-than replaces the equal-lot estimand. A qualified-but-wrong total can exclude
+than replaces the equal-lot estimand. An inclusive integer total range is
+uncertainty over possible original totals, not a statistical confidence claim.
+A qualified-but-wrong total or range can exclude
 truth without making the receipt algebraically inconsistent.
  The discrete
 equal-lot tie diagnostic is separate from direction: when zero is unattainable
@@ -152,23 +154,31 @@ def _nearest_signed(lots, lower, lower_witness, upper_witness):
 def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
                        lower_witness, upper_witness):
     """Constrain the finite completion set by a separately declared original total."""
-    _fields(raw, (*scopes, "same_frozen_roster_primary_outcomes", "signed_primary_total"))
+    is_range = type(raw) is dict and "signed_primary_total_range" in raw
+    key = "signed_primary_total_range" if is_range else "signed_primary_total"
+    _fields(raw, (*scopes, "same_frozen_roster_primary_outcomes", key))
     if any(_id(raw[k]) != v for k, v in scopes.items()):
         raise ValueError("pooled signed total scope differs from frozen roster or conditions")
     if raw["same_frozen_roster_primary_outcomes"] is not True:
         raise ValueError("pooled signed total requires the same original primary roster")
-    total = raw["signed_primary_total"]
-    if type(total) is not int or not low_total <= total <= high_total:
+    declared = raw[key] if is_range else [raw[key], raw[key]]
+    if (type(declared) is not list or len(declared) != 2 or
+            any(type(x) is not int or abs(x) > MAX_CELLS for x in declared) or
+            declared[0] > declared[1]):
+        raise ValueError("expected a bounded ordered signed primary total or inclusive range")
+    a, b = max(declared[0],low_total), min(declared[1],high_total)
+    if a > b:
         raise ValueError("pooled signed total incompatible with original primary receipts")
-    need = total - low_total
+    need_min, need_max = a-low_total, b-low_total
     starts, offset = [], 0
     for size, missing in sizes:
         starts.append(offset)
         offset += missing
     base = sum(lo for lo, _ in intervals)
-    def extremum(maximize):
-        # Unit adjustments share a positive unit pooled cost, but have
-        # equal-lot value 1/size. Greedy by weight is exact.
+    def extremum(maximize, need):
+        # All unit adjustments have positive equal-lot value, so the
+        # least/greatest feasible totals carry global min/max, respectively.
+        # With total fixed, greedy allocation by 1/size is exact.
         left, shift = need, Fraction(0)
         flips = {}
         for i in sorted(range(len(sizes)), key=lambda j: sizes[j][0],
@@ -185,17 +195,22 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
             witness.extend(upper_witness[start:start+change])
             witness.extend(lower_witness[start+change:start+count])
         return (base+shift)/len(sizes), witness
-    lo, lw = extremum(False)
-    hi, hw = extremum(True)
+    lo, lw = extremum(False, need_min)
+    hi, hw = extremum(True, need_max)
     per_lot = []
     for (size, missing), (baseline, _) in zip(sizes, intervals, strict=True):
-        least = max(0, need - (high_total-low_total-missing))
-        most = min(missing, need)
+        least = max(0, need_min - (high_total-low_total-missing))
+        most = min(missing, need_max)
         per_lot.append((baseline+Fraction(least,size), baseline+Fraction(most,size)))
     uniform = ("A_GREATER" if all(a > 0 for a,_ in per_lot) else
                "B_GREATER" if all(b < 0 for _,b in per_lot) else None)
-    return {"status": "CONDITIONAL_ON_DECLARED_EXACT_PRIMARY_TOTAL",
-            "signed_pooled_total": total, "equal_lot_bounds": _bounds(lo, hi),
+    total_report = ({"status": "CONDITIONAL_ON_DECLARED_PRIMARY_TOTAL_RANGE",
+                     "declared_signed_pooled_total_range": declared,
+                     "feasible_signed_pooled_total_range": [a,b]}
+                    if is_range else
+                    {"status": "CONDITIONAL_ON_DECLARED_EXACT_PRIMARY_TOTAL",
+                     "signed_pooled_total": a})
+    return {**total_report, "equal_lot_bounds": _bounds(lo, hi),
             "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
             "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],
             "endpoint_witnesses": {"lower": lw, "upper": hw}}
