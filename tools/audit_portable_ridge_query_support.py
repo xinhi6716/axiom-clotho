@@ -20,11 +20,13 @@ Each requested deletion audit also reports which queries survive all such
 deletions at all fitted coordinates. A known violation dominates an unknown
 coordinate; otherwise insufficient local donors holds the decision. Neither
 diagnostic is a validation split or evidence of predictive accuracy.
+The explicit witness option adds the lexicographically first declared
+deletion label excluding each violated side, and its surviving endpoint.
 """
 import argparse
 import json
 from fractions import Fraction
-from heapq import nlargest, nsmallest
+from heapq import nsmallest
 from pathlib import Path
 
 if __package__:
@@ -71,7 +73,7 @@ def physical_owner_partition(doc, training_ids, query_ids):
     return result
 
 
-def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status):
+def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status, witnesses=False):
     """Return the closed marginal intersection under any one label deletion."""
     extrema = {}
     for label, row in labeled_rows:
@@ -82,34 +84,58 @@ def _grouped_deletion_intersection(labeled_rows, names, *, insufficient_status):
         for k, x in enumerate(row):
             lows[k], highs[k] = min(lows[k], x), max(highs[k], x)
     if len(extrema) < 2:
-        return {"status": insufficient_status, "features": None}
+        return {"status": insufficient_status, "features": None,
+                **({"_local_labels": sorted(extrema)} if witnesses else {})}
     features = []
+    evidence = []
+    first_label = min(extrema)
     for k, name in enumerate(names):
         # Removing the group with the most extreme endpoint attains the
         # worst endpoint. Ties from distinct groups count separately.
-        lo = nsmallest(2, (e[0][k] for e in extrema.values()))[1]
-        hi = nlargest(2, (e[1][k] for e in extrema.values()))[1]
+        low_pair = nsmallest(2, ((e[0][k], label) for label, e in extrema.items()))
+        high_pair = nsmallest(2, ((-e[1][k], label) for label, e in extrema.items()))
+        lo, hi = low_pair[1][0], -high_pair[1][0]
+        if witnesses:
+            evidence.append((first_label, low_pair, high_pair))
         features.append({"feature": name, "lower": str(lo), "upper": str(hi),
                          "status": "NONEMPTY" if lo <= hi else "EMPTY"})
     return {"status": ("EMPTY_MARGINAL_INTERSECTION" if any(f["status"] == "EMPTY" for f in features)
-                       else "NONEMPTY_MARGINAL_INTERSECTION"), "features": features}
+                       else "NONEMPTY_MARGINAL_INTERSECTION"), "features": features,
+            **({"_witness_evidence": evidence} if witnesses else {})}
 
 
-def owner_deletion_intersection(labeled_rows, names):
+def owner_deletion_intersection(labeled_rows, names, *, witnesses=False):
     return _grouped_deletion_intersection(
-        labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_OWNERS")
+        labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_OWNERS", witnesses=witnesses)
 
 
-def process_deletion_intersection(labeled_rows, names):
+def process_deletion_intersection(labeled_rows, names, *, witnesses=False):
     return _grouped_deletion_intersection(
-        labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_PROCESS_GROUPS")
+        labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_PROCESS_GROUPS", witnesses=witnesses)
 
 
-def _deletion_query_results(coordinates, frozen):
+def _failure_witnesses(value, evidence):
+    first_label, lowers, neg_uppers = evidence
+    result = []
+    # For either side, either all deletions fail even before deletion, or
+    # only deletion of the sole extremal label can newly fail. Rank labels
+    # independently of input order and keep the actual remaining endpoint.
+    for side, x, pairs in (("below", value, lowers), ("above", -value, neg_uppers)):
+        if x >= pairs[1][0]:
+            continue
+        label = first_label if x < pairs[0][0] else pairs[0][1]
+        endpoint = pairs[1 if label == pairs[0][1] else 0][0]
+        result.append({"removed_label": label, "side": side,
+                       "surviving_endpoint": str(endpoint if side == "below" else -endpoint)})
+    return result
+
+
+def _deletion_query_results(coordinates, frozen, *, witnesses=False):
     """Evaluate intersection membership without changing the original queries."""
     available = []
     holds = []
     fitted = False
+    hold_witnesses = []
     for coord in coordinates:
         index = coord["coordinate_index"]
         if coord["status"] == "HOLD_NO_FITTED_MODEL":
@@ -117,23 +143,32 @@ def _deletion_query_results(coordinates, frozen):
         fitted = True
         if coord["features"] is None:
             holds.append(index)
+            if witnesses:
+                labels = coord["_local_labels"]
+                hold_witnesses.append({"coordinate_index": index,
+                                       "reason": "REMOVAL_LEAVES_NO_LOCAL_DONORS" if labels
+                                       else "NO_LOCAL_DONORS",
+                                       "removed_label": labels[0] if labels else None})
             continue
         available.append((index, [
             (f["feature"], Fraction(f["lower"]), Fraction(f["upper"]))
             for f in coord["features"]
-        ]))
+        ], coord.get("_witness_evidence")))
     out = []
     for key, x in sorted(frozen.items()):
         failures = []
-        for index, bounds in available:
+        for index, bounds, evidence in available:
             gaps = []
-            for val, (name, lo, hi) in zip(x, bounds, strict=True):
+            for k, (val, (name, lo, hi)) in enumerate(zip(x, bounds, strict=True)):
+                previous = len(gaps)
                 if lo > hi:
                     gaps.append({"feature": name, "side": "empty_intersection"})
                 elif val < lo:
                     gaps.append({"feature": name, "side": "below", "gap": str(lo-val)})
                 elif val > hi:
                     gaps.append({"feature": name, "side": "above", "gap": str(val-hi)})
+                if witnesses and len(gaps) > previous:
+                    gaps[-1]["failure_witnesses"] = _failure_witnesses(val, evidence[k])
             if gaps:
                 failures.append({"coordinate_index": index, "gaps": gaps})
         status = (
@@ -143,12 +178,18 @@ def _deletion_query_results(coordinates, frozen):
             "INSIDE_ALL_SINGLE_DELETION_MARGINAL_RANGES"
         )
         out.append({"device_id": key, "status": status, "violations": failures,
-                    "held_fitted_coordinates": holds})
+                    "held_fitted_coordinates": holds,
+                    **({"held_coordinate_witnesses": hold_witnesses} if witnesses else {})})
     return out
 
 
 def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
-          audit_owner_deletion=False, audit_process_deletion=False):
+          audit_owner_deletion=False, audit_process_deletion=False,
+          audit_deletion_witnesses=False):
+    if type(audit_deletion_witnesses) is not bool:
+        raise ValueError("expected boolean deletion witness flag")
+    if audit_deletion_witnesses and not (audit_owner_deletion or audit_process_deletion):
+        raise ValueError("deletion witnesses require an enabled deletion audit")
     if type(audit_owner_deletion) is not bool:
         raise ValueError("expected boolean owner-deletion audit flag")
     if type(audit_process_deletion) is not bool:
@@ -214,11 +255,11 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
             observed_support.append(support)
         if audit_owner_deletion:
             diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
-                          if model is None else owner_deletion_intersection(labeled_rows, names))
+                          if model is None else owner_deletion_intersection(labeled_rows, names, witnesses=audit_deletion_witnesses))
             owner_deletion.append({"coordinate_index": i, **diagnostic})
         if audit_process_deletion:
             diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
-                          if model is None else process_deletion_intersection(process_rows, names))
+                          if model is None else process_deletion_intersection(process_rows, names, witnesses=audit_deletion_witnesses))
             process_deletion.append({"coordinate_index": i, **diagnostic})
         if model is None:
             ranges.append({**grid, "status": "NO_FITTED_MODEL",
@@ -259,10 +300,15 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
         result["physical_owner_coordinate_support"] = observed_support
     if audit_owner_deletion:
         result["leave_one_declared_owner_out_ranges"] = owner_deletion
-        result["leave_one_declared_owner_out_queries"] = _deletion_query_results(owner_deletion, frozen)
+        result["leave_one_declared_owner_out_queries"] = _deletion_query_results(
+            owner_deletion, frozen, witnesses=audit_deletion_witnesses)
     if audit_process_deletion:
         result["leave_one_declared_process_group_out_ranges"] = process_deletion
-        result["leave_one_declared_process_group_out_queries"] = _deletion_query_results(process_deletion, frozen)
+        result["leave_one_declared_process_group_out_queries"] = _deletion_query_results(
+            process_deletion, frozen, witnesses=audit_deletion_witnesses)
+    for coord in owner_deletion + process_deletion:
+        coord.pop("_local_labels", None)
+        coord.pop("_witness_evidence", None)
     return result
 
 
@@ -276,6 +322,7 @@ def main(argv=None):
     parser.add_argument("--expected-physical-owner-map-sha256")
     parser.add_argument("--audit-owner-deletion", action="store_true")
     parser.add_argument("--audit-process-deletion", action="store_true")
+    parser.add_argument("--audit-deletion-witnesses", action="store_true")
     a = parser.parse_args(argv)
     if (a.physical_owner_map is None) != (a.expected_physical_owner_map_sha256 is None):
         parser.error("physical owner map and SHA-256 must be supplied together")
@@ -290,7 +337,8 @@ def main(argv=None):
             pins["physical_owner_map_sha256"] = a.expected_physical_owner_map_sha256
         result = {**audit(*docs, train_sha256=pins["train_sha256"], owner_map=scope,
                           audit_owner_deletion=a.audit_owner_deletion,
-                          audit_process_deletion=a.audit_process_deletion), **pins}
+                          audit_process_deletion=a.audit_process_deletion,
+                          audit_deletion_witnesses=a.audit_deletion_witnesses), **pins}
     except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"portable Ridge range audit unavailable: {exc}\n")
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

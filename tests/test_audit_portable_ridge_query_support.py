@@ -279,6 +279,52 @@ class PortableRidgeSupportTests(unittest.TestCase):
                 audit(*docs, train_sha256=pin(docs[2]), owner_map=invalid,
                       audit_process_deletion=True)
 
+    def test_deletion_witnesses_match_literal_lex_first_removal_on_each_side(self):
+        from itertools import product
+        candidates = {str(v): (v,) for v in range(-1, 4)}
+        for labels in product(("b", "a", "c"), repeat=4):
+            names = sorted(set(labels))
+            if len(names) < 2:
+                continue
+            for positions in product(range(3), repeat=4):
+                given = list(zip(labels, [(v,) for v in positions], strict=True))
+                coord = owner_deletion_intersection(given, ["x"], witnesses=True)
+                output = _deletion_query_results([{"coordinate_index": 0, **coord}],
+                                                 candidates, witnesses=True)
+                for q in output:
+                    v = int(q["device_id"])
+                    low, high = [], []
+                    for label in names:
+                        rest = [x for other, (x,) in given if label != other]
+                        if v < min(rest):
+                            low.append({"removed_label": label, "side": "below",
+                                        "surviving_endpoint": str(min(rest))})
+                        if v > max(rest):
+                            high.append({"removed_label": label, "side": "above",
+                                         "surviving_endpoint": str(max(rest))})
+                    expected = low[:1] + high[:1]
+                    result = (q["violations"][0]["gaps"][0]["failure_witnesses"]
+                              if q["violations"] else [])
+                    self.assertEqual(result, expected)
+
+    def test_deletion_witness_flag_is_opt_in_and_exhibits_no_surviving_donors(self):
+        docs = data()
+        keys = {row["device_id"] for row in docs[2]["rows"] + docs[3]["rows"]}
+        scope = {"device_to_physical_owner": {k: "only" if k in {"A", "B", "C"} else k
+                                            for k in keys}}
+        options = {"train_sha256": pin(docs[2]), "owner_map": scope}
+        with self.assertRaisesRegex(ValueError, "requires? an enabled"):
+            audit(*docs, **options, audit_deletion_witnesses=True)
+        plain = audit(*docs, **options, audit_owner_deletion=True)
+        witnessed = audit(*docs, **options, audit_owner_deletion=True,
+                          audit_deletion_witnesses=True)
+        for item in witnessed["leave_one_declared_owner_out_queries"]:
+            held = item.pop("held_coordinate_witnesses")
+            self.assertEqual([h["coordinate_index"] for h in held], [0, 1])
+            self.assertTrue(all(h["removed_label"] == "only" and
+                                h["reason"] == "REMOVAL_LEAVES_NO_LOCAL_DONORS" for h in held))
+        self.assertEqual(witnessed, plain)
+
     def test_query_membership_matches_literal_group_deletions(self):
         from itertools import product
         names = ("power", "temperature")
