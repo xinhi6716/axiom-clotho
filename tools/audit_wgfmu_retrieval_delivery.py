@@ -95,7 +95,9 @@ earlier captures are absent. The ordinal conflict is reported separately only
 if the distinct-capture count does not already contradict the declaration.
 With separately frozen attempt IDs and both ledgers bound to those IDs,
 either successful native label can support a lower-bound contradiction
-without inferring the projected status. Legacy plans without frozen IDs
+without inferring the projected status. Missing or unqualified availability
+does not invalidate a lower bound from an independently qualified point
+inside that frozen invocation. Legacy plans without frozen IDs
 still require the success label to match the planned span shape.
 These are lower bounds only: agreement does not
 prove cardinality, fill the missing response, or earn coverage. Independently,
@@ -770,7 +772,7 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             # and never use this fallback in place of a qualified projection.
             if expected_attempts:
                 lower_qualified = (
-                    native_ceiling_qualified and has_points
+                    native_identity_qualified and has_points
                     and (response is None or not frozen_attempt_qualified(call, "responses"))
                     and frozen_attempt_qualified(call, "point")
                     and call not in inconsistent_capture)

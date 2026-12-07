@@ -439,3 +439,45 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertFalse(report["verified_clipping"])
                         self.assertEqual(report["status"], "HOLD")
                         self.assertEqual(report["uncovered_required_ranges"]["raw"][-1][-1], 8)
+
+    def test_independent_frozen_capture_lower_bound_does_not_need_available_span(self):
+        def setup_plan(plan, frozen):
+            plan["require_axis_availability"] = True
+            return self.freeze_attempts(plan) if frozen else plan
+
+        def availability(obj, mode):
+            if mode == "different-length":
+                obj["axes"][0]["available_length"] = 3
+            elif mode == "stale-context":
+                obj["acquisition_context_sha256"] = "b" * 64
+            return obj
+
+        for frozen in (False, True):
+            for avail in ("missing", "different-length", "stale-context", "matching"):
+                for fault in ("none", "capture-attempt", "capture-span", "native-invocation"):
+                    for mask, count in ((9, 1), (8, 1), (8, 4)):
+                        with self.subTest(frozen=frozen, avail=avail, fault=fault,
+                                          mask=mask, count=count):
+                            report = self.run_case(
+                                mask, count, alter_plan=lambda p: setup_plan(p, frozen),
+                                alter_availability=None if avail == "missing" else
+                                lambda obj: availability(obj, avail),
+                                alter_capture=lambda p: {**p, **{
+                                    "capture-attempt": {"attempt_id": "retry"},
+                                    "capture-span": {"native_index": 8},
+                                }.get(fault, {})},
+                                alter_native=lambda p: {**p, "invoked_request": {
+                                    "first_index": 4, "requested_rows": 7}}
+                                if fault == "native-invocation" else p,
+                            )
+                            proves = fault == "none" and (frozen or avail == "matching")
+                            self.assertEqual(report["native_return_count_lower_bound_conflicts"],
+                                             [["tail", 2, 1]] if proves and mask == 9 else [])
+                            self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
+                                             [["tail", 4, 1]] if proves and (mask, count) == (8, 1)
+                                             else [])
+                            self.assertEqual(report["native_return_count_upper_bound_conflicts"], [])
+                            self.assertEqual(report["native_return_count_mismatches"], [])
+                            self.assertEqual(report["missing_responses"], ["tail"])
+                            self.assertEqual(report["verified_clipping"], [])
+                            self.assertEqual(report["status"], "HOLD")
