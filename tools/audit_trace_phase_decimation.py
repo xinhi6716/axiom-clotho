@@ -68,6 +68,8 @@ above a signed current threshold on the recorded and retained time
 polygons over their common endpoint span. A threshold-equal plateau earns
 zero time; isolated crossings contribute no duration. This describes
 reconstructed traces, not true physical dwell or a switching decision.
+It also counts connected strict-above-threshold episodes on that span.
+A single touch at threshold separates episodes, even at unchanged dwell.
 Optional frozen report_omitted_current_residual evaluates linear time chords
 only at omitted recorded timestamps. It reports the maximum absolute current
 error and earliest one-based record attaining a nonzero maximum. This is an
@@ -167,6 +169,17 @@ def _time_above_threshold(rows, threshold):
             duration *= max(x, y) / abs(y - x)
         total = _bounded_linear_area(total + duration)
     return total
+
+
+def _strict_threshold_episodes(rows, threshold):
+    # A linear segment has no interior extremum. A component starts at
+    # the span's left boundary or whenever the next vertex enters >.
+    episodes, prior_above = 0, False
+    for _, _, current, *_ in rows:
+        above = current > threshold
+        episodes += above and not prior_above
+        prior_above = above
+    return episodes
 
 
 def _time_charge(rows):
@@ -412,6 +425,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                           if report_local_time_charge_distortion and full_supported else None)
     full_dwell = (_time_above_threshold(rows, threshold)
                   if threshold is not None and full_supported else None)
+    full_episodes = (_strict_threshold_episodes(rows, threshold)
+                     if threshold is not None and full_supported else None)
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -429,7 +444,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         linear_abs_deltas, linear_local_sums, linear_local_maxima = [], [], []
         current_residuals, voltage_residuals = [], []
         charge_error_sums, charge_error_maxima = [], []
-        dwell_deltas = []
+        dwell_deltas, episode_deltas = [], []
         anchors_retained = [0] * k
         if anchors is not None:
             for ordinal in anchors:
@@ -490,12 +505,15 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_polarities = polarity_delta = None
             thin_charge = charge_delta = None
             charge_error_sum = charge_error_max = charge_error_worst = None
-            thin_dwell = dwell_delta = None
+            thin_dwell = dwell_delta = thin_episodes = episode_delta = None
             if supported:
                 if threshold is not None:
                     thin_dwell = _time_above_threshold(retained, threshold)
                     dwell_delta = _bounded_linear_area(thin_dwell - full_dwell)
                     dwell_deltas.append(dwell_delta)
+                    thin_episodes = _strict_threshold_episodes(retained, threshold)
+                    episode_delta = thin_episodes - full_episodes
+                    episode_deltas.append(episode_delta)
                 if report_time_charge:
                     thin_charge = _time_charge(retained)
                     charge_delta = tuple(_bounded_linear_area(x - y)
@@ -603,7 +621,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                            **({"piecewise_linear_time_above_current_s":
                                    str(thin_dwell) if supported else None,
                                "piecewise_linear_time_above_current_minus_full_s":
-                                   str(dwell_delta) if supported else None}
+                                   str(dwell_delta) if supported else None,
+                               "piecewise_linear_above_current_episodes": thin_episodes,
+                               "piecewise_linear_above_current_episodes_minus_full": episode_delta}
                               if threshold is not None else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
@@ -637,7 +657,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                 limits(charge_error_maxima) if charge_error_maxima else None}
                            if report_local_time_charge_distortion else {}),
                         **({"piecewise_linear_time_above_current_minus_full_s_range":
-                                limits(dwell_deltas) if dwell_deltas else None}
+                                limits(dwell_deltas) if dwell_deltas else None,
+                            "piecewise_linear_above_current_episodes_minus_full_range":
+                                {"min": min(episode_deltas), "max": max(episode_deltas)}
+                                if episode_deltas else None}
                            if threshold is not None else {}),
                         **({"integral_qualified_phases": len(signed_delta),
                             "total_phases": k} if qualify else {})})
@@ -673,7 +696,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                         if report_time_charge else {}),
                      **({"current_dwell_threshold_a": str(threshold),
                          "piecewise_linear_time_above_current_s":
-                             str(full_dwell) if full_supported else None}
+                             str(full_dwell) if full_supported else None,
+                         "piecewise_linear_above_current_episodes": full_episodes}
                         if threshold is not None else {}),
                      **({"integral_support": full_support}
                         if qualify else {})},

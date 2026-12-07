@@ -14,6 +14,8 @@ from tools.audit_trace_phase_decimation import audit
 DWELL = "piecewise_linear_time_above_current_s"
 DELTA = "piecewise_linear_time_above_current_minus_full_s"
 THRESHOLD = "current_dwell_threshold_a"
+EPISODES = "piecewise_linear_above_current_episodes"
+E_DELTA = EPISODES + "_minus_full"
 
 
 def trace(times, currents):
@@ -38,7 +40,36 @@ def oracle(times, values, indices, threshold):
     return total
 
 
+def connected_episode_oracle(times, values, indices, threshold):
+    pieces = []
+    for n, m in zip(indices, indices[1:]):
+        t, u = Q(times[n]), Q(times[m])
+        x, y = Q(values[n])-threshold, Q(values[m])-threshold
+        if max(x, y) <= 0:
+            continue
+        a = t if x >= 0 else t+(u-t)*(-x)/(y-x)
+        b = u if y >= 0 else u-(u-t)*(-y)/(x-y)
+        # The contact point connects adjacent pieces only if it belongs
+        # to the strict superlevel set. Crossings themselves are excluded.
+        if pieces and pieces[-1][1] == a and x > 0:
+            pieces[-1] = (pieces[-1][0], b)
+        else:
+            pieces.append((a,b))
+    return len(pieces)
+
+
 class TraceThresholdDwellTests(unittest.TestCase):
+    def test_unchanged_dwell_can_hide_merger_at_threshold_contact(self):
+        raw = trace(range(5), [-2, 0, 2, 0, 1])
+        baseline = audit(raw, [2])
+        self.assertNotIn(EPISODES, baseline["full"])
+        got = audit(raw, [2], current_dwell_threshold_a="0")
+        phase = got["factors"][0]["phases"][0]
+        self.assertEqual((got["full"][DWELL], phase[DWELL]), ("3", "3"))
+        self.assertEqual((got["full"][EPISODES], phase[EPISODES], phase[E_DELTA]), (2, 1, -1))
+        plateau = audit(trace(range(5), [1,0,0,1,1]), [2], current_dwell_threshold_a="0")
+        self.assertEqual(plateau["full"][EPISODES], 2)
+
     def test_missing_pulse_can_hide_behind_unchanged_voltage_area(self):
         raw = trace(range(5), [0, 3, 0, 0, 0])
         baseline = audit(raw, [2])
@@ -68,17 +99,25 @@ class TraceThresholdDwellTests(unittest.TestCase):
                                current_dwell_threshold_a=threshold)
                 ref = oracle(times, values, list(range(5)), q)
                 self.assertEqual(Q(output["full"][DWELL]), ref)
+                ref_episodes = connected_episode_oracle(times, values, list(range(5)), q)
+                self.assertEqual(output["full"][EPISODES], ref_episodes)
                 for factor in output["factors"]:
                     k = factor["factor"]
-                    diffs = []
+                    diffs, e_diffs = [], []
                     for phase, row in enumerate(factor["phases"]):
                         indices = [0, *[j for j in range(1, 4) if j%k == phase], 4]
                         expected = oracle(times, values, indices, q)
                         self.assertEqual(Q(row[DWELL]), expected)
                         self.assertEqual(Q(row[DELTA]), expected - ref)
                         diffs.append(expected-ref)
+                        want = connected_episode_oracle(times, values, indices, q)
+                        self.assertEqual(row[EPISODES], want)
+                        self.assertEqual(row[E_DELTA], want-ref_episodes)
+                        e_diffs.append(want-ref_episodes)
                     self.assertEqual(factor[DELTA+"_range"],
                                      {"min": str(min(diffs)), "max": str(max(diffs))})
+                    self.assertEqual(factor[E_DELTA+"_range"],
+                                     {"min": min(e_diffs), "max": max(e_diffs)})
 
     def test_gates_and_rational_cap_do_not_report_partial_dwell(self):
         raw = trace(range(5), [0, 3, 0, 0, 0])
@@ -89,9 +128,13 @@ class TraceThresholdDwellTests(unittest.TestCase):
             self.assertTrue(held["integral_support"].startswith("HELD_"))
             self.assertIsNone(held[DWELL])
             self.assertIsNone(held[DELTA])
+            self.assertIsNone(held[EPISODES])
+            self.assertIsNone(held[E_DELTA])
         got = audit(raw, [2], current_dwell_threshold_a="1", max_observed_gap_s=".1")
         self.assertIsNone(got["full"][DWELL])
         self.assertIsNone(got["factors"][0][DELTA+"_range"])
+        self.assertIsNone(got["full"][EPISODES])
+        self.assertIsNone(got["factors"][0][E_DELTA+"_range"])
         with patch("tools.audit_trace_phase_decimation.MAX_LINEAR_ABSOLUTE_AREA_BITS", 1):
             with self.assertRaisesRegex(ValueError, "exact rational work limit"):
                 audit(raw, [2], current_dwell_threshold_a="1")
