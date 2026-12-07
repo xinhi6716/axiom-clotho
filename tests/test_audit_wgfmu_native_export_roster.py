@@ -341,3 +341,92 @@ class TestNativeExportRoster(unittest.TestCase):
             got = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(got.returncode,2)
             self.assertRegex(json.loads(got.stdout)["reason"],"capacity SHA-256")
+
+    @staticmethod
+    def hole_artifacts(mapping, ranges):
+        capacity = json.dumps({
+            "native_axis_map_sha256": pin(mapping), "unit": "NATIVE_POINT_ORDINAL",
+            "spaces": [{"ordinal_space_id": "same", "first_native_index": 10,
+                        "end_native_index_exclusive": 18}],
+        }).encode()
+        doc = {
+            "native_axis_capacity_sha256": pin(capacity), "unit": "NATIVE_POINT_ORDINAL",
+            "spaces": [{"ordinal_space_id": "same", "unavailable_ranges": ranges}],
+        }
+        return capacity, doc
+
+    @staticmethod
+    def check_holes(roster, mapping, capacity, doc, rows, *, holes_pin=None):
+        holes = json.dumps(doc).encode()
+        return audit(rows, pin(rows), roster, pin(roster), native_axis_map=mapping,
+                     expected_native_axis_map_sha256=pin(mapping), native_axis_capacity=capacity,
+                     expected_native_axis_capacity_sha256=pin(capacity) if capacity else None,
+                     native_axis_holes=holes, expected_native_axis_holes_sha256=holes_pin or pin(holes))
+
+    def test_unavailable_ordinals_match_literal_planned_and_observed_sets(self):
+        roster, mapping, make_rows = self.capacity_fixture(11, 15)
+        planned = {11, 15, 16}
+        for mask in range(256):
+            forbidden = {10 + x for x in range(8) if mask & (1 << x)}
+            ranges = [[x, x + 1] for x in sorted(forbidden)]
+            capacity, doc = self.hole_artifacts(mapping, ranges)
+            if planned & forbidden:
+                self.assertEqual(check(make_rows(), roster)["status"], "PASS")
+                with self.assertRaisesRegex(ValueError, "crosses a declared unavailable ordinal"):
+                    self.check_holes(roster, mapping, capacity, doc, make_rows())
+                continue
+            for shift in range(-5, 3):
+                result = self.check_holes(roster, mapping, capacity, doc, make_rows(shift))
+                self.assertEqual(result["native_ordinals_in_unavailable_ranges"], [
+                    ["same", ordinal, ordinal, ordinal + 1, [["B", 0, "AVERAGED", point]]]
+                    for point, ordinal in enumerate((15 + shift, 16 + shift)) if ordinal in forbidden
+                ])
+                self.assertEqual(result["status"], "HOLD" if shift else "PASS")
+                self.assertEqual(result["expected_rows"], result["observed_rows"])
+        # A hole in the interior of an event, not merely at its endpoints.
+        r, m, make = self.capacity_fixture(11, 14, count_b=4)
+        cap, doc = self.hole_artifacts(m, [[15,16]])
+        with self.assertRaisesRegex(ValueError, "crosses a declared unavailable ordinal"):
+            self.check_holes(r, m, cap, doc, make())
+
+    def test_unavailable_spaces_require_exact_scope_valid_intervals_and_cli_pin(self):
+        roster, mapping, make_rows = self.capacity_fixture(11, 15)
+        capacity, good = self.hole_artifacts(mapping, [[12,15], [17,18]])
+        row = good["spaces"][0]
+        got = self.check_holes(roster, mapping, capacity, good, make_rows(1))
+        self.assertEqual(got["native_ordinals_in_unavailable_ranges"],
+                         [["same",17,17,18,[["B",0,"AVERAGED",1]]]])
+        for altered in ({**good, "unit": "COUNT"},
+                        {**good, "native_axis_capacity_sha256": "f"*64},
+                        {**good, "spaces": []},
+                        {**good, "spaces": [row,row]},
+                        {**good, "spaces": [{**row, "ordinal_space_id":"unknown"}]},
+                        *({**good, "spaces": [{**row, "unavailable_ranges": r}]}
+                          for r in ([[12,15],[14,15]], [[17,18],[12,15]], [[9,10]],
+                                    [[17,19]], [[12,12]], [[True,13]], [[12,"13"]]))):
+            with self.assertRaises(ValueError):
+                self.check_holes(roster,mapping,capacity,altered,make_rows())
+        with self.assertRaisesRegex(ValueError, "require a pinned native-axis capacity"):
+            self.check_holes(roster,mapping,None,good,make_rows())
+        with self.assertRaisesRegex(ValueError, "native-axis holes SHA-256"):
+            self.check_holes(roster,mapping,capacity,good,make_rows(),holes_pin="e"*64)
+        with TemporaryDirectory() as tmp:
+            raw = json.dumps(good).encode()
+            rows = make_rows()
+            paths = [Path(tmp,name) for name in ("ledger","roster","map","capacity","holes")]
+            for path,obj in zip(paths,(rows,roster,mapping,capacity,raw)):
+                path.write_bytes(obj)
+            script = Path(__file__).resolve().parents[1]/"tools/audit_wgfmu_native_export_roster.py"
+            cmd = [sys.executable,str(script),*map(str,paths[:2]),
+                   "--expected-ledger-sha256",pin(rows),"--expected-roster-sha256",pin(roster),
+                   "--native-axis-map",str(paths[2]),"--expected-native-axis-map-sha256",pin(mapping),
+                   "--native-axis-capacity",str(paths[3]),
+                   "--expected-native-axis-capacity-sha256",pin(capacity),
+                   "--native-axis-holes",str(paths[4]),"--expected-native-axis-holes-sha256",pin(raw)]
+            result = subprocess.run(cmd,check=True,capture_output=True,text=True)
+            self.assertEqual(json.loads(result.stdout),
+                             self.check_holes(roster,mapping,capacity,good,rows))
+            paths[-1].write_bytes(raw+b" ")
+            held = subprocess.run(cmd,capture_output=True,text=True)
+            self.assertEqual(held.returncode,2)
+            self.assertRegex(json.loads(held.stdout)["reason"],"native-axis holes SHA-256")

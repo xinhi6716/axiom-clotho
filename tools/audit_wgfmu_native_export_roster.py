@@ -34,9 +34,14 @@ An optional independently pinned capacity artifact binds that exact map SHA,
 with one explicitly qualified half-open range per ordinal space in native
 point ordinal units. The start must be supplied, never inferred. Capacity
 does not require all available ordinals to be delivered or establish their
-availability on actual hardware.
+availability on actual hardware. A separate, optional holes artifact pins
+that exact capacity SHA and lists sorted, disjoint, half-open unavailable
+ranges in the same explicit native ordinal units. Planned ranges cannot
+cross holes. Observed ordinals inside holes are flagged, never remapped or
+counted as repaired evidence. Qualify these exclusions independently.
 """
 import argparse
+from bisect import bisect_left
 from collections import Counter, defaultdict
 import csv
 from hashlib import sha256
@@ -195,9 +200,54 @@ def _axis_capacities(raw, map_sha, aliases, expected):
     return capacities
 
 
+def _overlapping_hole(holes, start, end):
+    """Find the last hole starting before end; earlier holes cannot extend further."""
+    i = bisect_left(holes, (end,)) - 1
+    if i >= 0 and holes[i][1] > start:
+        return holes[i]
+    return None
+
+
+def _axis_holes(raw, capacity_sha, capacities, aliases, expected):
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    if (type(doc) is not dict or doc.keys() != {"native_axis_capacity_sha256", "unit", "spaces"} or
+            doc["native_axis_capacity_sha256"] != capacity_sha or doc["unit"] != "NATIVE_POINT_ORDINAL" or
+            type(doc["spaces"]) is not list or not 1 <= len(doc["spaces"]) <= MAX_ROWS):
+        raise ValueError("invalid native-axis holes artifact, unit or capacity scope")
+    holes = {}
+    interval_count = 0
+    for row in doc["spaces"]:
+        if type(row) is not dict or row.keys() != {"ordinal_space_id", "unavailable_ranges"}:
+            raise ValueError("invalid native-axis holes row")
+        axis, intervals = row["ordinal_space_id"], row["unavailable_ranges"]
+        if type(axis) is not str or axis not in capacities or axis in holes or type(intervals) is not list:
+            raise ValueError("invalid or duplicate native-axis holes space")
+        interval_count += len(intervals)
+        if interval_count > MAX_ROWS:
+            raise ValueError("native-axis holes interval budget exceeded")
+        lo, hi = capacities[axis]
+        previous = lo
+        checked = []
+        for value in intervals:
+            if (type(value) is not list or len(value) != 2 or
+                    any(type(x) is not int for x in value) or
+                    not previous <= value[0] < value[1] <= hi):
+                raise ValueError("native-axis holes must be sorted, disjoint and within capacity")
+            checked.append(tuple(value))
+            previous = value[1]
+        holes[axis] = checked
+    if holes.keys() != capacities.keys():
+        raise ValueError("native-axis holes must cover exactly the declared ordinal spaces")
+    for (channel, _), (mode, count, start) in expected.items():
+        if _overlapping_hole(holes[aliases[(channel, mode)]], start, start + count) is not None:
+            raise ValueError("frozen native range crosses a declared unavailable ordinal interval")
+    return holes
+
+
 def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
           require_native_axis=False, native_axis_map=None, expected_native_axis_map_sha256=None,
-          native_axis_capacity=None, expected_native_axis_capacity_sha256=None):
+          native_axis_capacity=None, expected_native_axis_capacity_sha256=None,
+          native_axis_holes=None, expected_native_axis_holes_sha256=None):
     _pin(ledger, expected_ledger_sha256, "ledger")
     _pin(roster, expected_roster_sha256, "roster")
     expected, native = _plan(roster)
@@ -216,6 +266,13 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
         _pin(native_axis_capacity, expected_native_axis_capacity_sha256, "native-axis capacity")
         capacities = _axis_capacities(
             native_axis_capacity, expected_native_axis_map_sha256, aliases, expected)
+    holes = None
+    if native_axis_holes is not None or expected_native_axis_holes_sha256 is not None:
+        if capacities is None:
+            raise ValueError("native-axis holes require a pinned native-axis capacity")
+        _pin(native_axis_holes, expected_native_axis_holes_sha256, "native-axis holes")
+        holes = _axis_holes(native_axis_holes, expected_native_axis_capacity_sha256,
+                            capacities, aliases, expected)
     observed, total_rows, native_indices = _rows(ledger, native)
     found = defaultdict(set)
     for channel, event, mode in observed:
@@ -276,6 +333,14 @@ def audit(ledger, expected_ledger_sha256, roster, expected_roster_sha256, *,
             if not capacities[axis][0] <= index < capacities[axis][1]
         ]
         scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_CAPACITY_ONLY"
+    if holes is not None:
+        blocked = []
+        for (axis, index), rows in sorted(by_axis_index.items()):
+            hole = _overlapping_hole(holes[axis], index, index + 1)
+            if hole is not None:
+                blocked.append([axis, index, *hole, sorted(rows)])
+        issues["native_ordinals_in_unavailable_ranges"] = blocked
+        scope = "PINNED_EXPORTED_ROW_WITH_DECLARED_NATIVE_ORDINAL_CAPACITY_AND_HOLES_ONLY"
     return {"status": "HOLD" if any(issues.values()) else "PASS",
             "scope": scope,
             "expected_rows": sum(count for _, count, _ in expected.values()),
@@ -298,6 +363,8 @@ def main(argv=None):
     p.add_argument("--expected-native-axis-map-sha256")
     p.add_argument("--native-axis-capacity", type=Path)
     p.add_argument("--expected-native-axis-capacity-sha256")
+    p.add_argument("--native-axis-holes", type=Path)
+    p.add_argument("--expected-native-axis-holes-sha256")
     args = p.parse_args(argv)
     try:
         out = audit(_read(args.ledger), args.expected_ledger_sha256,
@@ -306,7 +373,9 @@ def main(argv=None):
                     native_axis_map=_read(args.native_axis_map) if args.native_axis_map else None,
                     expected_native_axis_map_sha256=args.expected_native_axis_map_sha256,
                     native_axis_capacity=_read(args.native_axis_capacity) if args.native_axis_capacity else None,
-                    expected_native_axis_capacity_sha256=args.expected_native_axis_capacity_sha256)
+                    expected_native_axis_capacity_sha256=args.expected_native_axis_capacity_sha256,
+                    native_axis_holes=_read(args.native_axis_holes) if args.native_axis_holes else None,
+                    expected_native_axis_holes_sha256=args.expected_native_axis_holes_sha256)
     except (OSError, ValueError, csv.Error, RecursionError) as exc:
         print(json.dumps({"status": "INVALID", "reason": str(exc)}, sort_keys=True))
         return 2
