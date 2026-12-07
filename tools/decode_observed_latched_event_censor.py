@@ -18,6 +18,10 @@ When other timing receipts are quarantined, a separate qualified-subset
 diagnostic preserves compatible observed bounds without upgrading HOLD or
 assigning a primary censoring label. A qualified reversal leaves no such
 bound; an unqualified mandatory origin blocks even the subset diagnostic.
+The feasible event-time categories separately distinguish strictly before,
+exactly at, and strictly after the horizon, and a never-occurring event.
+They describe compatible worlds, not probabilities or eventual-event
+predictions; no finite observed upper bound cannot rule out no event ever.
 These checks do not validate clock calibration, latch reset, or authenticity.
 """
 import argparse
@@ -30,6 +34,21 @@ else:
     from evaluate_curve_population_contrast import _id, _keys, _num, _pinned
 
 MAX_READS = 4096
+
+
+def _horizon_event_possibilities(horizon, lower, upper):
+    """Partition nonnegative event times and a never-event sentinel."""
+    # Consistent qualified flags imply a nonempty interval; any known lower
+    # endpoint is excluded while the upper endpoint, if supplied, is closed.
+    could_precede = lower is None or lower < horizon
+    could_follow = upper is None or upper > horizon
+    could_equal = could_precede and (upper is None or upper >= horizon)
+    return [label for label, possible in (
+        ("BEFORE_END", could_precede),
+        ("AT_END", could_equal),
+        ("AFTER_END", could_follow),
+        ("NO_EVENT_EVER", upper is None),
+    ) if possible]
 
 
 def decode(plan, receipt):
@@ -154,6 +173,7 @@ def decode(plan, receipt):
         "status": "HOLD", "state": "UNRESOLVED", "reason": None,
         "lower_exclusive_s": None, "upper_inclusive_s": None,
         "observed_lower_exclusive_s": None, "observed_upper_inclusive_s": None,
+        "horizon_event_possibilities": None,
         "first_positive_read": first_positive, "last_negative_read": last_negative,
         "first_reversing_read": contradiction, "reads": evidence,
     }
@@ -181,12 +201,17 @@ def decode(plan, receipt):
             "quarantined_read_ids": [rid for rid in apertures if rid in timing_reasons],
             "lower_exclusive_s": None,
             "upper_inclusive_s": None,
+            "horizon_event_possibilities": None,
         }
         if contradiction is None:
-            if last_negative is not None:
-                subset["lower_exclusive_s"] = str(captured[last_negative][0])
-            if first_positive is not None:
-                subset["upper_inclusive_s"] = str(captured[first_positive][1])
+            lower = captured[last_negative][0] if last_negative is not None else None
+            upper = captured[first_positive][1] if first_positive is not None else None
+            if lower is not None:
+                subset["lower_exclusive_s"] = str(lower)
+            if upper is not None:
+                subset["upper_inclusive_s"] = str(upper)
+            subset["horizon_event_possibilities"] = _horizon_event_possibilities(
+                horizon, lower, upper)
         result["qualified_subset_diagnostic"] = subset
         return result
     if contradiction is not None:
@@ -196,6 +221,7 @@ def decode(plan, receipt):
     used_apertures = captured if timed else apertures
     lower = used_apertures[last_negative][0] if last_negative is not None else None
     upper = used_apertures[first_positive][1] if first_positive is not None else None
+    result["horizon_event_possibilities"] = _horizon_event_possibilities(horizon, lower, upper)
     if lower is not None:
         result["observed_lower_exclusive_s"] = str(lower)
     if upper is not None:

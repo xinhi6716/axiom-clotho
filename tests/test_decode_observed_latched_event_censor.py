@@ -53,6 +53,20 @@ class LatchedEvent(unittest.TestCase):
         self.assertEqual(r["state"], "RIGHT_ADMINISTRATIVE")
         self.assertEqual(r["lower_exclusive_s"], "1")
         self.assertEqual(r["observed_lower_exclusive_s"], "6/5")
+        self.assertEqual(r["horizon_event_possibilities"], ["AFTER_END"])
+        open_end = decode(p, receipt(a=False))
+        self.assertEqual(open_end["state"], "RIGHT_ADMINISTRATIVE")
+        self.assertEqual(open_end["horizon_event_possibilities"], ["AFTER_END", "NO_EVENT_EVER"])
+
+    def test_horizon_is_an_inclusive_event_boundary_not_a_negative_read(self):
+        p = plan((("left", ("1/2", "1/2")), ("at", (1, 1)), ("late", (2, 2))))
+        for flags, want in (
+            (dict(at=True), ["BEFORE_END", "AT_END"]),
+            (dict(at=False), ["AFTER_END", "NO_EVENT_EVER"]),
+            (dict(left=False, late=True), ["BEFORE_END", "AT_END", "AFTER_END"]),
+            (dict(), ["BEFORE_END", "AT_END", "AFTER_END", "NO_EVENT_EVER"]),
+        ):
+            self.assertEqual(decode(p, receipt(**flags))["horizon_event_possibilities"], want)
 
     def test_contradiction_cannot_pass_even_after_horizon(self):
         r = decode(plan(), receipt(a=True, c=None, end=False))
@@ -195,9 +209,21 @@ class LatchedEvent(unittest.TestCase):
                 hi = (str(max(fits)) if fits and True in good.values() else None)
                 status = ("CONTRADICTION" if not fits else "OBSERVED_BOUNDS" if good
                           else "NO_QUALIFIED_OBSERVED_FLAGS")
+                # Include half steps to witness the open interval (4, 5).
+                fits2 = [e for e in range(20)
+                         if all((e <= 2*t) == flag for t, flag in good.items())]
+                possibilities = None if not fits2 else [
+                    label for label, realized in (
+                        ("BEFORE_END", any(e < 10 for e in fits2)),
+                        ("AT_END", 10 in fits2),
+                        ("AFTER_END", any(e > 10 for e in fits2)),
+                        ("NO_EVENT_EVER", not any(good.values())),
+                    ) if realized]
                 self.assertEqual(report["qualified_subset_diagnostic"], {
                     "status": status, "quarantined_read_ids": quarantined,
-                    "lower_exclusive_s": lo, "upper_inclusive_s": hi})
+                    "lower_exclusive_s": lo, "upper_inclusive_s": hi,
+                    "horizon_event_possibilities": possibilities})
+                self.assertIsNone(report["horizon_event_possibilities"])
                 self.assertEqual((report["status"], report["state"]), ("HOLD", "UNRESOLVED"))
                 for key in ("lower_exclusive_s", "upper_inclusive_s",
                             "observed_lower_exclusive_s", "observed_upper_inclusive_s"):
@@ -213,11 +239,13 @@ class LatchedEvent(unittest.TestCase):
             if flag is False:
                 self.assertEqual(got["qualified_subset_diagnostic"], {
                     "status": "OBSERVED_BOUNDS", "quarantined_read_ids": ["middle"],
-                    "lower_exclusive_s": "0", "upper_inclusive_s": "2"})
+                    "lower_exclusive_s": "0", "upper_inclusive_s": "2",
+                    "horizon_event_possibilities": ["BEFORE_END", "AT_END", "AFTER_END"]})
                 r["rows"][0]["elapsed_origin_id"] = "wrong-origin"
                 self.assertNotIn("qualified_subset_diagnostic", decode(p, r))
             else:
                 self.assertNotIn("qualified_subset_diagnostic", got)
+            self.assertIsNone(got["horizon_event_possibilities"])
 
     def test_exact_point_read_report_agrees_with_enumerated_latent_event_times(self):
         from fractions import Fraction as F
@@ -236,6 +264,13 @@ class LatchedEvent(unittest.TestCase):
                 flag is None or ((t <= F(points[rid])) == flag)
                 for rid, flag in zip(ids, flags))]
             out = decode(p, r)
+            self.assertEqual(out["horizon_event_possibilities"], None if not feasible else [
+                label for label, realized in (
+                    ("BEFORE_END", any(t < 1 for t in feasible)),
+                    ("AT_END", 1 in feasible),
+                    ("AFTER_END", any(t > 1 for t in feasible)),
+                    ("NO_EVENT_EVER", True not in flags),
+                ) if realized])
             if not feasible:
                 self.assertEqual(out["state"], "CONTRADICTION")
             elif all(t > 1 for t in feasible):
