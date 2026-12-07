@@ -43,7 +43,11 @@ counted as repaired evidence. Qualify these exclusions independently.
 With a pinned map, per-space expected coverage counts only independently
 mapped, exact, unique ledger rows. Duplicate local claims and competing
 mapped claims at one ordinal cannot represent an expected slot. Missing
-coverage is reported as compact half-open runs. A capacity without an
+coverage is reported as compact half-open runs, with counts and first ledger
+witnesses for absent, contested, wrong-lineage and duplicate local claims.
+Reasons are exclusive in that order of evaluation: no claim, competing
+distinct claims, wrong roster lineage, then repeated expected local tuple.
+Unmapped claims cannot furnish a witness in a declared space. A capacity without an
 explicit holes artifact is only a declared span, not an available-slot
 denominator. This report does not attest measured/acquired samples.
 """
@@ -253,47 +257,69 @@ def _axis_holes(raw, capacity_sha, capacities, aliases, expected):
 
 def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
     planned = defaultdict(list)
-    for (channel, _), (mode, count, start) in expected.items():
-        planned[aliases[(channel, mode)]].append((start, start + count))
+    for (channel, event), (mode, count, start) in expected.items():
+        planned[aliases[(channel, mode)]].append(
+            (start, start + count, channel, event, mode))
 
-    represented = defaultdict(list)
+    indexed = defaultdict(list)
     for (axis, ordinal), claims in by_axis_index.items():
-        # Even if one claim has the expected ordinal, do not attribute it
-        # when a different channel, event, mode or point claims it too.
-        if len(claims) != 1:
-            continue
-        channel, event, mode, point = claims[0]
-        spec = expected.get((channel, event))
-        if spec is None:
-            continue
-        wanted_mode, count, start = spec
-        if (mode == wanted_mode and point < count and ordinal == start + point
-                and observed[(channel, event, mode)][point] == 1):
-            represented[axis].append(ordinal)
+        indexed[axis].append((ordinal, claims))
 
     result = []
     for axis, intervals in sorted(planned.items()):
-        # Ranges have already been qualified as sorted-compatible/disjoint,
-        # inside capacity and outside any pinned holes. No expansion needed.
-        ordinals = sorted(represented[axis])
-        planned_count = sum(stop - start for start, stop in intervals)
-        gaps, j = [], 0
+        # Sweep frozen ranges and distinct claimed ordinals. Neither declared
+        # capacity nor the interior of an entirely absent run is expanded.
+        ordinals = sorted(indexed[axis])
+        planned_count = sum(stop - start for start, stop, *_ in intervals)
+        gaps, j, represented_count = [], 0, 0
+        reasons = {code: {"count": 0, "first_witness": None} for code in
+                   ("NO_MAPPED_CLAIM", "CONTESTED_ORDINAL", "WRONG_LINEAGE", "DUPLICATE_LOCAL_POINT")}
 
-        def add_gap(start, stop):
-            if start == stop:
+        def record(reason, lo, hi, expected_claim, claimants):
+            if lo == hi:
                 return
-            if gaps and gaps[-1][1] == start:
-                gaps[-1][1] = stop
+            if gaps and gaps[-1][1] == lo:
+                gaps[-1][1] = hi
             else:
-                gaps.append([start, stop])
+                gaps.append([lo, hi])
+            item = reasons[reason]
+            item["count"] += hi - lo
+            if item["first_witness"] is None:
+                item["first_witness"] = {
+                    "native_point_index": lo,
+                    "expected_claim": expected_claim,
+                    "observed_claimant_count": len(claimants),
+                    "first_observed_claimants": [
+                        {"claim": claim,
+                         "local_point_row_count": observed[tuple(claim[:3])][claim[3]]}
+                        for claim in sorted(claimants)[:2]
+                    ],
+                }
 
-        for start, stop in sorted(intervals):
+        for start, stop, channel, event, mode in sorted(intervals):
+            while j < len(ordinals) and ordinals[j][0] < start:
+                j += 1
             cursor = start
-            while j < len(ordinals) and ordinals[j] < stop:
-                ordinal = ordinals[j]
-                add_gap(cursor, ordinal)
+            while j < len(ordinals) and ordinals[j][0] < stop:
+                ordinal, claims = ordinals[j]
+                record("NO_MAPPED_CLAIM", cursor, ordinal,
+                       [channel, event, mode, cursor - start], [])
+                want = [channel, event, mode, ordinal - start]
+                if len(claims) > 1:
+                    reason = "CONTESTED_ORDINAL"
+                elif claims[0] != want:
+                    reason = "WRONG_LINEAGE"
+                elif observed[(channel, event, mode)][ordinal - start] > 1:
+                    reason = "DUPLICATE_LOCAL_POINT"
+                else:
+                    reason = None
+                if reason is None:
+                    represented_count += 1
+                else:
+                    record(reason, ordinal, ordinal + 1, want, claims)
                 cursor, j = ordinal + 1, j + 1
-            add_gap(cursor, stop)
+            record("NO_MAPPED_CLAIM", cursor, stop,
+                   [channel, event, mode, cursor - start], [])
 
         capacity_span = None
         availability = None
@@ -307,9 +333,10 @@ def _coverage(expected, observed, aliases, capacities, holes, by_axis_index):
         result.append({
             "ordinal_space_id": axis,
             "expected_ordinal_count": planned_count,
-            "uniquely_represented_expected_ordinal_count": len(ordinals),
-            "unrepresented_expected_ordinal_count": planned_count - len(ordinals),
+            "uniquely_represented_expected_ordinal_count": represented_count,
+            "unrepresented_expected_ordinal_count": planned_count - represented_count,
             "unrepresented_expected_ordinal_ranges": gaps,
+            "unrepresented_expected_ordinal_reasons": reasons,
             "declared_capacity_span": capacity_span,
             "available_in_declared_capacity_after_pinned_holes": availability,
             "available_outside_frozen_plan_after_pinned_holes": outside_plan,

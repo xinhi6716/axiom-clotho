@@ -462,6 +462,35 @@ class TestNativeExportRoster(unittest.TestCase):
             actual = {i for start,stop in result["unrepresented_expected_ordinal_ranges"]
                       for i in range(start,stop)}
             self.assertEqual((got["observed_rows"], actual), (len(ledger_rows), missing))
+            # Classify with literal per-slot reconstruction, independently of
+            # the interval walk. A second native coordinate can still be a
+            # repeated local point, even if it does not claim this slot.
+            expected_reasons = {name: {"count": 0, "first_witness": None} for name in
+                                ("NO_MAPPED_CLAIM", "CONTESTED_ORDINAL", "WRONG_LINEAGE",
+                                 "DUPLICATE_LOCAL_POINT")}
+            for index in sorted(missing):
+                slots = sorted({r[:4] for r in ledger_rows
+                                if r[4] == index and (r[0],r[2]) in allowed})
+                wanted = correct[index][:4]
+                if not slots:
+                    label = "NO_MAPPED_CLAIM"
+                elif slots == [wanted]:
+                    label = "DUPLICATE_LOCAL_POINT"
+                else:
+                    label = "CONTESTED_ORDINAL" if len(slots) > 1 else "WRONG_LINEAGE"
+                item = expected_reasons[label]
+                item["count"] += 1
+                if item["first_witness"] is None:
+                    item["first_witness"] = {
+                        "native_point_index": index,
+                        "expected_claim": list(wanted),
+                        "observed_claimant_count": len(slots),
+                        "first_observed_claimants": [
+                            {"claim": list(c), "local_point_row_count":
+                             sum(r[:4] == c for r in ledger_rows)}
+                            for c in slots[:2]
+                        ],
+                    }
             self.assertEqual(result, {
                 "ordinal_space_id": "same", "expected_ordinal_count": 3,
                 "uniquely_represented_expected_ordinal_count": len(represented),
@@ -469,10 +498,36 @@ class TestNativeExportRoster(unittest.TestCase):
                 "unrepresented_expected_ordinal_ranges":
                     [[i, j] for i,j in ((11,12), (15,17)) if set(range(i,j)) <= missing] +
                     ([] if {15,16} <= missing else [[i,i+1] for i in (15,16) if i in missing]),
+                "unrepresented_expected_ordinal_reasons": expected_reasons,
                 "declared_capacity_span": 8,
                 "available_in_declared_capacity_after_pinned_holes": 4,
                 "available_outside_frozen_plan_after_pinned_holes": 1,
             })
+
+    def test_coverage_reason_retains_first_two_sorted_competing_claims(self):
+        roster, mapping, _ = self.capacity_fixture(11, 15)
+        cap, holes = self.hole_artifacts(mapping, [[10,11], [12,14], [17,18]])
+        raw = (HEADER.rstrip()+",native_point_index\n"
+               "B,9,AVERAGED,0,11\n"
+               "B,0,AVERAGED,1,11\n"
+               "A,0,RAW,0,11\n"
+               "A,0,RAW,0,11\n"
+               "B,0,AVERAGED,0,15\n").encode()
+        result, = self.check_holes(roster, mapping, cap, holes, raw)[
+            "declared_ordinal_space_coverage"]
+        reasons = result["unrepresented_expected_ordinal_reasons"]
+        self.assertEqual(reasons["CONTESTED_ORDINAL"], {"count": 1, "first_witness": {
+            "native_point_index": 11, "expected_claim": ["A",0,"RAW",0],
+            "observed_claimant_count": 3,
+            "first_observed_claimants": [
+                 {"claim": ["A",0,"RAW",0], "local_point_row_count": 2},
+                 {"claim": ["B",0,"AVERAGED",1], "local_point_row_count": 1},
+            ],
+        }})
+        self.assertEqual(reasons["DUPLICATE_LOCAL_POINT"], {"count": 0, "first_witness": None})
+        self.assertEqual(reasons["NO_MAPPED_CLAIM"]["first_witness"]["native_point_index"],16)
+        self.assertEqual(sum(v["count"] for v in reasons.values()),
+                         result["unrepresented_expected_ordinal_count"])
 
     def test_coverage_preserves_distinct_spaces_and_does_not_expand_large_capacity(self):
         roster, common, _ = self.capacity_fixture(9_999_999_997, 9_999_999_997)
@@ -496,6 +551,14 @@ class TestNativeExportRoster(unittest.TestCase):
                           same["ordinal_space_id"],same["uniquely_represented_expected_ordinal_count"]),
                          ("other",1,"same",0))
         self.assertEqual(same["unrepresented_expected_ordinal_ranges"],[[9_999_999_997,9_999_999_999]])
+        self.assertEqual(same["unrepresented_expected_ordinal_reasons"]["NO_MAPPED_CLAIM"], {
+            "count": 2, "first_witness": {
+                "native_point_index": 9_999_999_997,
+                "expected_claim": ["B", 0, "AVERAGED", 0],
+                "observed_claimant_count": 0,
+                "first_observed_claimants": [],
+            },
+        })
         for item in (other,same):
             self.assertEqual(item["declared_capacity_span"],10_000_000_000)
             self.assertIsNone(item["available_in_declared_capacity_after_pinned_holes"])
