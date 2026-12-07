@@ -70,6 +70,11 @@ zero time; isolated crossings contribute no duration. This describes
 reconstructed traces, not true physical dwell or a switching decision.
 It also counts connected strict-above-threshold episodes on that span.
 A single touch at threshold separates episodes, even at unchanged dwell.
+It also reports the first/last envelope in the recorded time coordinates:
+exact infimum/supremum of the strict set, whether each belongs to the set,
+and retained-minus-full shifts when both envelopes exist. This is not a
+continuous exposure interval if there are several episodes. Empty strict
+sets differ from held support; no boundary is extrapolated past a sample.
 Optional frozen report_omitted_current_residual evaluates linear time chords
 only at omitted recorded timestamps. It reports the maximum absolute current
 error and earliest one-based record attaining a nonzero maximum. This is an
@@ -180,6 +185,42 @@ def _strict_threshold_episodes(rows, threshold):
         episodes += above and not prior_above
         prior_above = above
     return episodes
+
+
+def _strict_threshold_envelope(rows, threshold):
+    first = last = None
+    count = len(rows)
+    for i, row in enumerate(rows):
+        if row[2] > threshold:
+            first = i if first is None else first
+            last = i
+    if first is None:
+        return None
+
+    def crossing(a, b):
+        return _bounded_linear_area(a[0] + (b[0] - a[0]) *
+                                    (threshold - a[2]) / (b[2] - a[2]))
+
+    lower = rows[0][0] if first == 0 else crossing(rows[first-1], rows[first])
+    upper = rows[-1][0] if last == count-1 else crossing(rows[last], rows[last+1])
+    return lower, upper, first == 0, last == count-1
+
+
+def _threshold_envelope_json(bounds, supported):
+    if not supported:
+        return None
+    if bounds is None:
+        return {"status": "EMPTY_STRICT_SUPERLEVEL_SET"}
+    a, b, left, right = bounds
+    return {"status": "NONEMPTY_STRICT_SUPERLEVEL_SET", "infimum_s": str(a),
+            "supremum_s": str(b), "infimum_included": left, "supremum_included": right}
+
+
+def _threshold_envelope_shift(thin, full):
+    if thin is None or full is None:
+        return None
+    return {name: str(_bounded_linear_area(t - f))
+            for name, t, f in zip(("infimum", "supremum"), thin[:2], full[:2], strict=True)}
 
 
 def _time_charge(rows):
@@ -427,6 +468,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                   if threshold is not None and full_supported else None)
     full_episodes = (_strict_threshold_episodes(rows, threshold)
                      if threshold is not None and full_supported else None)
+    full_envelope = (_strict_threshold_envelope(rows, threshold)
+                     if threshold is not None and full_supported else None)
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -505,7 +548,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_polarities = polarity_delta = None
             thin_charge = charge_delta = None
             charge_error_sum = charge_error_max = charge_error_worst = None
-            thin_dwell = dwell_delta = thin_episodes = episode_delta = None
+            thin_dwell = dwell_delta = thin_episodes = episode_delta = thin_envelope = None
             if supported:
                 if threshold is not None:
                     thin_dwell = _time_above_threshold(retained, threshold)
@@ -514,6 +557,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                     thin_episodes = _strict_threshold_episodes(retained, threshold)
                     episode_delta = thin_episodes - full_episodes
                     episode_deltas.append(episode_delta)
+                    thin_envelope = _strict_threshold_envelope(retained, threshold)
                 if report_time_charge:
                     thin_charge = _time_charge(retained)
                     charge_delta = tuple(_bounded_linear_area(x - y)
@@ -623,7 +667,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                "piecewise_linear_time_above_current_minus_full_s":
                                    str(dwell_delta) if supported else None,
                                "piecewise_linear_above_current_episodes": thin_episodes,
-                               "piecewise_linear_above_current_episodes_minus_full": episode_delta}
+                               "piecewise_linear_above_current_episodes_minus_full": episode_delta,
+                               "piecewise_linear_above_current_envelope":
+                                   _threshold_envelope_json(thin_envelope, supported),
+                               "piecewise_linear_above_current_envelope_minus_full_s":
+                                   _threshold_envelope_shift(thin_envelope, full_envelope)}
                               if threshold is not None else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
@@ -697,7 +745,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                      **({"current_dwell_threshold_a": str(threshold),
                          "piecewise_linear_time_above_current_s":
                              str(full_dwell) if full_supported else None,
-                         "piecewise_linear_above_current_episodes": full_episodes}
+                         "piecewise_linear_above_current_episodes": full_episodes,
+                         "piecewise_linear_above_current_envelope":
+                             _threshold_envelope_json(full_envelope, full_supported)}
                         if threshold is not None else {}),
                      **({"integral_support": full_support}
                         if qualify else {})},

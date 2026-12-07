@@ -16,6 +16,8 @@ DELTA = "piecewise_linear_time_above_current_minus_full_s"
 THRESHOLD = "current_dwell_threshold_a"
 EPISODES = "piecewise_linear_above_current_episodes"
 E_DELTA = EPISODES + "_minus_full"
+ENVELOPE = "piecewise_linear_above_current_envelope"
+SHIFT = ENVELOPE + "_minus_full_s"
 
 
 def trace(times, currents):
@@ -58,7 +60,57 @@ def connected_episode_oracle(times, values, indices, threshold):
     return len(pieces)
 
 
+def envelope_oracle(times, values, indices, threshold):
+    # Subdivide at every exact threshold root and classify open spans
+    # by their midpoint, independent of the producer's first/last vertex.
+    pieces = []
+    for i, j in zip(indices, indices[1:]):
+        a, b = Q(times[i]), Q(times[j])
+        x, y = Q(values[i]), Q(values[j])
+        slope = (y - x) / (b - a)
+        knots = [a, b]
+        if slope:
+            root = a + (threshold-x)/slope
+            if a < root < b:
+                knots.insert(1, root)
+        for u, v in zip(knots, knots[1:]):
+            f = lambda t: x + slope * (t-a)
+            if f((u+v)/2) > threshold:
+                pieces.append((u, v, f(u) > threshold, f(v) > threshold))
+    if not pieces:
+        return {"status": "EMPTY_STRICT_SUPERLEVEL_SET"}
+    return {"status": "NONEMPTY_STRICT_SUPERLEVEL_SET",
+            "infimum_s": str(pieces[0][0]), "supremum_s": str(pieces[-1][1]),
+            "infimum_included": pieces[0][2], "supremum_included": pieces[-1][3]}
+
+
 class TraceThresholdDwellTests(unittest.TestCase):
+    def test_same_dwell_and_episode_count_can_hide_shifted_boundaries(self):
+        raw = trace(range(5), [-2, -2, 1, 0, -2])
+        baseline = audit(raw, [2])
+        self.assertNotIn(ENVELOPE, baseline["full"])
+        result = audit(raw, [2], current_dwell_threshold_a="0")
+        full, phase = result["full"], result["factors"][0]["phases"][0]
+        self.assertEqual((full[DWELL], phase[DWELL]), ("4/3", "4/3"))
+        self.assertEqual((full[EPISODES], phase[EPISODES]), (1, 1))
+        self.assertEqual(full[ENVELOPE], {"status": "NONEMPTY_STRICT_SUPERLEVEL_SET",
+            "infimum_s": "5/3", "supremum_s": "3",
+            "infimum_included": False, "supremum_included": False})
+        self.assertEqual(phase[SHIFT], {"infimum": "-1/3", "supremum": "-1/3"})
+
+    def test_envelope_at_trace_edges_empty_and_held_are_distinct(self):
+        raw = trace(range(5), [1, 0, -1, 0, 1])
+        out = audit(raw, [2], current_dwell_threshold_a="0")
+        self.assertEqual(out["full"][ENVELOPE], {"status": "NONEMPTY_STRICT_SUPERLEVEL_SET",
+            "infimum_s": "0", "supremum_s": "4",
+            "infimum_included": True, "supremum_included": True})
+        empty = audit(trace(range(5), [0]*5), [2], current_dwell_threshold_a="0")
+        self.assertEqual(empty["full"][ENVELOPE], {"status": "EMPTY_STRICT_SUPERLEVEL_SET"})
+        self.assertIsNone(empty["factors"][0]["phases"][0][SHIFT])
+        hold = audit(raw, [2], current_dwell_threshold_a="0", max_observed_gap_s=".5")
+        self.assertIsNone(hold["full"][ENVELOPE])
+        self.assertIsNone(hold["factors"][0]["phases"][0][ENVELOPE])
+
     def test_unchanged_dwell_can_hide_merger_at_threshold_contact(self):
         raw = trace(range(5), [-2, 0, 2, 0, 1])
         baseline = audit(raw, [2])
@@ -101,6 +153,8 @@ class TraceThresholdDwellTests(unittest.TestCase):
                 self.assertEqual(Q(output["full"][DWELL]), ref)
                 ref_episodes = connected_episode_oracle(times, values, list(range(5)), q)
                 self.assertEqual(output["full"][EPISODES], ref_episodes)
+                ref_env = envelope_oracle(times, values, list(range(5)), q)
+                self.assertEqual(output["full"][ENVELOPE], ref_env)
                 for factor in output["factors"]:
                     k = factor["factor"]
                     diffs, e_diffs = [], []
@@ -114,6 +168,12 @@ class TraceThresholdDwellTests(unittest.TestCase):
                         self.assertEqual(row[EPISODES], want)
                         self.assertEqual(row[E_DELTA], want-ref_episodes)
                         e_diffs.append(want-ref_episodes)
+                        env = envelope_oracle(times, values, indices, q)
+                        self.assertEqual(row[ENVELOPE], env)
+                        shifts = ({k: str(Q(env[k+"_s"]) - Q(ref_env[k+"_s"]))
+                                   for k in ("infimum", "supremum")}
+                                  if "infimum_s" in ref_env and "infimum_s" in env else None)
+                        self.assertEqual(row[SHIFT], shifts)
                     self.assertEqual(factor[DELTA+"_range"],
                                      {"min": str(min(diffs)), "max": str(max(diffs))})
                     self.assertEqual(factor[E_DELTA+"_range"],
