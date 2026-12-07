@@ -117,6 +117,16 @@ actual invoked request asked for. This invocation-only ceiling is reported
 separately and does not resolve availability. The count is a captured
 declaration, not a claim about hardware behavior
 or vendor API semantics; failed calls never earn coverage.
+When plans require frozen attempt IDs and captured native counts, a separately
+SHA-pinned optional projection-count ledger can preserve inclusive
+min_returned_rows and/or max_returned_rows from a bounded extraction. It uses
+the same context and plan bindings, with a bounds array containing call_id,
+axis_id, attempt_id and any required axis_source_sha256. Null is not a bound:
+omit an unasserted side. A qualified bracket may contradict a qualified
+successful exact native count for that invocation; a non-conflict asserts
+neither equality nor delivery. It never replaces the response, captures,
+status, or availability ledgers and need not enumerate every call. Bounds
+are declared evidence, not assumptions about truncation or hardware.
 A plan with require_axis_source_binding=true additionally freezes a distinct
 axis_source_sha256 per axis: a digest of an independently defined acquisition
 stream descriptor (capture/trace/physical channel and returned quantity).
@@ -493,7 +503,8 @@ def _read_axis_availability(payload):
     return out
 
 
-_ATTEMPT_ROSTERS = {"responses":"responses", "native_status":"results", "point":"rows"}
+_ATTEMPT_ROSTERS = {"responses":"responses", "native_status":"results", "point":"rows",
+                    "projection_count_bounds":"bounds"}
 
 
 def _source_digest(value):
@@ -552,11 +563,32 @@ def _reconcile_attempts(tokens):
             "reused_attempt_identities":reused}, quarantined
 
 
+def _read_projection_count_bounds(payload):
+    _object(payload, {"bounds"}, "projection count bounds payload")
+    bounds = {}
+    minimum, maximum = "min_returned_rows", "max_returned_rows"
+    for row in _sequence(payload["bounds"], "projection count bounds"):
+        sides = {minimum, maximum} & row.keys()
+        _object(row, {"call_id", "axis_id"} | sides, "projection count bound")
+        if not sides:
+            raise ValueError("projection count bracket needs at least one bound")
+        call, axis = _id(row["call_id"]), _id(row["axis_id"])
+        if call in bounds:
+            raise ValueError("duplicate projection count bracket call")
+        lower = _int(row[minimum], 0, MAX_BOUND) if minimum in sides else None
+        upper = _int(row[maximum], 0, MAX_BOUND) if maximum in sides else None
+        if lower is not None and upper is not None and lower > upper:
+            raise ValueError("reversed projection count bracket")
+        bounds[call] = (axis, lower, upper)
+    return bounds
+
+
 def audit(plan, plan_sha256, receipts, receipts_sha256, *,
           point_ledger=None, point_ledger_sha256=None,
           native_status_ledger=None, native_status_ledger_sha256=None,
           axis_availability_ledger=None, axis_availability_ledger_sha256=None,
-          point_manifest=None):
+          point_manifest=None, projection_count_ledger=None,
+          projection_count_ledger_sha256=None):
     (axes, requests, declared, context, expected_sources,
      manifest_pin, expected_attempts) = _read_plan(_pinned(plan,plan_sha256))
     if point_manifest is not None and manifest_pin is None:
@@ -573,7 +605,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     needs_attempt = "require_attempt_identity" in declared
     source_mismatches = defaultdict(lambda: defaultdict(set))
 
-    def evidence(raw, digest, role):
+    def evidence(raw, digest, role, *, bindings=binding_mismatches,
+                 tokens=attempt_tokens, sources=source_mismatches):
         payload = _pinned(raw, digest)
         if context is None or type(payload) is not dict:
             return payload
@@ -590,11 +623,11 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             if actual != value:
                 mismatches.append(key)
         if mismatches:
-            binding_mismatches[role] = mismatches
+            bindings[role] = mismatches
         if ((needs_attempt and role in _ATTEMPT_ROSTERS) or
                 (expected_sources and role == "axis_availability")):
-            return _extract_evidence_identities(payload, role, attempt_tokens, expected_sources,
-                                                requests, source_mismatches)
+            return _extract_evidence_identities(payload, role, tokens, expected_sources,
+                                                requests, sources)
         return payload
 
     observed = _read_responses(evidence(receipts,receipts_sha256,"responses"))
@@ -615,6 +648,38 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
         ledger = _read_native_status(evidence(native_status_ledger,native_status_ledger_sha256,"native_status"),
                                      needs_invoked_request, needs_return_count)
     details = {}
+    has_brackets = (projection_count_ledger is not None or
+                    projection_count_ledger_sha256 is not None)
+    brackets, qualified_brackets, bracket_conflicts = {}, set(), []
+    if has_brackets:
+        if not expected_attempts or not needs_return_count:
+            raise ValueError("projection count brackets require frozen attempt IDs and native counts")
+        role = "projection_count_bounds"
+        bound_tokens = defaultdict(lambda: defaultdict(set))
+        bound_sources = defaultdict(lambda: defaultdict(set))
+        bound_bindings = {}
+        brackets = _read_projection_count_bounds(
+            evidence(projection_count_ledger, projection_count_ledger_sha256, role,
+                     bindings=bound_bindings, tokens=bound_tokens, sources=bound_sources))
+        token_uses = Counter(token for roles in bound_tokens.values() for token in roles[role])
+        unqualified = []
+        for call in sorted(brackets.keys() & requests.keys()):
+            reasons = []
+            if brackets[call][0] != requests[call][0]:
+                reasons.append("axis")
+            token = expected_attempts[call]
+            if bound_tokens[call][role] != {token} or token_uses[token] != 1:
+                reasons.append("attempt")
+            if call in bound_sources.get(role, {}):
+                reasons.append("source")
+            if reasons:
+                unqualified.append([call, reasons])
+            elif not bound_bindings:
+                qualified_brackets.add(call)
+        details.update(projection_count_binding_mismatches=bound_bindings.get(role, []),
+                       unexpected_projection_count_calls=sorted(brackets.keys()-requests.keys()),
+                       unqualified_projection_count_brackets=unqualified,
+                       projection_count_bracket_conflicts=bracket_conflicts)
     if manifest_pin is not None:
         details["missing_required_point_manifest"] = point_manifest is None
     admissible_axes = set(axes)
@@ -751,6 +816,12 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     and call not in source_mismatches.get("native_status", {})
                     and native_tokens.get(call) == {expected_token}
                     and native_token_use[expected_token] == 1)
+                if native_identity_qualified and call in qualified_brackets:
+                    _, lower, upper = brackets[call]
+                    if ((lower is not None and native_count < lower) or
+                            (upper is not None and native_count > upper)):
+                        bracket_conflicts.append([call, lower, upper, native_count])
+                        incompatible_native.add(call)
                 availability_qualified = (axis in admissible_axes
                                           and "axis_availability" not in binding_mismatches)
                 native_ceiling_qualified = native_identity_qualified and availability_qualified
@@ -857,6 +928,8 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
     if needs_return_count and expected_attempts and needs_availability:
         details["native_return_count_invocation_ceiling_conflicts"] = (
             return_count_invocation_ceiling_conflicts)
+    if has_brackets:
+        scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_PROJECTION_COUNT_BRACKETS_ONLY"
     if expected_sources:
         scope = scope.removesuffix("_ONLY") + "_WITH_DECLARED_AXIS_SOURCE_BINDING_ONLY"
     if needs_record_bytes:
@@ -887,6 +960,9 @@ def main(argv=None):
     p.add_argument("--native-status-ledger",type=Path,
                    help="separately preserved and classified native return statuses")
     p.add_argument("--expected-native-status-ledger-sha256")
+    p.add_argument("--projection-count-ledger", type=Path,
+                   help="optional separately preserved inclusive count brackets")
+    p.add_argument("--expected-projection-count-ledger-sha256")
     p.add_argument("--axis-availability-ledger", type=Path,
                    help="separately preserved observed per-axis index-space lengths")
     p.add_argument("--expected-axis-availability-ledger-sha256")
@@ -903,7 +979,10 @@ def main(argv=None):
                     axis_availability_ledger=_read(args.axis_availability_ledger)
                     if args.axis_availability_ledger else None,
                     axis_availability_ledger_sha256=args.expected_axis_availability_ledger_sha256,
-                    point_manifest=_read(args.point_manifest) if args.point_manifest else None)
+                    point_manifest=_read(args.point_manifest) if args.point_manifest else None,
+                    projection_count_ledger=_read(args.projection_count_ledger)
+                    if args.projection_count_ledger else None,
+                    projection_count_ledger_sha256=args.expected_projection_count_ledger_sha256)
     except (OSError,ValueError,RecursionError) as exc:
         print(json.dumps({"status":"INVALID","reason":str(exc)},sort_keys=True))
         return 2

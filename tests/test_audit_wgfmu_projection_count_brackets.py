@@ -1,0 +1,158 @@
+"""Independent return-count bracket assertions constrain the native count only."""
+import hashlib
+import json
+import unittest
+
+from tools.audit_wgfmu_retrieval_delivery import audit
+
+
+def frozen(obj):
+    raw = json.dumps(obj, sort_keys=True).encode()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+class ProjectionCountBrackets(unittest.TestCase):
+    def run_case(self, lower=None, upper=None, count=4, *, projected=False,
+                 bracket_change=None, native_change=None, bracket_binding=None,
+                 native_binding=None, mutate_bounds=None, legacy=False,
+                 omit_brackets=False, wrong_pin=False):
+        plan = {
+            "acquisition_context_sha256": "a" * 64,
+            "require_call_evidence": True,
+            "require_attempt_identity": True,
+            "require_frozen_attempt_ids": True,
+            "require_axis_source_binding": True,
+            "require_invoked_request": True,
+            "require_native_return_count": True,
+            "axes": [{"axis_id": "raw", "available_length": 8,
+                      "axis_source_sha256": "b" * 64, "required_ranges": [[0, 8]]}],
+            "requests": [
+                {"call_id": "head", "axis_id": "raw", "first_index": 0,
+                 "requested_rows": 4, "expected_attempt_id": "h"},
+                {"call_id": "tail", "axis_id": "raw", "first_index": 4,
+                 "requested_rows": 8, "expected_attempt_id": "t"},
+            ],
+        }
+        if legacy:
+            del plan["require_frozen_attempt_ids"]
+            for request in plan["requests"]:
+                del request["expected_attempt_id"]
+        p, p_sha = frozen(plan)
+        binding = {"acquisition_context_sha256": "a" * 64, "frozen_plan_sha256": p_sha}
+        common = {"axis_id": "raw", "axis_source_sha256": "b" * 64}
+        head = {**common, "call_id": "head", "attempt_id": "h"}
+        tail = {**common, "call_id": "tail", "attempt_id": "t"}
+        tail_return = {**tail, "outcome": "RANGE_CLIPPED", "native_returned_rows": count,
+                       "invoked_request": {"first_index": 4, "requested_rows": 8}}
+        if native_change is not None:
+            tail_return.update(native_change)
+        statuses, statuses_sha = frozen({**binding, **(native_binding or {}), "results": [
+            {**head, "outcome": "OK", "native_returned_rows": 4,
+             "invoked_request": {"first_index": 0, "requested_rows": 4}},
+            tail_return,
+        ]})
+        projection = [{**head, "first_returned_index": 0, "returned_rows": 4,
+                       "status": "RETRIEVED"}]
+        points = [{**head, "native_index": i} for i in range(4)]
+        if projected:
+            projection.append({**tail, "first_returned_index": 4, "returned_rows": 4,
+                               "status": "RETRIEVED"})
+            points.extend({**tail, "native_index": i} for i in range(4, 8))
+        rows, rows_sha = frozen({**binding, "responses": projection})
+        point, point_sha = frozen({**binding, "rows": points})
+        bracket = dict(tail)
+        if lower is not None:
+            bracket["min_returned_rows"] = lower
+        if upper is not None:
+            bracket["max_returned_rows"] = upper
+        bracket.update(bracket_change or {})
+        brackets, brackets_sha = frozen({**binding, **(bracket_binding or {}),
+            "bounds": mutate_bounds(bracket) if mutate_bounds else [bracket]})
+        return audit(p, p_sha, rows, rows_sha, point_ledger=point,
+                     point_ledger_sha256=point_sha, native_status_ledger=statuses,
+                     native_status_ledger_sha256=statuses_sha,
+                     projection_count_ledger=None if omit_brackets else brackets,
+                     projection_count_ledger_sha256=None if omit_brackets else
+                     "c" * 64 if wrong_pin else brackets_sha)
+
+    def test_inclusive_and_one_sided_support_against_literal_sets(self):
+        # Independent finite enumeration of all declared sets on the fixture's range.
+        for lower in (None, 0, 1, 2, 3, 4):
+            for upper in (None, 0, 1, 2, 3, 4):
+                if ((lower is None and upper is None) or
+                        (lower is not None and upper is not None and lower > upper)):
+                    continue
+                worlds = {value for value in range(5) if
+                          (lower is None or value >= lower) and
+                          (upper is None or value <= upper)}
+                for count in range(5):
+                    result = self.run_case(lower, upper, count)
+                    self.assertEqual(result["projection_count_bracket_conflicts"],
+                                     [] if count in worlds else [["tail", lower, upper, count]])
+                    self.assertEqual(result["missing_responses"], ["tail"])
+                    self.assertEqual(result["uncovered_required_ranges"], {"raw": [[4, 8]]})
+                    self.assertEqual(result["verified_clipping"], [])
+                    self.assertEqual(result["status"], "HOLD")
+
+    def test_partial_brackets_can_veto_but_never_fill_projection(self):
+        compatible = self.run_case(2, 4, projected=True)
+        self.assertEqual(compatible["status"], "PASS")
+        self.assertEqual(compatible["verified_clipping"], [["tail", 8, 4]])
+        self.assertEqual(compatible["projection_count_bracket_conflicts"], [])
+        incompatible = self.run_case(upper=3, projected=True)
+        self.assertEqual(incompatible["status"], "HOLD")
+        self.assertEqual(incompatible["projection_count_bracket_conflicts"], [["tail", None, 3, 4]])
+        self.assertEqual(incompatible["native_return_count_mismatches"], [])
+        self.assertEqual(incompatible["uncovered_required_ranges"], {"raw": [[4, 8]]})
+        self.assertEqual(incompatible["verified_clipping"], [])
+        legacy = self.run_case(omit_brackets=True, projected=True)
+        self.assertEqual(legacy["status"], "PASS")
+        self.assertNotIn("projection_count_bracket_conflicts", legacy)
+
+    def test_wrong_bracket_scope_does_not_veto_otherwise_verified_rows(self):
+        cases = [
+            {"bracket_change": {"axis_id": "elsewhere"}},
+            {"bracket_change": {"attempt_id": "retry"}},
+            {"bracket_change": {"axis_source_sha256": "c" * 64}},
+            {"bracket_binding": {"acquisition_context_sha256": "c" * 64}},
+            {"bracket_binding": {"frozen_plan_sha256": "c" * 64}},
+            {"mutate_bounds": lambda b: [b, {**b, "call_id": "foreign"}]},
+        ]
+        for options in cases:
+            with self.subTest(options=options):
+                result = self.run_case(upper=3, projected=True, **options)
+                self.assertEqual(result["projection_count_bracket_conflicts"], [])
+                self.assertEqual(result["verified_clipping"], [["tail", 8, 4]])
+                self.assertEqual(result["status"], "HOLD")
+                self.assertTrue(result["projection_count_binding_mismatches"] or
+                                result["unqualified_projection_count_brackets"])
+
+    def test_does_not_compare_wrong_native_identity_or_failed_count(self):
+        for options in (
+            {"native_change": {"attempt_id": "retry"}},
+            {"native_change": {"axis_id": "elsewhere"}},
+            {"native_change": {"axis_source_sha256": "c" * 64}},
+            {"native_change": {"outcome": "ERROR"}},
+            {"native_change": {"outcome": "OTHER_WARNING"}},
+            {"native_change": {"invoked_request": {"first_index": 4, "requested_rows": 6}}},
+            {"native_binding": {"frozen_plan_sha256": "c" * 64}},
+        ):
+            with self.subTest(options=options):
+                result = self.run_case(upper=3, **options)
+                self.assertEqual(result["projection_count_bracket_conflicts"], [])
+                self.assertEqual(result["uncovered_required_ranges"],
+                                 {"raw": [[0 if "native_binding" in options else 4, 8]]})
+
+    def test_malformed_brackets_fail_closed(self):
+        for options in (
+            {}, {"lower": 4, "upper": 3}, {"lower": True}, {"upper": -1},
+            {"bracket_change": {"min_returned_rows": None}},
+            {"upper": 3, "mutate_bounds": lambda b: [b, b]},
+            {"upper": 3, "legacy": True}, {"upper": 3, "wrong_pin": True},
+        ):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.run_case(**options)
+
+
+if __name__ == "__main__":
+    unittest.main()
