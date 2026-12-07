@@ -41,9 +41,13 @@ of each declared owner in turn. Positive certificates identify actual
 remaining rows and negative certificates strictly separate the point from all
 remaining rows (or record empty support). This does not refit the model, use
 an uncertain query box, or assert statistical stability.
+Opt-in --audit-owner-pair-deletion includes the singleton audit and checks
+each pair of distinct observed physical owners only when the original
+and every single-owner omission support the nominal projected point.
+A failing pair is then an inclusion-minimal removal set for this point.
 """
 import argparse
-from itertools import product
+from itertools import combinations, product
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -313,62 +317,60 @@ def replay_common_evidence(artifact, report, train, queries, *, pair, train_sha2
             "projected_witness": list(map(str, point))}
 
 
-def owner_hull_plans(observed, owner_map, hulls, query_count):
+def build_owner_hull(donors, removal):
+    representative = {}
+    for key, owner, x in donors:
+        if owner not in removal and (x not in representative or key < representative[x]):
+            representative[x] = key
+    return convex_hull(representative), representative
+
+
+def owner_hull_plans(observed, owner_map, hulls, query_count, pair_deletions=False):
     """Build scenario hulls under a bounded total sorting/output budget."""
     owner_labels = owner_map["device_to_physical_owner"]
-    plans, work = [], 0
+    plans, pair_plans, work = [], [], 0
     for i, hull in enumerate(hulls):
         if hull is None:
             plans.append(None)
+            pair_plans.append(None)
             continue
         donors = [(key, owner_labels[key], x) for key,(x,y) in observed.items()
                   if y[i] is not None]
         owners = sorted({owner for _,owner,_ in donors})
         n = len(donors)
-        # Per scenario charge a full donor scan/sort plus hull search and
-        # certificate reconstruction for every frozen query. Charge before
-        # allocating or sorting scenario hulls. Duplicate projected points
-        # are assigned to one deterministic surviving physical row.
-        work += n * len(owners) * (1+n.bit_length()+2*query_count)
+        pair_count = len(owners)*(len(owners)-1)//2 if pair_deletions else 0
+        # Charge before allocating/sorting, including conservative worst-case
+        # searches for every query even if some are ineligible for pairs.
+        work += n * (len(owners)+pair_count) * (1+n.bit_length()+2*query_count)
         if work > MAX_EDGE_CHECKS:
             raise ValueError("projected owner-deletion work limit exceeded")
-        scenarios = []
-        for removed in owners:
-            representative = {}
-            for key, owner, x in donors:
-                if owner != removed and (x not in representative or key < representative[x]):
-                    representative[x] = key
-            surviving_hull = convex_hull(representative)
-            scenarios.append((removed, surviving_hull, representative))
-        plans.append(scenarios)
-    return plans
+
+        plans.append([(owner,*build_owner_hull(donors,(owner,))) for owner in owners])
+        pair_plans.append((owners,donors) if pair_deletions else None)
+    return plans, pair_plans
+
+
+def owner_scenario(q, hull, representatives, owner_labels):
+    if not hull:
+        return {"status":"NO_SURVIVING_OBSERVED_DONORS"}
+    evidence = separator(hull,q)
+    if evidence is None:
+        return {"status":"INSIDE_SURVIVING_PROJECTED_HULL", "donor_certificate":[
+            {"device_id":donor, "physical_owner":owner_labels[donor], "weight":term["weight"]}
+            for term in convex_certificate(hull,q)
+            for donor in [representatives[hull[term["vertex_index"]]]]]}
+    normal, limit = evidence
+    value = dot(normal,q)
+    return {"status":"OUTSIDE_SURVIVING_PROJECTED_HULL",
+            "witness":{"normal":list(map(str,normal)), "training_max":str(limit),
+                       "query_value":str(value), "strict_gap":str(value-limit)}}
 
 
 def owner_hull_result(plan, q, owner_labels, original_inside):
     if plan is None:
         return {"status":"NO_FITTED_MODEL", "scenarios":None}
-    cases = []
-    for owner, hull, representatives in plan:
-        item = {"removed_owner":owner}
-        if not hull:
-            item["status"] = "NO_SURVIVING_OBSERVED_DONORS"
-        else:
-            evidence = separator(hull,q)
-            if evidence is None:
-                item["status"] = "INSIDE_SURVIVING_PROJECTED_HULL"
-                item["donor_certificate"] = [
-                    {"device_id":donor, "physical_owner":owner_labels[donor],
-                     "weight":term["weight"]}
-                    for term in convex_certificate(hull,q)
-                    for donor in [representatives[hull[term["vertex_index"]]]]]
-            else:
-                normal, limit = evidence
-                value = dot(normal,q)
-                item["status"] = "OUTSIDE_SURVIVING_PROJECTED_HULL"
-                item["witness"] = {"normal":list(map(str,normal)),
-                                   "training_max":str(limit), "query_value":str(value),
-                                   "strict_gap":str(value-limit)}
-        cases.append(item)
+    cases = [{"removed_owner":owner, **owner_scenario(q,hull,representatives,owner_labels)}
+             for owner,hull,representatives in plan]
     failing = [c["removed_owner"] for c in cases if
                c["status"] != "INSIDE_SURVIVING_PROJECTED_HULL"]
     return {"status":("ALREADY_OUTSIDE_PROJECTED_HULL" if not original_inside else
@@ -378,11 +380,35 @@ def owner_hull_result(plan, q, owner_labels, original_inside):
             "scenarios":cases}
 
 
+def owner_pair_hull_result(plan, q, owner_labels, singleton, pair_cache, coordinate):
+    if singleton["status"] != "SURVIVES_EVERY_SINGLE_DECLARED_DONOR_OWNER_DELETION":
+        return {"status":"NOT_ASSESSED_BASELINE_OR_SINGLE_DELETION_DID_NOT_PASS"
+                if plan is not None else "NO_FITTED_MODEL",
+                "minimal_failing_pairs":None, "scenarios":None}
+    owners,donors = plan
+    if len(owners) < 2:
+        return {"status":"NO_DISTINCT_DONOR_OWNER_PAIRS",
+                "minimal_failing_pairs":None, "scenarios":[]}
+    # Pair hulls are shared across queries, but never built when no query
+    # at this coordinate meets the original and all-singleton predicate.
+    if coordinate not in pair_cache:
+        pair_cache[coordinate] = [(pair,*build_owner_hull(donors,pair))
+                                  for pair in combinations(owners,2)]
+    cases = [{"removed_owners":list(pair), **owner_scenario(q,hull,representatives,owner_labels)}
+             for pair,hull,representatives in pair_cache[coordinate]]
+    failing = [c["removed_owners"] for c in cases if
+               c["status"] != "INSIDE_SURVIVING_PROJECTED_HULL"]
+    return {"status":"PAIR_DEPENDENT_PROJECTED_MEMBERSHIP" if failing else
+                     "SURVIVES_EVERY_PAIR_OF_DECLARED_DONOR_OWNER_DELETIONS",
+            "minimal_failing_pairs":failing, "scenarios":cases}
+
+
 def audit(artifact, report, train, queries, *, pair, train_sha256, certify_inside=False,
           query_boxes=None, simultaneous_box_support=False, required_coordinates=None,
-          owner_map=None, audit_owner_deletion=False):
-    if type(audit_owner_deletion) is not bool:
+          owner_map=None, audit_owner_deletion=False, audit_owner_pair_deletion=False):
+    if type(audit_owner_deletion) is not bool or type(audit_owner_pair_deletion) is not bool:
         raise ValueError("expected boolean projected owner-deletion flag")
+    audit_owner_deletion = audit_owner_deletion or audit_owner_pair_deletion
     if audit_owner_deletion and owner_map is None:
         raise ValueError("projected owner-deletion requires a pinned physical owner map")
     if required_coordinates is not None and not simultaneous_box_support:
@@ -427,9 +453,10 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
     if len(frozen) * edge_checks > MAX_EDGE_CHECKS:
         raise ValueError("joint support edge comparison work limit exceeded")
 
-    plans = (None if not audit_owner_deletion else
-             owner_hull_plans(observed,owner_map,hulls,len(frozen)))
+    plans,pair_plans = ((None,None) if not audit_owner_deletion else
+        owner_hull_plans(observed,owner_map,hulls,len(frozen),audit_owner_pair_deletion))
     outcomes = []
+    pair_cache = {}
     for key in sorted(frozen):
         q = frozen[key]
         checks = []
@@ -467,6 +494,11 @@ def audit(artifact, report, train, queries, *, pair, train_sha256, certify_insid
                     plans[i],q,owner_map["device_to_physical_owner"],
                     check["status"] == "INSIDE_PROJECTED_HULL")}
                 for i,check in enumerate(checks)]
+        if audit_owner_pair_deletion:
+            row["nominal_projected_owner_pair_deletion"] = [
+                {"coordinate_index":i, **owner_pair_hull_result(
+                    pair_plans[i],q,owner_map["device_to_physical_owner"],single,pair_cache,i)}
+                for i,single in enumerate(row["nominal_projected_owner_deletion"])]
         if spans_by_query is not None:
             row["query_box_bounds"] = [list(map(str, s)) for s in spans_by_query[key]]
         if simultaneous_box_support:
@@ -522,10 +554,11 @@ def main(argv=None):
     parser.add_argument("--physical-owner-map",type=Path)
     parser.add_argument("--expected-physical-owner-map-sha256")
     parser.add_argument("--audit-owner-deletion",action="store_true")
+    parser.add_argument("--audit-owner-pair-deletion",action="store_true")
     args = parser.parse_args(argv)
     if (args.physical_owner_map is None) != (args.expected_physical_owner_map_sha256 is None):
         parser.error("physical owner map and its SHA-256 must be supplied together")
-    if args.audit_owner_deletion and args.physical_owner_map is None:
+    if (args.audit_owner_deletion or args.audit_owner_pair_deletion) and args.physical_owner_map is None:
         parser.error("projected owner deletion requires pinned physical owner map")
     if args.common_evidence is not None and args.physical_owner_map is not None:
         parser.error("common evidence replay does not assess owner deletion")
@@ -573,7 +606,8 @@ def main(argv=None):
                            certify_inside=args.certify_inside, query_boxes=box_doc,
                            simultaneous_box_support=args.simultaneous_box_support,
                            required_coordinates=required_doc, owner_map=owner_doc,
-                           audit_owner_deletion=args.audit_owner_deletion)
+                           audit_owner_deletion=args.audit_owner_deletion,
+                           audit_owner_pair_deletion=args.audit_owner_pair_deletion)
         else:
             pins["common_evidence_sha256"] = args.expected_common_evidence_sha256
             evidence = pinned(args.common_evidence, pins["common_evidence_sha256"])

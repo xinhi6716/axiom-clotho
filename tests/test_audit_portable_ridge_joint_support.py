@@ -174,6 +174,78 @@ class JointRidgeTests(unittest.TestCase):
                          [[{"device_id":other,"physical_owner":other,"weight":"1"}]
                           for other in "BA"])
 
+    def test_owner_pair_minimal_certificates_against_literal_simplexes(self):
+        plan = {"features":[{"name":"power","scale":3},{"name":"temperature","scale":2}],
+                "grid":[{"branch":"up","voltage":i} for i in range(3)],
+                "alpha":1,"min_devices":2}
+        donors = [("A","P",(0,0),[0,0,None]), ("Alias","P",(0,0),[1,1,None]),
+                  ("B","R",(0,0),[0,0,None]), ("C","U",(1,1),[0,None,None]),
+                  ("D","V",(2,0),[0,None,None]), ("E","X",(1,-1),[0,None,None])]
+        train = {"rows":[dict(device_id=k,x=list(x),y=y) for k,o,x,y in donors]}
+        baseline = {"rows":[dict(device_id="base",x=[0,0])]}
+        report = {**predict(plan,train,baseline), "plan_sha256":pin(plan),
+                  "train_sha256":pin(train), "queries_sha256":pin(baseline)}
+        locations = list(product(range(-1,4),repeat=2))
+        queries = {"features":["power","temperature"],"rows":[
+            dict(device_id=f"Q{j}",x=list(q)) for j,q in enumerate(locations)]}
+        owner_map = {"device_to_physical_owner":{
+            **{k:o for k,o,x,y in donors}, **{f"Q{j}":f"Q{j}" for j in range(len(locations))}}}
+        docs = export(report),report,train,queries
+        result = self.run_audit(docs,owner_map=owner_map,audit_owner_pair_deletion=True)
+        for row in result["queries"]:
+            q = locations[int(row["device_id"][1:])]
+            for i,pair_result in enumerate(row["nominal_projected_owner_pair_deletion"]):
+                source = [(k,o,x) for k,o,x,y in donors if y[i] is not None]
+                local_owners = sorted({o for k,o,x in source})
+                points = sorted({x for k,o,x in source})
+                if i == 2:
+                    self.assertEqual(pair_result["status"],"NO_FITTED_MODEL")
+                    continue
+                eligible = inside_simplex(points,q) and all(
+                    inside_simplex(sorted({x for k,o,x in source if o!=removed}),q)
+                    for removed in local_owners)
+                if not eligible:
+                    self.assertIsNone(pair_result["scenarios"])
+                    self.assertIsNone(pair_result["minimal_failing_pairs"])
+                    continue
+                self.assertEqual([c["removed_owners"] for c in pair_result["scenarios"]],
+                                 list(map(list,combinations(local_owners,2))))
+                failures = []
+                for case in pair_result["scenarios"]:
+                    omitted = case["removed_owners"]
+                    remaining = {k:(o,x) for k,o,x in source if o not in omitted}
+                    points = sorted({x for o,x in remaining.values()})
+                    if inside_simplex(points,q):
+                        self.assertEqual(case["status"],"INSIDE_SURVIVING_PROJECTED_HULL")
+                        replay = [(*remaining[t["device_id"]], Fraction(t["weight"]))
+                                  for t in case["donor_certificate"]]
+                        self.assertEqual(sum(w for o,x,w in replay),1)
+                        self.assertTrue(all(w>0 for o,x,w in replay))
+                        self.assertEqual(tuple(sum(x[a]*w for o,x,w in replay)
+                                               for a in range(2)),q)
+                    else:
+                        failures.append(omitted)
+                        if not points:
+                            self.assertEqual(case["status"],"NO_SURVIVING_OBSERVED_DONORS")
+                            continue
+                        self.assertEqual(case["status"],"OUTSIDE_SURVIVING_PROJECTED_HULL")
+                        a,b = map(Fraction,case["witness"]["normal"])
+                        c = max(a*x+b*y for x,y in points)
+                        self.assertEqual(Fraction(case["witness"]["training_max"]),c)
+                        self.assertEqual(Fraction(case["witness"]["strict_gap"]),a*q[0]+b*q[1]-c)
+                        self.assertGreater(a*q[0]+b*q[1]-c,0)
+                self.assertEqual(pair_result["minimal_failing_pairs"],failures)
+                if q == (0,0):
+                    self.assertEqual(failures,[["P","R"]])
+        with self.assertRaisesRegex(ValueError,"pinned physical owner"):
+            self.run_audit(docs,audit_owner_pair_deletion=True)
+        # Singleton work coefficient is 6*5*(1+3+50)+3*2*(1+2+50)=1938;
+        # pair work can't be budgeted independently.
+        with patch("tools.audit_portable_ridge_joint_support.MAX_EDGE_CHECKS",2000):
+            self.run_audit(docs,owner_map=owner_map,audit_owner_deletion=True)
+            with self.assertRaisesRegex(ValueError,"owner-deletion work limit"):
+                self.run_audit(docs,owner_map=owner_map,audit_owner_pair_deletion=True)
+
     def test_all_no_fitted_is_hold(self):
         _, report, train, queries = data()
         report["min_devices"] = 3
@@ -567,6 +639,9 @@ class JointRidgeTests(unittest.TestCase):
             payload = json.loads(pinned_owner_result.stdout)
             self.assertEqual(payload["physical_owner_map_sha256"],pin(owner_doc))
             self.assertIn("nominal_projected_owner_deletion",payload["queries"][0])
+            pair_args = ["--audit-owner-pair-deletion", *owner_args[1:]]
+            paired = subprocess.run(cmd + pair_args,check=True,capture_output=True,text=True)
+            self.assertIn("nominal_projected_owner_pair_deletion",json.loads(paired.stdout)["queries"][0])
             bad_owner = subprocess.run(cmd + owner_args[:-1] + ["0"*64],
                                        capture_output=True,text=True)
             self.assertEqual(bad_owner.returncode,2)
