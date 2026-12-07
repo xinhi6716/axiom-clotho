@@ -46,5 +46,27 @@ class ExcludedFirstExamples(unittest.TestCase):
         ])
 
 
+    def test_matching_numeric_and_declared_receipts_keep_both_provenance_roles(self):
+        docs, receipts = timing_fixture(("0", "9"), (("0", "1"), ("0", "1")),
+                                        edges=[("r0", "r2")])
+        docs[1]["marker_bits"].update(r0=1, r1=0, r2=2, r3=0)
+        docs[0]["report_first_marker_prefixes"] = True
+        out = timed(docs, receipts)
+        self.assertEqual(out["possible_classes"], ["A_FIRST"])
+        self.assertEqual(out["blocked_first_marker_examples"]["B_FIRST"]["strict_path"], [
+            {"before": {"row": "r0"}, "after": {"row": "r2"}, "basis": "DECLARED_EPOCH_BRIDGE",
+             "also_supported_by": "LATENCY_ENCLOSURE"}
+        ])
+
+        docs[2]["bridge_edges"].append(["r2", "r0"])
+        out = timed(docs, receipts)
+        self.assertEqual((out["status"], out["reason"]), ("HOLD", "CYCLIC_PRECEDENCE"))
+        self.assertEqual(out["contradictory_timing_cycle"], {
+            "timing_edge": {"before": "r0", "after": "r2", "basis": "LATENCY_ENCLOSURE"},
+            "declared_return_path": [{"before": "r2", "after": "r0", "basis": "DECLARED_EPOCH_BRIDGE"}],
+            "declared_cycle_without_timing": True,
+        })
+
+
 if __name__ == "__main__":
     unittest.main()

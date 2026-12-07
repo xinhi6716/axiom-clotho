@@ -820,10 +820,10 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
     for a, b in pairs:
         if rows[a] == rows[b]:
             connect(a, b)
-    if timing_pair is not None:
-        bridge_pairs.add(timing_pair)
     for a, b in bridge_pairs:
         connect(a, b)
+    if timing_pair is not None and timing_pair not in bridge_pairs:
+        connect(*timing_pair)
 
     def conflicting_path(start, end):
         # Search the existing compressed graph. Bin barriers are internal
@@ -922,6 +922,11 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                     "timing_edge": {"before": a, "after": b, "basis": basis},
                     "declared_return_path": return_path,
                 }
+                if timing_pair in bridge_pairs:
+                    # The declared evidence already closes this cycle;
+                    # the numeric receipt independently corroborates its
+                    # forward edge but did not introduce that edge.
+                    out["contradictory_timing_cycle"]["declared_cycle_without_timing"] = True
         return out
     if mask != 3:
         return {**report, "status": "HOLD", "reason": "MISSING_MARKER",
@@ -954,12 +959,15 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
             return {"row": k}
 
         def strict_step(a, b):
+            timing_basis = ("RATE_ENCLOSURE" if rate_mode else
+                            "QUANTIZATION_ENCLOSURE" if quant_mode else "LATENCY_ENCLOSURE")
             basis = ("STRICT_WITHIN_EPOCH_BIN_ORDER" if isinstance(a, tuple) or isinstance(b, tuple)
                      else "DECLARED_WITHIN_BIN_EDGE" if (a, b) in pairs
-                     else "DECLARED_EPOCH_BRIDGE" if (a, b) in bridge_pairs and (a, b) != timing_pair
-                     else "RATE_ENCLOSURE" if rate_mode else
-                          "QUANTIZATION_ENCLOSURE" if quant_mode else "LATENCY_ENCLOSURE")
-            return {"before": named(a), "after": named(b), "basis": basis}
+                     else "DECLARED_EPOCH_BRIDGE" if (a, b) in bridge_pairs else timing_basis)
+            step = {"before": named(a), "after": named(b), "basis": basis}
+            if (a, b) == timing_pair and (a, b) in bridge_pairs:
+                step["also_supported_by"] = timing_basis
+            return step
 
         def blocker(candidate):
             todo = deque([candidate])
