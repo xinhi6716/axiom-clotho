@@ -206,6 +206,81 @@ class LatchedEvent(unittest.TestCase):
         self.assertTrue(out["reads"][-1]["receipt_present"])
         self.assertIsNone(out["reads"][-1]["timing_issue"])
 
+    def test_optional_clear_origin_distinguishes_episode_from_existing_latch(self):
+        for flag, want in ((False, ("PASS", "INTERVAL", None)),
+                           (True, ("HOLD", "UNRESOLVED", "ALREADY_LATCHED_AT_ORIGIN")),
+                           (None, ("HOLD", "UNRESOLVED", "CLEAR_ORIGIN_NOT_OBSERVED")),
+                           ("absent", ("HOLD", "UNRESOLVED", "CLEAR_ORIGIN_NOT_OBSERVED"))):
+            with self.subTest(flag=flag):
+                rows = {"later": True}
+                if flag != "absent":
+                    rows["reset"] = flag  # Receipt array order is not acquisition chronology.
+                p, r = self.timed(plan((("reset", (0, 0)), ("later", ("1/3", "1/2")))),
+                                  receipt(**rows), {"reset": None if flag is None else [0, 0],
+                                                    "later": ["2/5", "1/2"]})
+                legacy = decode(p, r)
+                self.assertEqual(legacy["status"], "PASS")
+                self.assertNotIn("required_clear_origin_read_id", legacy)
+                p["required_clear_origin_read_id"] = "reset"
+                qualified = decode(p, r)
+                self.assertEqual((qualified["status"], qualified["state"], qualified["reason"]), want)
+                self.assertEqual(qualified["required_clear_origin_read_id"], "reset")
+                self.assertTrue(qualified["reads"][1]["flag"])
+                if flag is False:
+                    self.assertEqual((qualified["lower_exclusive_s"], qualified["upper_inclusive_s"]),
+                                     ("0", "1/2"))
+                else:
+                    self.assertIsNone(qualified["upper_inclusive_s"])
+                    self.assertIsNone(qualified["observed_upper_inclusive_s"])
+
+    def test_clear_origin_binding_does_not_accept_near_zero_or_wrong_acquisition(self):
+        origin = ("reset", (0, 0))
+        later = ("later", ("1/3", "1/2"))
+        p, r = self.timed(plan((origin, later)), receipt(reset=False, later=True),
+                          {"reset": [0, 0], "later": ["2/5", "1/2"]})
+        p["required_clear_origin_read_id"] = "reset"
+        for field, value in (("elapsed_origin_id", "other"), ("captured_aperture_s", None),
+                             ("captured_aperture_s", [0, "1/100"])):
+            invalid = deepcopy(r)
+            invalid["rows"][0][field] = value
+            out = decode(p, invalid)
+            self.assertEqual(out["reason"], "CLEAR_ORIGIN_TIMING_NOT_ESTABLISHED")
+            self.assertFalse(out["reads"][0]["flag"])
+            self.assertTrue(out["reads"][1]["flag"])
+        invalid = deepcopy(r)
+        invalid["rows"][0]["acquisition_id"] = "later-retry"
+        with self.assertRaisesRegex(ValueError, "does not match frozen acquisition"):
+            decode(p, invalid)
+        for invalid in (dict(p, required_clear_origin_read_id="later"),
+                        dict(p, required_clear_origin_read_id="unused"),
+                        dict(p, reads=[dict(p["reads"][0], aperture_s=[0, "1/100"]), p["reads"][1]])):
+            with self.assertRaisesRegex(ValueError, "timed read at elapsed zero"):
+                decode(invalid, r)
+        with self.assertRaisesRegex(ValueError, "timed read at elapsed zero"):
+            decode(dict(plan((origin, later)), required_clear_origin_read_id="reset"), receipt())
+
+    def test_cli_clear_origin_reports_positive_baseline_without_event_label(self):
+        tool = Path(__file__).resolve().parents[1] / "tools/decode_observed_latched_event_censor.py"
+        p, r = self.timed(plan((("reset", (0, 0)), ("later", (1, 1)))),
+                          receipt(reset=True, later=True),
+                          {"reset": [0, 0], "later": [1, 1]})
+        p["required_clear_origin_read_id"] = "reset"
+        with tempfile.TemporaryDirectory() as d:
+            files = [Path(d) / x for x in ("plan.json", "receipt.json")]
+            for file, obj in zip(files, (p, r)):
+                file.write_text(json.dumps(obj))
+            pins = [sha256(file.read_bytes()).hexdigest() for file in files]
+            run = subprocess.run(
+                [sys.executable, str(tool), *map(str, files),
+                 "--expected-plan-sha256", pins[0], "--expected-receipt-sha256", pins[1]],
+                capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2, run.stderr)
+            out = json.loads(run.stdout)
+            self.assertEqual(out["reason"], "ALREADY_LATCHED_AT_ORIGIN")
+            self.assertIsNone(out["upper_inclusive_s"])
+            self.assertEqual(out["plan_sha256"], pins[0])
+            self.assertEqual(out["receipt_sha256"], pins[1])
+
     def test_cli_pins_and_hold_json(self):
         tool = Path(__file__).resolve().parents[1] / "tools/decode_observed_latched_event_censor.py"
         with tempfile.TemporaryDirectory() as d:

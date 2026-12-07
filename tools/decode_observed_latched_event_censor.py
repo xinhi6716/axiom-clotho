@@ -11,7 +11,10 @@ because a later read is positive. A frozen optional acquisition binding
 requires the same program episode, capture source and original acquisition
 for each read. If the binding also freezes an elapsed origin, each non-null
 flag needs its own captured aperture wholly inside the planned aperture on
-that origin. This checks consistency, not clock calibration or authenticity.
+that origin. A plan may additionally require a designated observed clear
+latch at exactly elapsed zero. With that requirement, a missing or already
+positive baseline cannot establish the start of a new latched episode.
+These checks do not validate clock calibration, latch reset, or authenticity.
 """
 import argparse
 import json
@@ -29,7 +32,9 @@ def decode(plan, receipt):
     """Keep all planned reads and bound the event using only observed flags."""
     bound = type(plan) is dict and "acquisition_binding" in plan
     binding_key = ("acquisition_binding",) if bound else ()
-    _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key))
+    has_baseline = type(plan) is dict and "required_clear_origin_read_id" in plan
+    baseline_key = ("required_clear_origin_read_id",) if has_baseline else ()
+    _keys(plan, ("arm", "administrative_end_s", "reads", *binding_key, *baseline_key))
     _keys(receipt, ("arm", "rows", *binding_key))
     binding = None
     timed = False
@@ -77,6 +82,10 @@ def decode(plan, receipt):
             acquisition_ids.add(aid)
         apertures[rid] = (lo, hi)
         previous_end = hi
+
+    baseline = _id(plan["required_clear_origin_read_id"]) if has_baseline else None
+    if has_baseline and (not timed or apertures.get(baseline) != (0, 0)):
+        raise ValueError("required clear origin read needs a frozen timed read at elapsed zero")
 
     rows = receipt["rows"]
     if type(rows) is not list or len(rows) > len(apertures):
@@ -146,6 +155,16 @@ def decode(plan, receipt):
     }
     if bound:
         result["acquisition_binding"] = dict(binding)
+    if has_baseline:
+        result["required_clear_origin_read_id"] = baseline
+        if baseline in timing_reasons or flags.get(baseline) is not False:
+            if baseline in timing_reasons:
+                result["reason"] = "CLEAR_ORIGIN_TIMING_NOT_ESTABLISHED"
+            elif flags.get(baseline) is True:
+                result["reason"] = "ALREADY_LATCHED_AT_ORIGIN"
+            else:
+                result["reason"] = "CLEAR_ORIGIN_NOT_OBSERVED"
+            return result
     if timing_reasons:
         result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
         return result
