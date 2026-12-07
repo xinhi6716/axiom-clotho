@@ -6,7 +6,11 @@ Integer tick model: elapsed = displayed read tick - displayed program tick
 epoch IDs share one offset in the independently qualified model; distinct
 epochs and both residuals use rectangular interval support. Inputs do not
 authenticate epoch linkage. Elapsed is nonnegative and the window is
-inclusive. This neither identifies the intended read nor permits replacing it.
+inclusive. When epoch linkage is ambiguous, an independently certified
+exhaustive lineage model can supply several fixed record-to-epoch assignments
+and their offset boxes. We union whole scenarios, never mix epochs between
+hypotheses or choose the first plausible one. This neither identifies the
+intended read nor permits replacing it.
 """
 
 import argparse
@@ -22,6 +26,11 @@ except ImportError:
 
 MAX_BYTES = 64_000
 MAX_TICK = 10**12
+MAX_HYPOTHESES = 16
+
+
+class _NoElapsedSupport(ValueError):
+    pass
 
 
 def _interval(obj, minimum=-MAX_TICK):
@@ -46,7 +55,7 @@ def _solution(n, edges):
     return None
 
 
-def audit(data):
+def _audit_fixed(data):
     _fields(data, ("scope_id", "tick_unit", "timing_source_id", "window_inclusive",
                    "program", "candidates", "clock_model"))
     scope, unit, timing = (_identity(data[k]) for k in ("scope_id", "tick_unit",
@@ -115,11 +124,81 @@ def audit(data):
                                residuals=residuals, elapsed_ticks=elapsed_ticks)
     masks = sorted(witnesses)
     if not masks:
-        raise ValueError("clock evidence conflicts with nonnegative elapsed time")
+        raise _NoElapsedSupport("clock evidence conflicts with nonnegative elapsed time")
     unique = ids[0] if masks == [1] else ids[1] if masks == [2] else None
     return dict(scope_id=scope, tick_unit=unit, clock_source_id=src, program_record_id=program_id,
                 candidate_record_ids=ids, window_inclusive=[w0,w1], eligible_masks=masks,
                 witnesses={str(m):witnesses[m] for m in masks}, unique_eligible_record_id=unique)
+
+
+def _audit_hypotheses(data):
+    key_fields = ("scope_id", "tick_unit", "timing_source_id", "window_inclusive")
+    _fields(data, (*key_fields, "program", "candidates", "lineage_model"))
+    scope, unit, timing = (_identity(data[k]) for k in key_fields[:3])
+    model = data["lineage_model"]
+    _fields(model, ("scope_id", "tick_unit", "source_id", "independently_certified",
+                    "exhaustive", "hypotheses"))
+    lineage_source = _identity(model["source_id"])
+    if (_identity(model["scope_id"]) != scope or _identity(model["tick_unit"]) != unit
+            or lineage_source == timing or model["independently_certified"] is not True
+            or model["exhaustive"] is not True):
+        raise ValueError("require separate certified exhaustive same-scope epoch lineage")
+    program, reads = data["program"], data["candidates"]
+    efields = ("record_id", "reported_tick")
+    _fields(program, efields)
+    if type(reads) is not list or len(reads) != 2:
+        raise ValueError("require exactly two frozen read candidates")
+    for row in reads:
+        _fields(row, (*efields, "residual_interval"))
+    pid = _identity(program["record_id"])
+    ids = [_identity(row["record_id"]) for row in reads]
+    if len({pid,*ids}) != 3:
+        raise ValueError("program and read records must be distinct")
+    raw = model["hypotheses"]
+    if type(raw) is not list or not 1 <= len(raw) <= MAX_HYPOTHESES:
+        raise ValueError("expected a nonempty bounded hypothesis list")
+    hypotheses = {}
+    for row in raw:
+        _fields(row, ("hypothesis_id", "record_to_epoch", "clock_model"))
+        key = _identity(row["hypothesis_id"])
+        if key in hypotheses:
+            raise ValueError("duplicate epoch hypothesis identifier")
+        epochs = row["record_to_epoch"]
+        _fields(epochs, {pid, *ids})
+        for epoch in epochs.values():
+            _identity(epoch)
+        clock = row["clock_model"]
+        if type(clock) is not dict or _identity(clock.get("source_id")) == lineage_source:
+            raise ValueError("offset certificate must be separate from the lineage source")
+        hypotheses[key] = dict(**{k:data[k] for k in key_fields},
+                               program=dict(program, epoch_id=epochs[pid]),
+                               candidates=[dict(r,epoch_id=epochs[i]) for r,i in zip(reads,ids)],
+                               clock_model=clock)
+    feasible, incompatible, witnesses = [], [], {}
+    for key,d in sorted(hypotheses.items()):
+        try:
+            result = _audit_fixed(d)
+        except _NoElapsedSupport:
+            incompatible.append(key)
+            continue
+        feasible.append(dict(hypothesis_id=key, eligible_masks=result["eligible_masks"]))
+        for mask,w in result["witnesses"].items():
+            witnesses.setdefault(mask,dict(hypothesis_id=key, **w))
+    if not witnesses:
+        raise _NoElapsedSupport("all certified hypotheses conflict with nonnegative elapsed time")
+    masks = sorted(int(key) for key in witnesses)
+    unique = ids[0] if masks == [1] else ids[1] if masks == [2] else None
+    return dict(scope_id=scope, tick_unit=unit, lineage_source_id=lineage_source,
+                program_record_id=pid,candidate_record_ids=ids,
+                window_inclusive=data["window_inclusive"], eligible_masks=masks,
+                feasible_hypotheses=feasible, incompatible_hypotheses=incompatible,
+                witnesses={str(m):witnesses[str(m)] for m in masks}, unique_eligible_record_id=unique)
+
+
+def audit(data):
+    if type(data) is dict and "lineage_model" in data:
+        return _audit_hypotheses(data)
+    return _audit_fixed(data)
 
 
 def main(argv=None):

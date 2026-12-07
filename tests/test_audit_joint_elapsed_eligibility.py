@@ -60,6 +60,50 @@ class JointEligibility(unittest.TestCase):
                 self.assertGreaterEqual(min(ts),0)
                 self.assertEqual(int(key),sum(2**i for i,x in enumerate(ts) if window[0]<=x<=window[1]))
 
+    def test_joint_epoch_identification_union_without_hypothesis_mixing(self):
+        d = data((79,120))
+        del d["clock_model"]
+        del d["program"]["epoch_id"]
+        for r in d["candidates"]:
+            del r["epoch_id"]
+
+        def hyp(key, epochs, offsets):
+            return dict(hypothesis_id=key, record_to_epoch=dict(zip(("program","0","1"),epochs)),
+                        clock_model=dict(scope_id="s", tick_unit="tick", source_id="offsets",
+                                         independently_certified=True, cross_epoch_cartesian=True,
+                                         offset_intervals=offsets))
+
+        shared = hyp("shared", ("p","p","p"), {"p":[0,0]})
+        reset = hyp("reset", ("p","q","q"), {"p":[0,0],"q":[-1,-1]})
+        d["lineage_model"] = dict(scope_id="s",tick_unit="tick",source_id="lineage",
+                                  independently_certified=True, exhaustive=True,
+                                  hypotheses=[shared,reset])
+        r = audit(d)
+        self.assertEqual(r["eligible_masks"],[1,2])
+        self.assertIsNone(r["unique_eligible_record_id"])
+        self.assertEqual(r["witnesses"]["1"]["hypothesis_id"],"reset")
+        self.assertEqual(r["witnesses"]["2"]["hypothesis_id"],"shared")
+        self.assertEqual(r["witnesses"]["1"]["elapsed_ticks"],[80,121])
+        self.assertEqual(r["witnesses"]["2"]["elapsed_ticks"],[79,120])
+        d["lineage_model"]["hypotheses"] = [reset,shared]
+        self.assertEqual(audit(d),r)
+
+        impossible = hyp("negative", ("p","q","r"), {"p":[0,0],"q":[-1,-1],"r":[600,600]})
+        d["lineage_model"]["hypotheses"] = [reset,impossible]
+        out = audit(d)
+        self.assertEqual(out["incompatible_hypotheses"],["negative"])
+        self.assertEqual(out["unique_eligible_record_id"],"0")
+        impossible["clock_model"]["scope_id"] = "bad"
+        with self.assertRaisesRegex(ValueError,"qualified same-scope"):
+            audit(d)
+        impossible["clock_model"]["scope_id"] = "s"
+        d["lineage_model"]["hypotheses"] = [impossible]
+        with self.assertRaisesRegex(ValueError,"all certified hypotheses"):
+            audit(d)
+        d["lineage_model"]["exhaustive"] = False
+        with self.assertRaisesRegex(ValueError,"exhaustive"):
+            audit(d)
+
     def test_rejects_mixed_scopes_and_unqualified_models(self):
         for update in (dict(scope_id="different"),dict(tick_unit="ms"),
                        dict(source_id="events"),dict(independently_certified=1),
