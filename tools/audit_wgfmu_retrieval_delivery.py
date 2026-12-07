@@ -126,8 +126,11 @@ omit an unasserted side. A qualified bracket may contradict a qualified
 successful exact native count for that invocation; a non-conflict asserts
 neither equality nor delivery. A qualified upper bracket may also contradict
 the count or ordinal extent of separately qualified sparse point captures
-without relying on native status or a complete response. Neither source
-can fill delivery gaps. The bracket never replaces the response, captures,
+without relying on native status or a complete response. A qualified lower
+bracket cannot exceed the actual invoked request's row capacity, even if
+the exact native count was not independently preserved. This checks only
+arguments from the bound invocation, not availability or native success.
+Neither source can fill delivery gaps. The bracket never replaces the response, captures,
 status, or availability ledgers and need not enumerate every call. Bounds
 are declared evidence, not assumptions about truncation or hardware.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -785,8 +788,9 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 and independent_use[role][token] == 1)
     incompatible_native = set()
     if has_brackets:
-        capture_conflicts = []
+        capture_conflicts, invocation_bracket_conflicts = [], []
         details["projection_upper_vs_captured_extent_conflicts"] = capture_conflicts
+        details["projection_lower_vs_invocation_ceiling_conflicts"] = invocation_bracket_conflicts
         if has_points and not details.get("missing_required_point_manifest"):
             for call in sorted(qualified_brackets):
                 _, _, upper = brackets[call]
@@ -829,14 +833,20 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 and call not in inconsistent_attempts and call not in inconsistent_sources)
             if expected_attempts:
                 expected_token = expected_attempts[call]
-                native_identity_qualified = (
-                    native_shape_qualified and "native_status" not in binding_mismatches
+                native_invocation_qualified = (
+                    native_axis == axis and invocation == [begin, requested]
+                    and "native_status" not in binding_mismatches
                     and call not in source_mismatches.get("native_status", {})
                     and native_tokens.get(call) == {expected_token}
                     and native_token_use[expected_token] == 1)
-                if native_identity_qualified and call in qualified_brackets:
+                native_identity_qualified = native_shape_qualified and native_invocation_qualified
+                if native_invocation_qualified and call in qualified_brackets:
                     _, lower, upper = brackets[call]
-                    if ((lower is not None and native_count < lower) or
+                    if lower is not None and lower > invocation[1]:
+                        invocation_bracket_conflicts.append([call, lower, invocation[1]])
+                        incompatible_native.add(call)
+                    if native_identity_qualified and (
+                            (lower is not None and native_count < lower) or
                             (upper is not None and native_count > upper)):
                         bracket_conflicts.append([call, lower, upper, native_count])
                         incompatible_native.add(call)

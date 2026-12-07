@@ -1,4 +1,4 @@
-"""Independent return-count bracket assertions constrain the native count only."""
+"""Audit independently scoped return-count assertions without inferring delivery."""
 import hashlib
 import json
 import unittest
@@ -16,7 +16,8 @@ class ProjectionCountBrackets(unittest.TestCase):
                  bracket_change=None, native_change=None, bracket_binding=None,
                  native_binding=None, mutate_bounds=None, legacy=False,
                  omit_brackets=False, wrong_pin=False, capture_mask=None,
-                 ordered=False, capture_change=None, omit_native=False):
+                 ordered=False, capture_change=None, omit_native=False,
+                 omit_invocation=False, require_availability=False, native_head_change=None):
         plan = {
             "acquisition_context_sha256": "a" * 64,
             "require_call_evidence": True,
@@ -34,6 +35,8 @@ class ProjectionCountBrackets(unittest.TestCase):
                  "requested_rows": 8, "expected_attempt_id": "t"},
             ],
         }
+        if require_availability:
+            plan["require_axis_availability"] = True
         if ordered:
             plan["require_point_ordinals"] = True
         if legacy:
@@ -49,9 +52,14 @@ class ProjectionCountBrackets(unittest.TestCase):
                        "invoked_request": {"first_index": 4, "requested_rows": 8}}
         if native_change is not None:
             tail_return.update(native_change)
+        if count is None:
+            del tail_return["native_returned_rows"]
+        if omit_invocation:
+            del tail_return["invoked_request"]
         statuses, statuses_sha = frozen({**binding, **(native_binding or {}), "results": [
             {**head, "outcome": "OK", "native_returned_rows": 4,
-             "invoked_request": {"first_index": 0, "requested_rows": 4}},
+             "invoked_request": {"first_index": 0, "requested_rows": 4},
+             **(native_head_change or {})},
             tail_return,
         ]})
         projection = [{**head, "first_returned_index": 0, "returned_rows": 4,
@@ -181,6 +189,46 @@ class ProjectionCountBrackets(unittest.TestCase):
                 self.assertEqual(got["projection_upper_vs_captured_extent_conflicts"], [])
         got = self.run_case(lower=1, capture_mask=8, ordered=True, omit_native=True)
         self.assertEqual(got["projection_upper_vs_captured_extent_conflicts"], [])
+
+    def test_lower_bound_above_actual_invocation_ceiling_without_exact_count(self):
+        key = "projection_lower_vs_invocation_ceiling_conflicts"
+        for lower in range(12):
+            for count in (None, 4, 9):
+                for outcome in ("OK", "RANGE_CLIPPED", "ERROR", "OTHER_WARNING"):
+                    with self.subTest(lower=lower, count=count, outcome=outcome):
+                        got = self.run_case(lower, count=count, require_availability=True,
+                                            native_change={"outcome": outcome})
+                        self.assertEqual(got[key], [["tail", lower, 8]] if lower > 8 else [])
+                        self.assertEqual(got["projection_count_bracket_conflicts"],
+                            [["tail", lower, None, count]]
+                            if count is not None and count < lower and
+                            outcome in {"OK", "RANGE_CLIPPED"} else [])
+                        self.assertEqual(got["missing_responses"], ["tail"])
+                        self.assertEqual(got["verified_clipping"], [])
+                        self.assertEqual(got["missing_axis_availability"], ["raw"])
+
+    def test_invocation_ceiling_cannot_use_planned_or_unqualified_arguments(self):
+        key = "projection_lower_vs_invocation_ceiling_conflicts"
+        cases = [
+            {"omit_native": True},
+            {"omit_invocation": True},
+            {"native_change": {"attempt_id": "retry"}},
+            {"native_change": {"axis_source_sha256": "c" * 64}},
+            {"native_change": {"axis_id": "other"}},
+            {"native_change": {"invoked_request": {"first_index": 3, "requested_rows": 8}}},
+            {"native_change": {"invoked_request": {"first_index": 4, "requested_rows": 7}}},
+            {"native_binding": {"frozen_plan_sha256": "c" * 64}},
+            {"native_head_change": {"attempt_id": "t"}},
+            {"bracket_change": {"attempt_id": "retry"}},
+            {"bracket_binding": {"acquisition_context_sha256": "c" * 64}},
+        ]
+        for settings in cases:
+            with self.subTest(settings=settings):
+                result = self.run_case(lower=10, count=None, **settings)
+                self.assertEqual(result[key], [])
+        result = self.run_case(upper=10, count=None)
+        self.assertEqual(result[key], [])
+        self.assertNotIn(key, self.run_case(omit_brackets=True))
 
     def test_malformed_brackets_fail_closed(self):
         for options in (
