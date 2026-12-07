@@ -29,7 +29,10 @@ evidence, change the primary censoring result, or designate a bad read.
 Optional secondary horizons partition the very same feasible event time
 into ordered joint category patterns. They never multiply marginal choices
 into possibilities requiring separate events. A rejected primary evidence
-chain cannot furnish this diagnostic, and an administratively unresolved
+chain cannot furnish this diagnostic. When both opt-ins are supplied, the
+combined sensitivity returns full joint patterns compatible with the intact
+evidence or one eligible omission, with an actual read ID for each added
+pattern. It never combines categories from different omissions. An administratively unresolved
 label stays unresolved. These checks do not validate clock calibration,
 latch reset, or authenticity.
 """
@@ -90,17 +93,14 @@ def _removal_hold(status):
             "horizon_event_possibilities": None, "new_category_read_witnesses": {}}
 
 
-def _one_read_sensitivity(horizon, apertures, flags, captured, baseline, nominal):
+def _read_deletion_candidates(apertures, flags, captured, baseline):
     positives = [rid for rid in apertures if flags.get(rid) is True]
     negatives = [rid for rid in apertures if flags.get(rid) is False]
     count = len(positives) + len(negatives) - 1  # required clear baseline
-    if count == 0:
-        return {**_removal_hold("HOLD_NO_ELIGIBLE_READ"), "eligible_read_count": 0}
 
     # Strictly disjoint ordered windows make only the earliest positive
     # and latest negative influential. Deleting any other read leaves
     # exactly the original interval. The clear origin is never deleted.
-    witnesses = {}
     latest = negatives[-1]
     earliest = positives[0] if positives else None
     nominal_lower = captured[latest][0]
@@ -111,16 +111,46 @@ def _one_read_sensitivity(horizon, apertures, flags, captured, baseline, nominal
                                 captured[positives[1]][1] if len(positives) > 1 else None)
     if latest != baseline:
         candidates[latest] = (captured[negatives[-2]][0], nominal_upper)
-    for rid in apertures:
-        if rid in candidates:
-            for label in _horizon_event_possibilities(horizon, *candidates[rid]):
-                if label not in nominal:
-                    witnesses.setdefault(label, rid)
+    return count, [(rid, candidates[rid]) for rid in apertures if rid in candidates]
+
+
+def _one_read_sensitivity(horizon, count, candidates, nominal):
+    if count == 0:
+        return {**_removal_hold("HOLD_NO_ELIGIBLE_READ"), "eligible_read_count": 0}
+    witnesses = {}
+    for rid, bounds in candidates:
+        for label in _horizon_event_possibilities(horizon, *bounds):
+            if label not in nominal:
+                witnesses.setdefault(label, rid)
     return {"status": "WIDENED" if witnesses else "STABLE",
             "eligible_read_count": count,
             "horizon_event_possibilities": [
                 label for label in HORIZON_CATEGORIES if label in nominal or label in witnesses],
             "new_category_read_witnesses": witnesses}
+
+
+def _joint_removal(horizons, status, count=None, candidates=(), nominal=()):
+    patterns = None
+    added = []
+    if status == "JOINT_SUPPORT":
+        intact = {tuple(p) for p in nominal}
+        witnessed = {}
+        for rid, bounds in candidates:
+            for labels in _joint_horizon_diagnostic(horizons, status, *bounds)["feasible_patterns"]:
+                pattern = tuple(labels)
+                if pattern not in intact:
+                    witnessed.setdefault(pattern, rid)
+        # With landmarks sorted, lexicographic category rank orders finite
+        # event atoms chronologically and places the never sentinel last.
+        rank = {label: k for k,label in enumerate(HORIZON_CATEGORIES)}
+        ordered = sorted(intact | witnessed.keys(), key=lambda seq: tuple(map(rank.__getitem__,seq)))
+        patterns = [list(seq) for seq in ordered]
+        added = [{"pattern": list(seq), "omitted_read_id": witnessed[seq]}
+                 for seq in ordered if seq in witnessed]
+        status = "WIDENED" if added else "STABLE"
+    return {"status": status, "eligible_read_count": count,
+            "horizons_s": [str(t) for t in horizons], "feasible_patterns": patterns,
+            "newly_feasible_pattern_witnesses": added}
 
 
 def decode(plan, receipt):
@@ -283,6 +313,9 @@ def decode(plan, receipt):
             if has_secondary:
                 result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
                     horizons, "HOLD_UNQUALIFIED_BASELINE")
+                if sensitivity:
+                    result["joint_horizon_one_qualified_read_removal_diagnostic"] = _joint_removal(
+                        horizons, "HOLD_UNQUALIFIED_BASELINE")
             return result
     if timing_reasons:
         result["reason"] = "FROZEN_ELAPSED_TIMING_NOT_ESTABLISHED"
@@ -314,6 +347,9 @@ def decode(plan, receipt):
         if has_secondary:
             result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
                 horizons, "HOLD_UNQUALIFIED_TIMING")
+            if sensitivity:
+                result["joint_horizon_one_qualified_read_removal_diagnostic"] = _joint_removal(
+                    horizons, "HOLD_UNQUALIFIED_TIMING")
         return result
     if contradiction is not None:
         result.update(state="CONTRADICTION", reason="POSITIVE_FOLLOWED_BY_NEGATIVE")
@@ -323,6 +359,9 @@ def decode(plan, receipt):
         if has_secondary:
             result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
                 horizons, "HOLD_CONTRADICTION")
+            if sensitivity:
+                result["joint_horizon_one_qualified_read_removal_diagnostic"] = _joint_removal(
+                    horizons, "HOLD_CONTRADICTION")
         return result
 
     used_apertures = captured if timed else apertures
@@ -330,11 +369,16 @@ def decode(plan, receipt):
     upper = used_apertures[first_positive][1] if first_positive is not None else None
     result["horizon_event_possibilities"] = _horizon_event_possibilities(horizon, lower, upper)
     if sensitivity:
+        eligible, candidates = _read_deletion_candidates(apertures, flags, captured, baseline)
         result["one_qualified_read_removal_diagnostic"] = _one_read_sensitivity(
-            horizon, apertures, flags, captured, baseline, result["horizon_event_possibilities"])
+            horizon, eligible, candidates, result["horizon_event_possibilities"])
     if has_secondary:
-        result["joint_horizon_event_diagnostic"] = _joint_horizon_diagnostic(
-            horizons, "JOINT_SUPPORT", lower, upper)
+        joint = _joint_horizon_diagnostic(horizons, "JOINT_SUPPORT", lower, upper)
+        result["joint_horizon_event_diagnostic"] = joint
+        if sensitivity:
+            result["joint_horizon_one_qualified_read_removal_diagnostic"] = _joint_removal(
+                horizons, "JOINT_SUPPORT" if eligible else "HOLD_NO_ELIGIBLE_READ",
+                eligible, candidates, joint["feasible_patterns"])
     if lower is not None:
         result["observed_lower_exclusive_s"] = str(lower)
     if upper is not None:

@@ -512,3 +512,69 @@ class LatchedEvent(unittest.TestCase):
             run = subprocess.run(cmd[:-1] + ["0" * 64], capture_output=True, text=True)
             self.assertEqual(run.returncode, 2)
             self.assertEqual(run.stdout, "")
+
+    def test_combined_joint_removal_literal_single_event_and_omissions(self):
+        from fractions import Fraction as F
+        key = "joint_horizon_one_qualified_read_removal_diagnostic"
+        times = dict(origin=0,p=2,q=4,r=6,s=7)
+        lands = [1,3,5,7]
+        def worlds(used):
+            patterns = []
+            for t in [F(k,2) for k in range(17)]+[None]:
+                if all((t is not None and t <= times[rid]) == flag
+                       for rid,flag in used.items() if flag is not None):
+                    p = ["NO_EVENT_EVER" if t is None else "BEFORE_END" if t < h
+                         else "AT_END" if t == h else "AFTER_END" for h in lands]
+                    if p not in patterns:
+                        patterns.append(p)
+            return patterns
+        for states in itertools.product((True,False,None,"missing"),repeat=4):
+            used = {"origin":False,**{k:v for k,v in zip(tuple(times)[1:],states)
+                                      if v != "missing"}}
+            p,r = self.timed(plan(tuple((k,(t,t)) for k,t in times.items())),
+                             receipt(**used),{k:[t,t] for k,t in times.items()})
+            p.update(administrative_end_s=3,secondary_horizons_s=[1,5,7],
+                     required_clear_origin_read_id="origin",
+                     audit_one_qualified_read_removal=True)
+            r["rows"].reverse()
+            report = decode(p,r)
+            actual = report.pop(key)
+            intact = worlds(used)
+            eligible = [k for k in times if k!="origin" and used.get(k) is not None]
+            self.assertEqual(actual["horizons_s"],["1","3","5","7"])
+            if not intact or not eligible:
+                self.assertEqual(actual["status"],"HOLD_CONTRADICTION" if not intact
+                                 else "HOLD_NO_ELIGIBLE_READ")
+                self.assertIsNone(actual["feasible_patterns"])
+                self.assertEqual(actual["newly_feasible_pattern_witnesses"],[])
+                continue
+            new = {}
+            for rid in eligible:
+                for pat in worlds({k:v for k,v in used.items() if k!=rid}):
+                    if pat not in intact:
+                        new.setdefault(tuple(pat),rid)
+            expected = [pat for pat in worlds({}) if pat in intact or tuple(pat) in new]
+            self.assertEqual(actual["status"],"WIDENED" if new else "STABLE")
+            self.assertEqual(actual["eligible_read_count"],len(eligible))
+            self.assertEqual(actual["feasible_patterns"],expected)
+            self.assertEqual(actual["newly_feasible_pattern_witnesses"],
+                [{"pattern":patt,"omitted_read_id":new[tuple(patt)]}
+                 for patt in expected if tuple(patt) in new])
+            del p["audit_one_qualified_read_removal"]
+            report.pop("one_qualified_read_removal_diagnostic")
+            self.assertEqual(report,decode(p,r))
+
+    def test_bad_timing_or_bad_origin_prohibits_joint_removal_patterns(self):
+        for bad in ("origin","late"):
+            p,r = self.timed(plan((("origin",(0,0)),("late",(2,2)))),
+                             receipt(origin=False,late=True),
+                             {"origin":[0,0],"late":[2,2]})
+            p.update(required_clear_origin_read_id="origin",
+                     audit_one_qualified_read_removal=True,secondary_horizons_s=[2])
+            next(x for x in r["rows"] if x["read_id"]==bad)["elapsed_origin_id"]="wrong"
+            got=decode(p,r)
+            diag=got["joint_horizon_one_qualified_read_removal_diagnostic"]
+            self.assertEqual(got["status"],"HOLD")
+            self.assertEqual(diag["status"],"HOLD_UNQUALIFIED_BASELINE" if bad=="origin"
+                             else "HOLD_UNQUALIFIED_TIMING")
+            self.assertIsNone(diag["feasible_patterns"])
