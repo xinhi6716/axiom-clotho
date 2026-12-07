@@ -15,7 +15,8 @@ class ProjectionCountBrackets(unittest.TestCase):
     def run_case(self, lower=None, upper=None, count=4, *, projected=False,
                  bracket_change=None, native_change=None, bracket_binding=None,
                  native_binding=None, mutate_bounds=None, legacy=False,
-                 omit_brackets=False, wrong_pin=False):
+                 omit_brackets=False, wrong_pin=False, capture_mask=None,
+                 ordered=False, capture_change=None, omit_native=False):
         plan = {
             "acquisition_context_sha256": "a" * 64,
             "require_call_evidence": True,
@@ -33,6 +34,8 @@ class ProjectionCountBrackets(unittest.TestCase):
                  "requested_rows": 8, "expected_attempt_id": "t"},
             ],
         }
+        if ordered:
+            plan["require_point_ordinals"] = True
         if legacy:
             del plan["require_frozen_attempt_ids"]
             for request in plan["requests"]:
@@ -53,11 +56,16 @@ class ProjectionCountBrackets(unittest.TestCase):
         ]})
         projection = [{**head, "first_returned_index": 0, "returned_rows": 4,
                        "status": "RETRIEVED"}]
-        points = [{**head, "native_index": i} for i in range(4)]
+        def point_row(base, begin, i):
+            return {**base, "native_index": begin+i,
+                    **({"call_row_ordinal": i} if ordered else {})}
+        points = [point_row(head, 0, i) for i in range(4)]
         if projected:
             projection.append({**tail, "first_returned_index": 4, "returned_rows": 4,
                                "status": "RETRIEVED"})
-            points.extend({**tail, "native_index": i} for i in range(4, 8))
+        mask = capture_mask if capture_mask is not None else 15 if projected else 0
+        points.extend({**point_row(tail, 4, i), **(capture_change or {})}
+                      for i in range(4) if mask & (1<<i))
         rows, rows_sha = frozen({**binding, "responses": projection})
         point, point_sha = frozen({**binding, "rows": points})
         bracket = dict(tail)
@@ -69,8 +77,9 @@ class ProjectionCountBrackets(unittest.TestCase):
         brackets, brackets_sha = frozen({**binding, **(bracket_binding or {}),
             "bounds": mutate_bounds(bracket) if mutate_bounds else [bracket]})
         return audit(p, p_sha, rows, rows_sha, point_ledger=point,
-                     point_ledger_sha256=point_sha, native_status_ledger=statuses,
-                     native_status_ledger_sha256=statuses_sha,
+                     point_ledger_sha256=point_sha,
+                     native_status_ledger=None if omit_native else statuses,
+                     native_status_ledger_sha256=None if omit_native else statuses_sha,
                      projection_count_ledger=None if omit_brackets else brackets,
                      projection_count_ledger_sha256=None if omit_brackets else
                      "c" * 64 if wrong_pin else brackets_sha)
@@ -142,6 +151,36 @@ class ProjectionCountBrackets(unittest.TestCase):
                 self.assertEqual(result["projection_count_bracket_conflicts"], [])
                 self.assertEqual(result["uncovered_required_ranges"],
                                  {"raw": [[0 if "native_binding" in options else 4, 8]]})
+
+    def test_qualified_sparse_capture_contradicts_upper_even_without_native_or_projection(self):
+        for mask in range(16):
+            for upper in range(6):
+                for ordered in (False, True):
+                    with self.subTest(mask=mask, upper=upper, ordered=ordered):
+                        got = self.run_case(upper=upper, capture_mask=mask,
+                                            ordered=ordered, omit_native=True)
+                        n = sum(1 for i in range(4) if mask & (1<<i))
+                        depth = max([i+1 for i in range(4) if mask & (1<<i)]+[0]) if ordered else n
+                        self.assertEqual(got["projection_upper_vs_captured_extent_conflicts"],
+                            [["tail", upper, n, depth]] if upper < depth else [])
+                        self.assertEqual(got["projection_count_bracket_conflicts"], [])
+                        self.assertEqual(got["verified_clipping"], [])
+                        self.assertEqual(got["missing_responses"], ["tail"])
+
+    def test_capture_upper_comparison_needs_qualified_capture_and_qualified_upper(self):
+        for options in (
+            {"capture_change": {"attempt_id": "retry"}},
+            {"capture_change": {"axis_source_sha256": "c"*64}},
+            {"capture_change": {"call_row_ordinal": 0}},
+            {"bracket_change": {"attempt_id": "retry"}},
+            {"bracket_binding": {"frozen_plan_sha256": "c"*64}},
+        ):
+            with self.subTest(options=options):
+                got = self.run_case(upper=1, capture_mask=8, ordered=True,
+                                    omit_native=True, **options)
+                self.assertEqual(got["projection_upper_vs_captured_extent_conflicts"], [])
+        got = self.run_case(lower=1, capture_mask=8, ordered=True, omit_native=True)
+        self.assertEqual(got["projection_upper_vs_captured_extent_conflicts"], [])
 
     def test_malformed_brackets_fail_closed(self):
         for options in (

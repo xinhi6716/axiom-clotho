@@ -124,7 +124,10 @@ the same context and plan bindings, with a bounds array containing call_id,
 axis_id, attempt_id and any required axis_source_sha256. Null is not a bound:
 omit an unasserted side. A qualified bracket may contradict a qualified
 successful exact native count for that invocation; a non-conflict asserts
-neither equality nor delivery. It never replaces the response, captures,
+neither equality nor delivery. A qualified upper bracket may also contradict
+the count or ordinal extent of separately qualified sparse point captures
+without relying on native status or a complete response. Neither source
+can fill delivery gaps. The bracket never replaces the response, captures,
 status, or availability ledgers and need not enumerate every call. Bounds
 are declared evidence, not assumptions about truncation or hardware.
 A plan with require_axis_source_binding=true additionally freezes a distinct
@@ -781,6 +784,21 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 and independent_tokens[role].get(call) == {token}
                 and independent_use[role][token] == 1)
     incompatible_native = set()
+    if has_brackets:
+        capture_conflicts = []
+        details["projection_upper_vs_captured_extent_conflicts"] = capture_conflicts
+        if has_points and not details.get("missing_required_point_manifest"):
+            for call in sorted(qualified_brackets):
+                _, _, upper = brackets[call]
+                if (upper is None or call in inconsistent_capture or
+                        not frozen_attempt_qualified(call, "point")):
+                    continue
+                captured = len(points.get(call, {}))
+                extent = (1 + max((i for i, _, _ in ordinals.get(call, ())), default=-1)
+                          if "require_point_ordinals" in declared else captured)
+                if upper < max(captured, extent):
+                    capture_conflicts.append([call, upper, captured, extent])
+                    incompatible_native.add(call)
     if ledger is not None:
         for call in sorted(requests.keys() & ledger.keys()):
             axis, begin, requested, expected = requests[call]
