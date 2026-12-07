@@ -138,6 +138,35 @@ class PortableRidgeSupportTests(unittest.TestCase):
                 audit(*docs, train_sha256=pin(docs[2]),
                       owner_map={"device_to_physical_owner": new})
 
+    def test_owner_exclusion_does_not_imply_held_process_group(self):
+        from itertools import product
+        docs = data()
+        owners = dict(A="a", B="a", C="c", D="d", J="j", R="j", Z="z")
+        for labels in product(("X", "Y", "Z"), repeat=5):
+            groups = dict(zip(("a", "c", "d", "j", "z"), labels, strict=True))
+            crosswalk = {"device_to_physical_owner": owners,
+                         "physical_owner_to_process_group": groups}
+            fit, held = set(labels[:3]), set(labels[3:])
+            if fit & held:
+                with self.assertRaisesRegex(ValueError, "process group overlap"):
+                    audit(*docs, train_sha256=pin(docs[2]), owner_map=crosswalk)
+            else:
+                got = audit(*docs, train_sha256=pin(docs[2]), owner_map=crosswalk)
+                self.assertEqual(got["physical_owner_partition"]["process_group_partition"],
+                    {"status": "DISJOINT_DECLARED_PROCESS_GROUPS",
+                     "training_groups": len(fit), "query_groups": len(held)})
+
+    def test_held_process_group_declaration_requires_all_owners_including_masked_rows(self):
+        docs = data()
+        owners = {k:k for k in "ABCDJRZ"}
+        full = {k:k for k in owners}
+        for groups in (None, dict(full, extra="other"), dict(full, D=[]),
+                       {k:v for k,v in full.items() if k != "D"}, dict(full, J="D")):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                audit(*docs, train_sha256=pin(docs[2]), owner_map={
+                    "device_to_physical_owner": owners,
+                    "physical_owner_to_process_group": groups})
+
     def test_cli_pins_owner_crosswalk_and_rejects_foreign_alias(self):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:

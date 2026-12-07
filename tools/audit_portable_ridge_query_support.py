@@ -7,6 +7,8 @@ physical lineage, prediction accuracy, or a verification of training itself.
 Optionally pin a separate complete device-to-physical-owner crosswalk. This
 rejects aliases of the same physical device appearing on opposite sides;
 validated declarations are not independent authentication of device identity.
+An optional complete owner-to-process-group declaration separately enforces a
+held-process split. A held device alone does not establish a held process.
 """
 import argparse
 import json
@@ -27,7 +29,9 @@ MAX_WORK = 250_000
 
 
 def physical_owner_partition(doc, training_ids, query_ids):
-    fields(doc, {"device_to_physical_owner"})
+    has_groups = isinstance(doc, dict) and "physical_owner_to_process_group" in doc
+    fields(doc, {"device_to_physical_owner", "physical_owner_to_process_group"}
+           if has_groups else {"device_to_physical_owner"})
     owners = doc["device_to_physical_owner"]
     fields(owners, training_ids | query_ids)
     if any(not match(owner, IDENT) for owner in owners.values()):
@@ -36,8 +40,22 @@ def physical_owner_partition(doc, training_ids, query_ids):
     query_owners = {owners[k] for k in query_ids}
     if train_owners & query_owners:
         raise ValueError("training and query physical owner overlap")
-    return {"status": "DISJOINT_DECLARED_PHYSICAL_OWNERS",
-            "training_owners": len(train_owners), "query_owners": len(query_owners)}
+    result = {"status": "DISJOINT_DECLARED_PHYSICAL_OWNERS",
+              "training_owners": len(train_owners), "query_owners": len(query_owners)}
+    if has_groups:
+        groups = doc["physical_owner_to_process_group"]
+        fields(groups, train_owners | query_owners)
+        if any(not match(group, IDENT) for group in groups.values()):
+            raise ValueError("invalid process group identifier")
+        train_groups = {groups[k] for k in train_owners}
+        query_groups = {groups[k] for k in query_owners}
+        if train_groups & query_groups:
+            raise ValueError("training and query process group overlap")
+        result["process_group_partition"] = {
+            "status": "DISJOINT_DECLARED_PROCESS_GROUPS",
+            "training_groups": len(train_groups), "query_groups": len(query_groups),
+        }
+    return result
 
 
 def audit(artifact, report, train, queries, *, train_sha256, owner_map=None):
