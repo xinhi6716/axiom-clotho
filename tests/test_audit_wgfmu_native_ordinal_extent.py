@@ -398,7 +398,7 @@ class TestNativeOrdinalExtent(unittest.TestCase):
         def response(rows, mode):
             return rows + [{"call_id": "tail", "axis_id": "raw",
                             "attempt_id": "stale" if mode == "retry" else "t",
-                            "first_returned_index": 4, "returned_rows": 3,
+                            "first_returned_index": 4, "returned_rows": 4 if mode == "matching" else 3,
                             "status": "RETRIEVED"}]
 
         for frozen in (False, True):
@@ -435,7 +435,8 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         proves = frozen and projection != "matching" and fault == "none"
                         self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
                                          [["tail", 4, 1]] if proves else [])
-                        self.assertEqual(report["native_return_count_mismatches"], [["tail", 3, 1]])
+                        self.assertEqual(report["native_return_count_mismatches"],
+                                         [["tail", 4 if projection == "matching" else 3, 1]])
                         self.assertFalse(report["verified_clipping"])
                         self.assertEqual(report["status"], "HOLD")
                         self.assertEqual(report["uncovered_required_ranges"]["raw"][-1][-1], 8)
@@ -481,3 +482,31 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                             self.assertEqual(report["missing_responses"], ["tail"])
                             self.assertEqual(report["verified_clipping"], [])
                             self.assertEqual(report["status"], "HOLD")
+
+    def test_frozen_capture_lower_bound_survives_shape_invalid_projection(self):
+        for frozen in (False, True):
+            for shape in ("matching", "wrong-start", "short", "wrong-axis", "failed"):
+                for bad_capture in (False, True):
+                    with self.subTest(frozen=frozen, shape=shape, bad_capture=bad_capture):
+                        def projected(rows):
+                            row = dict(call_id="tail", axis_id="raw", attempt_id="t",
+                                       first_returned_index=4, returned_rows=4, status="RETRIEVED")
+                            row.update({
+                                "wrong-start": {"first_returned_index": 3},
+                                "short": {"returned_rows": 1},
+                                "wrong-axis": {"axis_id": "not-raw"},
+                                "failed": {"first_returned_index": None, "returned_rows": 0,
+                                           "status": "FAILED"},
+                            }.get(shape, {}))
+                            return rows + [row]
+                        report = self.run_case(
+                            8, 1, alter_plan=self.freeze_attempts if frozen else lambda p: p,
+                            alter_responses=projected,
+                            alter_capture=lambda p: {**p, "native_index": 8} if bad_capture else p,
+                        )
+                        proves = frozen and not bad_capture and shape in (
+                            "wrong-start", "short", "wrong-axis")
+                        self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
+                                         [["tail", 4, 1]] if proves else [])
+                        self.assertFalse(report["verified_clipping"])
+                        self.assertEqual(report["status"], "HOLD")

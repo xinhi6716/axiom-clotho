@@ -767,13 +767,17 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 return_count_upper_bound_conflicts.append([call, expected, native_count])
             # A separately frozen attempt can pair independently clean
             # capture with native evidence even when the projected ledger
-            # refers to another attempt or an unqualified source/context.
+            # refers to another attempt, an unqualified source/context, or
+            # violates the frozen retrieval axis or returned span.
             # Never use projection-derived point gaps to reject that capture
             # and never use this fallback in place of a qualified projection.
             if expected_attempts:
+                projection_usable = (
+                    response is not None and frozen_attempt_qualified(call, "responses")
+                    and response[0] == axis
+                    and (response[3] != "RETRIEVED" or response[1:3] == (begin, expected)))
                 lower_qualified = (
-                    native_identity_qualified and has_points
-                    and (response is None or not frozen_attempt_qualified(call, "responses"))
+                    native_identity_qualified and has_points and not projection_usable
                     and frozen_attempt_qualified(call, "point")
                     and call not in inconsistent_capture)
             else:
