@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.bound_lotwise_late_contrast import audit
 
@@ -117,11 +118,36 @@ class LotwiseContrastTest(unittest.TestCase):
             expected_ids = [(f"cell-{i}-{j}", arm)
                             for i, lot in enumerate(rows) for j, cell in enumerate(lot)
                             for arm, value in zip(("A","B"), cell) if value is None]
+            tie = r["equal_lot_zero_attainability"]
+            if any(w[0] == 0 for w in truth):
+                self.assertEqual(tie["status"], "ATTAINABLE")
+                self.assertEqual([(w["cell_id"],w["arm"]) for w in tie["witness"]], expected_ids)
+                self.assertEqual(literal(rows,[w["value"] for w in tie["witness"]])[0],0)
+            else:
+                self.assertEqual(tie, {"status":"UNATTAINABLE","witness":None})
             for key, fn, idx in (("lower",min,0),("upper",max,1)):
                 witness = r["endpoint_witnesses"][key]
                 self.assertEqual([(w["cell_id"],w["arm"]) for w in witness],expected_ids)
                 got = literal(rows,[w["value"] for w in witness])
                 self.assertEqual(got,tuple(Fraction(b[idx]) for b in metrics))
+
+    def test_interval_crosses_zero_but_discrete_tie_impossible(self):
+        r = audit(receipt([(1,0),(1,1)], [(0,1),(0,1),(None,0)]))
+        self.assertEqual(r["equal_lot"], {"bounds":["-1/12","1/12"], "direction":None})
+        self.assertEqual(r["equal_lot_zero_attainability"],
+                         {"status":"UNATTAINABLE", "witness":None})
+
+    def test_work_cap_is_unassessed_not_unattainable(self):
+        rows = ([(None,None)], [(None,0),(None,1)])
+        with patch("tools.bound_lotwise_late_contrast.MAX_ZERO_WORK", 0):
+            r = audit(receipt(*rows))
+            self.assertEqual(r["equal_lot_zero_attainability"],
+                             {"status":"UNASSESSED_WORK_LIMIT", "witness":None})
+            self.assertEqual(r["equal_lot"], {"bounds":["-3/4","3/4"], "direction":None})
+            endpoint = audit(receipt([(None,0)]))
+            self.assertEqual(endpoint["equal_lot_zero_attainability"],
+                             {"status":"ATTAINABLE",
+                              "witness":[{"cell_id":"cell-0-0","arm":"A","value":0}]})
 
     def test_cli_duplicate_key_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

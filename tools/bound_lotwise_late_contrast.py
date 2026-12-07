@@ -8,12 +8,16 @@ allows all binary completions. Keep every enrolled cell, weight lots equally
 in the main average, and report all-lot strict direction separately. Neither
 an unweighted finite roster nor independent logical completion implies
 independent sampling or generalization to new lots. Receipt assertions
-declare provenance; they cannot independently authenticate it.
+declare provenance; they cannot independently authenticate it. The discrete
+equal-lot tie diagnostic is separate from direction: when zero is unattainable
+but both signs are possible, no strict direction is supported. Large discrete
+searches can be unassessed without changing the existing exact bounds.
 """
 
 import argparse
 from fractions import Fraction
 import json
+from math import lcm
 from pathlib import Path
 
 try:
@@ -25,6 +29,7 @@ except ImportError:
 MAX_BYTES = 1_000_000
 MAX_LOTS = 128
 MAX_CELLS = 4096
+MAX_ZERO_WORK = 200_000
 
 
 def _id(raw):
@@ -54,6 +59,54 @@ def _bounds(lo, hi):
     return [str(lo), str(hi)]
 
 
+def _zero_attainability(lots, lower, upper, lower_witness, upper_witness):
+    """Find a discrete tie without treating an extremal interval as filled."""
+    if not lower <= 0 <= upper:
+        return dict(status="UNATTAINABLE", witness=None)
+    if lower == 0 or upper == 0:
+        witness = lower_witness if lower == 0 else upper_witness
+        return dict(status="ATTAINABLE", witness=witness)
+
+    # Raising one missing A from 0 to 1 or lowering a missing B from
+    # 1 to 0 increments the lower lot numerator by exactly one. Thus
+    # each lot may add any integer from 0 through its missing count.
+    scale = lcm(*(size for size, _ in lots))
+    target = int(-lower * len(lots) * scale)
+    active = [(scale // size, count) for size, count in lots if count]
+    remaining = sum(step * count for step, count in active)
+    states = {0: (None, 0)}
+    layers = []
+    work = 0
+    for step, count in active:
+        remaining -= step * count
+        next_states = {}
+        for total in states:
+            low = max(0, (target - remaining - total + step - 1) // step)
+            high = min(count, (target - total) // step)
+            work += 1 + max(0, high - low + 1)
+            if work > MAX_ZERO_WORK:
+                return dict(status="UNASSESSED_WORK_LIMIT", witness=None)
+            for delta in range(low, high + 1):
+                next_states.setdefault(total + delta * step, (total, delta))
+        if not next_states:
+            return dict(status="UNATTAINABLE", witness=None)
+        layers.append(next_states)
+        states = next_states
+
+    deltas, total = [], target
+    for layer in reversed(layers):
+        total, delta = layer[total]
+        deltas.append(delta)
+    deltas.reverse()
+
+    witness, pos = [], 0
+    for (_, count), delta in zip((lot for lot in lots if lot[1]), deltas, strict=True):
+        witness.extend(upper_witness[pos:pos+delta])
+        witness.extend(lower_witness[pos+delta:pos+count])
+        pos += count
+    return dict(status="ATTAINABLE", witness=witness)
+
+
 def audit(data):
     _fields(data, ("roster_id", "endpoint_scope_id", "a_condition_id",
                    "b_condition_id", "frozen_disjoint_exhaustive_lots",
@@ -71,7 +124,7 @@ def audit(data):
         raise ValueError("invalid number of enrolled lots")
     lot_ids, cell_ids = set(), set()
     summaries, lower_witness, upper_witness = [], [], []
-    intervals = []
+    intervals, lot_sizes_and_missing = [], []
     low_total = high_total = 0
     for lot in lots:
         _fields(lot, ("lot_id", "cells"))
@@ -102,6 +155,7 @@ def audit(data):
                     upper_witness.append(dict(cell_id=cid, arm=arm, value=high))
         lo, hi = Fraction(lo_sum, len(cells)), Fraction(hi_sum, len(cells))
         intervals.append((lo, hi))
+        lot_sizes_and_missing.append((len(cells), missing))
         summaries.append(dict(lot_id=lid, enrolled_cells=len(cells),
                               missing_primary_outcomes=missing, bounds=_bounds(lo, hi),
                               direction=_direction(lo, hi)))
@@ -120,6 +174,8 @@ def audit(data):
         **scopes, enrolled_cells=n, lot_results=summaries,
         equal_lot=dict(bounds=_bounds(equal_lo, equal_hi),
                        direction=_direction(equal_lo, equal_hi)),
+        equal_lot_zero_attainability=_zero_attainability(
+            lot_sizes_and_missing, equal_lo, equal_hi, lower_witness, upper_witness),
         pooled_cell=dict(bounds=_bounds(pooled_lo, pooled_hi),
                          direction=_direction(pooled_lo, pooled_hi)),
         all_lots=dict(strict_direction=uniform,
