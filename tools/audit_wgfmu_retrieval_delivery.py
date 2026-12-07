@@ -130,6 +130,9 @@ without relying on native status or a complete response. A qualified lower
 bracket cannot exceed the actual invoked request's row capacity, even if
 the exact native count was not independently preserved. This checks only
 arguments from the bound invocation, not availability or native success.
+When separately qualified observed axis availability clips that invocation,
+the tighter capacity can also contradict a lower bracket, without inferring
+a successful invocation or exact return count.
 Neither source can fill delivery gaps. The bracket never replaces the response, captures,
 status, or availability ledgers and need not enumerate every call. Bounds
 are declared evidence, not assumptions about truncation or hardware.
@@ -788,9 +791,10 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                 and independent_use[role][token] == 1)
     incompatible_native = set()
     if has_brackets:
-        capture_conflicts, invocation_bracket_conflicts = [], []
+        capture_conflicts, invocation_bracket_conflicts, clipped_bracket_conflicts = [], [], []
         details["projection_upper_vs_captured_extent_conflicts"] = capture_conflicts
         details["projection_lower_vs_invocation_ceiling_conflicts"] = invocation_bracket_conflicts
+        details["projection_lower_vs_observed_clipped_ceiling_conflicts"] = clipped_bracket_conflicts
         if has_points and not details.get("missing_required_point_manifest"):
             for call in sorted(qualified_brackets):
                 _, _, upper = brackets[call]
@@ -840,18 +844,23 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     and native_tokens.get(call) == {expected_token}
                     and native_token_use[expected_token] == 1)
                 native_identity_qualified = native_shape_qualified and native_invocation_qualified
+                availability_qualified = (axis in admissible_axes
+                                          and "axis_availability" not in binding_mismatches)
                 if native_invocation_qualified and call in qualified_brackets:
                     _, lower, upper = brackets[call]
                     if lower is not None and lower > invocation[1]:
                         invocation_bracket_conflicts.append([call, lower, invocation[1]])
                         incompatible_native.add(call)
+                    if needs_availability and availability_qualified and lower is not None:
+                        capacity = min(invocation[1], max(0, availability[axis] - invocation[0]))
+                        if capacity < invocation[1] and lower > capacity:
+                            clipped_bracket_conflicts.append([call, lower, capacity])
+                            incompatible_native.add(call)
                     if native_identity_qualified and (
                             (lower is not None and native_count < lower) or
                             (upper is not None and native_count > upper)):
                         bracket_conflicts.append([call, lower, upper, native_count])
                         incompatible_native.add(call)
-                availability_qualified = (axis in admissible_axes
-                                          and "axis_availability" not in binding_mismatches)
                 native_ceiling_qualified = native_identity_qualified and availability_qualified
                 if (needs_availability and not availability_qualified
                         and native_identity_qualified and native_count > requested):

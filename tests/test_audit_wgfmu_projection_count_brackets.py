@@ -17,7 +17,9 @@ class ProjectionCountBrackets(unittest.TestCase):
                  native_binding=None, mutate_bounds=None, legacy=False,
                  omit_brackets=False, wrong_pin=False, capture_mask=None,
                  ordered=False, capture_change=None, omit_native=False,
-                 omit_invocation=False, require_availability=False, native_head_change=None):
+                 omit_invocation=False, require_availability=False, native_head_change=None,
+                 observed_availability=None, availability_change=None, availability_binding=None,
+                 bracket_head=False):
         plan = {
             "acquisition_context_sha256": "a" * 64,
             "require_call_evidence": True,
@@ -76,7 +78,7 @@ class ProjectionCountBrackets(unittest.TestCase):
                       for i in range(4) if mask & (1<<i))
         rows, rows_sha = frozen({**binding, "responses": projection})
         point, point_sha = frozen({**binding, "rows": points})
-        bracket = dict(tail)
+        bracket = dict(head if bracket_head else tail)
         if lower is not None:
             bracket["min_returned_rows"] = lower
         if upper is not None:
@@ -84,10 +86,17 @@ class ProjectionCountBrackets(unittest.TestCase):
         bracket.update(bracket_change or {})
         brackets, brackets_sha = frozen({**binding, **(bracket_binding or {}),
             "bounds": mutate_bounds(bracket) if mutate_bounds else [bracket]})
+        axis_receipt = axis_pin = None
+        if observed_availability is not None:
+            axis_receipt, axis_pin = frozen({**binding, **(availability_binding or {}),
+                "axes": [{**common, "available_length": observed_availability,
+                          **(availability_change or {})}]})
         return audit(p, p_sha, rows, rows_sha, point_ledger=point,
                      point_ledger_sha256=point_sha,
                      native_status_ledger=None if omit_native else statuses,
                      native_status_ledger_sha256=None if omit_native else statuses_sha,
+                     axis_availability_ledger=axis_receipt,
+                     axis_availability_ledger_sha256=axis_pin,
                      projection_count_ledger=None if omit_brackets else brackets,
                      projection_count_ledger_sha256=None if omit_brackets else
                      "c" * 64 if wrong_pin else brackets_sha)
@@ -228,6 +237,46 @@ class ProjectionCountBrackets(unittest.TestCase):
                 self.assertEqual(result[key], [])
         result = self.run_case(upper=10, count=None)
         self.assertEqual(result[key], [])
+        self.assertNotIn(key, self.run_case(omit_brackets=True))
+
+    def test_observed_clipped_ceiling_is_stricter_without_an_exact_count(self):
+        clipped = "projection_lower_vs_observed_clipped_ceiling_conflicts"
+        requested = "projection_lower_vs_invocation_ceiling_conflicts"
+        for lower in range(11):
+            for observed in (None, 7, 8, 9):
+                for outcome in ("OK", "RANGE_CLIPPED", "ERROR", "OTHER_WARNING"):
+                    with self.subTest(lower=lower, observed=observed, outcome=outcome):
+                        got = self.run_case(lower, count=None, require_availability=True,
+                                            observed_availability=observed,
+                                            native_change={"outcome": outcome})
+                        self.assertEqual(got[clipped],
+                                        [["tail", lower, 4]] if observed == 8 and lower > 4 else [])
+                        self.assertEqual(got[requested], [["tail", lower, 8]] if lower > 8 else [])
+                        self.assertEqual(got["projection_count_bracket_conflicts"], [])
+                        self.assertEqual(got["verified_clipping"], [])
+                        self.assertEqual(got["missing_responses"], ["tail"])
+
+    def test_clipped_ceiling_requires_qualified_sources_and_actual_clipping(self):
+        key = "projection_lower_vs_observed_clipped_ceiling_conflicts"
+        cases = [
+            {"availability_change": {"axis_source_sha256": "c" * 64}},
+            {"availability_change": {"axis_id": "other"}},
+            {"availability_binding": {"frozen_plan_sha256": "c" * 64}},
+            {"availability_binding": {"acquisition_context_sha256": "c" * 64}},
+            {"omit_invocation": True},
+            {"native_change": {"attempt_id": "retry"}},
+            {"native_change": {"axis_source_sha256": "c" * 64}},
+            {"bracket_change": {"attempt_id": "retry"}},
+            {"bracket_head": True},
+        ]
+        for settings in cases:
+            with self.subTest(settings=settings):
+                got = self.run_case(lower=5, count=None, require_availability=True,
+                                    observed_availability=8, **settings)
+                self.assertEqual(got[key], [])
+        got = self.run_case(upper=5, count=None, require_availability=True,
+                            observed_availability=8)
+        self.assertEqual(got[key], [])
         self.assertNotIn(key, self.run_case(omit_brackets=True))
 
     def test_malformed_brackets_fail_closed(self):
