@@ -50,7 +50,8 @@ class ShardReplayTests(unittest.TestCase):
         return json.loads(out)
 
     def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
-             require_order=False, require_spelling=False, require_compiler_bytes=False):
+             require_order=False, require_spelling=False, require_compiler_bytes=False,
+             require_compiler_replayable=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -67,6 +68,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.append("--require-source-feature-spelling")
         if require_compiler_bytes:
             cmd.append("--require-compiler-query-bytes")
+        if require_compiler_replayable:
+            cmd.append("--require-compiler-replayable")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -140,6 +143,48 @@ class ShardReplayTests(unittest.TestCase):
         strict = self.call(**options, require_compiler_bytes=True)
         self.assertEqual((strict.returncode, strict.stdout), (2, ""))
         self.assertIn("predictor row or work limit", strict.stderr)
+
+    def test_full_compiler_replayability_distinguishes_unreported_arithmetic_failure(self):
+        self.artifact["features"][0]["scale"] = "1"
+        self.artifact["weights"][0] = {"intercept": "0", "coefficients": [str(2**2047)]}
+        self.a_path, self.a_pin = self.save("full-preflight-artifact", self.artifact)
+        source = self.path / "preflight.csv"
+        query = self.path / "preflight.json"
+        self.plan["artifact_sha256"] = self.a_pin
+        self.plan["shards"] = self.plan["shards"][:1]
+        for bad in (False, True):
+            with self.subTest(bad=bad):
+                raw = b"device_id,x\nA,1\n01," + (b"2" if bad else b"1") + b"\n"
+                source.write_bytes(raw)
+                source_pin = hashlib.sha256(raw).hexdigest()
+                argv = [sys.executable, "-m", "tools.prepare_portable_ridge_queries",
+                        self.a_path, str(source), "--expected-artifact-sha256", self.a_pin,
+                        "--expected-csv-sha256", source_pin]
+                compiled = subprocess.check_output(argv)
+                compiler_preflight = subprocess.run(
+                    [*argv, "--require-replayable"], capture_output=True, check=False)
+                self.assertEqual(compiler_preflight.returncode, 2 if bad else 0)
+                query.write_bytes(compiled)
+                query_pin = hashlib.sha256(compiled).hexdigest()
+                self.plan["shards"][0]["queries_sha256"] = query_pin
+                self.roster_path, self.roster_pin = self.save("full-preflight-roster", self.plan)
+                options = {"queries": [(str(query), query_pin)],
+                           "sources": [(query_pin, str(source), source_pin)]}
+                byte_only = self.call(**options, require_compiler_bytes=True)
+                self.assertEqual(byte_only.returncode, 1, byte_only.stderr)
+                exact = self.call(**options, require_compiler_replayable=True)
+                if bad:
+                    self.assertEqual(exact.returncode, 2, exact.stderr)
+                    self.assertIn("arithmetic budget", exact.stderr)
+                    self.assertEqual(exact.stdout, "")
+                else:
+                    self.assertEqual(exact.returncode, 1, exact.stderr)
+                    self.assertEqual(exact.stdout, byte_only.stdout)
+                    self.assertEqual(json.loads(exact.stdout)["received_devices"], 0)
+
+        missing = self.call(require_compiler_replayable=True)
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("requires --source-csv", missing.stderr)
 
     def test_source_layout_replays_compiler_bom_and_custom_identity_only_when_declared(self):
         first = b"\xef\xbb\xbfx,chip\r\n0.75,01\r\n0.5,A\r\n"
