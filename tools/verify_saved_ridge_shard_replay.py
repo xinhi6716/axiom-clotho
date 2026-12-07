@@ -24,7 +24,11 @@ With --require-compiler-replayable, additionally check the compiler's
 optional full-shard arithmetic and output byte budget, including missing
 rows. Use --require-complete-merged-receipt to additionally check whether
 the downstream receipt for the entire frozen cohort would fit. Individually
-replayable shards may not fit together. Neither check counts delivery.
+replayable shards may not fit together. With --require-any-merged-receipt,
+also bound every possible partial receipt: missing owner IDs can consume
+more bytes than their numerical curves. This conservative bound ignores only
+optional decimal-width savings, never counts delivery, and can withhold a
+cohort within four bytes of the cap.
 Byte verification alone covers compiler input limits and representation, not prediction
 arithmetic for undelivered rows.
 Source validation is bounded by
@@ -161,10 +165,25 @@ def complete_receipt_scaffold_bytes(plan, artifact):
     return len(serialize_receipt(scaffold))
 
 
+def shard_partial_growth(curves):
+    """Largest possible shard growth versus full delivery, ignoring header widths."""
+    # In a missing row the status grows by 9 bytes and the curve becomes
+    # four-byte null. Its ASCII identifier is also added to the shard's
+    # missing list (two quotes plus one comma except the first).
+    drops = sorted((len(device_id) + 16 - size for device_id, size in curves),
+                   reverse=True)
+    best, running = 0, 0
+    for k, delta in enumerate(drops, 1):
+        running += delta
+        # Emptying a shard also replaces the 66-byte quoted report pin with null.
+        best = max(best, running - 1 - (62 if k == len(drops) else 0))
+    return best
+
+
 def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
                          require_source_record_order=False, require_source_feature_spelling=False,
                          require_compiler_query_bytes=False, require_compiler_replayable=False,
-                         require_complete_merged_receipt=False):
+                         require_complete_merged_receipt=False, require_any_merged_receipt=False):
     """Validate every declared exact owner/vector against separately pinned CSV bytes."""
     shards, _ = read_roster(plan)
     by_query = {}
@@ -175,11 +194,13 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
     if by_query.keys() != shards.keys():
         raise ValueError("source verification requires a CSV for every frozen query shard")
 
-    full_preflight = require_compiler_replayable or require_complete_merged_receipt
+    size_preflight = require_complete_merged_receipt or require_any_merged_receipt
+    full_preflight = require_compiler_replayable or size_preflight
     if full_preflight:
         verify_aggregate_replay_budget(plan, artifact)
     merged_bytes = (complete_receipt_scaffold_bytes(plan, artifact)
-                    if require_complete_merged_receipt else None)
+                    if size_preflight else None)
+    partial_growth = 0
     names, _, _ = read_artifact(artifact)
     layouts = {}
     for pin, identity, encoding in source_layouts:
@@ -235,7 +256,7 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
                 raise ValueError("query owner/feature assignment differs from pinned source CSV")
 
     def checked():
-        nonlocal merged_bytes
+        nonlocal merged_bytes, partial_growth
         for pin, doc in queries:
             if pin not in by_query:
                 raise ValueError("unexpected frozen query shard for source verification")
@@ -265,14 +286,23 @@ def verify_query_sources(plan, artifact, queries, sources, *, source_layouts=(),
                     # Only the curve arrays vary from the scaffold. Their
                     # compact ASCII lengths are additive irrespective of
                     # owner order. Keep at most one shard's values in memory.
+                    lengths = []
                     for row in prediction["curves"]:
-                        merged_bytes += len(json.dumps(row["curve"], separators=(",", ":"),
-                                                       ensure_ascii=True))-2
+                        size = len(json.dumps(row["curve"], separators=(",", ":"), ensure_ascii=True))
+                        merged_bytes += size-2
                         if merged_bytes > MAX_BYTES:
                             raise ValueError("complete merged replay receipt exceeds downstream pinned byte limit")
+                        if require_any_merged_receipt:
+                            lengths.append((row["device_id"], size))
+                    if require_any_merged_receipt:
+                        partial_growth += shard_partial_growth(lengths)
                 del prediction
 
-    return verify_query_roster(plan, artifact, checked())
+    verify_query_roster(plan, artifact, checked())
+    # HOLD saves four bytes relative to COMPLETE. The two decimal header
+    # counts can only shrink (up to 3 + 1 bytes under the roster caps).
+    if require_any_merged_receipt and merged_bytes + max(0, partial_growth - 4) > MAX_BYTES:
+        raise ValueError("cannot certify every partial merged replay receipt within pinned byte limit")
 
 
 def verify_eligible_roster(plan, eligible):
@@ -319,6 +349,9 @@ def main(argv=None):
     parser.add_argument("--require-complete-merged-receipt", action="store_true",
                         help="Require full compiler replayability and check the exact downstream "
                              "byte budget for the entire frozen cohort without counting delivery.")
+    parser.add_argument("--require-any-merged-receipt", action="store_true",
+                        help="Require full compiler replayability and conservatively bound "
+                             "complete and partial merged receipt sizes without counting delivery.")
     parser.add_argument("--eligible-roster", nargs=2,
                         metavar=("ROSTER", "SHA256"),
                         help="Compare the complete frozen denominator with an independently pinned cohort.")
@@ -348,6 +381,8 @@ def main(argv=None):
             raise ValueError("compiler replayability verification requires --source-csv")
         if a.require_complete_merged_receipt and not a.source_csv:
             raise ValueError("complete merged receipt preflight requires --source-csv")
+        if a.require_any_merged_receipt and not a.source_csv:
+            raise ValueError("complete and partial receipt preflight requires --source-csv")
         query_inputs = ((pin, pinned(Path(path), pin)) for path, pin in a.query)
         if a.source_csv:
             if not a.query:
@@ -358,7 +393,8 @@ def main(argv=None):
                                  require_source_feature_spelling=a.require_source_feature_spelling,
                                  require_compiler_query_bytes=a.require_compiler_query_bytes,
                                  require_compiler_replayable=a.require_compiler_replayable,
-                                 require_complete_merged_receipt=a.require_complete_merged_receipt)
+                                 require_complete_merged_receipt=a.require_complete_merged_receipt,
+                                 require_any_merged_receipt=a.require_any_merged_receipt)
         elif a.query:
             verify_query_roster(plan, artifact, query_inputs)
 

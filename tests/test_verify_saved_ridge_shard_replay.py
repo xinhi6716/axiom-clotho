@@ -1,4 +1,5 @@
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -51,7 +52,8 @@ class ShardReplayTests(unittest.TestCase):
 
     def call(self, *shards, queries=(), sources=(), eligible=None, layouts=(),
              require_order=False, require_spelling=False, require_compiler_bytes=False,
-             require_compiler_replayable=False, require_complete_merge=False):
+             require_compiler_replayable=False, require_complete_merge=False,
+             require_any_merge=False):
         cmd = [sys.executable, "-m", "tools.verify_saved_ridge_shard_replay", self.roster_path,
                self.a_path, "--expected-roster-sha256", self.roster_pin]
         for sh in shards:
@@ -72,6 +74,8 @@ class ShardReplayTests(unittest.TestCase):
             cmd.append("--require-compiler-replayable")
         if require_complete_merge:
             cmd.append("--require-complete-merged-receipt")
+        if require_any_merge:
+            cmd.append("--require-any-merged-receipt")
         if eligible is not None:
             cmd.extend(("--eligible-roster", *eligible))
         return subprocess.run(cmd, text=True, capture_output=True, check=False)
@@ -212,6 +216,61 @@ class ShardReplayTests(unittest.TestCase):
         joint = self.call(**opts, require_complete_merge=True)
         self.assertEqual((joint.returncode, joint.stdout), (2, ""))
         self.assertIn("complete merged replay receipt exceeds", joint.stderr)
+
+    def test_partial_merge_size_can_exceed_complete_even_with_exact_predictions(self):
+        docs, sources, queries, inputs = [], [], [], []
+        self.plan["shards"] = []
+        for i, ids in enumerate((["retained-A", "x"*80, "z"*80], ["retained-B", "y"*80])):
+            raw = ("device_id,x\n"+"".join(f"{x},{j}\n" for j,x in enumerate(ids))).encode()
+            q = compile_queries(self.artifact, raw)
+            content = replay.serialize_receipt(q)
+            pin = hashlib.sha256(content).hexdigest()
+            path = self.path / f"partial-merge{i}.json"
+            path.write_bytes(content)
+            self.plan["shards"].append({"queries_sha256": pin, "device_ids": ids})
+            docs.append((pin, q))
+            queries.append((str(path), pin))
+            sources.append(self.source(pin, f"partial-merge{i}", raw))
+            prediction = replay.predict_saved(self.artifact, q, receipt_pins={
+                "artifact_sha256": self.a_pin, "queries_sha256": pin})
+            inputs.append((pin, q, str(i)*64, prediction))
+        self.roster_path, self.roster_pin = self.save("partial-merge-roster", self.plan)
+
+        def size(received):
+            shown = []
+            for p, q, report_pin, report in inputs:
+                curves = [r for r in report["curves"] if r["device_id"] in received]
+                if curves:
+                    shown.append((p, q, report_pin, dict(report, curves=curves)))
+            receipt = replay.verify(self.plan, self.artifact, shown)
+            receipt["roster_sha256"] = self.roster_pin
+            return len(replay.serialize_receipt(receipt))
+
+        ids = [x for shard in self.plan["shards"] for x in shard["device_ids"]]
+        full_size = size(set(ids))
+        largest = max(size({x for x, delivered in zip(ids, mask, strict=True) if delivered})
+                      for mask in product((False, True), repeat=len(ids)))
+        self.assertGreater(largest, full_size)
+        # Below ten devices and shards, no header digit-width savings occur:
+        # the conservative bound is exact here.
+        for cap in (largest-1, largest):
+            with self.subTest(cap=cap), patch.object(replay, "MAX_BYTES", cap):
+                replay.verify_query_sources(self.plan, self.artifact, docs, sources,
+                                            require_complete_merged_receipt=True)
+                if cap < largest:
+                    with self.assertRaisesRegex(ValueError, "every partial merged replay receipt"):
+                        replay.verify_query_sources(self.plan, self.artifact, docs, sources,
+                                                    require_any_merged_receipt=True)
+                else:
+                    replay.verify_query_sources(self.plan, self.artifact, docs, sources,
+                                                require_any_merged_receipt=True)
+        ordinary = self.call(queries=queries, sources=sources)
+        verified = self.call(queries=queries, sources=sources, require_any_merge=True)
+        self.assertEqual((verified.returncode, verified.stdout), (1, ordinary.stdout), verified.stderr)
+        self.assertEqual(json.loads(verified.stdout)["received_devices"], 0)
+        missing = self.call(require_any_merge=True)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        self.assertIn("requires --source-csv", missing.stderr)
 
     def test_complete_merge_preflight_measures_exact_boundary_without_credit(self):
         docs, sources, queries = [], [], []
