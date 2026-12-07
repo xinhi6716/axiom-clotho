@@ -63,6 +63,11 @@ negative charge on each retained time chord against the recorded polygon
 restricted to the same span. Summed absolute polarity errors can reveal
 redistribution despite identical total positive, negative and net charge.
 It inherits all existing path gates and does not establish analog timing.
+Optional frozen current_dwell_threshold_a reports exact elapsed time strictly
+above a signed current threshold on the recorded and retained time
+polygons over their common endpoint span. A threshold-equal plateau earns
+zero time; isolated crossings contribute no duration. This describes
+reconstructed traces, not true physical dwell or a switching decision.
 Optional frozen report_omitted_current_residual evaluates linear time chords
 only at omitted recorded timestamps. It reports the maximum absolute current
 error and earliest one-based record attaining a nonzero maximum. This is an
@@ -149,6 +154,19 @@ def _add_polarities(total, parts):
 def _polarity_strings(pair):
     return ({name: str(value) for name, value in zip(("positive", "negative"), pair)}
             if pair is not None else None)
+
+
+def _time_above_threshold(rows, threshold):
+    total = Fraction(0)
+    for left, right in zip(rows, rows[1:]):
+        x, y = left[2] - threshold, right[2] - threshold
+        duration = right[0] - left[0]
+        if max(x, y) <= 0:
+            continue
+        if min(x, y) < 0:
+            duration *= max(x, y) / abs(y - x)
+        total = _bounded_linear_area(total + duration)
+    return total
 
 
 def _time_charge(rows):
@@ -309,7 +327,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
           max_observed_voltage_step_v=None, report_omitted_current_residual=False,
           max_omitted_current_residual_a=None, max_omitted_voltage_residual_v=None,
           report_piecewise_linear_absolute_area=False, report_time_charge=False,
-          report_local_time_charge_distortion=False):
+          report_local_time_charge_distortion=False, current_dwell_threshold_a=None):
     """Replay exact decimal arithmetic; byte pin checks are enforced by the CLI."""
     rows = parse_trace(raw)
     if (type(factors) is not list or not 1 <= len(factors) <= MAX_FACTORS
@@ -342,6 +360,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         raise ValueError("expected boolean time-charge policy")
     if type(report_local_time_charge_distortion) is not bool:
         raise ValueError("expected boolean local-time-charge-distortion policy")
+    if current_dwell_threshold_a is not None and (
+            type(current_dwell_threshold_a) is not str
+            or not DECIMAL.fullmatch(current_dwell_threshold_a)):
+        raise ValueError("expected a signed exact decimal current dwell threshold")
+    threshold = (Fraction(current_dwell_threshold_a)
+                 if current_dwell_threshold_a is not None else None)
     anchors = required_path_record_ordinals
     if anchors is not None:
         if (type(anchors) is not list or not 1 <= len(anchors) <= len(rows) - 2
@@ -386,6 +410,8 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
     charge = _time_charge(rows) if report_time_charge and full_supported else None
     time_charge_prefix = (_time_charge_prefix(rows)
                           if report_local_time_charge_distortion and full_supported else None)
+    full_dwell = (_time_above_threshold(rows, threshold)
+                  if threshold is not None and full_supported else None)
     prefix = [Fraction(0)]
     variation_prefix = [Fraction(0)]
     if (report_local_area_distortion or report_local_area_variation) and full_supported:
@@ -403,6 +429,7 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
         linear_abs_deltas, linear_local_sums, linear_local_maxima = [], [], []
         current_residuals, voltage_residuals = [], []
         charge_error_sums, charge_error_maxima = [], []
+        dwell_deltas = []
         anchors_retained = [0] * k
         if anchors is not None:
             for ordinal in anchors:
@@ -463,7 +490,12 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
             thin_polarities = polarity_delta = None
             thin_charge = charge_delta = None
             charge_error_sum = charge_error_max = charge_error_worst = None
+            thin_dwell = dwell_delta = None
             if supported:
+                if threshold is not None:
+                    thin_dwell = _time_above_threshold(retained, threshold)
+                    dwell_delta = _bounded_linear_area(thin_dwell - full_dwell)
+                    dwell_deltas.append(dwell_delta)
                 if report_time_charge:
                     thin_charge = _time_charge(retained)
                     charge_delta = tuple(_bounded_linear_area(x - y)
@@ -568,6 +600,11 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                                    str(charge_error_max) if supported else None,
                                "absolute_chord_polarity_charge_worst_chord": charge_error_worst}
                               if report_local_time_charge_distortion else {}),
+                           **({"piecewise_linear_time_above_current_s":
+                                   str(thin_dwell) if supported else None,
+                               "piecewise_linear_time_above_current_minus_full_s":
+                                   str(dwell_delta) if supported else None}
+                              if threshold is not None else {}),
                            **({"integral_support": support} if qualify else {})})
         reports.append({"factor": k, "phases": phases,
                         "area_minus_full_A_V_range": limits(signed_delta) if signed_delta else None,
@@ -599,6 +636,9 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                             "absolute_chord_polarity_charge_error_max_C_range":
                                 limits(charge_error_maxima) if charge_error_maxima else None}
                            if report_local_time_charge_distortion else {}),
+                        **({"piecewise_linear_time_above_current_minus_full_s_range":
+                                limits(dwell_deltas) if dwell_deltas else None}
+                           if threshold is not None else {}),
                         **({"integral_qualified_phases": len(signed_delta),
                             "total_phases": k} if qualify else {})})
     return {"scope": "ONE_RECORDED_TRACE_PHASE_SENSITIVITY_NOT_ENERGY_OR_KINETICS",
@@ -631,6 +671,10 @@ def audit(raw, factors, *, max_observed_gap_s=None, require_recorded_voltage_tur
                         if report_piecewise_linear_absolute_area else {}),
                      **({"piecewise_linear_time_charge_C": _charge_strings(charge)}
                         if report_time_charge else {}),
+                     **({"current_dwell_threshold_a": str(threshold),
+                         "piecewise_linear_time_above_current_s":
+                             str(full_dwell) if full_supported else None}
+                        if threshold is not None else {}),
                      **({"integral_support": full_support}
                         if qualify else {})},
             "factors": reports}
@@ -668,15 +712,16 @@ def main():
         linear_abs_key = "report_piecewise_linear_absolute_area"
         charge_key = "report_time_charge"
         local_charge_key = "report_local_time_charge_distortion"
+        threshold_key = "current_dwell_threshold_a"
         optional = {gap_key, voltage_step_key, turns_key, edges_key, hold_edges_key, local_key,
                     variation_key, anchors_key, crossing_key, current_residual_key,
                     current_residual_cap_key, voltage_residual_cap_key, linear_abs_key, charge_key,
-                    local_charge_key}
+                    local_charge_key, threshold_key}
         if (type(plan) is not dict
                 or not required <= plan.keys() <= required | optional
                 or any(key in plan and plan[key] is None
                        for key in (gap_key, voltage_step_key, anchors_key, current_residual_cap_key,
-                                   voltage_residual_cap_key))):
+                                   voltage_residual_cap_key, threshold_key))):
             raise ValueError("expected frozen factors, trace_sha256 and optional path policies")
         if plan["trace_sha256"] != args.expected_trace_sha256:
             raise ValueError("frozen plan references different trace bytes")
@@ -694,7 +739,8 @@ def main():
                        max_omitted_voltage_residual_v=plan.get(voltage_residual_cap_key),
                        report_piecewise_linear_absolute_area=plan.get(linear_abs_key, False),
                        report_time_charge=plan.get(charge_key, False),
-                       report_local_time_charge_distortion=plan.get(local_charge_key, False))
+                       report_local_time_charge_distortion=plan.get(local_charge_key, False),
+                       current_dwell_threshold_a=plan.get(threshold_key))
     except (OSError, ValueError, csv.Error, RecursionError, ArithmeticError) as exc:
         parser.exit(2, f"trace phase audit unavailable: {exc}\n")
     print(json.dumps({**result, "trace_sha256": args.expected_trace_sha256,

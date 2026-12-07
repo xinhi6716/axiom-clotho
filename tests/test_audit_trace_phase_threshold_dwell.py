@@ -1,0 +1,124 @@
+from fractions import Fraction as Q
+from hashlib import sha256
+from itertools import product
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from tools.audit_trace_phase_decimation import audit
+
+DWELL = "piecewise_linear_time_above_current_s"
+DELTA = "piecewise_linear_time_above_current_minus_full_s"
+THRESHOLD = "current_dwell_threshold_a"
+
+
+def trace(times, currents):
+    return ("time_s,voltage_v,current_a\n" + "".join(
+        f"{t},0,{i}\n" for t, i in zip(times, currents, strict=True))).encode()
+
+
+def oracle(times, values, indices, threshold):
+    total = Q(0)
+    for n, m in zip(indices, indices[1:]):
+        t, u = Q(times[n]), Q(times[m])
+        x, y = Q(values[n]), Q(values[m])
+        slope = (y - x) / (u - t)
+        knots = [t, u]
+        if slope:
+            cross = t + (threshold - x) / slope
+            if t < cross < u:
+                knots.insert(1, cross)
+        for a, b in zip(knots, knots[1:]):
+            if x + slope * ((a+b)/2-t) > threshold:
+                total += b-a
+    return total
+
+
+class TraceThresholdDwellTests(unittest.TestCase):
+    def test_missing_pulse_can_hide_behind_unchanged_voltage_area(self):
+        raw = trace(range(5), [0, 3, 0, 0, 0])
+        baseline = audit(raw, [2])
+        full = audit(raw, [2], current_dwell_threshold_a="1")
+        self.assertNotIn(DWELL, baseline["full"])
+        self.assertEqual(full["full"][DWELL], "4/3")
+        phase = full["factors"][0]["phases"][0]
+        self.assertEqual(phase["area_A_V"], "0")
+        self.assertEqual((phase[DWELL], phase[DELTA]), ("0", "-4/3"))
+        self.assertEqual(baseline["factors"][0]["phases"][0]["area_A_V"], phase["area_A_V"])
+
+    def test_equal_threshold_plateau_zero_and_signed_threshold_supported(self):
+        raw = trace(range(5), [-3, -2, -2, 2, -2])
+        got = audit(raw, [2], current_dwell_threshold_a="-2")
+        self.assertEqual(got["full"][THRESHOLD], "-2")
+        self.assertEqual(got["full"][DWELL], "2")
+        self.assertEqual(got["factors"][0]["phases"][0][DWELL], "0")
+        flat = audit(trace(range(5), [0]*5), [2], current_dwell_threshold_a="-0")
+        self.assertEqual(flat["full"][DWELL], "0")
+
+    def test_fraction_oracle_all_signed_five_point_vectors(self):
+        times = [-4, -1, 0, 4, 7]
+        for threshold in ("-0.5", "0", "+.25"):
+            q = Q(threshold)
+            for values in product((-2, 0, 3), repeat=5):
+                output = audit(trace(times, values), [2, 3],
+                               current_dwell_threshold_a=threshold)
+                ref = oracle(times, values, list(range(5)), q)
+                self.assertEqual(Q(output["full"][DWELL]), ref)
+                for factor in output["factors"]:
+                    k = factor["factor"]
+                    diffs = []
+                    for phase, row in enumerate(factor["phases"]):
+                        indices = [0, *[j for j in range(1, 4) if j%k == phase], 4]
+                        expected = oracle(times, values, indices, q)
+                        self.assertEqual(Q(row[DWELL]), expected)
+                        self.assertEqual(Q(row[DELTA]), expected - ref)
+                        diffs.append(expected-ref)
+                    self.assertEqual(factor[DELTA+"_range"],
+                                     {"min": str(min(diffs)), "max": str(max(diffs))})
+
+    def test_gates_and_rational_cap_do_not_report_partial_dwell(self):
+        raw = trace(range(5), [0, 3, 0, 0, 0])
+        for policy in ({"max_observed_gap_s": "1"}, {"max_omitted_current_residual_a": "1"}):
+            got = audit(raw, [2], current_dwell_threshold_a="1", **policy)
+            self.assertEqual(got["full"][DWELL], "4/3")
+            held = got["factors"][0]["phases"][0]
+            self.assertTrue(held["integral_support"].startswith("HELD_"))
+            self.assertIsNone(held[DWELL])
+            self.assertIsNone(held[DELTA])
+        got = audit(raw, [2], current_dwell_threshold_a="1", max_observed_gap_s=".1")
+        self.assertIsNone(got["full"][DWELL])
+        self.assertIsNone(got["factors"][0][DELTA+"_range"])
+        with patch("tools.audit_trace_phase_decimation.MAX_LINEAR_ABSOLUTE_AREA_BITS", 1):
+            with self.assertRaisesRegex(ValueError, "exact rational work limit"):
+                audit(raw, [2], current_dwell_threshold_a="1")
+
+    def test_cli_pins_policy_and_rejects_ambiguous_types(self):
+        raw = trace(range(5), [0, 0, 0, 0, 0])
+        source = Path(__file__).resolve().parents[1]/"tools/audit_trace_phase_decimation.py"
+        with TemporaryDirectory() as d:
+            data = Path(d)/"trace.csv"
+            plan = Path(d)/"plan.json"
+            data.write_bytes(raw)
+            trace_pin = sha256(raw).hexdigest()
+            common = [sys.executable, str(source), str(data), str(plan),
+                      "--expected-trace-sha256", trace_pin, "--expected-plan-sha256"]
+            good_pin = None
+            for threshold in ("-1", "0", None, 0, True, "NaN", "+1/2", " 0"):
+                plan.write_text(json.dumps({"trace_sha256": trace_pin, "factors": [2],
+                                            THRESHOLD: threshold}))
+                digest = sha256(plan.read_bytes()).hexdigest()
+                result = subprocess.run(common+[digest], capture_output=True, text=True)
+                if threshold in ("-1", "0"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["full"][DWELL],
+                                     "4" if threshold == "-1" else "0")
+                    if good_pin is not None:
+                        bad_pin = subprocess.run(common+[good_pin], capture_output=True, text=True)
+                        self.assertEqual(bad_pin.returncode, 2)
+                    good_pin = digest
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
