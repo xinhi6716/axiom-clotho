@@ -142,6 +142,21 @@ class LotwiseContrastTest(unittest.TestCase):
                         self.assertEqual((exact[0],exact[1]*3),(0,tie["witness_signed_pooled_total"]))
                     else:
                         self.assertIsNone(tie["witness"])
+                        negative = [x[0] for x in possible if x[0] < 0]
+                        positive = [x[0] for x in possible if x[0] > 0]
+                        if negative and positive:
+                            self.assertEqual(tie["nearest_signed"]["status"],
+                                             "ATTAINABLE_ON_BOTH_SIDES")
+                            for side,value in (("negative",max(negative)),("positive",min(positive))):
+                                edge=tie["nearest_signed"][side]
+                                w={(x["cell_id"],x["arm"]):x["value"] for x in edge["witness"]}
+                                self.assertEqual(set(w),set(missing))
+                                exact=literal(rows,[w[k] for k in missing])
+                                self.assertEqual((Fraction(edge["contrast"]),exact[0]),(value,value))
+                                self.assertEqual(exact[1]*3,edge["witness_signed_pooled_total"])
+                                self.assertIn(exact,possible)
+                        else:
+                            self.assertNotIn("nearest_signed",tie)
                     for end, bound, pooled in zip(("lower","upper"), (min,max),
                                                    r["feasible_signed_pooled_total_range"]):
                         want = bound(x[0] for x in possible)
@@ -163,8 +178,21 @@ class LotwiseContrastTest(unittest.TestCase):
         conditional=got["given_pooled_primary_total"]
         self.assertEqual(conditional["equal_lot_bounds"],["-1/6","1/2"])
         self.assertIsNone(conditional["equal_lot_direction"])
-        self.assertEqual(conditional["equal_lot_zero_attainability"],
+        tie=conditional["equal_lot_zero_attainability"]
+        self.assertEqual({k:v for k,v in tie.items() if k!="nearest_signed"},
             {"status":"UNATTAINABLE","witness_signed_pooled_total":None,"witness":None})
+        self.assertEqual(tie["nearest_signed"]["negative"]["contrast"],"-1/6")
+        self.assertEqual(tie["nearest_signed"]["positive"]["contrast"],"1/6")
+        for side in ("negative","positive"):
+            observed=tie["nearest_signed"][side]
+            self.assertEqual(observed["witness_signed_pooled_total"],1)
+            actual=literal(rows,[w["value"] for w in observed["witness"]])
+            self.assertEqual((str(actual[0]),actual[1]*4),(observed["contrast"],1))
+        with patch("tools.bound_lotwise_late_contrast.MAX_CONDITIONAL_NEAREST_WORK",0):
+            capped=audit(doc)["given_pooled_primary_total"]["equal_lot_zero_attainability"]
+        self.assertEqual(capped["status"],"UNATTAINABLE")
+        self.assertEqual(capped["nearest_signed"],
+                         {"status":"UNASSESSED_WORK_LIMIT","negative":None,"positive":None})
         with patch("tools.bound_lotwise_late_contrast.MAX_CONDITIONAL_ZERO_WORK",0):
             limited=audit(doc)["given_pooled_primary_total"]
         self.assertEqual(limited["equal_lot_bounds"],conditional["equal_lot_bounds"])

@@ -40,6 +40,7 @@ MAX_CELLS = 4096
 MAX_ZERO_WORK = 200_000
 MAX_CONDITIONAL_ZERO_WORK = 200_000
 MAX_NEAREST_WORK = 200_000
+MAX_CONDITIONAL_NEAREST_WORK = 200_000
 
 
 def _id(raw):
@@ -188,6 +189,47 @@ def _conditional_zero(sizes, base, needs, lower_witness, upper_witness):
             _replay_assignment(active,layers,end,lower_witness,upper_witness))
 
 
+def _conditional_nearest_signed(sizes, base, needs, low_total,
+                                lower_witness, upper_witness):
+    """Find closest nonzero contrasts in qualified completions, not the hull."""
+    scale = lcm(*(size for size,_ in sizes))
+    target = int(-base*scale)
+    denominator = len(sizes)*scale
+    active = [(scale//size,count) for size,count in sizes if count]
+    remaining = sum(count for _,count in active)
+    need_min, need_max = needs
+    states = {(0,0): (None,0)}
+    layers = []
+    work = 0
+    for weight,count in active:
+        remaining -= count
+        next_states = {}
+        for qty,weighted in states:
+            lower = max(0,need_min-qty-remaining)
+            upper = min(count,need_max-qty)
+            work += 1+max(0,upper-lower+1)
+            if work > MAX_CONDITIONAL_NEAREST_WORK:
+                return dict(status="UNASSESSED_WORK_LIMIT", negative=None, positive=None)
+            for moved in range(lower,upper+1):
+                key = (qty+moved,weighted+moved*weight)
+                next_states.setdefault(key, ((qty,weighted),moved))
+        layers.append(next_states)
+        states = next_states
+
+    negative = max((key for key in states if key[1]<target),
+                   key=lambda key: (key[1],-key[0]))
+    positive = min((key for key in states if key[1]>target),
+                   key=lambda key: (key[1],key[0]))
+
+    def report(key):
+        return dict(contrast=str(Fraction(key[1]-target,denominator)),
+                    witness_signed_pooled_total=low_total+key[0],
+                    witness=_replay_assignment(active,layers,key,lower_witness,upper_witness))
+
+    return dict(status="ATTAINABLE_ON_BOTH_SIDES",
+                negative=report(negative),positive=report(positive))
+
+
 def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
                        lower_witness, upper_witness):
     """Constrain the finite completion set by a separately declared original total."""
@@ -313,13 +355,17 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
         tie_count = None if used is None else low_total+used
     else:
         tie_status, tie_count, tie_witness = "UNATTAINABLE", None, None
+    tie = {"status": tie_status,
+           "witness_signed_pooled_total": tie_count, "witness": tie_witness}
+    if lo < 0 < hi and tie_status == "UNATTAINABLE":
+        tie["nearest_signed"] = _conditional_nearest_signed(
+            sizes,base,(need_min,need_max),low_total,lower_witness,upper_witness)
     return {**total_report, "equal_lot_bounds": _bounds(lo, hi),
             "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
             "all_lots_common_sign_feasibility": {
                 "a_greater": common_sign(True), "b_greater": common_sign(False)},
             "opposing_strict_lot_signs_feasibility": opposing_signs(),
-            "equal_lot_zero_attainability": {"status": tie_status,
-                "witness_signed_pooled_total": tie_count, "witness": tie_witness},
+            "equal_lot_zero_attainability": tie,
             "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],
             "endpoint_witnesses": {"lower": lw, "upper": hw}}
 
