@@ -312,7 +312,8 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertEqual(report["native_return_count_upper_bound_conflicts"],
                                          [["tail", 4, 5]] if qualified and count == 5 else [])
                         self.assertEqual(report["native_return_count_mismatches"],
-                                         [["tail", 4, 5]] if count == 5 else [])
+                                         [["tail", 4, 5]] if count == 5 and (
+                                             not frozen or bad in {"none", "point-token"}) else [])
                         self.assertEqual(report["status"], "PASS" if bad == "none" and count == 4
                                          else "HOLD")
                         self.assertEqual(report["native_return_count_lower_bound_conflicts"], [])
@@ -436,7 +437,10 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                         self.assertEqual(report["native_return_count_ordinal_extent_conflicts"],
                                          [["tail", 4, 1]] if proves else [])
                         self.assertEqual(report["native_return_count_mismatches"],
-                                         [["tail", 4 if projection == "matching" else 3, 1]])
+                                         [["tail", 4 if projection == "matching" else 3, 1]]
+                                         if not frozen or (projection == "matching" and
+                                                           fault not in {"native-retry", "native-context"})
+                                         else [])
                         self.assertFalse(report["verified_clipping"])
                         self.assertEqual(report["status"], "HOLD")
                         self.assertEqual(report["uncovered_required_ranges"]["raw"][-1][-1], 8)
@@ -510,3 +514,40 @@ class TestNativeOrdinalExtent(unittest.TestCase):
                                          [["tail", 4, 1]] if proves else [])
                         self.assertFalse(report["verified_clipping"])
                         self.assertEqual(report["status"], "HOLD")
+
+    def test_independent_native_count_comparison_requires_matching_projection_and_invocation(self):
+        for frozen in (False, True):
+            for shape in ("matching", "wrong-start", "short", "wrong-axis", "wrong-invocation",
+                          "wrong-success"):
+                for native_count in (1, 4):
+                    with self.subTest(frozen=frozen, shape=shape, native_count=native_count):
+                        projection = dict(call_id="tail", axis_id="raw", attempt_id="t",
+                                          first_returned_index=4, returned_rows=4, status="RETRIEVED")
+                        projection.update({
+                            "wrong-start": {"first_returned_index": 3},
+                            "short": {"returned_rows": 3},
+                            "wrong-axis": {"axis_id": "other"},
+                        }.get(shape, {}))
+                        native_change = {
+                            "wrong-invocation": {"invoked_request": {"first_index": 3,
+                                                                   "requested_rows": 8}},
+                            "wrong-success": {"outcome": "ERROR"},
+                        }.get(shape, {})
+                        out = self.run_case(
+                            15, native_count,
+                            alter_plan=self.freeze_attempts if frozen else lambda p: p,
+                            alter_responses=lambda rows: rows + [projection],
+                            alter_native=lambda row: dict(row, **native_change))
+                        projected_count = projection["returned_rows"]
+                        self.assertEqual(out["native_return_count_mismatches"],
+                                         [["tail", projected_count, native_count]]
+                                         if projected_count != native_count and
+                                         (not frozen or shape == "matching") else [])
+                        proves_lower = frozen and shape in {"wrong-start", "short", "wrong-axis"}
+                        self.assertEqual(out["native_return_count_lower_bound_conflicts"],
+                                         [["tail", 4, native_count]]
+                                         if proves_lower and native_count < 4 else [])
+                        delivered = shape == "matching" and native_count == 4
+                        self.assertEqual(out["status"], "PASS" if delivered else "HOLD")
+                        self.assertEqual(out["uncovered_required_ranges"],
+                                         {} if delivered else {"raw": [[4, 8]]})

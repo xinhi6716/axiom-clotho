@@ -732,10 +732,6 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
             if needs_invoked_request and invocation != [begin, requested]:
                 invocation_mismatches.append([call, [begin, requested], invocation])
                 incompatible_native.add(call)
-            if (needs_return_count and response is not None and
-                    response[3] == "RETRIEVED" and native_count != response[2]):
-                return_count_mismatches.append([call, response[2], native_count])
-                incompatible_native.add(call)
             # Projection agreement neither proves nor refutes this independent
             # ceiling. In particular, both reports can share an oversized
             # value. The native row still needs the frozen axis and invocation.
@@ -787,6 +783,14 @@ def audit(plan, plan_sha256, receipts, receipts_sha256, *,
                     and call not in incompatible_native and has_points
                     and "point" not in binding_mismatches
                     and call not in inconsistent_points and native_outcome == expected_success)
+            # Only independently bound same-invocation successful records
+            # can be compared as equality evidence in strict identity mode.
+            # Unqualified records still hold delivery via their own diagnostics.
+            if (needs_return_count and response is not None and response[3] == "RETRIEVED"
+                    and native_count != response[2]
+                    and (not expected_attempts or (native_identity_qualified and projection_usable))):
+                return_count_mismatches.append([call, response[2], native_count])
+                incompatible_native.add(call)
             if lower_qualified:
                 captured_lower_bound = len(points.get(call, {}))
                 if native_count < captured_lower_bound:
