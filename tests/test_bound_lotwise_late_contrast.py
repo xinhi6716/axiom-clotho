@@ -132,6 +132,16 @@ class LotwiseContrastTest(unittest.TestCase):
                     r = audit(doc)["given_pooled_primary_total"]
                     self.assertEqual(r["feasible_signed_pooled_total_range"],
                                      [int(f(x[1] for x in possible)*3) for f in (min,max)])
+                    tie = r["equal_lot_zero_attainability"]
+                    expect = any(x[0]==0 for x in possible)
+                    self.assertEqual(tie["status"], "ATTAINABLE" if expect else "UNATTAINABLE")
+                    if expect:
+                        w = {(x["cell_id"],x["arm"]):x["value"] for x in tie["witness"]}
+                        self.assertEqual(set(w),set(missing))
+                        exact = literal(rows,[w[k] for k in missing])
+                        self.assertEqual((exact[0],exact[1]*3),(0,tie["witness_signed_pooled_total"]))
+                    else:
+                        self.assertIsNone(tie["witness"])
                     for end, bound, pooled in zip(("lower","upper"), (min,max),
                                                    r["feasible_signed_pooled_total_range"]):
                         want = bound(x[0] for x in possible)
@@ -141,6 +151,24 @@ class LotwiseContrastTest(unittest.TestCase):
                         self.assertEqual(set(choices),set(missing))
                         w = literal(rows,[choices[k] for k in missing])
                         self.assertEqual((w[0],w[1]),(want,Fraction(pooled,3)))
+
+    def test_total_scope_can_remove_an_otherwise_attainable_tie_without_strict_direction(self):
+        # All unknown endpoints: zero is achievable overall. The scoped total
+        # +1, with three cells vs one, admits positive and negative equal-lot
+        # contrast but not zero (a tie would require an even total).
+        rows=([(None,None)],[(None,None),(None,None),(None,None)])
+        doc=self.with_total(receipt(*rows),1)
+        got=audit(doc)
+        self.assertEqual(got["equal_lot_zero_attainability"]["status"],"ATTAINABLE")
+        conditional=got["given_pooled_primary_total"]
+        self.assertEqual(conditional["equal_lot_bounds"],["-1/6","1/2"])
+        self.assertIsNone(conditional["equal_lot_direction"])
+        self.assertEqual(conditional["equal_lot_zero_attainability"],
+            {"status":"UNATTAINABLE","witness_signed_pooled_total":None,"witness":None})
+        with patch("tools.bound_lotwise_late_contrast.MAX_CONDITIONAL_ZERO_WORK",0):
+            limited=audit(doc)["given_pooled_primary_total"]
+        self.assertEqual(limited["equal_lot_bounds"],conditional["equal_lot_bounds"])
+        self.assertEqual(limited["equal_lot_zero_attainability"]["status"],"UNASSESSED_WORK_LIMIT")
 
     def test_total_range_fail_closed_for_malformed_or_dual_specification(self):
         for supplied in ((0,1),[True,1],[2,1],[0],[0,4097],None):

@@ -38,6 +38,7 @@ MAX_BYTES = 1_000_000
 MAX_LOTS = 128
 MAX_CELLS = 4096
 MAX_ZERO_WORK = 200_000
+MAX_CONDITIONAL_ZERO_WORK = 200_000
 MAX_NEAREST_WORK = 200_000
 
 
@@ -151,6 +152,42 @@ def _nearest_signed(lots, lower, lower_witness, upper_witness):
                 positive=side(min(total for total in states if total > target)))
 
 
+def _conditional_zero(sizes, base, needs, lower_witness, upper_witness):
+    """Find a replayable zero among assignments consistent with the pooled total band."""
+    scale = lcm(*(size for size, _ in sizes))
+    target = int(-base*scale)
+    active = [(scale//size, count) for size,count in sizes if count]
+    remaining_count = sum(count for _,count in active)
+    remaining_weight = sum(step*count for step,count in active)
+    need_min, need_max = needs
+    states = {(0,0): (None,0)}
+    layers = []
+    work = 0
+    for step,count in active:
+        remaining_count -= count
+        remaining_weight -= count*step
+        next_states = {}
+        for (qty,weight) in states:
+            lo = max(0, need_min-remaining_count-qty,
+                     (target-remaining_weight-weight+step-1)//step)
+            hi = min(count, need_max-qty, (target-weight)//step)
+            work += 1+max(0,hi-lo+1)
+            if work > MAX_CONDITIONAL_ZERO_WORK:
+                return "UNASSESSED_WORK_LIMIT", None, None
+            for dx in range(lo,hi+1):
+                next_states.setdefault((qty+dx, weight+dx*step), ((qty,weight),dx))
+        if not next_states:
+            return "UNATTAINABLE", None, None
+        layers.append(next_states)
+        states = next_states
+    end = min((key for key in states if key[1]==target and need_min<=key[0]<=need_max),
+              default=None)
+    if end is None:
+        return "UNATTAINABLE", None, None
+    return ("ATTAINABLE", end[0],
+            _replay_assignment(active,layers,end,lower_witness,upper_witness))
+
+
 def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
                        lower_witness, upper_witness):
     """Constrain the finite completion set by a separately declared original total."""
@@ -210,8 +247,18 @@ def _conditional_total(raw, scopes, sizes, intervals, low_total, high_total,
                     if is_range else
                     {"status": "CONDITIONAL_ON_DECLARED_EXACT_PRIMARY_TOTAL",
                      "signed_pooled_total": a})
+    if lo == 0 or hi == 0:
+        tie_status, tie_count, tie_witness = ("ATTAINABLE", a, lw) if lo == 0 else ("ATTAINABLE", b, hw)
+    elif lo < 0 < hi:
+        tie_status, used, tie_witness = _conditional_zero(
+            sizes, base, (need_min,need_max), lower_witness,upper_witness)
+        tie_count = None if used is None else low_total+used
+    else:
+        tie_status, tie_count, tie_witness = "UNATTAINABLE", None, None
     return {**total_report, "equal_lot_bounds": _bounds(lo, hi),
             "equal_lot_direction": _direction(lo, hi), "all_lots_strict_direction": uniform,
+            "equal_lot_zero_attainability": {"status": tie_status,
+                "witness_signed_pooled_total": tie_count, "witness": tie_witness},
             "per_lot_bounds_in_input_order": [_bounds(a,b) for a,b in per_lot],
             "endpoint_witnesses": {"lower": lw, "upper": hw}}
 
