@@ -124,7 +124,20 @@ class LotwiseContrastTest(unittest.TestCase):
                 self.assertEqual([(w["cell_id"],w["arm"]) for w in tie["witness"]], expected_ids)
                 self.assertEqual(literal(rows,[w["value"] for w in tie["witness"]])[0],0)
             else:
-                self.assertEqual(tie, {"status":"UNATTAINABLE","witness":None})
+                self.assertEqual(tie["status"], "UNATTAINABLE")
+                self.assertIsNone(tie["witness"])
+                contrasts = [w[0] for w in truth]
+                if min(contrasts) < 0 < max(contrasts):
+                    nearest = tie["nearest_signed"]
+                    self.assertEqual(nearest["status"], "ATTAINABLE_ON_BOTH_SIDES")
+                    for side, value in (("negative", max(x for x in contrasts if x < 0)),
+                                        ("positive", min(x for x in contrasts if x > 0))):
+                        self.assertEqual(Fraction(nearest[side]["contrast"]), value)
+                        w = nearest[side]["witness"]
+                        self.assertEqual([(x["cell_id"],x["arm"]) for x in w], expected_ids)
+                        self.assertEqual(literal(rows, [x["value"] for x in w])[0], value)
+                else:
+                    self.assertNotIn("nearest_signed", tie)
             for key, fn, idx in (("lower",min,0),("upper",max,1)):
                 witness = r["endpoint_witnesses"][key]
                 self.assertEqual([(w["cell_id"],w["arm"]) for w in witness],expected_ids)
@@ -134,8 +147,29 @@ class LotwiseContrastTest(unittest.TestCase):
     def test_interval_crosses_zero_but_discrete_tie_impossible(self):
         r = audit(receipt([(1,0),(1,1)], [(0,1),(0,1),(None,0)]))
         self.assertEqual(r["equal_lot"], {"bounds":["-1/12","1/12"], "direction":None})
-        self.assertEqual(r["equal_lot_zero_attainability"],
-                         {"status":"UNATTAINABLE", "witness":None})
+        tie = r["equal_lot_zero_attainability"]
+        self.assertEqual(tie["status"], "UNATTAINABLE")
+        self.assertIsNone(tie["witness"])
+        self.assertEqual(tie["nearest_signed"]["negative"]["contrast"], "-1/12")
+        self.assertEqual(tie["nearest_signed"]["positive"]["contrast"], "1/12")
+
+    def test_nearest_signed_not_merely_endpoint_and_separately_capped(self):
+        rows = ([(0,0),(0,1)], [(0,0),(1,0),(None,None)])
+        got = audit(receipt(*rows))
+        self.assertEqual(got["equal_lot"], {"bounds":["-1/4","1/12"], "direction":None})
+        nearest = got["equal_lot_zero_attainability"]["nearest_signed"]
+        for side, contrast in (("negative", "-1/12"), ("positive", "1/12")):
+            self.assertEqual(nearest[side]["contrast"], contrast)
+            w = nearest[side]["witness"]
+            self.assertEqual([(x["cell_id"], x["arm"]) for x in w],
+                             [("cell-1-2","A"), ("cell-1-2","B")])
+            self.assertEqual(literal(rows, [x["value"] for x in w])[0], Fraction(contrast))
+        with patch("tools.bound_lotwise_late_contrast.MAX_NEAREST_WORK", 2):
+            capped = audit(receipt(*rows))
+        self.assertEqual(capped["equal_lot"], got["equal_lot"])
+        self.assertEqual(capped["equal_lot_zero_attainability"], {
+            "status":"UNATTAINABLE", "witness":None, "nearest_signed":{
+                "status":"UNASSESSED_WORK_LIMIT", "negative":None, "positive":None}})
 
     def test_work_cap_is_unassessed_not_unattainable(self):
         rows = ([(None,None)], [(None,0),(None,1)])

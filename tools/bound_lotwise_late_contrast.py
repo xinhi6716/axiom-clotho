@@ -11,7 +11,9 @@ independent sampling or generalization to new lots. Receipt assertions
 declare provenance; they cannot independently authenticate it. The discrete
 equal-lot tie diagnostic is separate from direction: when zero is unattainable
 but both signs are possible, no strict direction is supported. Large discrete
-searches can be unassessed without changing the existing exact bounds.
+searches can be unassessed without changing the existing exact bounds. If a
+straddling interval has no attainable tie, a separately bounded search can
+give the nearest actually attainable value and witness on each side.
 """
 
 import argparse
@@ -30,6 +32,7 @@ MAX_BYTES = 1_000_000
 MAX_LOTS = 128
 MAX_CELLS = 4096
 MAX_ZERO_WORK = 200_000
+MAX_NEAREST_WORK = 200_000
 
 
 def _id(raw):
@@ -93,18 +96,53 @@ def _zero_attainability(lots, lower, upper, lower_witness, upper_witness):
         layers.append(next_states)
         states = next_states
 
-    deltas, total = [], target
+    return dict(status="ATTAINABLE", witness=_replay_assignment(
+        active, layers, target, lower_witness, upper_witness))
+
+
+def _replay_assignment(active, layers, total, lower_witness, upper_witness):
+    deltas = []
     for layer in reversed(layers):
         total, delta = layer[total]
         deltas.append(delta)
     deltas.reverse()
 
     witness, pos = [], 0
-    for (_, count), delta in zip((lot for lot in lots if lot[1]), deltas, strict=True):
+    for (_, count), delta in zip(active, deltas, strict=True):
         witness.extend(upper_witness[pos:pos+delta])
         witness.extend(lower_witness[pos+delta:pos+count])
         pos += count
-    return dict(status="ATTAINABLE", witness=witness)
+    return witness
+
+
+def _nearest_signed(lots, lower, lower_witness, upper_witness):
+    # Unlike a tie-only DP, cannot discard every state that cannot reach
+    # zero: some of those states may be needed by the closest neighbors.
+    scale = lcm(*(size for size, _ in lots))
+    denominator = len(lots) * scale
+    target = int(-lower * denominator)
+    active = [(scale // size, count) for size, count in lots if count]
+    states = {0: (None, 0)}
+    layers = []
+    work = 0
+    for step, count in active:
+        work += len(states) * (count + 1)
+        if work > MAX_NEAREST_WORK:
+            return dict(status="UNASSESSED_WORK_LIMIT", negative=None, positive=None)
+        next_states = {}
+        for total in states:
+            for delta in range(count + 1):
+                next_states.setdefault(total + delta * step, (total, delta))
+        layers.append(next_states)
+        states = next_states
+
+    def side(total):
+        return dict(contrast=str(Fraction(total - target, denominator)),
+                    witness=_replay_assignment(active, layers, total,
+                                               lower_witness, upper_witness))
+    return dict(status="ATTAINABLE_ON_BOTH_SIDES",
+                negative=side(max(total for total in states if total < target)),
+                positive=side(min(total for total in states if total > target)))
 
 
 def audit(data):
@@ -164,6 +202,11 @@ def audit(data):
 
     lows, highs = zip(*intervals)
     equal_lo, equal_hi = sum(lows)/len(lots), sum(highs)/len(lots)
+    tie = _zero_attainability(lot_sizes_and_missing, equal_lo, equal_hi,
+                              lower_witness, upper_witness)
+    if tie["status"] == "UNATTAINABLE" and equal_lo < 0 < equal_hi:
+        tie["nearest_signed"] = _nearest_signed(
+            lot_sizes_and_missing, equal_lo, lower_witness, upper_witness)
     n = len(cell_ids)
     pooled_lo, pooled_hi = Fraction(low_total, n), Fraction(high_total, n)
     # All adverse (favorable) assignments attain every lower (upper) lot
@@ -174,8 +217,7 @@ def audit(data):
         **scopes, enrolled_cells=n, lot_results=summaries,
         equal_lot=dict(bounds=_bounds(equal_lo, equal_hi),
                        direction=_direction(equal_lo, equal_hi)),
-        equal_lot_zero_attainability=_zero_attainability(
-            lot_sizes_and_missing, equal_lo, equal_hi, lower_witness, upper_witness),
+        equal_lot_zero_attainability=tie,
         pooled_cell=dict(bounds=_bounds(pooled_lo, pooled_hi),
                          direction=_direction(pooled_lo, pooled_hi)),
         all_lots=dict(strict_direction=uniform,
