@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from tools.audit_portable_ridge_query_support import (
-    _deletion_query_results, audit, owner_deletion_intersection,
+    _deletion_query_results, _joint_deletion_query_results, audit, owner_deletion_intersection,
     process_and_owner_deletion_intersection, process_deletion_intersection,
 )
 from tools.predict_curve_from_saved_ridge import export
@@ -83,6 +83,48 @@ class PortableRidgeSupportTests(unittest.TestCase):
                     hi = min(max(v[k] for v in scenario) for scenario in remaining)
                     self.assertEqual((f["lower"], f["upper"]), (str(lo),str(hi)))
 
+    def test_joint_query_witness_and_single_scope_flags_match_literal_removals(self):
+        from itertools import product
+        owners = ("a", "b", "c", "d")
+        for labels, values in product(("XXYZ", "XXYY", "XYZW"), product(range(3), repeat=4)):
+            groups = dict(zip(owners, labels, strict=True))
+            rows = list(zip(owners, [(v,) for v in values], strict=True))
+            rows += [("a", (2,)), ("c", (1,))]
+            c = process_and_owner_deletion_intersection(rows, ["x"], groups, evidence=True)
+            for query in range(-1, 4):
+                result, = _joint_deletion_query_results(
+                    [{"coordinate_index": 7, **c}], {"Q": (query,)})
+                violations = {v["side"]: v for v in result["violations"]}
+                for side, sign in (("below", 1), ("above", -1)):
+                    x = sign * query
+
+                    def surviving(group=None, owner=None):
+                        return min(sign * v for who, (v,) in rows
+                                   if who != owner and groups[who] != group)
+
+                    endpoint = max(surviving(group, owner)
+                                   for group in set(labels) for owner in owners
+                                   if groups[owner] != group)
+                    self.assertEqual(side in violations, x < endpoint)
+                    if side not in violations:
+                        continue
+                    v = violations[side]
+                    group, owner = v["removed_process_group"], v["removed_other_owner"]
+                    self.assertNotEqual(groups[owner], group)
+                    self.assertEqual(surviving(group, owner), endpoint)
+                    self.assertEqual(v["surviving_endpoint"], str(sign * endpoint))
+                    self.assertEqual(v["gap"], str(endpoint - x))
+                    self.assertEqual(v["coordinate_index"], 7)
+                    before = x < surviving()
+                    owner_only = any(x < surviving(owner=o) for o in owners)
+                    process_only = any(x < surviving(group=g) for g in set(labels))
+                    self.assertEqual((v["outside_before_deletion"],
+                                      v["outside_after_some_single_owner_deletion"],
+                                      v["outside_after_some_single_process_deletion"],
+                                      v["joint_only_on_this_coordinate_feature_side"]),
+                                     (before, owner_only, process_only,
+                                      not (before or owner_only or process_only)))
+
     def test_joint_audit_only_observed_donors_and_no_default_change(self):
         docs = data()
         ids = {k:k for k in "ABCDJRZ"}
@@ -90,6 +132,9 @@ class PortableRidgeSupportTests(unittest.TestCase):
         flags = dict(train_sha256=pin(docs[2]), owner_map=lineage)
         got = audit(*docs, **flags, audit_process_and_owner_deletion=True)
         ranges = got.pop("leave_one_process_and_other_owner_out_ranges")
+        queries = got.pop("leave_one_process_and_other_owner_out_queries")
+        self.assertTrue(all(q["status"] == "HOLD_INSUFFICIENT_JOINT_DELETION_DONORS"
+                            and q["held_coordinate_indices"] == [0, 1] for q in queries))
         self.assertEqual(got, audit(*docs, **flags))
         # Masked-out owners for each coordinate cannot serve as backups.
         for index in (0,1):

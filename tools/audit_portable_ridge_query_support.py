@@ -25,6 +25,10 @@ deletion label excluding each violated side, and its surviving endpoint.
 The separate process-plus-owner diagnostic removes a whole local process and
 one owner from a different local process in the same scenario. Its marginal
 intersection describes only the recorded training geometry, not performance.
+Its query report gives exact exclusion witnesses and distinguishes joint-only
+feature-side failures from those already present before deletion or after a
+single deletion, at the same fitted coordinate. Unfitted cells stay outside
+the scope; no assertion is made about refitting or arbitrary deletion sets.
 """
 import argparse
 import json
@@ -122,7 +126,7 @@ def process_deletion_intersection(labeled_rows, names, *, witnesses=False):
         labeled_rows, names, insufficient_status="HOLD_FEWER_THAN_TWO_PROCESS_GROUPS", witnesses=witnesses)
 
 
-def process_and_owner_deletion_intersection(labeled_rows, names, owner_to_process):
+def process_and_owner_deletion_intersection(labeled_rows, names, owner_to_process, *, evidence=False):
     """Intersect ranges across joint loss of one process and another owner."""
     extrema = _label_extrema(labeled_rows)
     processes = {}
@@ -142,21 +146,79 @@ def process_and_owner_deletion_intersection(labeled_rows, names, owner_to_proces
         # the surviving minimum after another owner deletion is still second.
         # Only at most two process labels can change that endpoint.
         affected = {group for _, group, _ in first}
-        candidates = [nsmallest(2, (v for v in values if v[1] != gone))[1][0]
+        def candidate(gone, pair):
+            return pair[1][0], gone, pair[0][2]
+
+        candidates = [candidate(gone, nsmallest(2, (v for v in values if v[1] != gone)))
                       for gone in affected]
         if len(affected) != len(processes):
-            candidates.append(first[1][0])
-        return max(candidates)
+            candidates.append(candidate(min(processes.keys() - affected), first))
+        return min(candidates, key=lambda x: (-x[0], x[1], x[2]))
 
-    features = []
+    features, proofs = [], []
     for k, name in enumerate(names):
-        lo = worst_min([(e[0][k], owner_to_process[o], o) for o,e in extrema.items()])
-        hi = -worst_min([(-e[1][k], owner_to_process[o], o) for o,e in extrema.items()])
+        by_low = [(e[0][k], owner_to_process[o], o) for o, e in extrema.items()]
+        by_high = [(-e[1][k], owner_to_process[o], o) for o, e in extrema.items()]
+        left, right = worst_min(by_low), worst_min(by_high)
+        lo, hi = left[0], -right[0]
+        if evidence:
+            def comparison(values):
+                first, second = nsmallest(2, values)
+                other = min(v for v in values if v[1] != first[1])
+                return first[0], second[0], other[0]
+
+            proofs.append((left, right, comparison(by_low), comparison(by_high)))
         features.append({"feature": name, "lower": str(lo), "upper": str(hi),
                          "status": "NONEMPTY" if lo <= hi else "EMPTY"})
     return {**result, "features": features,
+            **({"_joint_evidence": proofs} if evidence else {}),
             "status": ("EMPTY_MARGINAL_INTERSECTION" if any(x["status"] == "EMPTY" for x in features)
                        else "NONEMPTY_MARGINAL_INTERSECTION")}
+
+
+def _joint_deletion_query_results(coordinates, frozen):
+    """Report concrete side exclusions; classify on the same coordinate/side."""
+    fitted = [c for c in coordinates if c["status"] != "HOLD_NO_FITTED_MODEL"]
+    holds = [c["coordinate_index"] for c in fitted if c["features"] is None]
+    out = []
+    for key, point in sorted(frozen.items()):
+        violations = []
+        for c in fitted:
+            if c["features"] is None:
+                continue
+            for value, feature, (left, right, single_low, single_high) in zip(
+                    point, c["features"], c["_joint_evidence"], strict=True):
+                for side, sign, witness, bounds in (
+                    ("below", 1, left, single_low), ("above", -1, right, single_high)
+                ):
+                    endpoint, group, owner = witness
+                    x = sign * value
+                    if x >= endpoint:
+                        continue
+                    before, owner_only, process_only = (x < bound for bound in bounds)
+                    violations.append({
+                        "coordinate_index": c["coordinate_index"],
+                        "feature": feature["feature"], "side": side,
+                        "gap": str(endpoint - x),
+                        "removed_process_group": group, "removed_other_owner": owner,
+                        "surviving_endpoint": str(sign * endpoint),
+                        "outside_before_deletion": before,
+                        "outside_after_some_single_owner_deletion": owner_only,
+                        "outside_after_some_single_process_deletion": process_only,
+                        "joint_only_on_this_coordinate_feature_side":
+                            not (before or owner_only or process_only),
+                    })
+        out.append({
+            "device_id": key,
+            "status": (
+                "OUTSIDE_JOINT_DELETION_MARGINAL_SUPPORT" if violations else
+                "HOLD_NO_FITTED_MODEL" if not fitted else
+                "HOLD_INSUFFICIENT_JOINT_DELETION_DONORS" if holds else
+                "INSIDE_ALL_JOINT_DELETION_MARGINAL_RANGES"
+            ),
+            "violations": violations, "held_coordinate_indices": holds,
+        })
+    return out
 
 
 def _failure_witnesses(value, evidence):
@@ -310,7 +372,7 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
             process_deletion.append({"coordinate_index": i, **diagnostic})
         if audit_process_and_owner_deletion:
             diagnostic = ({"status": "HOLD_NO_FITTED_MODEL", "features": None}
-                          if model is None else process_and_owner_deletion_intersection(labeled_rows, names, groups))
+                          if model is None else process_and_owner_deletion_intersection(labeled_rows, names, groups, evidence=True))
             joint_deletion.append({"coordinate_index": i, **diagnostic})
         if model is None:
             ranges.append({**grid, "status": "NO_FITTED_MODEL",
@@ -358,6 +420,10 @@ def audit(artifact, report, train, queries, *, train_sha256, owner_map=None,
         result["leave_one_declared_process_group_out_queries"] = _deletion_query_results(
             process_deletion, frozen, witnesses=audit_deletion_witnesses)
     if audit_process_and_owner_deletion:
+        result["leave_one_process_and_other_owner_out_queries"] = _joint_deletion_query_results(
+            joint_deletion, frozen)
+        for coord in joint_deletion:
+            coord.pop("_joint_evidence", None)
         result["leave_one_process_and_other_owner_out_ranges"] = joint_deletion
     for coord in owner_deletion + process_deletion:
         coord.pop("_local_labels", None)
