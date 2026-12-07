@@ -844,6 +844,9 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                 path.append(node)
             node = parent[node]
         path.reverse()
+        return declared_hops(path)
+
+    def declared_hops(path):
         return [
             {"before": a, "after": b, "basis": (
                 "DECLARED_EPOCH_BRIDGE" if (a, b) in bridge_pairs else
@@ -927,6 +930,39 @@ def audit(plan_raw, plan_sha, markers_raw, markers_sha, precedence_raw, preceden
                     # the numeric receipt independently corroborates its
                     # forward edge but did not introduce that edge.
                     out["contradictory_timing_cycle"]["declared_cycle_without_timing"] = True
+        if prefix and "contradictory_timing_cycle" not in out:
+            # Search only the Kahn residual and original declared graph.
+            # An iterative DFS avoids recursion at the bounded row limit.
+            residual = {k for k in indegree if indegree[k]}
+            active, done = {}, set()
+
+            def outgoing(k):
+                return iter(sorted((v for v in children[k] if v in residual
+                                    and (k, v) not in inherited
+                                    and ((k, v) != timing_pair or (k, v) in bridge_pairs)),
+                                   key=node_order))
+
+            for start in sorted(residual, key=node_order):
+                if start in done:
+                    continue
+                active[start] = 0
+                stack = [(start, outgoing(start))]
+                while stack:
+                    k, neighbors = stack[-1]
+                    nxt = next(neighbors, None)
+                    if nxt is None:
+                        stack.pop()
+                        active.pop(k)
+                        done.add(k)
+                    elif nxt in active:
+                        cycle = [v for v, _ in stack[active[nxt]:] if isinstance(v, str)]
+                        if not cycle:
+                            raise AssertionError("bin barriers cannot cycle without real rows")
+                        out["declared_cycle_example"] = declared_hops(cycle+[cycle[0]])
+                        return out
+                    elif nxt not in done:
+                        active[nxt] = len(stack)
+                        stack.append((nxt, outgoing(nxt)))
         return out
     if mask != 3:
         return {**report, "status": "HOLD", "reason": "MISSING_MARKER",
