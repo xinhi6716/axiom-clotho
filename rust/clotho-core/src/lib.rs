@@ -43,3 +43,5 @@ pub mod repeat_transition;
 pub mod repeat_persistence;
 
 pub mod repeat_point_score;
+
+pub mod repeat_macro_score;
