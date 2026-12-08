@@ -77,3 +77,5 @@ pub mod iv_hurdle_predict;
 pub mod iv_hurdle_scores;
 
 pub mod iv_pool_rps;
+
+pub mod iv_pool_simplex;
