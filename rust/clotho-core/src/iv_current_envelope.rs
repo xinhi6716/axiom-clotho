@@ -1,4 +1,4 @@
-//! Numerically outward current enclosures for a symmetric asinh-score tube.
+//! Numerically outward current enclosures for an asinh-score tube.
 //! This is a binary64 transform contract, not interval arithmetic for libm
 //! or a claim that the caller's radius has a simultaneous coverage guarantee.
 
@@ -130,6 +130,73 @@ pub fn enclose_current(center: f64, scale: f64, radius: f64) -> Result<[f64; 2],
     ])
 }
 
+/// Signed residual in the same binary64 asinh coordinate used by the
+/// simultaneous tube. Positive means the observed current is larger.
+pub fn signed_residual(predicted: f64, observed: f64, scale: f64) -> Result<f64, String> {
+    validate(predicted, scale)?;
+    validate(observed, scale)?;
+    let residual = coordinate(observed, scale) - coordinate(predicted, scale);
+    if residual.is_finite() {
+        Ok(residual)
+    } else {
+        Err("unrepresentable signed asinh residual".into())
+    }
+}
+
+fn validate_spread(spread: [f64; 2]) -> Result<(), String> {
+    if spread.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+        return Err("directional spreads must be finite and positive".into());
+    }
+    Ok(())
+}
+
+/// Divide the residual magnitude by the fitted negative/positive spread.
+/// Spreads must be selected without using calibration or target outcomes.
+pub fn score_modulated(
+    predicted: f64,
+    observed: f64,
+    scale: f64,
+    spread: [f64; 2],
+) -> Result<f64, String> {
+    validate_spread(spread)?;
+    let residual = signed_residual(predicted, observed, scale)?;
+    let score = residual.abs() / spread[usize::from(residual >= 0.0)];
+    if score.is_finite() {
+        Ok(score)
+    } else {
+        Err("unrepresentable normalized asinh score".into())
+    }
+}
+
+/// Apply an asymmetric score cutoff in the fitted negative and positive
+/// directions. Upward padding covers division, multiplication and the rounded
+/// residual subtraction; the inversion uses checked binary64 coordinates.
+pub fn enclose_modulated(
+    center: f64,
+    scale: f64,
+    radius: f64,
+    spread: [f64; 2],
+) -> Result<[f64; 2], String> {
+    validate_spread(spread)?;
+    if spread == [1.0, 1.0] {
+        return enclose_current(center, scale, radius);
+    }
+    validate(center, scale)?;
+    if !radius.is_finite() || radius < 0.0 {
+        return Err("asinh radius must be finite and nonnegative".into());
+    }
+    let z = coordinate(center, scale);
+    let above_radius = step(radius, true);
+    // Any quotient that rounded to <= radius is strictly below
+    // above_radius. Multiplication and subtraction may themselves round
+    // down, so widen each product twice (for the product and score residual).
+    let pad = |s| step(step(above_radius * s, true), true);
+    Ok([
+        inverse_outward(step(z - pad(spread[0]), false), scale, false)?.min(center),
+        inverse_outward(step(z + pad(spread[1]), true), scale, true)?.max(center),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,4 +269,48 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn modulated_asymmetric_and_unit_spread_parity() {
+        let unit = [1., 1.];
+        for p in [-20., -0., 0., 20.] {
+            for y in [-2., -0., 0., 2.] {
+                assert_eq!(score_modulated(p, y, 0.1, unit), score_current(p, y, 0.1));
+            }
+            for r in [0., 1e-100, 2., f64::INFINITY] {
+                assert_eq!(enclose_modulated(p, 0.1, r, unit), enclose_current(p, 0.1, r));
+            }
+        }
+        assert_eq!(signed_residual(0., -1_f64.sinh(), 1.), Ok(-1.));
+        let [lo, hi] = enclose_modulated(0., 1., 1., [0.125, 2.]).unwrap();
+        assert!(lo <= -0.125_f64.sinh() && lo > -0.126_f64.sinh());
+        assert!(hi >= 2_f64.sinh() && hi < 2.001_f64.sinh());
+        for bad in [[0., 1.], [1., -1.], [f64::NAN, 1.], [1., f64::INFINITY]] {
+            assert!(score_modulated(0., 0., 1., bad).is_err());
+            assert!(enclose_modulated(0., 1., 1., bad).is_err());
+        }
+    }
+
+    #[test]
+    fn modulated_scores_bound_signed_observations_or_fail_closed() {
+        let tiny = f64::from_bits(1);
+        let points = [-f64::MAX, -1e100, -2., -tiny, 0., tiny, 2., 1e100, f64::MAX];
+        for p in points {
+            for y in points {
+                for s in [tiny, 1., 1e120, f64::MAX] {
+                    for w in [[tiny, 2.], [2., tiny], [1e-150, 1e150], [0.125, 4.]] {
+                        if let Ok(q) = score_modulated(p, y, s, w) {
+                            if let Ok([lo, hi]) = enclose_modulated(p, s, q, w) {
+                                assert!(lo <= y && y <= hi && lo <= p && p <= hi,
+                                        "{p} {y} {s} {w:?} -> [{lo}, {hi}]");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(enclose_modulated(0., 1., 2., [1., f64::MAX]).is_err());
+        assert!(score_modulated(0., 2., tiny, [1., tiny]).is_err());
+    }
+
 }
