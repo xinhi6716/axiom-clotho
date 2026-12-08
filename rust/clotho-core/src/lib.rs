@@ -117,3 +117,5 @@ pub mod iv_scale_discrepancy_joint;
 pub mod iv_scale_discrepancy_audit;
 
 pub mod iv_scale_discrepancy_model;
+
+pub mod iv_waveform_gain_knot;
