@@ -91,3 +91,5 @@ pub mod iv_read_projection;
 pub mod iv_read_calibration;
 
 pub mod iv_read_parameterization;
+
+pub mod iv_read_point_ridge;
