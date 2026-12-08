@@ -55,3 +55,5 @@ pub mod iv_shape_correction;
 pub mod iv_signed_sinh_inference;
 
 pub mod iv_first_hit_set;
+
+pub mod iv_tube_rank;
