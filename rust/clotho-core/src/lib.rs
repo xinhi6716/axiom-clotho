@@ -39,3 +39,5 @@ pub mod group_interval_comparison;
 pub mod group_interval_strata;
 
 pub mod repeat_transition;
+
+pub mod repeat_persistence;
