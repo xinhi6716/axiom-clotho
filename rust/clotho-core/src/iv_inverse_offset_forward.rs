@@ -62,11 +62,28 @@ pub fn search_and_forward_inverse_offset(
     traces:&[InverseSeriesTrace],densities:&[f64],cfg:InverseOffsetConfig,
     held:EffectiveGeometry,query:&[[f64;2]],
 )->Result<(InverseOffsetSearch,Vec<OffsetForwardResult>),String>{
+    validate_forward_inputs(densities,cfg,held,query)?;
+    let search=search_inverse_offset(traces,densities,cfg)?;
+    let result=project_forward_inverse_offset(traces,densities,cfg,held,query,&search)?;
+    Ok((search,result))
+}
+
+pub(crate) fn validate_forward_inputs(
+    densities:&[f64],cfg:InverseOffsetConfig,held:EffectiveGeometry,query:&[[f64;2]],
+)->Result<(),String>{
     let work=cfg.max_leaves.saturating_mul(densities.len()).saturating_mul(query.len());
     if !valid_geometry(held) || !(1..=128).contains(&query.len()) || query.iter().any(|x|!closed(*x)) || work>8_000_000 {
         return Err("Invalid held geometry, forward voltage roster, or forward budget".into());
     }
-    let search=search_inverse_offset(traces,densities,cfg)?;
+    Ok(())
+}
+
+// Only same-source callers may reuse this partition. Query identities are
+// never involved in the search, and stable numeric cell IDs refer to it.
+pub(crate) fn project_forward_inverse_offset(
+    traces:&[InverseSeriesTrace],densities:&[f64],cfg:InverseOffsetConfig,
+    held:EffectiveGeometry,query:&[[f64;2]],search:&InverseOffsetSearch,
+)->Result<Vec<OffsetForwardResult>,String>{
     let mut result:Vec<OffsetForwardResult>=query.iter().map(|&v|OffsetForwardResult {
         query_v:v,alternatives:Vec::new(),current_union_a:Vec::new(),current_hull_a:None,
     }).collect();
@@ -100,7 +117,7 @@ pub fn search_and_forward_inverse_offset(
         p.current_union_a=outer_union(p.alternatives.iter().map(|x|x.current_a).collect());
         p.current_hull_a=p.current_union_a.first().zip(p.current_union_a.last()).map(|(l,r)|[l[0],r[1]]);
     }
-    Ok((search,result))
+    Ok(result)
 }
 
 #[cfg(test)]
