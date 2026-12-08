@@ -21,14 +21,14 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Device {
-    id: String,
+pub(super) struct Device {
+    pub(super) id: String,
     area_um2: [f64; 2],
     perimeter_um: [f64; 2],
-    query_voltage_v: Vec<[f64; 2]>,
+    pub(super) query_voltage_v: Vec<[f64; 2]>,
 }
 impl Device {
-    fn as_input(&self) -> OffsetCouponDevice<'_> {
+    pub(super) fn as_input(&self) -> OffsetCouponDevice<'_> {
         OffsetCouponDevice { id: &self.id, geometry: EffectiveGeometry {
             area_um2: self.area_um2, perimeter_um: self.perimeter_um,
         }, query_v: &self.query_voltage_v }
@@ -39,7 +39,7 @@ impl Device {
 struct Sample { voltage_v: [f64; 2], current_a: [f64; 2] }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Trace { id: String, area_um2: [f64; 2], perimeter_um: [f64; 2], samples: Vec<Sample> }
+pub(super) struct Trace { id: String, area_um2: [f64; 2], perimeter_um: [f64; 2], samples: Vec<Sample> }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
@@ -112,7 +112,7 @@ struct Observation {
     observed_a: Vec<Option<[f64; 2]>>,
 }
 
-fn source_traces(traces: Vec<Trace>) -> Vec<InverseSeriesTrace> {
+pub(super) fn source_traces(traces: Vec<Trace>) -> Vec<InverseSeriesTrace> {
     traces.into_iter().map(|t| InverseSeriesTrace {
         id: t.id,
         geometry: EffectiveGeometry { area_um2: t.area_um2, perimeter_um: t.perimeter_um },
@@ -168,7 +168,7 @@ fn planning(p: Plan) -> Result<Issued> {
 }
 
 fn closed([l, u]: [f64; 2]) -> bool { l.is_finite() && u.is_finite() && l <= u }
-fn good_device(d: &Device) -> bool {
+pub(super) fn good_device(d: &Device) -> bool {
     !d.id.trim().is_empty() && d.id.len() <= 128 && closed(d.area_um2) && d.area_um2[0] > 0.
         && closed(d.perimeter_um) && d.perimeter_um[0] > 0. && (1..=128).contains(&d.query_voltage_v.len())
         && d.query_voltage_v.iter().all(|&v| closed(v))
