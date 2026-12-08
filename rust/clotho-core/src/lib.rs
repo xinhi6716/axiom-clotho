@@ -191,3 +191,5 @@ pub mod iv_inverse_offset_coupon;
 pub mod iv_offset_coupon_contrast;
 
 pub mod iv_offset_abba_observation;
+
+pub mod iv_inverse_offset_pair;
