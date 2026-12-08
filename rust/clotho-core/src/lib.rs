@@ -81,3 +81,5 @@ pub mod iv_pool_rps;
 pub mod iv_pool_simplex;
 
 pub mod iv_pool_predict;
+
+pub mod iv_pool_folds;
