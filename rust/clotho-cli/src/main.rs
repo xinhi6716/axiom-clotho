@@ -19,6 +19,7 @@ mod iv_signed_shape_command;
 mod iv_tube_command;
 mod iv_read_score;
 mod iv_read_point_score;
+mod iv_geometry_score;
 mod iv_read_point_command;
 mod iv_read_command;
 mod iv_hurdle_command;
