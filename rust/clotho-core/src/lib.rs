@@ -115,3 +115,5 @@ pub mod iv_scale_discrepancy_first;
 pub mod iv_scale_discrepancy_joint;
 
 pub mod iv_scale_discrepancy_audit;
+
+pub mod iv_scale_discrepancy_model;
