@@ -135,3 +135,5 @@ pub mod iv_geometry_residual_model;
 pub mod iv_geometry_log_affine;
 
 pub mod iv_geometry_periarea;
+
+pub mod iv_geometry_families;
