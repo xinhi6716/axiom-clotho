@@ -71,3 +71,5 @@ pub mod iv_ordinal_tube;
 pub mod iv_hurdle_anchors;
 
 pub mod iv_hurdle_kernel;
+
+pub mod iv_hurdle_predict;
