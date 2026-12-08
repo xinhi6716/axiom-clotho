@@ -51,3 +51,5 @@ pub mod iv_shape_basis;
 pub mod iv_shape_map;
 
 pub mod iv_shape_correction;
+
+pub mod iv_signed_sinh_inference;
