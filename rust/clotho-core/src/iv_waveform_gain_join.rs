@@ -77,6 +77,10 @@ pub struct WaveformGainJoin {
     pub shared: GainIntersection,
     /// Supplied-constraint intersections in first-appearance branch order.
     pub branches: Vec<BranchGainIntersection>,
+    /// Number of observed knots incompatible even with their own gain in the prior.
+    pub per_knot_conflicts: usize,
+    /// First such incompatibility in acquisition order.
+    pub first_per_knot_conflict: Option<(GainKnot, GainConflict)>,
     /// Declared unresolved knots in input order.
     pub missing: Vec<GainKnot>,
 }
@@ -183,6 +187,8 @@ pub fn join_waveform_gain(
     let mut branch_accumulators = Vec::new();
     let mut shared = Accumulator::new(prior_lower, prior_upper);
     let mut missing = Vec::new();
+    let mut per_knot_conflicts = 0;
+    let mut first_per_knot_conflict = None;
     for (i, row) in rows.iter().enumerate() {
         if row.branch.trim().is_empty() {
             return Err(WaveformGainJoinError::BlankBranch { row: i });
@@ -200,6 +206,14 @@ pub fn join_waveform_gain(
             if let KnotGainConstraint::Closed { lower: Some(lower), upper } = constraint {
                 if lower > upper {
                     return Err(WaveformGainJoinError::ReversedKnot(knot));
+                }
+            }
+            let mut one = Accumulator::new(prior_lower, prior_upper);
+            one.apply(&knot, constraint);
+            if let GainIntersection::Contradiction(conflict) = one.finish() {
+                per_knot_conflicts += 1;
+                if first_per_knot_conflict.is_none() {
+                    first_per_knot_conflict = Some((knot.clone(), conflict));
                 }
             }
             branch_accumulators[branch_index].1.apply(&knot, constraint);
@@ -225,7 +239,7 @@ pub fn join_waveform_gain(
     } else {
         WaveformGainStatus::FeasibleShared
     };
-    Ok(WaveformGainJoin { status, shared, branches, missing })
+    Ok(WaveformGainJoin { status, shared, branches, missing, per_knot_conflicts, first_per_knot_conflict })
 }
 
 #[cfg(test)]
@@ -250,6 +264,24 @@ mod tests {
 
     fn check(rows: &[WaveformGainRow]) -> WaveformGainJoin {
         join_waveform_gain(rows, r(1.0, 1.0), r(4.0, 1.0)).unwrap()
+    }
+
+    #[test]
+    fn separates_per_knot_prior_failure_from_within_branch_incompatibility() {
+        let a = row("a", 1, closed(r(1.0,1.0),r(2.0,1.0)));
+        let b = row("a", 2, closed(r(3.0,1.0),r(4.0,1.0)));
+        let q = check(&[a.clone(), b.clone()]);
+        assert_eq!(q.status, WaveformGainStatus::InfeasibleEvenIndependent);
+        assert_eq!((q.per_knot_conflicts, q.first_per_knot_conflict), (0,None));
+        let q = check(&[
+            a, b, row("b",3,closed(r(5.0,1.0),r(6.0,1.0))),
+            row("b",4,Some(KnotGainConstraint::Empty)),
+        ]);
+        assert_eq!(q.per_knot_conflicts, 2);
+        let (first, conflict) = q.first_per_knot_conflict.unwrap();
+        assert_eq!(first, knot("b",3));
+        assert!(matches!(conflict, GainConflict::Disjoint { upper, .. }
+            if upper.source == GainBoundSource::PriorUpper));
     }
 
     #[test]
