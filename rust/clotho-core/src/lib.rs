@@ -49,3 +49,5 @@ pub mod repeat_macro_score;
 pub mod iv_shape_basis;
 
 pub mod iv_shape_map;
+
+pub mod iv_shape_correction;
