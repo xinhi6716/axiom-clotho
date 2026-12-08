@@ -165,3 +165,5 @@ pub mod iv_inverse_series_project;
 pub mod iv_interval_partition;
 
 pub mod iv_rect_offset_domain;
+
+pub mod iv_inverse_offset_search;
