@@ -75,11 +75,23 @@ impl GeometryResidualModel {
         if !diameter.is_finite() || diameter <= 0.0 {
             return Err("Geometry residual query diameter must be finite and positive".into());
         }
+        // A saved artifact cannot silently relabel arbitrary in-range exponents
+        // as the fixed registered smooth/half arms. This checks metadata computed
+        // from coefficients alone and never needs the original training anchors.
+        let raw:Vec<_>=self.knots.iter().map(|k|match k {
+            GeometryResidualKnot::Model{fit,..}=>Some(fit.exponent),
+            GeometryResidualKnot::Fallback{..}=>None,
+        }).collect();
+        let smooth=smooth_geometry_exponents(&self.branches,&raw,0.0)?;
+        let half=smooth_geometry_exponents(&self.branches,&raw,0.5)?;
         let mut output:[Vec<f64>;4]=std::array::from_fn(|_|Vec::with_capacity(self.knots.len()));
-        for knot in &self.knots {
+        for (i,knot) in self.knots.iter().enumerate() {
             let currents = match knot {
                 GeometryResidualKnot::Fallback{current_a} if current_a.is_finite() => [*current_a;4],
                 GeometryResidualKnot::Fallback{..} => return Err("Nonfinite saved fallback".into()),
+                GeometryResidualKnot::Model{smooth_exponent,half_exponent,..}
+                    if smooth[i]!=Some(*smooth_exponent)||half[i]!=Some(*half_exponent) =>
+                    return Err("Saved geometry arm coefficients do not match the registered stencil".into()),
                 GeometryResidualKnot::Model{fit,smooth_exponent,half_exponent} => [
                     predict_geometry_residual(fit,diameter,1.0)?,
                     predict_geometry_residual(fit,diameter,fit.exponent)?,
