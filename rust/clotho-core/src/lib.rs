@@ -155,3 +155,5 @@ pub mod iv_factorial_score;
 pub mod iv_monotone_inverse;
 
 pub mod iv_effective_geometry;
+
+pub mod iv_inverse_series_support;
