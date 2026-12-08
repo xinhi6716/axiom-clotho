@@ -103,3 +103,5 @@ pub mod iv_geometry_exponent;
 pub mod iv_geometry_model;
 
 pub mod iv_shared_scale_ratio;
+
+pub mod iv_shared_scale_first;
