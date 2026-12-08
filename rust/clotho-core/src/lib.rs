@@ -121,3 +121,5 @@ pub mod iv_scale_discrepancy_model;
 pub mod iv_waveform_gain_knot;
 
 pub mod iv_waveform_gain_join;
+
+pub mod iv_waveform_gain_score;
