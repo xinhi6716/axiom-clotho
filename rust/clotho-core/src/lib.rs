@@ -125,3 +125,5 @@ pub mod iv_waveform_gain_join;
 pub mod iv_waveform_gain_score;
 
 pub mod iv_geometry_residual;
+
+pub mod iv_geometry_smooth;
