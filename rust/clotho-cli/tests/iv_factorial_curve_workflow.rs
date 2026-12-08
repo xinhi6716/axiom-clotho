@@ -50,3 +50,25 @@ fn refuses_modified_geometry_labels_or_held_twin_current_before_write(){
     assert!(!s.call(&["predict-iv-factorial-corner","--input","q","--out","p"]));
     assert!(!s.0.join("p").exists());
 }
+
+#[test]
+fn score_pairs_exact_held_knots_and_treats_touch_as_compatibility() {
+    let s=Scratch::new();s.put("q",&request());
+    assert!(s.call(&["predict-iv-factorial-corner","--input","q","--out","p"]));
+    let o=json!({"schema":"clotho.iv-factorial-observed.v1","held_cell":3,
+        "knots":[{"branch":"u","voltage_v":0.1,"observed":{"center_a":9.0,"radius_a":0.125}},
+                 {"branch":"u","voltage_v":0.2,"observed":{"center_a":-10.5,"radius_a":0.25}}]});
+    s.put("o",&o);
+    let call=|dest|s.call(&["score-iv-factorial-corner","--prediction","p","--input","o","--out",dest]);
+    assert!(call("s"));
+    let issued=s.get("s");
+    assert_eq!(issued["paired_knots"],2);
+    assert_eq!(issued["knots"][0]["additive"],"overlap_or_touch");
+    assert_eq!(issued["knots"][0]["area_only"],"observed_above");
+    assert_eq!(issued["knots"][1]["additive"],"observed_below");
+    let mut bad=o.clone();bad["knots"][0]["voltage_v"]=json!(0.10000000000000002);s.put("o",&bad);
+    assert!(!call("bad"));
+    bad=o.clone();bad["held_cell"]=json!(2);s.put("o",&bad);assert!(!call("bad"));
+    bad=o;bad["knots"][1]["observed"]["radius_a"]=json!(-0.25);s.put("o",&bad);assert!(!call("bad"));
+    assert!(!s.0.join("bad").exists());
+}

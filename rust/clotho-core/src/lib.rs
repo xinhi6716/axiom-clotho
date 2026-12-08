@@ -149,3 +149,5 @@ pub mod iv_factorial_additive;
 pub mod iv_factorial_curve;
 
 pub mod iv_factorial_morphology;
+
+pub mod iv_factorial_score;
