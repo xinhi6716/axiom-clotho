@@ -41,3 +41,5 @@ pub mod group_interval_strata;
 pub mod repeat_transition;
 
 pub mod repeat_persistence;
+
+pub mod repeat_point_score;
