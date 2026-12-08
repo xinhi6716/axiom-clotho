@@ -73,3 +73,5 @@ pub mod iv_hurdle_anchors;
 pub mod iv_hurdle_kernel;
 
 pub mod iv_hurdle_predict;
+
+pub mod iv_hurdle_scores;
