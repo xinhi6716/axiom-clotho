@@ -147,3 +147,5 @@ pub mod iv_factorial_geometry;
 pub mod iv_factorial_additive;
 
 pub mod iv_factorial_curve;
+
+pub mod iv_factorial_morphology;
