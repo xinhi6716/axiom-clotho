@@ -161,3 +161,5 @@ pub mod iv_inverse_series_support;
 pub mod iv_inverse_series_audit;
 
 pub mod iv_inverse_series_project;
+
+pub mod iv_interval_partition;
