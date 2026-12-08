@@ -183,3 +183,5 @@ pub mod iv_inverse_offset_trajectory;
 pub mod iv_offset_common_resistance;
 
 pub mod iv_offset_coupon_condition;
+
+pub mod iv_offset_coupon_design;
