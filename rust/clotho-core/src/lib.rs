@@ -171,3 +171,5 @@ pub mod iv_inverse_offset_search;
 pub mod iv_inverse_forward_envelope;
 
 pub mod iv_inverse_offset_forward;
+
+pub mod iv_sampled_first_attainment;
