@@ -139,3 +139,5 @@ pub mod iv_geometry_periarea;
 pub mod iv_geometry_families;
 
 pub mod iv_geometry_family_decision;
+
+pub mod iv_geometry_log_band;
