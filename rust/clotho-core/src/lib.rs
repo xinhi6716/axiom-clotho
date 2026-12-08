@@ -45,3 +45,5 @@ pub mod repeat_persistence;
 pub mod repeat_point_score;
 
 pub mod repeat_macro_score;
+
+pub mod iv_shape_basis;
