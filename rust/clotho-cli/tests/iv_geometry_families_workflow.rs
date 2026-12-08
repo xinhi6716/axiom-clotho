@@ -58,3 +58,28 @@ fn rejects_outcome_and_misaligned_grids_before_writing() {
     assert!(!s.call(&q));
     assert!(!s.0.join("r").exists());
 }
+
+#[test]
+fn endpoint_disagreement_and_unknown_have_distinct_reports() {
+    let s=Scratch::new();
+    let mut q=query(4.);
+    q["crossing"]=json!({"threshold_a":9.5,"arms":["power","periarea","affine"]});
+    assert!(s.call(&q));
+    let c=s.read();
+    let a=&c["crossing"]["branches"][0];
+    assert_eq!(a["result"]["kind"],"disagreement");
+    assert_eq!(a["arms"][0]["endpoint"],json!({"kind":"hit","ordinal":1}));
+    assert_eq!(a["arms"][1]["endpoint"],json!({"kind":"hit","ordinal":0}));
+    assert_eq!(a["arms"][2]["endpoint"],json!({"kind":"hold"}));
+    assert_eq!(c["crossing"]["branches"][1]["result"]["kind"],"unresolved");
+
+    let s=Scratch::new();
+    q["crossing"]=json!({"threshold_a":8.,"arms":["power","periarea"]});
+    assert!(s.call(&q));
+    assert_eq!(s.read()["crossing"]["branches"][0]["result"],
+        json!({"kind":"agreement","endpoint":{"kind":"hit","ordinal":0}}));
+    let s=Scratch::new();
+    q["crossing"]=json!({"threshold_a":9.5,"arms":["power","power"]});
+    assert!(!s.call(&q));
+    assert!(!s.0.join("r").exists());
+}
