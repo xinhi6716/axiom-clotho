@@ -179,3 +179,5 @@ pub mod iv_shared_leaf_curve;
 pub mod iv_shared_leaf_events;
 
 pub mod iv_inverse_offset_trajectory;
+
+pub mod iv_offset_common_resistance;
