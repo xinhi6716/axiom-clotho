@@ -127,3 +127,5 @@ pub mod iv_waveform_gain_score;
 pub mod iv_geometry_residual;
 
 pub mod iv_geometry_smooth;
+
+pub mod iv_geometry_endpoint_audit;
