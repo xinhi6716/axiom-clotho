@@ -145,3 +145,5 @@ pub mod iv_geometry_log_band;
 pub mod iv_factorial_geometry;
 
 pub mod iv_factorial_additive;
+
+pub mod iv_factorial_curve;
