@@ -97,3 +97,5 @@ pub mod iv_read_point_ridge;
 pub mod iv_read_point_median;
 
 pub mod iv_geometry_fixed;
+
+pub mod iv_geometry_exponent;
