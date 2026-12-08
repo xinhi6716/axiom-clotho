@@ -59,3 +59,5 @@ pub mod iv_first_hit_set;
 pub mod iv_tube_rank;
 
 pub mod iv_current_envelope;
+
+pub mod iv_certificate_skill;
