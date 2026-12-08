@@ -151,3 +151,5 @@ pub mod iv_factorial_curve;
 pub mod iv_factorial_morphology;
 
 pub mod iv_factorial_score;
+
+pub mod iv_monotone_inverse;
