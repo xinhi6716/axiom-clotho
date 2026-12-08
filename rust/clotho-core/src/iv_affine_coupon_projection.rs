@@ -26,7 +26,7 @@ pub struct AffineCouponProjection {
 // integers makes comparisons exact even when differences overflow or products
 // underflow binary64. Inputs are fixed at four rows; no external bigint needed.
 #[derive(Clone, Debug, Default)]
-struct Z {
+pub(crate) struct Z {
     neg: bool,
     words: Vec<u64>,
 }
@@ -39,7 +39,7 @@ impl Z {
         Self { neg: neg && !words.is_empty(), words }
     }
 
-    fn lattice(x: f64) -> Self {
+    pub(crate) fn lattice(x: f64) -> Self {
         debug_assert!(x.is_finite());
         let bits = x.to_bits();
         let e = (bits >> 52) & 0x7ff;
@@ -56,7 +56,7 @@ impl Z {
     fn abs_cmp(&self, o: &Self) -> Ordering {
         self.words.len().cmp(&o.words.len()).then_with(|| self.words.iter().rev().cmp(o.words.iter().rev()))
     }
-    fn cmp(&self, o: &Self) -> Ordering {
+    pub(crate) fn cmp(&self, o: &Self) -> Ordering {
         match (self.neg, o.neg) {
             (true, true) => o.abs_cmp(self),
             (false, false) => self.abs_cmp(o),
@@ -64,7 +64,7 @@ impl Z {
             (false, true) => Ordering::Greater,
         }
     }
-    fn negated(&self) -> Self {
+    pub(crate) fn negated(&self) -> Self {
         let mut a = self.clone();
         if !a.words.is_empty() { a.neg = !a.neg; }
         a
@@ -73,7 +73,7 @@ impl Z {
         match k { -1 => self.negated(), 0 => Self::default(), 1 => self.clone(), _ => unreachable!() }
     }
     fn word(&self, i: usize) -> u64 { self.words.get(i).copied().unwrap_or(0) }
-    fn add(&self, o: &Self) -> Self {
+    pub(crate) fn add(&self, o: &Self) -> Self {
         if self.neg == o.neg {
             let n = self.words.len().max(o.words.len());
             let mut w = Vec::with_capacity(n+1);
@@ -99,8 +99,8 @@ impl Z {
             Self::new(a.neg, w)
         }
     }
-    fn sub(&self, o: &Self) -> Self { self.add(&o.negated()) }
-    fn mul(&self, o: &Self) -> Self {
+    pub(crate) fn sub(&self, o: &Self) -> Self { self.add(&o.negated()) }
+    pub(crate) fn mul(&self, o: &Self) -> Self {
         if self.words.is_empty() || o.words.is_empty() { return Self::default(); }
         let mut w = vec![0; self.words.len()+o.words.len()];
         for (i,&a) in self.words.iter().enumerate() {
@@ -141,6 +141,15 @@ impl Ratio {
         let mag = f64::from_bits(bits);
         Some(if self.n.neg && bits != 0 { -mag } else { mag })
     }
+}
+
+/// Convert an exact lattice quotient to a current/voltage binary64 bound.
+/// Requires a positive integer denominator; the quotient is measured in
+/// units of 2^-1074. A dimensionless result r must instead be encoded with
+/// numerator r*den*Z::lattice(1.0).
+pub(crate) fn outward_ratio(n: &Z, den: &Z, lower: bool) -> Option<f64> {
+    debug_assert!(!den.neg && !den.words.is_empty());
+    Ratio { n: n.clone(), den: den.clone() }.outward(lower)
 }
 
 fn no_claim(status: AffineCouponStatus, missing_ordinals: Vec<usize>) -> AffineCouponProjection {
