@@ -105,3 +105,5 @@ pub mod iv_geometry_model;
 pub mod iv_shared_scale_ratio;
 
 pub mod iv_shared_scale_first;
+
+pub mod iv_shared_scale_joint;
