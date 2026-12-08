@@ -131,3 +131,5 @@ pub mod iv_geometry_smooth;
 pub mod iv_geometry_endpoint_audit;
 
 pub mod iv_geometry_residual_model;
+
+pub mod iv_geometry_log_affine;
