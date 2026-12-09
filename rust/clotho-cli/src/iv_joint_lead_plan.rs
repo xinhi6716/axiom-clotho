@@ -18,7 +18,7 @@ impl Mode{
 #[serde(deny_unknown_fields)]
 pub(super) struct Plane{cohort_id:String,plane_id:String,branch_id:String,state_id:String}
 impl Plane{
-    fn check(&self)->Result<()> {
+    pub(super) fn check(&self)->Result<()> {
         if [&self.cohort_id,&self.plane_id,&self.branch_id,&self.state_id].into_iter().any(|s|!valid_id(s)){return Err("Blank or invalid lead qualification identity".into());}
         Ok(())
     }
@@ -82,7 +82,7 @@ impl Issue for Fixture{fn result(&self)->Result<Value>{let f=self.model()?;
 pub(super) struct Sweep{pub side:f64,pub current_a:Vec<f64>,pub port_v:Vec<f64>,pub slope_bounds:Vec<Option<[f64;2]>>}
 impl Sweep{
     pub(super) fn prepared(&self)->DerivativeSweep{DerivativeSweep{side:self.side,current_a:self.current_a.clone(),port_v:self.port_v.clone(),slope_bounds:self.slope_bounds.clone()}}
-    fn check(&self)->Result<()>{
+    pub(super) fn check(&self)->Result<()>{
         if !self.side.is_finite()||self.side<=0.0||self.current_a.is_empty()||self.current_a.len()>512||self.port_v.len()!=self.current_a.len()||self.slope_bounds.len()+1!=self.port_v.len()||
             self.port_v.iter().chain(&self.current_a).any(|x|!x.is_finite()) {return Err("Malformed source sweep".into());}
         for b in self.slope_bounds.iter().flatten(){check_band(*b)?;}
