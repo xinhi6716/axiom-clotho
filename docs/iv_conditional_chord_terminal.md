@@ -54,3 +54,18 @@ An issued interval describes one raw V at one attained I. Its directed
 endpoint brackets are display only. Distinguish a conflicting known
 prefix or missing qualification from rejection of a held read. Separate
 future predictions need not share a jointly attainable curvature profile.
+
+## Score the delayed voltage
+
+Keep the original issued bytes. Run
+`clotho score-iv-conditional-chord-terminal --prediction ISSUED.json --input HELD.json --out SCORE.json`.
+The held schema is `clotho.iv-conditional-chord-terminal-observed.v1`:
+the same case and measurement identity, the lowercase SHA-256 of the
+untouched issued bytes, a `qualified` flag, and
+`observation: {current_a, voltage_v: [low, high]}`. The attained current
+must exactly match the preissued target. The voltage interval is a closed
+hard bound, not a standard error. The scorer replays the exact prediction;
+a band merely touching the exact endpoint intersects, and a nearby rounded
+current or voltage is not substituted. Neither the file hash nor replay
+certifies acquisition chronology. Independently held parallel/metal-short
+standards are separate experimental checks, not issued voltage labels.
