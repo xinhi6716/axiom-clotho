@@ -204,6 +204,7 @@ pub mod iv_island_triple_layout;
 pub mod iv_island_triple_forecast;
 pub mod iv_island_edge_invariant;
 pub mod iv_cross_bias_edge;
+pub mod iv_shared_lead_count_envelope;
 pub mod iv_joint_crossover_centroid;
 
 pub mod iv_crossover_target_plan;
