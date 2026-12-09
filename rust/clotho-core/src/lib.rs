@@ -249,3 +249,4 @@ pub mod iv_square_peano_lead;
 pub mod iv_square_current_registration;
 pub mod iv_square_contact_crowding;
 pub mod iv_square_quotient_fit;
+pub mod iv_square_short_spectrum;
