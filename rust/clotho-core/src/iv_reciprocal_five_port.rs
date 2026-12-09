@@ -1,0 +1,376 @@
+//! Sharp five-mask predictions at an unchanged, locally linear, grounded
+//! passive reciprocal three-port. Three singleton and two equal-voltage pair
+//! conductances are observed; every inactive port is open (zero current).
+//! The last pair, triple, topology, and internal wiring are not inputs.
+//!
+//! With the common port first, Z = [[a,d,e],[d,b,t],[e,t,c]]. Known
+//! rational d,e are the lower physical pair roots; t is free. Positive
+//! definiteness, nonpositive off-diagonal entries of Y=Z^-1 and nonnegative
+//! ground shunts Y*1 are necessary and sufficient: the effective network
+//! with edges -Yij and ground shunts (Y*1)i realizes any feasible completion.
+//! Their constraints on t are linear or concave quadratic superlevels. This
+//! yields an exact interval, not a t-grid or an interpolation between trees.
+//!
+//! G_ABC=1^T Y 1 is continuous and nonincreasing there: dG/dt equals
+//! -2(Y*1)_B(Y*1)_C. Its extrema may be limits at excluded singular t. A
+//! flat response is attained even if an endpoint in t is excluded. A model
+//! range under exact binary64 inputs is not a statistical confidence band.
+
+use crate::iv_forest_quadratic::{Quad, QuadField};
+use crate::iv_forest_rational::Rat;
+use std::cmp::Ordering::{Equal, Greater, Less};
+
+const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FivePortStatus {
+    Projected,
+    /// An observed pair violates the exact local singleton bounds.
+    IncompatiblePair,
+    /// The observations force a singular (or nonpositive) known principal block.
+    NotPositiveDefinite,
+    /// At least one known mutual is irrational. This is an arithmetic HOLD.
+    NonRationalMutual,
+    /// Known rational blocks are admissible, but no passive completion exists.
+    NoPassiveCompletion,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FivePortSupport {
+    /// Directed neighboring binary64s around each exact endpoint. None
+    /// inside a bracket denotes overflow on that side, not infinite support.
+    pub lower: [Option<f64>; 2],
+    pub upper: [Option<f64>; 2],
+    /// These flags describe the exact endpoints, not their floating displays.
+    pub lower_attained: bool,
+    pub upper_attained: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FivePortForecast {
+    pub status: FivePortStatus,
+    /// AB=0, AC=1, BC=2. mutual_ohm is the open-circuit Z entry of this pair,
+    /// NOT its pair conductance and NOT the resistance of an internal wire.
+    pub missing_pair: usize,
+    pub mutual_ohm: Option<FivePortSupport>,
+    pub triple_s: Option<FivePortSupport>,
+    // Keep exact endpoints private and independent of editable display fields.
+    exact_triple: Option<Range>,
+}
+
+impl FivePortForecast {
+    /// Frozen, exact overlap with a closed, finite positive held ABC band in S.
+    /// None means no forecast was projected (consult status); false is an
+    /// actual disjointness result, including an excluded equality endpoint.
+    pub fn intersects_triple(&self, band: [f64; 2]) -> Result<Option<bool>, String> {
+        let [lo, hi] = band;
+        if !(lo.is_finite() && hi.is_finite() && lo > 0. && lo <= hi) {
+            return Err("held ABC band must be finite, positive, and ordered".into());
+        }
+        Ok(self.exact_triple.as_ref().map(|s| {
+            let a = s.lo.rational_like(Rat::from_f64(lo));
+            let b = s.lo.rational_like(Rat::from_f64(hi));
+            (s.lo < b || s.lo == b && s.lc) && (s.hi > a || s.hi == a && s.hc)
+        }))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Range {
+    lo: Quad,
+    hi: Quad,
+    lc: bool,
+    hc: bool,
+}
+
+impl Range {
+    fn lower(&mut self, v: Quad, closed: bool) {
+        match v.cmp(&self.lo) {
+            Greater => { self.lo = v; self.lc = closed; }
+            Equal => self.lc &= closed,
+            Less => {}
+        }
+    }
+
+    fn upper(&mut self, v: Quad, closed: bool) {
+        match v.cmp(&self.hi) {
+            Less => { self.hi = v; self.hc = closed; }
+            Equal => self.hc &= closed,
+            Greater => {}
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.lo < self.hi || self.lo == self.hi && self.lc && self.hc
+    }
+
+    fn view(&self) -> FivePortSupport {
+        FivePortSupport {
+            lower: self.lo.bracket(),
+            upper: self.hi.bracket(),
+            lower_attained: self.lc,
+            upper_attained: self.hc,
+        }
+    }
+    // m*t + k >= 0: an identically zero constraint does not trim the domain.
+    fn affine(&mut self, m: &Rat, k: &Rat) -> bool {
+        match m.sign() {
+            Equal => return k.sign() != Less && self.valid(),
+            dir => {
+                let root = self.lo.rational_like(Rat::from_i64(0).sub(k).div(m));
+                if dir == Greater { self.lower(root, true); } else { self.upper(root, true); }
+            }
+        }
+        self.valid()
+    }
+    // -h*t² + g*t + k >= 0 (strict=true: > 0); h positive.
+    fn concave(&mut self, h: &Rat, g: &Rat, k: &Rat, strict: bool) -> bool {
+        let center = g.div(&h.add(h));
+        let rad = center.mul(&center).add(&k.div(h));
+        if rad.sign() == Less || strict && rad.sign() == Equal { return false; }
+        let f = QuadField::new(rad).expect("nonnegative discriminant");
+        self.lower(f.element(center.clone(), Rat::from_i64(-1)), !strict);
+        self.upper(f.element(center, Rat::from_i64(1)), !strict);
+        self.valid()
+    }
+}
+
+fn sq(x: &Rat) -> Rat { x.mul(x) }
+
+/// Coefficients in ascending order.
+fn value(poly: &[Rat; 3], t: &Quad) -> Quad {
+    t.rational_like(poly[2].clone()).mul(t).add(&t.rational_like(poly[1].clone()))
+        .mul(t).add(&t.rational_like(poly[0].clone()))
+}
+fn slope(poly: &[Rat; 3], t: &Quad) -> Quad {
+    t.rational_like(poly[2].add(&poly[2])).mul(t).add(&t.rational_like(poly[1].clone()))
+}
+
+fn terminal(t: &Quad, num: &[Rat; 3], den: &[Rat; 3]) -> Result<Quad, String> {
+    let zero = t.rational_like(Rat::from_i64(0));
+    let n = value(num, t);
+    let d = value(den, t);
+    if d != zero { return Ok(n.div(&d)); }
+    // On a feasible interior, shunts h=Y*1 >=0 satisfy Z*h=1. Z has
+    // nonnegative entries, so h_i <= 1/Z_ii. Thus all-on G has a finite
+    // limit, and N must vanish at this boundary too. The two known 2x2
+    // minors are strictly positive, so the determinant roots are distinct.
+    let dp = slope(den, t);
+    if n != zero || dp == zero { return Err("inconsistent singular completion limit".into()); }
+    Ok(slope(num,t).div(&dp))
+}
+
+/// solos [A,B,C], pair slots [AB,AC,BC], conductances in siemens. Supply
+/// exactly two pair observations. Inputs describe one open-boundary map at
+/// one bias regime; no midpoint, tolerance or estimated root is substituted.
+pub fn forecast_reciprocal_five_port(
+    singles_s: [f64; 3],
+    pairs_s: [Option<f64>; 3],
+) -> Result<FivePortForecast, String> {
+    if pairs_s.iter().filter(|p| p.is_none()).count() != 1 {
+        return Err("five-mask input requires exactly two observed pairs".into());
+    }
+    if singles_s.iter().chain(pairs_s.iter().flatten()).any(|x| !x.is_finite() || *x <= 0.) {
+        return Err("observed conductances must be finite and strictly positive".into());
+    }
+    let missing = pairs_s.iter().position(Option::is_none).unwrap();
+    let undecided = |status| FivePortForecast {
+        status, missing_pair: missing, mutual_ohm: None, triple_s: None, exact_triple: None,
+    };
+    let one = Rat::from_i64(1);
+    let zero = Rat::from_i64(0);
+    let s = singles_s.map(Rat::from_f64);
+    let p = pairs_s.map(|x| x.map(Rat::from_f64));
+    let diag = s.clone().map(|v| one.div(&v));
+    for (pair, (i,j)) in p.iter().zip(PAIRS) {
+        if let Some(g) = pair {
+            if g < &s[i] || g < &s[j] || g > &s[i].add(&s[j]) {
+                return Ok(undecided(FivePortStatus::IncompatiblePair));
+            }
+        }
+    }
+    // A locally singular observed block refutes SPD even if another pair
+    // would by itself require an irrational root.
+    for (g, (i,j)) in p.iter().zip(PAIRS) {
+        if g.as_ref() == Some(&s[i]) && s[i] == s[j] {
+            return Ok(undecided(FivePortStatus::NotPositiveDefinite));
+        }
+    }
+    let (bi, ci) = PAIRS[missing];
+    let ai = 3-bi-ci;
+    let (a,b,c) = (&diag[ai], &diag[bi], &diag[ci]);
+    let known_mutual = |i:usize,j:usize| -> Option<Rat> {
+        let index = PAIRS.iter().position(|&(k,l)| (i == k && j == l) || (i == l && j == k))?;
+        let w = one.div(p[index].as_ref()?);
+        let r = diag[i].sub(&w).mul(&diag[j].sub(&w)).sqrt_exact()?;
+        Some(w.sub(&r))
+    };
+    let (Some(d),Some(e)) = (known_mutual(ai,bi),known_mutual(ai,ci)) else {
+        return Ok(undecided(FivePortStatus::NonRationalMutual));
+    };
+    let ab = a.mul(b).sub(&sq(&d));
+    let ac = a.mul(c).sub(&sq(&e));
+    if ab <= zero || ac <= zero { return Ok(undecided(FivePortStatus::NotPositiveDefinite)); }
+    let f = QuadField::new(zero.clone())?;
+    let mut feasible = Range { lo:f.rational(zero.clone()), hi:f.rational(b.min(c).clone()), lc:true, hc:true };
+    let de = d.mul(&e);
+    let cd = c.mul(&d);
+    let be = b.mul(&e);
+    let de2 = de.add(&de);
+    let bc = b.mul(c);
+    let dk = c.mul(&ab).sub(&b.mul(&sq(&e)));
+    let rg = d.add(&e);
+    let rk = bc.sub(&cd).sub(&be);
+    let r1k = ac.sub(&cd).add(&de);
+    let r2k = ab.sub(&be).add(&de);
+    // Off-diagonal adjugate signs, the two affine shunt constraints,
+    // the first shunt's concave constraint, and the strict determinant.
+    let ok = feasible.affine(a, &zero.sub(&de))
+        && feasible.affine(&zero.sub(&e), &cd) && feasible.affine(&zero.sub(&d), &be)
+        && feasible.affine(&e.sub(a), &r1k) && feasible.affine(&d.sub(a), &r2k)
+        && feasible.concave(&one, &rg, &rk, false)
+        && feasible.concave(a, &de2, &dk, true);
+    if !ok { return Ok(undecided(FivePortStatus::NoPassiveCompletion)); }
+    let den = [dk, de2, zero.sub(a)];
+    let ng = rg.sub(a);
+    let num = [rk.add(&r1k).add(&r2k), ng.add(&ng), Rat::from_i64(-1)];
+    // A nonconstant rational response cannot be flat on an open subinterval.
+    // Use exact equality, including comparisons in unrelated endpoint fields.
+    let lo = terminal(&feasible.hi, &num, &den)?;
+    let hi = terminal(&feasible.lo, &num, &den)?;
+    let flat = lo == hi;
+    let triple = Range { lo, hi, lc:flat || feasible.hc, hc:flat || feasible.lc };
+    Ok(FivePortForecast {
+        status: FivePortStatus::Projected, missing_pair: missing,
+        mutual_ohm: Some(feasible.view()), triple_s: Some(triple.view()), exact_triple: Some(triple),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(s: [f64; 3], x: f64, y: f64) -> FivePortForecast {
+        forecast_reciprocal_five_port(s, [Some(x), Some(y), None]).unwrap()
+    }
+    fn n(x: i64) -> Rat { Rat::from_i64(x) }
+    fn frac(a: i64, b: i64) -> Rat { n(a).div(&n(b)) }
+    fn exact(x: f64) -> [Option<f64>; 2] { [Some(x); 2] }
+
+    #[test]
+    fn open_singular_limit_closed_passive_edge_and_permutations() {
+        // Two different forward circuits: (ground shunts 51,68,68; edges
+        // 68/3,68/3,0 S) and (all shunts 170/3; all edges 170/9 S). They
+        // give the SAME five given integers but ABC=187 and 170 S.
+        for m in 0..3 {
+            let mut p = [Some(136.); 3]; p[m] = None;
+            let out = forecast_reciprocal_five_port([85.;3], p).unwrap();
+            assert_eq!(out.status, FivePortStatus::Projected);
+            assert_eq!(out.missing_pair, m);
+            let t = out.mutual_ohm.unwrap();
+            assert_eq!(t.lower, frac(1,1360).bracket());
+            assert_eq!(t.upper, frac(1,85).bracket());
+            assert!(t.lower_attained && !t.upper_attained);
+            let z = out.triple_s.unwrap();
+            assert_eq!(z.lower, exact(136.));
+            assert_eq!(z.upper, exact(187.));
+            assert!(!z.lower_attained && z.upper_attained);
+        }
+        let f = run([5.;3],8.,8.);
+        // Exact general range is (8,11] S, not the narrower tree family.
+        for (v,hit) in [(8.,false),(f64::from_bits(8_f64.to_bits()+1),true),
+                         (10.5,true),(11.,true),(f64::from_bits(11_f64.to_bits()+1),false)] {
+            assert_eq!(f.intersects_triple([v,v]).unwrap(),Some(hit));
+        }
+    }
+
+    #[test]
+    fn a_flat_all_on_response_is_attained_even_at_an_open_parameter_side() {
+        // B and C reach ground only through A. t in [1,2) but G=1 throughout.
+        let q = run([1.,0.5,0.5],1.,1.);
+        assert_eq!(q.status, FivePortStatus::Projected);
+        let t = q.mutual_ohm.unwrap();
+        assert_eq!((t.lower,t.upper,t.lower_attained,t.upper_attained),(exact(1.),exact(2.),true,false));
+        let z = q.triple_s.unwrap();
+        assert_eq!((z.lower,z.upper,z.lower_attained,z.upper_attained),(exact(1.),exact(1.),true,true));
+    }
+
+    #[test]
+    fn one_zero_edge_observation_can_force_a_unique_missing_mutual() {
+        let q = run([3.;3],6.,4.);
+        let t = q.mutual_ohm.unwrap();
+        assert_eq!((t.lower,t.upper,t.lower_attained,t.upper_attained),(exact(0.),exact(0.),true,true));
+        assert_eq!(q.triple_s.unwrap().lower,exact(7.));
+    }
+
+    #[test]
+    fn active_quadratic_shunt_boundary_is_closed_and_not_rounded() {
+        // Before scaling by 330 S: (a,b,c,d,e)=(3,1,2,1/2,3/2).
+        // Nonnegative ground shunt at A requires t >= 1-sqrt(1/2);
+        // nonpositive Y_AB independently forces t <= 2/3.
+        let q=run([110.,330.,165.],360.,176.);
+        let field=QuadField::new(frac(1,2)).unwrap();
+        let t=field.element(n(1),n(-1));
+        let tm=q.mutual_ohm.as_ref().unwrap();
+        assert_eq!(tm.lower,t.div(&field.rational(n(330))).bracket());
+        assert_eq!(tm.upper,frac(1,495).bracket());
+        assert!(tm.lower_attained && tm.upper_attained);
+        let output=q.triple_s.as_ref().unwrap();
+        assert_eq!(output.lower,frac(2552,7).bracket());
+        // Independent closed form at t=1-sqrt(1/2).
+        let high=field.element(n(6),n(16)).div(&field.element(n(1),n(18))).mul(&field.rational(n(330)));
+        assert_eq!(output.upper,high.bracket());
+        assert!(output.lower_attained && output.upper_attained);
+        let displayed=output.upper.map(Option::unwrap);
+        assert!(displayed[0]<displayed[1]);
+        assert_eq!(q.intersects_triple([displayed[1];2]).unwrap(),Some(false));
+        assert_eq!(q.intersects_triple([displayed[0];2]).unwrap(),Some(true));
+    }
+
+    #[test]
+    fn two_locally_valid_pairs_can_have_no_joint_passive_completion() {
+        // Local blocks [[2,1],[1,1]] are positive definite. The first row
+        // requires -(t-1)^2>=0, but t=1 is a singular full matrix.
+        let q=run([0.5,1.,1.],1.,1.);
+        assert_eq!(q.status,FivePortStatus::NoPassiveCompletion);
+        assert!(q.mutual_ohm.is_none() && q.triple_s.is_none());
+        assert_eq!(q.intersects_triple([1.,2.]).unwrap(),None);
+    }
+
+    #[test]
+    fn certified_local_failures_precede_arithmetic_holds() {
+        assert_eq!(run([1.,1.,2.],1.5,2.5).status,FivePortStatus::NonRationalMutual);
+        assert_eq!(run([1.,1.,2.],1.,2.5).status,FivePortStatus::NotPositiveDefinite);
+        assert_eq!(run([1.,1.,2.],2.5,2.5).status,FivePortStatus::IncompatiblePair);
+        let big=2f64.powi(52);
+        assert_eq!(run([big,1.5,1.],big+2.,big).status,FivePortStatus::IncompatiblePair);
+    }
+
+    #[test]
+    fn nonpositive_and_malformed_cardinality_are_not_physical_rejections() {
+        for p in [[None;3],[Some(1.),None,None],[Some(2.);3]] {
+            assert!(forecast_reciprocal_five_port([1.;3],p).is_err());
+        }
+        for bad in [f64::NAN,f64::INFINITY,0.,-1.] {
+            assert!(forecast_reciprocal_five_port([bad,1.,1.],[None,Some(2.),Some(2.)]).is_err());
+            assert!(forecast_reciprocal_five_port([1.;3],[None,Some(bad),Some(2.)]).is_err());
+        }
+        let q=run([1.;3],2.,2.);
+        for band in [[-1.,1.],[0.,0.],[1.,0.5],[1.,f64::INFINITY]] {
+            assert!(q.intersects_triple(band).is_err());
+        }
+    }
+
+    #[test]
+    fn subnormal_and_finite_readouts_with_overflowing_endpoint() {
+        let tiny=f64::from_bits(1);
+        let small=run([tiny;3],2.*tiny,2.*tiny);
+        assert_eq!(small.triple_s.as_ref().unwrap().lower,exact(2.*tiny));
+        assert_eq!(small.triple_s.as_ref().unwrap().upper,exact(3.*tiny));
+        assert_eq!(small.intersects_triple([2.*tiny;2]).unwrap(),Some(false));
+        let high=run([f64::MAX/2.;3],f64::MAX,f64::MAX);
+        assert_eq!(high.triple_s.as_ref().unwrap().lower,exact(f64::MAX));
+        assert_eq!(high.triple_s.as_ref().unwrap().upper,[Some(f64::MAX),None]);
+        assert_eq!(high.intersects_triple([f64::MAX;2]).unwrap(),Some(false));
+    }
+}
