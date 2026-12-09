@@ -151,6 +151,7 @@ pub fn project_relative_contrast(sides:[f64;5],has_reference:bool,edges:&[Voltag
     Ok(RelativeContrast{status:RelativeStatus::Bounded,range:Some([lo,up]),attained:Some([low,high])})
 }
 impl RelativeContrast{
+    pub(crate) fn exact_range_lattice(&self)->Option<&[Z;2]>{self.range.as_ref()}
     pub fn status(&self)->RelativeStatus{self.status}
     pub fn contrast_v(&self)->Option<RelativeBand>{
         self.range.as_ref().map(|b|RelativeBand{lower:read(&b[0]),upper:read(&b[1])})
