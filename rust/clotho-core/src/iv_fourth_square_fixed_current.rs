@@ -394,3 +394,6 @@ mod tests {
         assert!(q.accepts_held_band([f64::NAN,0.]).is_err());
     }
 }
+
+#[path = "iv_fourth_square_fixed_current_joint.rs"]
+pub mod joint;
