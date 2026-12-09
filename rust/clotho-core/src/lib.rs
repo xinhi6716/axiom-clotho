@@ -305,3 +305,4 @@ pub mod iv_read_order_balance;
 pub mod iv_square_shared_chord;
 pub mod iv_square_shared_drift;
 pub mod iv_square_conditional_chord;
+pub mod iv_multiplicity_aperture_moments;
