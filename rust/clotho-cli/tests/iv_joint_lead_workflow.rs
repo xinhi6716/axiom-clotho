@@ -123,3 +123,58 @@ fn delayed_standards_cannot_choose_distinct_leads_for_each_current(){
     ok(score(d,"fixture",&h,"joint"));
     assert_eq!(get(d,"joint")["score"]["relation"],"outside_support");
 }
+
+#[test]
+fn stable_lead_issues_without_labels_then_recovers_nonbinary_shared_witness() {
+    let t=Temp::new(); let d=&t.0;
+    let roster=(1..=3).map(|side|json!({"side":side,"current_a":[-1,1],"port_v":[-2,2],"slope_bounds":[[1,1]]})).collect::<Vec<_>>();
+    let mut cfg=json!({"sweeps":roster,"held_side":4,"port_v":[0.34375,0.75],
+        "fixture":{"r_ohm":[0,1],"k_v_per_a3":[0,1],"controls":[],"qualified":true},
+        "qualified_current_a":[-1,1],"qualified":true});
+    cfg["witness_candidate"]=json!({"r_ohm":1.0/3.0,"k_v_per_a3":2.0/3.0});
+    assert!(!issue(d,"stable",cfg.clone()).status.success()&&!d.join("p").exists());
+    cfg.as_object_mut().unwrap().remove("witness_candidate");
+    ok(issue(d,"stable",cfg));
+    let mut h=obs(d,"stable",json!({"held_side":4,"port_v":[0.34375,0.75],"current_a":[0.25,0.5]}));
+    ok(score(d,"stable",&h,"exact"));
+    let v=get(d,"exact");
+    assert_eq!(v["score"]["status"],"compatible");
+    assert_eq!(v["score"]["exact_lead_witness_signed_cf_binary"],json!([[false,["0","11"]],[false,["0","1","10"]]]));
+    assert_eq!(v["score"]["pair"]["status"],"compatible");
+    h["qualified"]=json!(false);
+    ok(score(d,"stable",&h,"hold"));
+    assert_eq!(get(d,"hold")["score"]["status"],"hold");
+    assert!(get(d,"hold")["score"]["exact_lead_witness_signed_cf_binary"].is_null());
+    h["observation"]["port_v"][1]=json!(0.7500000000000001);
+    assert!(!score(d,"stable",&h,"wrong").status.success()&&!d.join("wrong").exists());
+}
+#[test]
+fn every_two_points_can_pass_but_one_three_point_packet_fails() {
+    let t=Temp::new(); let d=&t.0;
+    let cfg=json!({"sweeps":[
+        {"side":1,"current_a":[0,3],"port_v":[0,4],"slope_bounds":[[0,3]]},
+        {"side":2,"current_a":[0,0],"port_v":[0,4],"slope_bounds":[[0,0]]},
+        {"side":3,"current_a":[0,3],"port_v":[0,4],"slope_bounds":[[0,1]]}],
+        "held_side":4,"port_v":[1,2,3],"r_ohm":0,"k_v_per_a3":0,
+        "qualified_current_a":[0,12],"qualified":true});
+    ok(issue(d,"triplet",cfg));
+    let mut h=obs(d,"triplet",json!({"held_side":4,"port_v":[1,2,3],"current_a":[6,6,12]}));
+    ok(score(d,"triplet",&h,"joint_fail"));
+    let f=get(d,"joint_fail");
+    assert_eq!(f["score"]["status"],"pairwise_pass_joint_fail");
+    assert_eq!(f["score"]["pair_pass"],json!([true,true,true]));
+    assert_eq!(f["score"]["cut"]["bins"],json!([true,false,true,false]));
+    assert_eq!(f["score"]["cut"]["required_signed_cf_binary"],json!([false,["1100"]]));
+    assert_eq!(f["score"]["cut"]["attainable_upper_signed_cf_binary"],json!([false,["1001"]]));
+    assert!(f["score"]["exact_witness_signed_cf_binary"].is_null());
+    h["observation"]["current_a"][2]=json!(9);
+    ok(score(d,"triplet",&h,"joint_pass"));
+    let f=get(d,"joint_pass");
+    assert_eq!(f["score"]["status"],"compatible");
+    assert!(f["score"]["exact_witness_signed_cf_binary"].is_array());
+    let original=fs::read(d.join("joint_pass")).unwrap();
+    assert!(!score(d,"triplet",&h,"joint_pass").status.success());
+    assert_eq!(fs::read(d.join("joint_pass")).unwrap(),original);
+    h["prediction_sha256"]=json!("a".repeat(64));
+    assert!(!score(d,"triplet",&h,"not_bound").status.success()&&!d.join("not_bound").exists());
+}
