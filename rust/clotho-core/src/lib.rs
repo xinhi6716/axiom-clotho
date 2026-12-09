@@ -246,3 +246,4 @@ pub mod iv_fourth_square_curvature_box;
 pub mod iv_fourth_square_paired_density;
 pub mod iv_square_five_smooth;
 pub mod iv_square_peano_lead;
+pub mod iv_square_current_registration;
