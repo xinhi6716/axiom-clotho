@@ -278,3 +278,5 @@ pub mod iv_square_lead_shared_singleton;
 pub mod iv_square_lead_current_sharing;
 
 pub mod iv_square_joint_stable_lead;
+
+pub mod iv_square_joint_exact_triplet;
