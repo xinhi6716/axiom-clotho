@@ -495,3 +495,6 @@ mod tests {
         assert!(s.contrast_support().unwrap().score_closed([f64::NAN,0.]).is_err());
     }
 }
+
+#[path = "iv_square_multi_contrast_outer.rs"]
+pub mod multi_contrast_outer;
