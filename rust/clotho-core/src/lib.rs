@@ -199,6 +199,7 @@ pub mod iv_inverse_density_probe;
 pub mod iv_port_crossover;
 
 pub mod iv_affine_coupon_projection;
+pub mod iv_island_edge_layout;
 
 pub mod iv_crossover_target_plan;
 
