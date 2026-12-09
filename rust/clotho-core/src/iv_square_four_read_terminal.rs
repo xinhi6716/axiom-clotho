@@ -261,6 +261,9 @@ pub struct FourReadTerminalPrediction {
 }
 
 impl FourReadTerminalPrediction {
+    /// Exact static components for in-crate same-information comparisons.
+    pub(crate) fn exact_support(&self) -> Option<&Support> { self.support.as_ref() }
+
     pub fn score_current(&self, observed_a:[f64;2]) -> Result<FourReadTerminalRelation,String> {
         let [a,b]=observed_a;
         if !a.is_finite() || !b.is_finite() || a>b { return Err("finite ordered observed current interval required".into()); }

@@ -70,6 +70,9 @@ pub struct RegisteredTerminalPrediction {
 }
 
 impl RegisteredTerminalPrediction {
+    /// Exact static components for in-crate same-information comparisons.
+    pub(crate) fn exact_support(&self) -> Option<&Support> { self.support.as_ref() }
+
     fn unavailable(
         status: RegisteredTerminalStatus, reason: &'static str, n: usize, aperture_a: [f64; 2],
     ) -> Self {
