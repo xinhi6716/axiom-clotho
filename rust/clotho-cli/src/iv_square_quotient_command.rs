@@ -8,6 +8,7 @@ use sha2::{Digest,Sha256};
 use std::{collections::HashMap,path::Path};
 
 pub(super) const TRAIN:&str="clotho.iv-square-quotient-train.v1";
+const SHRUNK_TRAIN:&str="clotho.iv-square-quotient-shrunk-train.v1";
 const MODEL:&str="clotho.iv-square-quotient-model.v1";
 pub(super) const CAL_INPUT:&str="clotho.iv-square-quotient-calibrate.v1";
 const CAL:&str="clotho.iv-square-quotient-calibration.v1";
@@ -64,15 +65,40 @@ pub(super) fn model(p:&Path)->Result<(QuotientFit,String)>{
     Ok((f,hash(&bytes)))
 }
 pub(super) fn fit(opts:&HashMap<String,String>)->Result<()>{
+    fit_variant(opts,false)
+}
+pub(super) fn fit_shrunk(opts:&HashMap<String,String>)->Result<()>{
+    fit_variant(opts,true)
+}
+fn fit_variant(opts:&HashMap<String,String>,shrink:bool)->Result<()>{
     options(opts,&["--input","--out"])?;
     let q:Train=read_json(Path::new(required(opts,"--input")?))?;
-    if q.schema!=TRAIN{return Err("Wrong geometry training schema".into());}
+    let schema=if shrink{SHRUNK_TRAIN}else{TRAIN};
+    if q.schema!=schema{return Err("Wrong geometry training schema".into());}
     let lots=q.lots.into_iter().map(|r|->Result<QuotientTrainingLot>{
         Ok(QuotientTrainingLot{owner_id:owner(&r.owner_id)?,process:r.process,densities:r.densities,
             voltage_v:r.voltage_v,matched_density_branch_qualified:r.matched_density_branch_qualified})
     }).collect::<Result<Vec<_>>>()?;
-    let fit=fit_square_quotient(q.sides,&q.density_grid,&lots,q.ridge)?;
-    create_file(Path::new(required(opts,"--out")?),&model_bytes(&fit)?)
+    let out=Path::new(required(opts,"--out")?);
+    if !shrink{
+        return create_file(out,&model_bytes(&fit_square_quotient(q.sides,&q.density_grid,&lots,q.ridge)?)?);
+    }
+    use clotho_core::iv_square_quotient_shrinkage::{fit_square_quotient_shrinkage,ShrinkageStatus};
+    use std::io::Write;
+    let s=fit_square_quotient_shrinkage(q.sides,&q.density_grid,&lots,q.ridge)?;
+    let status=match s.status{ShrinkageStatus::ZeroOofPrediction=>"zero_oof_prediction",
+        ShrinkageStatus::ZeroBoundary=>"zero_boundary",ShrinkageStatus::Interior=>"interior",ShrinkageStatus::UnitBoundary=>"unit_boundary"};
+    let bytes=model_bytes(&s.fit)?;
+    let diagnostics=json!({"schema":"clotho.iv-square-quotient-shrinkage-receipt.v1","model_sha256":hash(&bytes),
+        "status":status,"gate":s.gate,"optimal_gate_enclosure":s.optimal_gate_enclosure,"training_lots":s.training_lots,
+        "oof_rows":s.oof_rows,"process_extrapolation_folds":s.process_extrapolation_folds,
+        "zero_oof_mse":s.zero_oof_mse,"full_oof_mse":s.full_oof_mse,"gated_oof_mse":s.gated_oof_mse,
+        "scope":"Gate selected exclusively with leave-one-training-lot-out residuals, not calibration or held labels. Squared errors in normalized contrast units."});
+    create_file(out,&bytes)?;
+    let mut stdout=std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout,&diagnostics)?;
+    stdout.write_all(b"\n")?;
+    Ok(())
 }
 
 #[derive(Deserialize,Serialize)]
