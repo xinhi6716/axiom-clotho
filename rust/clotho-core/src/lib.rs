@@ -288,3 +288,4 @@ pub mod iv_square_lead_common_gain;
 pub mod iv_square_joint_stable_triplet;
 
 pub(crate) mod iv_terminal_cubic;
+pub mod iv_square_folded_terminal;
