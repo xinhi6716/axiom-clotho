@@ -226,7 +226,9 @@ pub(crate) fn transform_orientation<T:ForestScalar>(
     build(singles,pairs,h,rl,rh,star)?.p.project()
 }
 
-fn witness(d:&Domain,span:&ExactSupport,h:usize,r:&Rat)->ForestWitness {
+// Build one jointly realizable configuration before rendering any component.
+// When requested, evaluate an additional terminal pair on this very witness.
+fn witness(d:&Domain,span:&ExactSupport,h:usize,r:&Rat,pair:Option<usize>)->(ForestWitness,Option<Directed>) {
     let z=span.member();
     let c=d.p.conditional_c(&z).expect("feasible projected z has a c witness");
     let w=z.sub(&c);
@@ -244,7 +246,29 @@ fn witness(d:&Domain,span:&ExactSupport,h:usize,r:&Rat)->ForestWitness {
     let mut singleton_downstream_s=[[None;2];3];
     singleton_downstream_s[i]=x.bracket(); singleton_downstream_s[j]=y.bracket();
     singleton_downstream_s[3-i-j]=c.bracket();
-    ForestWitness{singleton_downstream_s,nested_downstream_s:w.bracket(),triple_terminal_s:embed(&z,r).bracket()}
+    let terminal_pair=pair.map(|slot| {
+        let downstream=if slot==h { w.clone() } else if TREE_PAIR_ARMS[slot].contains(&i) {
+            x.add(&c)
+        } else { y.add(&c) };
+        embed(&downstream,r).bracket()
+    });
+    (ForestWitness{singleton_downstream_s,nested_downstream_s:w.bracket(),triple_terminal_s:embed(&z,r).bracket()},terminal_pair)
+}
+
+// Intersect the held terminal triple with the polygon in its original
+// downstream Z coordinate; selecting the default pre-score witness, or
+// post-hoc choosing separate rendered coordinates, is not sufficient.
+pub(crate) fn fixed_held_orientation(
+    singles:&[[f64;2];3], pairs:&[Option<[f64;2]>;3], nested:usize,
+    r:&Rat, pair:usize, held_triple:[f64;2],
+)->Option<(ForestWitness,Directed)> {
+    let mut domain=build(singles,pairs,nested,r,r,false)?;
+    let guard=deembed(held_triple,r,r)?;
+    domain.p.add(0,-1,Rat::from_i64(0).sub(&guard.lo),false);
+    if let Some(hi)=guard.hi { domain.p.add(0,1,hi,false); }
+    let span=domain.p.project()?;
+    let (w,p)=witness(&domain,&span,nested,r,Some(pair));
+    Some((w,p.expect("requested pair was evaluated on the same witness")))
 }
 
 /// Condition on one externally supplied finite nonnegative trunk. Positive
@@ -262,7 +286,7 @@ pub fn forecast_fixed_trunk(
     for h in 0..3 {
         let Some(d)=build(&singles_s,&pairs_s,h,&r,&r,false) else {continue;};
         let Some(s)=d.p.project() else {continue;};
-        out.witnesses[h]=Some(witness(&d,&s,h,&r));
+        out.witnesses[h]=Some(witness(&d,&s,h,&r,None).0);
         let t=map_terminal(&s,&r,&r);
         // Finite raw singles cap every triple at r=0; r>0 caps it by 1/r.
         let upper=t.upper.as_ref().expect("fixed trunk bounds finite terminal conductance");
