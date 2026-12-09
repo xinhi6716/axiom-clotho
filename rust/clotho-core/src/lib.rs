@@ -266,3 +266,5 @@ pub mod iv_square_short_finite;
 pub mod iv_square_density_transfer;
 
 pub mod iv_square_lead_coupon;
+
+pub mod iv_square_joint_exact_pair;
