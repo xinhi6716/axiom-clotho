@@ -140,3 +140,65 @@ fn preissue_rejects_held_labels_and_does_not_exclude_unqualified_paths() {
     assert!(!predict(d,&q,"empty").status.success());
     assert_eq!(fs::read(d.join("empty")).unwrap(),a);
 }
+
+fn digest(raw:&[u8])->String {
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(raw))
+}
+fn held(d:&Path, i:[f64;2])->Value {
+    json!({
+        "schema":"clotho.iv-four-read-terminal-observed.v1",
+        "case_id":"common-path-fourth","plane":plane(),
+        "prediction_sha256":digest(&fs::read(d.join("issued")).unwrap()),
+        "qualified":true,"observation":{"terminal_v":V,"current_a":i}
+    })
+}
+fn score(d:&Path,h:&Value,name:&str)->Output {
+    save(d,"held",h);
+    run(d,"score-iv-four-read-terminal",&["--prediction","issued","--input","held","--out",name])
+}
+
+#[test]
+fn delayed_fourth_rejects_pairwise_only_observation_and_exact_algebraic_edge() {
+    let t=Temp::new();
+    let d=&t.0;
+    ok(predict(d,&query(),"issued"));
+    for (name,band,expected) in [
+        ("pairwise_only",[18.5,18.5],"disjoint"),
+        ("common",[18.46875,18.46875],"intersects_static_support"),
+        ("outside_aperture",[18.,31.],"no_prediction"),
+    ] {
+        ok(score(d,&held(d,band),name));
+        assert_eq!(read(d,name)["score"]["relation"],expected);
+    }
+    let p=read(d,"issued");
+    let edge=&p["result"]["components"][0]["upper_a"];
+    let hi=edge[1].as_f64().unwrap();
+    let lo=edge[0].as_f64().unwrap();
+    assert_eq!(lo.to_bits()+1,hi.to_bits());
+    ok(score(d,&held(d,[hi,hi]),"above_algebraic"));
+    assert_eq!(read(d,"above_algebraic")["score"]["relation"],"disjoint");
+    ok(score(d,&held(d,[lo,hi]),"straddles_algebraic"));
+    assert_eq!(read(d,"straddles_algebraic")["score"]["relation"],"intersects_static_support");
+}
+
+#[test]
+fn delayed_fourth_binds_plane_terminal_voltage_and_canonical_receipt() {
+    let t=Temp::new();
+    let d=&t.0;
+    ok(predict(d,&query(),"issued"));
+    let mut h=held(d,[18.46875,18.46875]);
+    h["qualified"]=json!(false);
+    ok(score(d,&h,"unqualified"));
+    assert_eq!(read(d,"unqualified")["score"]["relation"],"no_prediction");
+    h["observation"]["terminal_v"]=json!(f64::from_bits(V.to_bits()+1));
+    assert!(!score(d,&h,"wrong_v").status.success()&&!d.join("wrong_v").exists());
+    h["observation"]["terminal_v"]=json!(V);
+    h["plane"]["state_id"]=json!("wrong");
+    assert!(!score(d,&h,"wrong_state").status.success()&&!d.join("wrong_state").exists());
+    let mut forged=read(d,"issued");
+    forged["result"]["components"]=json!([]);
+    save(d,"issued",&forged);
+    let h=held(d,[18.46875,18.46875]);
+    assert!(!score(d,&h,"forged").status.success()&&!d.join("forged").exists());
+}
