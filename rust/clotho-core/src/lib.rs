@@ -299,3 +299,4 @@ pub mod iv_square_held_standards_joint;
 pub mod iv_square_four_read_terminal;
 pub mod iv_multiplicity_shape_free_graph;
 pub mod iv_square_independent_strip_fixture;
+pub mod iv_square_common_offset_joint;
