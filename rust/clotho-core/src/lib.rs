@@ -260,3 +260,5 @@ pub mod iv_square_port_derivative;
 pub mod iv_square_preheld_bridge;
 
 pub mod iv_square_dc_independent_fourth;
+
+pub mod iv_square_short_finite;
