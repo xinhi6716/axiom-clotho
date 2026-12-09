@@ -264,3 +264,5 @@ pub mod iv_square_dc_independent_fourth;
 pub mod iv_square_short_finite;
 
 pub mod iv_square_density_transfer;
+
+pub mod iv_square_lead_coupon;
