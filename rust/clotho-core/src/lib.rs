@@ -214,6 +214,7 @@ pub mod iv_shared_lead_tree_box_two;
 pub(crate) mod iv_forest_rational;
 pub mod iv_shared_lead_forest_fixed;
 pub mod iv_shared_lead_forest_slab;
+pub(crate) mod iv_forest_quadratic;
 pub mod iv_joint_crossover_centroid;
 
 pub mod iv_crossover_target_plan;

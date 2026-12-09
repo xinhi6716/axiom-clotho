@@ -94,6 +94,29 @@ fn divide_exact(n: &Z, g: &Z) -> Z {
     if neg(n) { q.negated() } else { q }
 }
 
+// Exact square root only. Strip powers of two first, so binary64
+// extremes do not trigger general multiprecision iteration for powers of two.
+// Integer Newton descends from an upper bound and stops at floor(sqrt(n)).
+fn exact_root(n: &Z) -> Option<Z> {
+    if neg(n) { return None; }
+    if zero(n) { return Some(n.clone()); }
+    let k = tz(n);
+    if k % 2 != 0 { return None; }
+    let odd = shift_right(n, k);
+    if odd.magnitude_words()[0] & 7 != 1 { return None; }
+    if one(&odd) { return Some(shift_left(&uint(1), k / 2)); }
+    let mut x = shift_left(&uint(1), (bits(&odd) + 1) / 2);
+    loop {
+        let (q, _) = divrem(&odd, &x);
+        let next = shift_right(&x.add(&q), 1);
+        if next.cmp(&x) != Ordering::Less {
+            return (x.mul(&x).cmp(&odd) == Ordering::Equal)
+                .then(|| shift_left(&x, k / 2));
+        }
+        x = next;
+    }
+}
+
 #[derive(Clone,Debug)]
 pub(crate) struct Rat { n: Z, d: Z }
 
@@ -150,6 +173,14 @@ impl Rat {
     pub(crate) fn div(&self,b:&Self)->Self {
         assert!(!zero(&b.n),"division by zero rational");
         Self::normalized(self.n.mul(&b.d),self.d.mul(&b.n))
+    }
+
+    pub(crate) fn sign(&self) -> Ordering { self.n.cmp(&Z::default()) }
+
+    /// Nonnegative rational square root, iff the fraction is a perfect
+    /// square in Q. The stored numerator and denominator are coprime.
+    pub(crate) fn sqrt_exact(&self) -> Option<Self> {
+        Some(Self { n: exact_root(&self.n)?, d: exact_root(&self.d)? })
     }
 
     /// Exact adjacent binary64 endpoints. None means outward overflow on
@@ -260,6 +291,24 @@ mod tests {
             }
             assert_eq!(q(-(n as i64),d as i64).bracket(),[Some(-hi),Some(-lo)]);
         }}
+    }
+
+    #[test]
+    fn rational_square_test_is_exact_across_integer_limbs() {
+        for a in 0..20 { for b in 1..20 {
+            let x = q(a,b);
+            assert_eq!(x.mul(&x).sqrt_exact(), Some(x));
+        }}
+        assert_eq!(q(1,9).sqrt_exact(), Some(q(1,3)));
+        for x in [q(-1,9), q(3,8), q(1,17), q(17,9)] {
+            assert_eq!(x.sqrt_exact(), None);
+        }
+        let x = f(2.0f64.powi(180)).add(&q(17,9));
+        let sq = x.mul(&x);
+        assert_eq!(sq.sqrt_exact(), Some(x));
+        assert_eq!(sq.add(&q(1,81)).sqrt_exact(), None);
+        let tiny = f(f64::from_bits(1));
+        assert_eq!(tiny.mul(&tiny).sqrt_exact(), Some(tiny));
     }
 
     #[test]
