@@ -244,3 +244,4 @@ pub mod iv_fourth_square_state_crossover;
 pub mod iv_fourth_square_cubic_registered;
 pub mod iv_fourth_square_curvature_box;
 pub mod iv_fourth_square_paired_density;
+pub mod iv_square_five_smooth;
