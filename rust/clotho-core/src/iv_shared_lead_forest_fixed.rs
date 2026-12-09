@@ -35,16 +35,33 @@ pub struct FixedForestForecast {
     pub star_compatible: bool,
 }
 
+// All polygon operations stay inside one ordered field. A rational trunk
+// uses Rat directly; a point cross can instead supply an algebraic trunk.
+// Lifting constants into the *same* field prevents any rounding at a pole,
+// on a strict face, or during Fourier–Motzkin elimination.
+pub(crate) trait ForestScalar: Clone + Ord {
+    fn lift(&self, rational: Rat) -> Self;
+    fn add(&self, other: &Self) -> Self;
+    fn sub(&self, other: &Self) -> Self;
+    fn mul(&self, other: &Self) -> Self;
+    fn div(&self, other: &Self) -> Self;
+    fn int(&self, n: i64) -> Self { self.lift(Rat::from_i64(n)) }
+}
+impl ForestScalar for Rat {
+    fn lift(&self, rational: Rat) -> Self { rational }
+    fn add(&self, other: &Self) -> Self { Rat::add(self,other) }
+    fn sub(&self, other: &Self) -> Self { Rat::sub(self,other) }
+    fn mul(&self, other: &Self) -> Self { Rat::mul(self,other) }
+    fn div(&self, other: &Self) -> Self { Rat::div(self,other) }
+}
+
 #[derive(Clone, Debug)]
-pub(crate) struct ExactSupport {
-    pub(crate) lower: Rat,
-    pub(crate) upper: Option<Rat>,
+pub(crate) struct ExactSupport<T=Rat> {
+    pub(crate) lower: T,
+    pub(crate) upper: Option<T>,
     pub(crate) lower_attained: bool,
     pub(crate) upper_attained: bool,
 }
-
-fn zero() -> Rat { Rat::from_i64(0) }
-fn one() -> Rat { Rat::from_i64(1) }
 
 pub(crate) fn validate_input(
     singles: &[[f64;2];3], pairs: &[Option<[f64;2]>;3],
@@ -60,40 +77,40 @@ pub(crate) fn validate_input(
 }
 
 #[derive(Clone, Debug)]
-struct Band { lo: Rat, hi: Option<Rat> }
+struct Band<T=Rat> { lo: T, hi: Option<T> }
 
 // Φ_r(g)=g/(1-rg), increasing in both coordinates on its physical domain.
 // An upper bound touching the pole has no finite downstream upper bound;
 // a lower bound touching it makes the entire box physically impossible.
-fn deembed(raw: [f64;2], rl: &Rat, rh: &Rat) -> Option<Band> {
-    let f = |g:f64, r:&Rat| {
-        let g=Rat::from_f64(g);
-        let d=one().sub(&r.mul(&g));
-        (d > zero()).then(||g.div(&d))
+fn deembed<T:ForestScalar>(raw: [f64;2], rl: &T, rh: &T) -> Option<Band<T>> {
+    let f = |g:f64, r:&T| {
+        let g=r.lift(Rat::from_f64(g));
+        let d=r.int(1).sub(&r.mul(&g));
+        (d > r.int(0)).then(||g.div(&d))
     };
     Some(Band{lo:f(raw[0],rl)?,hi:f(raw[1],rh)})
 }
 
-fn embed(z:&Rat,r:&Rat)->Rat { z.div(&one().add(&r.mul(z))) }
+fn embed<T:ForestScalar>(z:&T,r:&T)->T { z.div(&r.int(1).add(&r.mul(z))) }
 
-pub(crate) fn map_terminal(s:&ExactSupport,rl:&Rat,rh:&Rat)->ExactSupport {
+pub(crate) fn map_terminal<T:ForestScalar>(s:&ExactSupport<T>,rl:&T,rh:&T)->ExactSupport<T> {
     let (upper,upper_attained)=match &s.upper {
         Some(z)=>(Some(embed(z,rl)),s.upper_attained),
-        None if rl > &zero() => (Some(one().div(rl)),false),
+        None if rl > &rl.int(0) => (Some(rl.int(1).div(rl)),false),
         None => (None,false),
     };
     ExactSupport{lower:embed(&s.lower,rh),upper,lower_attained:s.lower_attained,upper_attained}
 }
 
 #[derive(Clone)]
-struct Row { c:i8,z:i8,rhs:Rat,strict:bool } // c*C+z*Z <= rhs, or <
-struct Polygon { rows:Vec<Row> }
-impl Polygon {
-    fn add(&mut self,c:i8,z:i8,rhs:Rat,strict:bool) {
+struct Row<T> { c:i8,z:i8,rhs:T,strict:bool } // c*C+z*Z <= rhs, or <
+struct Polygon<T> { rows:Vec<Row<T>>, zero:T }
+impl<T:ForestScalar> Polygon<T> {
+    fn add(&mut self,c:i8,z:i8,rhs:T,strict:bool) {
         self.rows.push(Row{c,z,rhs,strict});
     }
-    fn project(&self)->Option<ExactSupport> {
-        let mut out=ExactSupport{lower:zero(),upper:None,lower_attained:true,upper_attained:false};
+    fn project(&self)->Option<ExactSupport<T>> {
+        let mut out=ExactSupport{lower:self.zero.clone(),upper:None,lower_attained:true,upper_attained:false};
         // The coefficient of C is always -1, 0 or +1; eliminating C needs
         // only additions. A strict input face makes a derived face strict.
         for a in &self.rows {
@@ -107,8 +124,8 @@ impl Polygon {
         }
         Some(out)
     }
-    fn conditional_c(&self,z:&Rat)->Option<Rat> {
-        let mut span=ExactSupport{lower:zero(),upper:None,lower_attained:true,upper_attained:false};
+    fn conditional_c(&self,z:&T)->Option<T> {
+        let mut span=ExactSupport{lower:self.zero.clone(),upper:None,lower_attained:true,upper_attained:false};
         for row in &self.rows {
             let rhs=match row.z {0=>row.rhs.clone(),1=>row.rhs.sub(z),-1=>row.rhs.add(z),_=>unreachable!()};
             if !span.cut(row.c,&rhs,row.strict) {return None;}
@@ -117,13 +134,13 @@ impl Polygon {
     }
 }
 
-impl ExactSupport {
-    fn cut(&mut self,coef:i8,rhs:&Rat,strict:bool)->bool {
-        if coef==0 {return if strict {rhs>&zero()} else {rhs>=&zero()};}
+impl<T:ForestScalar> ExactSupport<T> {
+    fn cut(&mut self,coef:i8,rhs:&T,strict:bool)->bool {
+        if coef==0 {return if strict {rhs>&rhs.int(0)} else {rhs>=&rhs.int(0)};}
         let v=match coef {
             1=>rhs.clone(),
-            -1=>zero().sub(rhs),
-            _=>rhs.div(&Rat::from_i64(i64::from(coef))),
+            -1=>rhs.int(0).sub(rhs),
+            _=>rhs.div(&rhs.int(i64::from(coef))),
         };
         if coef>0 {
             match self.upper.as_ref().map(|u|v.cmp(u)) {
@@ -140,32 +157,32 @@ impl ExactSupport {
         }
         self.upper.as_ref().map_or(true,|u|self.lower<*u || (self.lower==*u && self.lower_attained && self.upper_attained))
     }
-    fn member(&self)->Rat {
+    fn member(&self)->T {
         if self.lower_attained {return self.lower.clone();}
         match &self.upper {
-            Some(h)=>self.lower.add(h).div(&Rat::from_i64(2)),
-            None=>self.lower.add(&one()),
+            Some(h)=>self.lower.add(h).div(&self.lower.int(2)),
+            None=>self.lower.add(&self.lower.int(1)),
         }
     }
 }
 
-struct Domain { p:Polygon,x:Band,y:Band,ac:Band,bc:Band }
+struct Domain<T=Rat> { p:Polygon<T>,x:Band<T>,y:Band<T>,ac:Band<T>,bc:Band<T> }
 
-fn build(
-    singles:&[[f64;2];3], pairs:&[Option<[f64;2]>;3],h:usize,rl:&Rat,rh:&Rat,star:bool,
-)->Option<Domain>{
+fn build<T:ForestScalar>(
+    singles:&[[f64;2];3], pairs:&[Option<[f64;2]>;3],h:usize,rl:&T,rh:&T,star:bool,
+)->Option<Domain<T>>{
     let [i,j]=TREE_PAIR_ARMS[h]; let k=3-i-j;
     let x=deembed(singles[i],rl,rh)?; let y=deembed(singles[j],rl,rh)?;
     let c=deembed(singles[k],rl,rh)?;
     let mask=|n:usize|match pairs[n] {
         Some(raw)=>deembed(raw,rl,rh),
-        None=>Some(Band{lo:zero(),hi:None}), // no measurement; passive constraints still apply
+        None=>Some(Band{lo:rl.int(0),hi:None}), // no measurement; passive constraints still apply
     };
     let w=mask(h)?;
     let pair_slot=|a:usize,b:usize|match a.min(b){0=>a.max(b)-1,_=>2};
     let ac=mask(pair_slot(i,k))?; let bc=mask(pair_slot(j,k))?;
-    let mut p=Polygon{rows:Vec::with_capacity(22)};
-    let neg=|v:&Rat|zero().sub(v);
+    let mut p=Polygon{rows:Vec::with_capacity(22),zero:rl.int(0)};
+    let neg=|v:&T|rl.int(0).sub(v);
     // X∩(AC-C) and Y∩(BC-C) must both be nonempty.
     p.add(-1,0,neg(&c.lo),false);
     if let Some(t)=&c.hi{p.add(1,0,t.clone(),false);}
@@ -203,9 +220,9 @@ fn build(
 
 /// With distinct rl,rh this is a rigorous *outer* downstream projection for
 /// the full trunk slab, not a feasibility witness at an unspecified r.
-pub(crate) fn transform_orientation(
-    singles:&[[f64;2];3],pairs:&[Option<[f64;2]>;3],h:usize,rl:&Rat,rh:&Rat,star:bool,
-)->Option<ExactSupport>{
+pub(crate) fn transform_orientation<T:ForestScalar>(
+    singles:&[[f64;2];3],pairs:&[Option<[f64;2]>;3],h:usize,rl:&T,rh:&T,star:bool,
+)->Option<ExactSupport<T>>{
     build(singles,pairs,h,rl,rh,star)?.p.project()
 }
 
