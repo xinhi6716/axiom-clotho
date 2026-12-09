@@ -33,3 +33,20 @@ Keep the source plane, branch, state, fixture, qualified aperture and
 exhaustive local-window conditions fixed. Those are independently established
 preconditions. There is no guarantee that acquisition order will preserve
 state or that a static alternative will actually occur on a device.
+
+## Issue and score the selected setting
+
+Run `clotho issue-planned-iv-four-read-terminal --plan PLAN.json --out ISSUED.json`
+before acquiring the last read. This command recomputes the plan and requires
+the original canonical bytes. It refuses a null selection, any override, and
+reformatted or edited receipts. It then emits exactly the same standard
+four-read prediction as issuing the selected voltage directly. Keep both
+original files if you need to show how you chose that voltage: the ordinary
+forecast is not itself a log of the plan or a timestamp.
+
+After acquisition, use the independent observation format accepted by
+`clotho score-iv-four-read-terminal --prediction ISSUED.json --input HELD.json --out SCORE.json`.
+The delayed score verifies the prediction hash and matches its case,
+measurement identity and exact preissued terminal voltage. An
+out-of-aperture read receives no prediction; it is not clipped or counted as
+a failure. Neither replay nor a hash proves measurement provenance.
