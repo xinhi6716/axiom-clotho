@@ -32,12 +32,16 @@ pub(crate) struct Z {
 }
 
 impl Z {
-    fn new(neg: bool, mut words: Vec<u64>) -> Self {
+    /// Construct from little-endian magnitude limbs, canonicalizing zero and sign.
+    pub(crate) fn new(neg: bool, mut words: Vec<u64>) -> Self {
         while words.last() == Some(&0) {
             words.pop();
         }
         Self { neg: neg && !words.is_empty(), words }
     }
+
+    /// Canonical little-endian unsigned magnitude, including the empty zero.
+    pub(crate) fn magnitude_words(&self) -> &[u64] { &self.words }
 
     pub(crate) fn lattice(x: f64) -> Self {
         debug_assert!(x.is_finite());
