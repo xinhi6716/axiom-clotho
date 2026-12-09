@@ -127,3 +127,83 @@ fn limits_oversized_queries_even_with_no_active_cells() {
     q["config"]["segment_allowed"] = json!(vec![false;4097]);
     assert!(!predict(d, &q, "oversize").status.success() && !d.join("oversize").exists());
 }
+
+fn sha(raw: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(raw))
+}
+fn observe(d: &Path, v: f64, i: [f64; 2]) -> Value {
+    json!({
+        "schema":"clotho.iv-folded-terminal-observed.v1",
+        "case_id":"held-fold", "plane":plane(),
+        "prediction_sha256":sha(&fs::read(d.join("issued")).unwrap()),
+        "qualified":true,"observation":{"terminal_v":v,"current_a":i}
+    })
+}
+fn score(d: &Path, h: &Value, name: &str) -> Output {
+    save(d, "held", h);
+    run(d, "score-iv-folded-terminal", &["--prediction", "issued", "--input", "held", "--out", name])
+}
+
+#[test]
+fn delayed_current_band_scores_the_gap_not_the_hull_and_binds_identity() {
+    let t = Temp::new();
+    let d = &t.0;
+    ok(predict(d, &query(), "issued"));
+    let mut h = observe(d, 2.625, [0.6875, 0.8125]);
+    ok(score(d, &h, "no"));
+    assert_eq!(read(d, "no")["score"]["relation"], "disjoint");
+    h["observation"]["current_a"] = json!([0.25, 0.5]);
+    ok(score(d, &h, "yes"));
+    assert_eq!(read(d, "yes")["score"]["relation"], "intersects_static_support");
+    let raw = fs::read(d.join("yes")).unwrap();
+    assert!(!score(d, &h, "yes").status.success());
+    assert_eq!(fs::read(d.join("yes")).unwrap(), raw);
+    h["qualified"] = json!(false);
+    ok(score(d, &h, "unqualified"));
+    assert_eq!(read(d, "unqualified")["score"]["relation"], "no_prediction");
+    h["observation"]["terminal_v"] = json!(f64::from_bits(2.625f64.to_bits() + 1));
+    assert!(!score(d, &h, "wrong_v").status.success() && !d.join("wrong_v").exists());
+    h["observation"]["terminal_v"] = json!(2.625);
+    h["plane"]["state_id"] = json!("wrong");
+    assert!(!score(d, &h, "wrong_plane").status.success() && !d.join("wrong_plane").exists());
+    h["plane"] = plane();
+    h["observation"]["current_a"] = json!([1.0, 0.0]);
+    assert!(!score(d, &h, "reversed").status.success() && !d.join("reversed").exists());
+}
+
+#[test]
+fn nondyadic_point_rejects_its_own_numeric_display_endpoints() {
+    let t = Temp::new();
+    let d = &t.0;
+    let mut q = query();
+    q["config"]["knots_vi"] = json!([[2, 6], [4, 12]]);
+    q["config"]["terminal_v"] = json!(10);
+    q["config"]["k_v_per_a3"] = json!(0.015625);
+    ok(predict(d, &q, "issued"));
+    let p = read(d, "issued");
+    let a = p["result"]["components"][0]["lower_a"].as_array().unwrap();
+    let lo = a[0].as_f64().unwrap();
+    let hi = a[1].as_f64().unwrap();
+    assert_eq!(lo.to_bits() + 1, hi.to_bits());
+    for (name,b,relation) in [
+        ("low",[lo,lo],"disjoint"),
+        ("high",[hi,hi],"disjoint"),
+        ("span",[lo,hi],"intersects_static_support"),
+    ] {
+        ok(score(d, &observe(d, 10.0, b), name));
+        assert_eq!(read(d, name)["score"]["relation"], relation);
+    }
+}
+
+#[test]
+fn tampering_even_with_a_new_digest_cannot_replace_frozen_support() {
+    let t = Temp::new();
+    let d = &t.0;
+    ok(predict(d, &query(), "issued"));
+    let mut p = read(d, "issued");
+    p["result"]["components"] = json!([]);
+    save(d, "issued", &p);
+    let h = observe(d, 2.625, [0.5,0.5]);
+    assert!(!score(d, &h, "edited").status.success() && !d.join("edited").exists());
+}
