@@ -55,7 +55,74 @@ pub struct FivePortForecast {
     pub mutual_ohm: Option<FivePortSupport>,
     pub triple_s: Option<FivePortSupport>,
     // Keep exact endpoints private and independent of editable display fields.
-    exact_triple: Option<Range>,
+    exact: Option<Box<FrozenFive>>,
+}
+
+/// Conditional on the frozen calibration and a newly observed missing pair.
+/// If both supports are absent, no calibrated network matches the pair band.
+/// A present support is sharp, including its exact endpoint attainment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FivePortPairCondition {
+    /// Mutual impedance of the pair, not its resistance at tied voltage.
+    pub mutual_ohm: Option<FivePortSupport>,
+    pub conditional_triple_s: Option<FivePortSupport>,
+}
+
+/// Compatibility with the entire calibrated family. Separate marginal hits
+/// do not imply that one circuit can give both held readings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FivePortJointScore {
+    pub pair_intersects: bool,
+    pub triple_intersects: bool,
+    pub joint_intersects: bool,
+    /// Uses the pair only; it is the same for every held triple band.
+    pub conditional_triple_s: Option<FivePortSupport>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FrozenFive {
+    b: Rat,
+    c: Rat,
+    feasible: Range,
+    num: [Rat; 3],
+    den: [Rat; 3],
+    triple: Range,
+}
+
+fn observation(band: [f64; 2]) -> Result<[Rat; 2], String> {
+    let [lo, hi] = band;
+    if !(lo.is_finite() && hi.is_finite() && lo > 0. && lo <= hi) {
+        return Err("held conductance band must be finite, positive, and ordered".into());
+    }
+    Ok([Rat::from_f64(lo), Rat::from_f64(hi)])
+}
+
+impl FrozenFive {
+    // On the physical 0 <= t <= min(b,c), the tied-pair conductance
+    // P(t)=(b+c-2t)/(bc-t²) strictly decreases through its attained domain:
+    // P'=-2(b-t)(c-t)/(bc-t²)². If b=c, use the continuous extension at
+    // t=b *only* to invert the full local range. The calibrated SPD family
+    // already excludes that singular t, and the intersection retains this.
+    fn restrict_pair(&self, [lo, hi]: [Rat; 2]) -> Result<Option<Range>, String> {
+        let one = Rat::from_i64(1);
+        let sb = one.div(&self.b);
+        let sc = one.div(&self.c);
+        let high = hi.min(sb.add(&sc));
+        let low = lo.max(sb.max(sc));
+        if low > high { return Ok(None); }
+        // The minus square root is the unique passive branch. Clip to the
+        // local conductance range BEFORE creating square roots: an observation
+        // can bracket the whole feasible region even if its edges are outside.
+        let inverse = |g: &Rat| -> Result<Quad, String> {
+            let w = one.div(g);
+            let rad = self.b.sub(&w).mul(&self.c.sub(&w));
+            Ok(QuadField::new(rad)?.element(w, Rat::from_i64(-1)))
+        };
+        let mut t = self.feasible.clone();
+        t.lower(inverse(&high)?, true);
+        t.upper(inverse(&low)?, true);
+        Ok(t.valid().then_some(t))
+    }
 }
 
 impl FivePortForecast {
@@ -63,14 +130,48 @@ impl FivePortForecast {
     /// None means no forecast was projected (consult status); false is an
     /// actual disjointness result, including an excluded equality endpoint.
     pub fn intersects_triple(&self, band: [f64; 2]) -> Result<Option<bool>, String> {
-        let [lo, hi] = band;
-        if !(lo.is_finite() && hi.is_finite() && lo > 0. && lo <= hi) {
-            return Err("held ABC band must be finite, positive, and ordered".into());
-        }
-        Ok(self.exact_triple.as_ref().map(|s| {
-            let a = s.lo.rational_like(Rat::from_f64(lo));
-            let b = s.lo.rational_like(Rat::from_f64(hi));
-            (s.lo < b || s.lo == b && s.lc) && (s.hi > a || s.hi == a && s.hc)
+        let o = observation(band)?;
+        Ok(self.exact.as_ref().map(|f| f.triple.hits(&o)))
+    }
+
+    /// A label-free refinement: condition only on the previously missing pair,
+    /// then predict ABC. The unconditioned forecast is not changed.
+    /// Outer None: no forecast was issued. Both inner fields None: a valid
+    /// issued family exists, but no member fits this pair observation.
+    pub fn condition_pair_band(&self, missing_pair_s: [f64; 2])
+        -> Result<Option<FivePortPairCondition>, String>
+    {
+        let band = observation(missing_pair_s)?;
+        let Some(f) = &self.exact else { return Ok(None); };
+        let t = f.restrict_pair(band)?;
+        let triple = match &t {
+            Some(r) => Some(terminal_range(r, &f.num, &f.den)?.view()),
+            None => None,
+        };
+        Ok(Some(FivePortPairCondition {
+            mutual_ohm: t.as_ref().map(Range::view), conditional_triple_s: triple,
+        }))
+    }
+
+    /// Intersect a closed held (missing pair, ABC) rectangle with the frozen
+    /// family, not with the Cartesian product of its two projections. The
+    /// two readouts must be possible at the same exact t; it need not be a
+    /// binary64 number. Does not refit the five calibration readings.
+    pub fn score_held_pair_triple(&self, missing_pair_s: [f64; 2], triple_s: [f64; 2])
+        -> Result<Option<FivePortJointScore>, String>
+    {
+        let pair = observation(missing_pair_s)?;
+        let triple = observation(triple_s)?;
+        let Some(f) = &self.exact else { return Ok(None); };
+        let conditioned = match f.restrict_pair(pair)? {
+            Some(t) => Some(terminal_range(&t, &f.num, &f.den)?),
+            None => None,
+        };
+        Ok(Some(FivePortJointScore {
+            pair_intersects: conditioned.is_some(),
+            triple_intersects: f.triple.hits(&triple),
+            joint_intersects: conditioned.as_ref().is_some_and(|r| r.hits(&triple)),
+            conditional_triple_s: conditioned.as_ref().map(Range::view),
         }))
     }
 }
@@ -98,6 +199,13 @@ impl Range {
             Equal => self.hc &= closed,
             Greater => {}
         }
+    }
+
+    fn hits(&self, [lo, hi]: &[Rat; 2]) -> bool {
+        let a = self.lo.rational_like(lo.clone());
+        let b = self.lo.rational_like(hi.clone());
+        (self.lo < b || self.lo == b && self.lc)
+            && (self.hi > a || self.hi == a && self.hc)
     }
 
     fn valid(&self) -> bool {
@@ -160,6 +268,16 @@ fn terminal(t: &Quad, num: &[Rat; 3], den: &[Rat; 3]) -> Result<Quad, String> {
     Ok(slope(num,t).div(&dp))
 }
 
+// G(t) is continuous and nonincreasing. A nonconstant rational response
+// cannot be flat on an open subinterval. Different endpoint radicals can be
+// compared exactly; they are never combined in mixed-field arithmetic.
+fn terminal_range(feasible: &Range, num: &[Rat; 3], den: &[Rat; 3]) -> Result<Range, String> {
+    let lo = terminal(&feasible.hi, num, den)?;
+    let hi = terminal(&feasible.lo, num, den)?;
+    let flat = lo == hi;
+    Ok(Range { lo, hi, lc: flat || feasible.hc, hc: flat || feasible.lc })
+}
+
 /// solos [A,B,C], pair slots [AB,AC,BC], conductances in siemens. Supply
 /// exactly two pair observations. Inputs describe one open-boundary map at
 /// one bias regime; no midpoint, tolerance or estimated root is substituted.
@@ -175,7 +293,7 @@ pub fn forecast_reciprocal_five_port(
     }
     let missing = pairs_s.iter().position(Option::is_none).unwrap();
     let undecided = |status| FivePortForecast {
-        status, missing_pair: missing, mutual_ohm: None, triple_s: None, exact_triple: None,
+        status, missing_pair: missing, mutual_ohm: None, triple_s: None, exact: None,
     };
     let one = Rat::from_i64(1);
     let zero = Rat::from_i64(0);
@@ -234,15 +352,13 @@ pub fn forecast_reciprocal_five_port(
     let den = [dk, de2, zero.sub(a)];
     let ng = rg.sub(a);
     let num = [rk.add(&r1k).add(&r2k), ng.add(&ng), Rat::from_i64(-1)];
-    // A nonconstant rational response cannot be flat on an open subinterval.
-    // Use exact equality, including comparisons in unrelated endpoint fields.
-    let lo = terminal(&feasible.hi, &num, &den)?;
-    let hi = terminal(&feasible.lo, &num, &den)?;
-    let flat = lo == hi;
-    let triple = Range { lo, hi, lc:flat || feasible.hc, hc:flat || feasible.lc };
+    let triple = terminal_range(&feasible, &num, &den)?;
     Ok(FivePortForecast {
         status: FivePortStatus::Projected, missing_pair: missing,
-        mutual_ohm: Some(feasible.view()), triple_s: Some(triple.view()), exact_triple: Some(triple),
+        mutual_ohm: Some(feasible.view()), triple_s: Some(triple.view()),
+        exact: Some(Box::new(FrozenFive {
+            b: b.clone(), c: c.clone(), feasible, num, den, triple,
+        })),
     })
 }
 
@@ -372,5 +488,139 @@ mod tests {
         assert_eq!(high.triple_s.as_ref().unwrap().lower,exact(f64::MAX));
         assert_eq!(high.triple_s.as_ref().unwrap().upper,[Some(f64::MAX),None]);
         assert_eq!(high.intersects_triple([f64::MAX;2]).unwrap(),Some(false));
+    }
+
+    #[test]
+    fn same_five_can_reject_a_fictitious_held_pair_triple() {
+        for omitted in 0..3 {
+            let mut pairs = [Some(136.); 3];
+            pairs[omitted] = None;
+            let f = forecast_reciprocal_five_port([85.; 3], pairs).unwrap();
+            let both = f.condition_pair_band([136., 160.]).unwrap().unwrap();
+            let support = both.conditional_triple_s.unwrap();
+            assert_eq!((support.lower, support.upper),(exact(170.),exact(187.)));
+            assert!(support.lower_attained && support.upper_attained);
+            for (pair, abc, joint) in [(160.,187.,true),(136.,170.,true),(160.,170.,false),(136.,187.,false)] {
+                let test = f.score_held_pair_triple([pair;2],[abc;2]).unwrap().unwrap();
+                assert!(test.pair_intersects && test.triple_intersects);
+                assert_eq!(test.joint_intersects, joint);
+                assert_eq!(test.conditional_triple_s,
+                           f.condition_pair_band([pair;2]).unwrap().unwrap().conditional_triple_s);
+            }
+        }
+    }
+
+    #[test]
+    fn all_parameter_intersections_preserve_singular_open_and_flat_limits() {
+        let f = run([5.;3],8.,8.);
+        // BC has open lower limit 5; inputs outside the entire local range
+        // may bracket it. Never take sqrt of an out-of-domain band edge.
+        let all = f.condition_pair_band([f64::from_bits(1), f64::MAX]).unwrap().unwrap();
+        assert_eq!(all.conditional_triple_s, f.triple_s);
+        assert_eq!(all.mutual_ohm, f.mutual_ohm);
+        let edge = f.score_held_pair_triple([1.,5.],[8.,11.]).unwrap().unwrap();
+        assert!(!edge.pair_intersects && edge.triple_intersects && !edge.joint_intersects);
+        let near = f64::from_bits(5_f64.to_bits()+1);
+        let hit = f.condition_pair_band([5.,near]).unwrap().unwrap().conditional_triple_s.unwrap();
+        assert_eq!(hit.lower,exact(8.));
+        assert!(!hit.lower_attained && hit.upper_attained);
+        assert!(!f.score_held_pair_triple([5.,near],[8.;2]).unwrap().unwrap().joint_intersects);
+
+        let flat = run([1.,0.5,0.5],1.,1.);
+        // G=1 is attained for all t in [1,2), but the local BC limit
+        // 1/2 at t=2 is still not attainable.
+        let hs = flat.score_held_pair_triple([0.5, 0.625],[1.;2]).unwrap().unwrap();
+        assert!(hs.joint_intersects);
+        let point = hs.conditional_triple_s.unwrap();
+        assert_eq!((point.lower,point.upper,point.lower_attained,point.upper_attained),
+                   (exact(1.),exact(1.),true,true));
+        assert!(!flat.score_held_pair_triple([0.125,0.5],[1.;2]).unwrap().unwrap().joint_intersects);
+    }
+
+    #[test]
+    fn inverse_of_held_pair_can_lie_in_a_different_quadratic_field() {
+        // Strictly inside the first-shunt boundary involving sqrt(2), a held
+        // BC=375 fixes 330*t=(22-2*sqrt(21))/25. Independent substitution
+        // in the full 3x3 cofactor ratio gives the following held ABC.
+        let f = run([110.,330.,165.],360.,176.);
+        let pred = f.condition_pair_band([375.;2]).unwrap().unwrap();
+        let field = QuadField::new(n(21)).unwrap();
+        let t = field.element(frac(22,8250),frac(-2,8250)).bracket();
+        assert_eq!(pred.mutual_ohm.unwrap().lower,t);
+        let value = field.element(frac(1575816,2957),frac(-99264,2957));
+        let box_ = pred.conditional_triple_s.unwrap();
+        assert_eq!(box_.lower, value.bracket());
+        assert_eq!(box_.upper, value.bracket());
+        assert!(box_.lower_attained && box_.upper_attained);
+        let bracket = box_.lower.map(Option::unwrap);
+        assert!(bracket[0] < bracket[1]);
+        for x in bracket {
+            let eval = f.score_held_pair_triple([375.;2],[x;2]).unwrap().unwrap();
+            assert!(eval.pair_intersects && eval.triple_intersects && !eval.joint_intersects);
+        }
+        assert!(f.score_held_pair_triple([375.;2],bracket).unwrap().unwrap().joint_intersects);
+    }
+
+    #[test]
+    fn a_measured_port_can_be_a_junction_at_attained_local_pair_floor() {
+        // Transfer through common port A is zero. B(1 S), C(0.5 S)
+        // can reach t=1 Ω without singularity: their attained local floor
+        // is exactly 1 S. Together with the disconnected A this gives 3 S.
+        let f=run([2.,1.,0.5],3.,2.5);
+        let found=f.score_held_pair_triple([1.;2],[3.;2]).unwrap().unwrap();
+        assert!(found.joint_intersects);
+        assert_eq!(found.conditional_triple_s.unwrap().lower,exact(3.));
+        // When the frozen family already forces one t, both held quantities
+        // agree or disagree without creating a new feasible t interval.
+        let single=run([3.;3],6.,4.);
+        for (p,h,flags) in [(6.,7.,(true,true,true)),(5.,7.,(false,true,false)),
+                            (6.,6.,(true,false,false)),(5.,6.,(false,false,false))] {
+            let v=single.score_held_pair_triple([p;2],[h;2]).unwrap().unwrap();
+            assert_eq!((v.pair_intersects,v.triple_intersects,v.joint_intersects),flags);
+        }
+    }
+
+    #[test]
+    fn empty_calibration_invalid_observations_and_edited_display_are_distinct() {
+        for (s,x,y) in [([0.5,1.,1.],1.,1.),([1.,1.,2.],1.5,2.5)] {
+            let f=run(s,x,y);
+            assert!(f.condition_pair_band([1.,2.]).unwrap().is_none());
+            assert!(f.score_held_pair_triple([1.,2.],[1.,2.]).unwrap().is_none());
+            for bad in [[0.,1.],[-1.,1.],[2.,1.],[1.,f64::INFINITY],[f64::NAN,1.]] {
+                assert!(f.score_held_pair_triple(bad,[1.,2.]).is_err());
+                assert!(f.score_held_pair_triple([1.,2.],bad).is_err());
+                assert!(f.condition_pair_band(bad).is_err());
+            }
+        }
+        let mut f=run([85.;3],136.,136.);
+        f.triple_s=None; f.mutual_ohm=None; f.missing_pair=0;
+        assert!(f.score_held_pair_triple([160.;2],[187.;2]).unwrap().unwrap().joint_intersects);
+        // Unconditioned range is still frozen even after multiple scores.
+        assert_eq!(f.intersects_triple([170.;2]).unwrap(),Some(true));
+    }
+
+    #[test]
+    fn closed_form_oracle_for_independently_varied_band_rectangles() {
+        // For the two 136 S pair measurements and identical 85 S solos,
+        // eliminating the mutual gives ABC=85+765*p/(1360-p), 85<p<=160.
+        let f=run([85.;3],136.,136.);
+        let g=|p:i64| n(85).add(&n(765*p).div(&n(1360-p)));
+        let bands=[(84,85),(85,85),(85,86),(84,161),(86,86),(136,136),
+                   (136,159),(159,160),(160,160),(160,161),(161,162)];
+        let ys=[(100,135),(136,136),(135,137),(138,147),(169,170),
+                (170,170),(171,186),(187,187),(187,188),(188,190)];
+        for (l,h) in bands {
+            let clipped_lo=l.max(85);
+            let clipped_hi=h.min(160);
+            let pair=clipped_hi>85 && clipped_lo<=clipped_hi;
+            for (a,b) in ys {
+                let expected=pair && (n(b)>g(clipped_lo) || (clipped_lo>85 && n(b)==g(clipped_lo)))
+                    && n(a)<=g(clipped_hi);
+                let got=f.score_held_pair_triple([l as f64,h as f64],[a as f64,b as f64]).unwrap().unwrap();
+                assert_eq!(got.pair_intersects,pair);
+                assert_eq!(got.triple_intersects,b>136 && a<=187);
+                assert_eq!(got.joint_intersects,expected,"pair {l}..{h} triple {a}..{b}");
+            }
+        }
     }
 }
