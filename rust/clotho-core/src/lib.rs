@@ -295,3 +295,4 @@ pub mod iv_square_equal_total_gain;
 pub(crate) mod iv_cubic_closed_support;
 pub mod iv_square_registered_terminal;
 pub mod iv_square_folded_voltage_band;
+pub mod iv_square_held_standards_joint;
