@@ -291,3 +291,5 @@ pub(crate) mod iv_terminal_cubic;
 pub mod iv_square_folded_terminal;
 pub mod iv_square_registered_strip;
 pub mod iv_square_equal_total_gain;
+
+pub(crate) mod iv_cubic_closed_support;
