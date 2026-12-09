@@ -127,3 +127,75 @@ fn issue_rejects_the_answer_and_extrapolated_exhaustiveness() {
     ok(predict(d, &q, "empty"));
     assert_eq!(read(d, "empty")["result"]["status"],"no_static_solution");
 }
+
+fn sha(raw: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(raw))
+}
+
+fn observe(d: &Path, prediction: &str, current: [f64; 2]) -> Value {
+    json!({
+        "schema": "clotho.iv-registered-terminal-observed.v1",
+        "case_id":"withheld-terminal", "plane":plane(),
+        "prediction_sha256":sha(&fs::read(d.join(prediction)).unwrap()),
+        "qualified":true,"observation":{"terminal_v":2.625,"current_a":current}
+    })
+}
+
+fn score(d: &Path, prediction: &str, h: &Value, name: &str) -> Output {
+    save(d, "held", h);
+    run(d,"score-iv-registered-terminal",&["--prediction",prediction,"--input","held","--out",name])
+}
+
+#[test]
+fn delayed_scores_distinguish_prefix_information_and_the_disconnected_gap() {
+    let t = Temp::new();
+    let d = &t.0;
+    ok(predict(d, &query(false), "baseline"));
+    ok(predict(d, &query(true), "issued"));
+    for (p, c, n, rel) in [
+        ("baseline",[0.25,0.25],"before","intersects_static_support"),
+        ("issued",[0.25,0.25],"after","disjoint"),
+        ("baseline",[0.6875,0.8125],"baseline_gap","disjoint"),
+        ("issued",[0.6875,0.8125],"conditioned_gap","disjoint"),
+        ("issued",[0.5,0.5],"root1","intersects_static_support"),
+        ("issued",[1.,1.],"root2","intersects_static_support"),
+        ("issued",[-0.125,0.5],"outside_aperture","no_prediction"),
+    ] {
+        ok(score(d,p,&observe(d,p,c),n));
+        assert_eq!(read(d,n)["score"]["relation"], rel);
+    }
+    let p = read(d,"baseline");
+    let bounds = p["result"]["components"][0]["lower_a"].as_array().unwrap();
+    let lo = bounds[0].as_f64().unwrap();
+    let hi = bounds[1].as_f64().unwrap();
+    assert_eq!(lo.to_bits()+1,hi.to_bits());
+    for (name,c,rel) in [
+        ("below_algebraic",[lo,lo],"disjoint"),
+        ("touch_algebraic",[lo,hi],"intersects_static_support")
+    ] {
+        ok(score(d,"baseline",&observe(d,"baseline",c),name));
+        assert_eq!(read(d,name)["score"]["relation"], rel);
+    }
+}
+
+#[test]
+fn replay_binds_exact_issuer_bytes_voltage_identity_and_qualification() {
+    let t = Temp::new();
+    let d = &t.0;
+    ok(predict(d, &query(true), "issued"));
+    let mut h = observe(d,"issued",[0.5,0.5]);
+    h["qualified"] = json!(false);
+    ok(score(d,"issued",&h,"unqualified"));
+    assert_eq!(read(d,"unqualified")["score"]["relation"], "no_prediction");
+    h["observation"]["terminal_v"] = json!(f64::from_bits(2.625_f64.to_bits()+1));
+    assert!(!score(d,"issued",&h,"wrong_voltage").status.success()&&!d.join("wrong_voltage").exists());
+    h["observation"]["terminal_v"] = json!(2.625);
+    h["plane"]["state_id"] = json!("wrong");
+    assert!(!score(d,"issued",&h,"wrong_state").status.success()&&!d.join("wrong_state").exists());
+    let mut p = read(d,"issued");
+    p["result"]["components"] = json!([]);
+    save(d,"issued",&p);
+    let h = observe(d,"issued",[0.5,0.5]);
+    assert!(!score(d,"issued",&h,"forged").status.success()&&!d.join("forged").exists());
+}
