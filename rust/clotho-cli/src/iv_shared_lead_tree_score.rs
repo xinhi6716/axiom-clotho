@@ -32,7 +32,7 @@ struct Replay {
     query: Query,
 }
 
-fn read_frozen(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn read_frozen(path: &Path) -> Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err("Frozen tree prediction must be a regular file".into());
     }
@@ -51,7 +51,7 @@ fn read_frozen(path: &Path) -> Result<Vec<u8>> {
 
 // Adjacent directed endpoints distinguish exact representability from rounding.
 // A finite binary64 x cannot be strictly between either directed pair's values.
-fn classify(lo: Directed, hi: Directed, lc: bool, hc: bool, o: [f64; 2]) -> &'static str {
+pub(super) fn classify(lo: Directed, hi: Directed, lc: bool, hc: bool, o: [f64; 2]) -> &'static str {
     if lo[0].is_some_and(|v| o[1] < v || o[1] == v && (!lc || lo[1] != Some(v))) {
         "below_support"
     } else if hi[1].is_some_and(|v| o[0] > v || o[0] == v && (!hc || hi[0] != Some(v))) {
