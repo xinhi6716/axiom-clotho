@@ -255,6 +255,50 @@ impl PairFit {
         f.sign_of(&a, &b).reverse()
     }
 
+    // Sign of c0+c1*r+c2*r^2 for this exact r=(1-s)/p, s^2=v/u.
+    // Multiply by positive u*p^2; only one radical sign remains. In
+    // particular, two algebraic results in the same displayed binary64
+    // bracket can still order strictly, even at a near-pole endpoint.
+    fn quadratic_sign(&self, c0: &D, c1: &D, c2: &D) -> Ordering {
+        let f = &self.0;
+        if f.zero_resistance { return c0.sign(); }
+        let pu = f.p.mul(&f.u);
+        let c1pu = c1.mul(&pu);
+        let a = c0.mul(&f.p).mul(&pu).add(&c1pu).add(&c2.mul(&f.u.add(&f.v)));
+        let b = c1pu.add(&c2.mul(&f.u).twice()).neg();
+        f.sign_of(&a, &b)
+    }
+
+    /// Exact comparison H_r(x,y) versus H_r(a,b), with the *same*
+    /// resistance r for both merges. Do not compare displayed enclosures.
+    pub(crate) fn cmp_merged(
+        &self, x: f64, y: f64, a: f64, b: f64,
+    ) -> Result<Ordering, String> {
+        if ![x,y,a,b].iter().all(|&v| self.allows(v)) {
+            return Err("merge comparison needs positive finite branches below the pole".into());
+        }
+        let (x,y,a,b) = (D::from(x),D::from(y),D::from(a),D::from(b));
+        let (s,t,w,z) = (x.add(&y), a.add(&b), x.mul(&y), a.mul(&b));
+        // (s-2rw)(1-r²z) - (t-2rz)(1-r²w).
+        // Both denominators are positive and the cubic terms cancel.
+        Ok(self.quadratic_sign(&s.sub(&t), &z.sub(&w).twice(), &t.mul(&w).sub(&s.mul(&z))))
+    }
+
+    /// Exact comparison H_r(x,y) versus any finite (not necessarily
+    /// admissible as a branch) scalar z, again before display rounding.
+    #[cfg(test)]
+    fn cmp_merged_scalar(
+        &self, x: f64, y: f64, z: f64,
+    ) -> Result<Ordering, String> {
+        if !self.allows(x) || !self.allows(y) || !z.is_finite() {
+            return Err("merge comparison needs qualified branches and a finite target".into());
+        }
+        if z <= 0. { return Ok(Greater); }
+        let (x,y,z) = (D::from(x),D::from(y),D::from(z));
+        let xy = x.mul(&y);
+        Ok(self.quadratic_sign(&x.add(&y).sub(&z), &xy.twice().neg(), &xy.mul(&z)))
+    }
+
     /// Directed numerical enclosure, never a substitute for cmp_root.
     pub(crate) fn resistance(&self) -> [Option<f64>; 2] {
         self.0.resistance()
@@ -272,6 +316,28 @@ impl PairFit {
             return Err("merge needs positive finite conductances strictly below the pole".into());
         }
         Ok(self.0.merged(x, y))
+    }
+}
+
+/// Exact inverse image of a closed pair-conductance box at two fixed positive
+/// singleton points. Both measured endpoints must individually qualify: no
+/// midpoint substitution, out-of-domain clipping, or added tolerance.
+/// The inferred resistance falls continuously and strictly with the pair
+/// conductance, so its *lower* endpoint is fitted at the *upper* reading.
+#[derive(Clone, Debug)]
+pub(crate) struct PairFitBox {
+    pub(crate) lo: PairFit,
+    pub(crate) hi: PairFit,
+    pub(crate) pair_s: [f64; 2],
+}
+
+impl PairFitBox {
+    pub(crate) fn new(a: f64, b: f64, pair_s: [f64; 2]) -> Result<Self, String> {
+        let [lower,upper] = pair_s;
+        if lower > upper { return Err("pair conductance interval is reversed".into()); }
+        let lo = PairFit::new(a, b, upper)?;
+        let hi = if lower == upper { lo.clone() } else { PairFit::new(a, b, lower)? };
+        Ok(Self {lo, hi, pair_s})
     }
 }
 
@@ -349,6 +415,72 @@ mod tests {
         let [ol,oh]=outer.unwrap().map(Option::unwrap);
         let [il,ih]=inner.unwrap().map(Option::unwrap);
         assert!(ol<=il && ih<=oh,"{outer:?} does not contain {inner:?}");
+    }
+    #[test]
+    fn pair_box_reverses_qualified_endpoints_without_clipping_or_centering() {
+        let z = PairFitBox::new(1.,1.,[1.25,2.]).unwrap();
+        assert_eq!(z.pair_s,[1.25,2.]);
+        assert_eq!(z.lo.resistance(),[Some(0.);2]);
+        assert_eq!(z.hi.cmp_root(&PairFit::new(1.,1.,1.25).unwrap()),Equal);
+        assert_eq!(z.lo.cmp_root(&z.hi),Less);
+        assert_eq!(z.hi.cmp_merged_scalar(1.,1.,1.25).unwrap(),Equal);
+        let point = PairFitBox::new(1.,2.,[2.5;2]).unwrap();
+        assert_eq!(point.lo.cmp_root(&point.hi),Equal);
+        for bad in [[1.,2.], [1.25,2.125], [2.,1.5], [f64::NAN,1.5],
+                    [1.5,f64::INFINITY], [-0.,0.]] {
+            assert!(PairFitBox::new(1.,1.,bad).is_err());
+        }
+        // Rounded singleton sum would falsely admit the upper endpoint.
+        let a = 2f64.powi(52);
+        assert!(PairFitBox::new(a,1.5,[a+1.,a+2.]).is_err());
+    }
+
+    #[test]
+    fn one_root_orders_two_algebraic_merges_even_with_identical_displays() {
+        let f = PairFit::new(1.,1.,1.5).unwrap(); // R=1/3
+        let x2 = f64::from_bits(1f64.to_bits()+1);
+        let y = f64::from_bits(3f64.to_bits()-1);
+        assert_eq!(f.merged(1.,y).unwrap(), f.merged(x2,y).unwrap());
+        assert_eq!(f.cmp_merged(1.,y,x2,y).unwrap(), Less);
+        assert_eq!(f.cmp_merged(x2,y,1.,y).unwrap(), Greater);
+        assert_eq!(f.cmp_merged_scalar(1.,y,y).unwrap(),Greater);
+        assert_eq!(f.cmp_merged_scalar(1.,y,3.).unwrap(),Less);
+        assert_eq!(f.cmp_merged_scalar(1.,1.,-1.).unwrap(),Greater);
+        assert!(f.cmp_merged(1.,1.,0.,2.).is_err());
+        assert!(f.cmp_merged(1.,3.,1.,2.).is_err());
+        assert!(f.cmp_merged_scalar(1.,1.,f64::NAN).is_err());
+
+        // Different pairs with exactly the same irrational root. At that
+        // root both merges are precisely 10 S, at any power-of-two scale.
+        for k in [2f64.powi(-900),1.,2f64.powi(900)] {
+            let h = PairFit::new(4.*k,9.*k,10.*k).unwrap();
+            assert_eq!(h.cmp_merged(4.*k,9.*k,6.*k,8.*k).unwrap(),Equal);
+            assert_eq!(h.cmp_merged_scalar(6.*k,8.*k,10.*k).unwrap(),Equal);
+        }
+        // At R=0 exact sums can be different even when both overflow f64.
+        let z = PairFit::new(1.,1.,2.).unwrap();
+        assert_eq!(z.cmp_merged(f64::MAX,f64::MAX,f64::MAX,f64::MAX/2.).unwrap(),Greater);
+        assert_eq!(z.cmp_merged_scalar(f64::MAX,1.,f64::MAX).unwrap(),Greater);
+    }
+
+    #[test]
+    fn compare_merges_matches_direct_rational_circuit_for_varied_orderings() {
+        let f = PairFit::new(2.,9.,10.).unwrap();  // exact R=1/30
+        // Direct independent resistor combination: 30-x and 30-y are
+        // proportional to the exclusive branch resistances.
+        let g = |x:u64, y:u64| (900*(x+y)-60*x*y, 900-x*y);
+        let opts = [(1,1),(2,9),(6,6),(5,17),(15,2),(1,24),(28,29)];
+        for &(x,y) in &opts {
+            let (nx,dx) = g(x,y);
+            for &(a,b) in &opts {
+                let (na,da) = g(a,b);
+                assert_eq!(f.cmp_merged(x as f64,y as f64,a as f64,b as f64).unwrap(),
+                           (nx*da).cmp(&(na*dx)));
+            }
+            for z in [0,1,5,10,13,22,30,60] {
+                assert_eq!(f.cmp_merged_scalar(x as f64,y as f64,z as f64).unwrap(), nx.cmp(&(z*dx)));
+            }
+        }
     }
     #[test]
     fn point_roots_distinguish_exact_equalities_from_identical_rounded_ranges() {
