@@ -302,3 +302,4 @@ pub mod iv_multiplicity_shape_free_graph;
 pub mod iv_square_independent_strip_fixture;
 pub mod iv_square_common_offset_joint;
 pub mod iv_read_order_balance;
+pub mod iv_square_shared_chord;
