@@ -236,3 +236,4 @@ pub mod iv_reciprocal_idle_transfer;
 pub mod iv_shared_lead_forest_joint;
 pub mod iv_reciprocal_multiquadratic;
 pub mod iv_reciprocal_loaded_idle;
+pub mod iv_reciprocal_four_port;
