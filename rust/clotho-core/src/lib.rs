@@ -304,3 +304,4 @@ pub mod iv_square_common_offset_joint;
 pub mod iv_read_order_balance;
 pub mod iv_square_shared_chord;
 pub mod iv_square_shared_drift;
+pub mod iv_square_conditional_chord;
