@@ -22,23 +22,23 @@ pub(super) struct Query {
     schema: String,
     pub(super) case_id: String,
     pub(super) plane: Plane,
-    config: Config,
+    pub(super) config: Config,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
-    sweeps: [Sweep; 3],
-    held_side: f64,
-    prefix_port_v: [f64; 3],
-    prefix_current_a: [f64; 3],
-    local_window: [f64; 2],
-    terminal_v: f64,
-    r_ohm: f64,
-    k_v_per_a3: f64,
-    qualified_current_a: [f64; 2],
-    qualified: bool,
-    local_domain_attested: bool,
+pub(super) struct Config {
+    pub(super) sweeps: [Sweep; 3],
+    pub(super) held_side: f64,
+    pub(super) prefix_port_v: [f64; 3],
+    pub(super) prefix_current_a: [f64; 3],
+    pub(super) local_window: [f64; 2],
+    pub(super) terminal_v: f64,
+    pub(super) r_ohm: f64,
+    pub(super) k_v_per_a3: f64,
+    pub(super) qualified_current_a: [f64; 2],
+    pub(super) qualified: bool,
+    pub(super) local_domain_attested: bool,
 }
 
 impl Query {
@@ -46,7 +46,7 @@ impl Query {
         self.config.terminal_v
     }
 
-    pub(super) fn build(&self) -> Result<(Value, FourReadTerminalPrediction)> {
+    pub(super) fn validate(&self) -> Result<()> {
         self.plane.check()?;
         if self.schema != QUERY || !valid_id(&self.case_id) {
             return Err("Wrong four-read terminal query schema or case ID".into());
@@ -55,6 +55,12 @@ impl Query {
         for s in &c.sweeps {
             s.check()?;
         }
+        Ok(())
+    }
+
+    pub(super) fn build(&self) -> Result<(Value, FourReadTerminalPrediction)> {
+        self.validate()?;
+        let c = &self.config;
         let sweeps = std::array::from_fn(|j| c.sweeps[j].prepared());
         let p = predict_four_read_terminal(
             &sweeps,
