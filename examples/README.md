@@ -12,7 +12,7 @@ Run commands from the repository root. Check each example's requirements: some a
 clotho tabular demo --out runs/demo
 ```
 
-Open `runs/demo/report.html`. This command fits models on 288 invented rows in 24 batches. To check your own inputs and proposed workload without training, use [plan first](../README.md#plan-first-then-fit).
+Open `runs/demo/report.html`. This command fits models on 288 invented rows in 24 batches. To check your own inputs and proposed workload without training, use [plan first](../docs/GUIDE.md#evaluate-a-grouped-csv).
 
 Prefer Python? The [regression API](python_api.py) and [binary classification API](binary_python_api.py) examples evaluate and fit models. Binary classification must be selected explicitly.
 

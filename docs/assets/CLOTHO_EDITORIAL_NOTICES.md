@@ -1,3 +1,15 @@
+# README simplification · 2026-12-10
+
+The READMEs no longer display the `clotho.png` profile artwork or the compact
+title marks. Unreferenced README artwork was removed from `docs/assets/`:
+`chapter-*`, `clotho-hero-*`, `clotho-process-*`, `clotho-readme-*`,
+`clotho-ritual-process-*`, `readme-workflow*` and `threshold-*` SVGs. They remain
+in git history. The `clotho-workflow-*` illustrations and the
+`clotho-ritual-hero-*` files used by the report emblem test are retained. The
+dated entries below are historical and may describe removed files.
+
+---
+
 # Bilingual workflow cards · 2026-11-09
 
 The English and Traditional Chinese READMEs now use the eight
@@ -6,7 +18,7 @@ They retain the ivory, midnight and antique-gold palette. Numbered cards,
 original line ornaments and a separate later-outcomes boundary make the same
 Prepare → Plan → Run → Score sequence easier to scan. Narrow viewports use a
 vertical composition; the Chinese README has Chinese labels and English CLI
-command names. Existing portrait, compact marks and historical SVGs are retained.
+command names.
 
 These first-party vector illustrations use the repository's MIT license.
 Text uses system fonts: no font files, glyph outlines, remote resources, scripts,
@@ -71,7 +83,7 @@ The English and traditional-Chinese landings now use a continuous celestial Clot
 
 The new `clotho-ritual-hero-*.svg` files embed the editable Moirai Clotho vector geometry. No generated raster, tracing, external artwork or font is used in those hero files. Geometry is symbolic brand illustration, not a scientific or implementation diagram. The recolored `clotho-ritual-process-*.svg` files retain the existing DejaVu glyph outlines and notices below. Static SVG previews do not establish browser or assistive-technology behavior.
 
-The earlier artwork and chapter assets remain available for rollback and existing links. The notices below describe those earlier versions.
+The earlier artwork and chapter assets were removed on 2026-12-10 and remain in git history. The notices below describe those earlier versions.
 
 ## Preserved historical editorial notices
 
