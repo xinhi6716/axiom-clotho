@@ -270,3 +270,5 @@ pub mod iv_square_lead_coupon;
 pub mod iv_square_joint_exact_pair;
 
 pub mod iv_square_lead_secants;
+
+pub mod iv_square_joint_lead_outer;
