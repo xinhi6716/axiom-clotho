@@ -284,3 +284,5 @@ pub mod iv_square_joint_exact_triplet;
 pub mod iv_square_affine_terminal_envelope;
 
 pub mod iv_square_lead_common_gain;
+
+pub mod iv_square_joint_stable_triplet;
