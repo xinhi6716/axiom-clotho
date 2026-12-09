@@ -16,14 +16,14 @@ const QUERY: &str = "clotho.iv-shared-lead-forest-query.v1";
 pub(super) const ISSUED: &str = "clotho.iv-shared-lead-forest-issued.v1";
 const SCOPE: &str = "Conditional on one passive, locally ohmic three-leaf tree, same corrected terminal bias and unchanged branch states. Unused branches must be open or high impedance. All input boxes are declared closed simultaneous hard limits. Nothing here independently measures the path or supplies statistical coverage. Fixed trunk gives exact per-orientation supports and component enclosures of one reconstructible witness, not separately selectable values. A bounded unknown trunk gives conservative per-orientation outer hulls, not attained boundaries, and a witness at a sampled trunk for calibration inputs only. Neither mode assumes all orientation projections form one interval.";
 
-#[derive(Serialize,Deserialize)]
+#[derive(Clone,Serialize,Deserialize)]
 #[serde(untagged)]
 enum Trunk {
     Fixed(f64),
     Slab([f64;2]),
 }
 
-#[derive(Serialize,Deserialize)]
+#[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Query {
     schema:String,
@@ -35,6 +35,27 @@ pub(super) struct Query {
     trunk_ohm:Trunk,
     max_depth:Option<usize>,
     max_tiles:Option<usize>,
+}
+
+impl Query {
+    pub(super) fn freeze_for_joint(&self) -> Result<Option<clotho_core::iv_shared_lead_forest_joint::FixedForestJoint>> {
+        use clotho_core::iv_shared_lead_forest_joint::freeze_fixed_forest_joint;
+        let Trunk::Fixed(r) = self.trunk_ohm else {
+            return Err("Joint held scoring requires one independently calibrated fixed trunk".into());
+        };
+        if self.pairs_s.iter().flatten().count()!=2 {
+            return Err("Joint held scoring requires exactly one withheld pair".into());
+        }
+        if self.common_qualified_path {
+            Ok(Some(freeze_fixed_forest_joint(self.singles_s,self.pairs_s,r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn omitted_pair(&self) -> Option<usize> {
+        self.pairs_s.iter().position(Option::is_none)
+    }
 }
 
 pub(super) fn issue(q:Query)->Result<Value> {
