@@ -1,7 +1,7 @@
 # Axiom Clotho identity asset notices
 
-The four `clotho-readme-*.svg` headers are unchanged originals from the selected
-Celestial Order kit dated 2026-10-27. First-party geometry uses this repository's
+The four `clotho-readme-*.svg` headers were removed on 2026-12-10 and remain in
+git history. They were unchanged originals from the kit dated 2026-10-27. First-party geometry uses this repository's
 MIT license. Glyph outlines retain the complete upstream notice below. Existing
 workflow and scientific figures are separate and unchanged.
 
