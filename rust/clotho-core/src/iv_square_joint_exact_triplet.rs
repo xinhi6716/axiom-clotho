@@ -25,7 +25,7 @@
 //! proves a device mechanism, or treats finite observation bands as exact.
 
 use crate::iv_forest_rational::Rat;
-use crate::iv_square_joint_exact_pair::{certify_square_joint_exact_pair, PairStatus};
+use crate::iv_square_joint_exact_pair::{certify_square_joint_exact_pair, certify_square_joint_exact_pair_at, PairStatus};
 use crate::iv_square_port_derivative::DerivativeSweep;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
@@ -46,7 +46,7 @@ fn registered(v: f64, i: &Rat, series: &Rat, cubic: &Rat) -> Rat {
 
 // Same representation as source_witness_cf in the two-read API. Quotients
 // are unsigned arbitrary-width binary integers; no f64 enters the encoding.
-fn cf(value: &Rat) -> (bool, Vec<String>) {
+pub(crate) fn cf(value: &Rat) -> (bool, Vec<String>) {
     let neg = value.sign() == Ordering::Less;
     let mut x = if neg { zero().sub(value) } else { value.clone() };
     let mut terms = Vec::new();
@@ -114,16 +114,21 @@ impl TripletReport {
 #[derive(Clone)]
 struct Row { source: usize, lower: Four, upper: Four, total: Rat }
 
+fn subset(a: &Four, bins: &[bool;4], inside: bool) -> Rat {
+    sum(a.iter().enumerate().filter_map(|(c,z)| (bins[c]==inside).then_some(z)))
+}
+
+fn cut_upper(rows:&[Row],fixed:&Four,bins:&[bool;4])->Rat {
+    rows.iter().fold(subset(fixed,bins,true), |v,row| {
+        v.add(&subset(&row.upper,bins,true).min(row.total.sub(&subset(&row.lower,bins,false))))
+    })
+}
+
 fn subset_cut(rows: &[Row], fixed: &Four, columns: &Four) -> Option<TripletCut> {
     for mask in 1_u8..15 {
         let bins = std::array::from_fn(|c| (mask >> c) & 1 == 1);
-        let subset = |a: &Four, inside: bool| {
-            sum(a.iter().enumerate().filter_map(|(c, z)| (bins[c] == inside).then_some(z)))
-        };
-        let required = subset(columns, true);
-        let max = rows.iter().fold(subset(fixed, true), |v, row| {
-            v.add(&subset(&row.upper, true).min(row.total.sub(&subset(&row.lower, false))))
-        });
+        let required = subset(columns,&bins,true);
+        let max = cut_upper(rows,fixed,&bins);
         if required > max {
             return Some(TripletCut { bins, required_a: required.bracket(),
                 attainable_upper_a: max.bracket(), exact_required: required, exact_upper: max });
@@ -202,13 +207,26 @@ pub fn certify_square_joint_exact_triplet(
     sweeps: &[DerivativeSweep; 3], held_side: f64, port_v: [f64; 3], current_a: [f64; 3],
     series_ohm: f64, lead_cubic: f64, qualified_current_a: [f64; 2], assumptions_qualified: bool,
 ) -> Result<TripletReport, String> {
+    if !series_ohm.is_finite() || !lead_cubic.is_finite(){
+        return Err("finite fixed lead coefficients required".into());
+    }
+    certify_square_joint_exact_triplet_at(sweeps,held_side,port_v,current_a,&r(series_ohm),
+        &r(lead_cubic),qualified_current_a,assumptions_qualified)
+}
+
+// Internal replay for a *certified* rational fixture, without a binary64 conversion.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn certify_square_joint_exact_triplet_at(
+    sweeps:&[DerivativeSweep;3],held_side:f64,port_v:[f64;3],current_a:[f64;3],
+    a:&Rat,k:&Rat,qualified_current_a:[f64;2],assumptions_qualified:bool,
+)->Result<TripletReport,String>{
     use TripletStatus::*;
     let mut ans = TripletReport::empty();
     let mut pairs = [false; 3];
     let (mut invalid, mut excluded, mut pending) = (None, None, None);
     for (p, ix) in [[0,1],[0,2],[1,2]].iter().enumerate() {
-        let report = certify_square_joint_exact_pair(sweeps, held_side, ix.map(|t|port_v[t]),
-            ix.map(|t|current_a[t]), series_ohm, lead_cubic, qualified_current_a, assumptions_qualified)?;
+        let report = certify_square_joint_exact_pair_at(sweeps, held_side, ix.map(|t|port_v[t]),
+            ix.map(|t|current_a[t]), a, k, qualified_current_a, assumptions_qualified)?;
         match report.status {
             PairStatus::Compatible => pairs[p] = true,
             PairStatus::SourceIncompatible => { invalid.get_or_insert(report.reason); },
@@ -223,84 +241,216 @@ pub fn certify_square_joint_exact_triplet(
     if let Some(why) = excluded { ans.status=PairIncompatible; ans.reason=why; return Ok(ans); }
     if let Some(why) = pending { ans.reason=why; return Ok(ans); }
 
-    let (a,k) = (r(series_ohm),r(lead_cubic));
     let held = current_a.map(r);
-    let x: [Rat;3] = std::array::from_fn(|t|registered(port_v[t],&held[t],&a,&k));
-    let mut order = [0,1,2];
-    order.sort_by(|p,q|x[*p].cmp(&x[*q]).then_with(||p.cmp(q)));
-    ans.registered_order=Some(order);
-    let sides = [r(sweeps[0].side), r(sweeps[1].side), r(sweeps[2].side), r(held_side)];
-    let w: [Rat;3] = std::array::from_fn(|j| {
-        let (p,q) = (&sides[(j+1)%3],&sides[(j+2)%3]);
-        sides[3].sub(p).mul(&sides[3].sub(q)).div(&sides[j].sub(p).mul(&sides[j].sub(q)))
-    });
-    let mut fixed: [Four;3] = std::array::from_fn(|_|zeros());
-    let mut start: [Rat;3] = std::array::from_fn(|_|zero());
-    let mut end: [Rat;3] = std::array::from_fn(|_|zero());
-    let mut rows = Vec::new();
-    for j in 0..3 {
-        let s=&sweeps[j];
-        let mut y: Vec<_> = s.current_a.iter().copied().map(r).collect();
-        let mut v: Vec<_> = s.port_v.iter().zip(&y).map(|(&v,i)|registered(v,i,&a,&k)).collect();
-        let mut slopes=s.slope_bounds.clone();
-        if v.len()>1 && v[0]>v[1] { v.reverse(); y.reverse(); slopes.reverse(); }
-        let left=match v.binary_search(&x[order[0]]) {
-            Ok(e)=>e, Err(e)=>e.checked_sub(1).ok_or("internal missing left bracket")?,
-        };
-        let right=v.binary_search(&x[order[2]]).unwrap_or_else(|e|e);
-        if right>=v.len() || left>right { return Err("internal missing right bracket".into()); }
-        start[j]=w[j].mul(&y[left]); end[j]=w[j].mul(&y[right]);
-        for e in left..right {
-            let slope=slopes[e].ok_or("internal unqualified triplet edge")?;
-            let g=w[j].mul(&r(slope[0]));
-            let h=w[j].mul(&r(slope[1]));
-            let (g,h)=if g<=h {(g,h)} else {(h,g)};
-            let mut last=v[e].clone();
-            let lengths: Four=std::array::from_fn(|c|{
-                let next=if c<3 { x[order[c]].clone().clamp(v[e].clone(),v[e+1].clone()) }
-                    else { v[e+1].clone() };
-                let dx=next.sub(&last); last=next; dx
-            });
-            let lower=std::array::from_fn(|c|g.mul(&lengths[c]));
-            let upper=std::array::from_fn(|c|h.mul(&lengths[c]));
-            let total=w[j].mul(&y[e+1].sub(&y[e]));
-            let forced=if sum(lower.iter())==total { Some(lower.clone()) }
-                else if sum(upper.iter())==total { Some(upper.clone()) }
-                else if lengths.iter().filter(|l|l.sign()==Ordering::Greater).count()==1 {
-                    Some(std::array::from_fn(|c|if lengths[c]==zero() {zero()} else {total.clone()}))
-                } else {None};
-            if let Some(v)=forced {
-                for c in 0..4 {
-                    if v[c]<lower[c] || v[c]>upper[c] {return Err("internal forced source bound".into());}
-                    fixed[j][c]=fixed[j][c].add(&v[c]);
-                }
-            } else { rows.push(Row{source:j,lower,upper,total}); }
-        }
-    }
-    let columns=[held[order[0]].sub(&sum(start.iter())),held[order[1]].sub(&held[order[0]]),
-        held[order[2]].sub(&held[order[1]]),sum(end.iter()).sub(&held[order[2]])];
-    let fixed_total:Four=std::array::from_fn(|c|sum(fixed.iter().map(|v|&v[c])));
-    if let Some(cut)=subset_cut(&rows,&fixed_total,&columns) {
+    let x: [Rat;3] = std::array::from_fn(|t|registered(port_v[t],&held[t],a,k));
+    let t=Transport::from_validated_sources(sweeps,held_side,&x,a,k)
+        .map_err(|why|format!("internal unsupported triplet after pair validation: {why}"))?;
+    ans.registered_order=Some(t.order);
+    let columns=t.columns(&held);
+    if let Some(cut)=subset_cut(&t.rows,&t.fixed_total,&columns) {
         ans.status=PairwisePassJointFail; ans.reason="three_pairs_pass_but_common_source_increment_cut_fails";
         ans.cut=Some(cut); return Ok(ans);
     }
-    let remainder=std::array::from_fn(|c|columns[c].sub(&fixed_total[c]));
-    for (row,allocation) in rows.iter().zip(allocate(&rows,&remainder)?) {
-        for c in 0..4 { fixed[row.source][c]=fixed[row.source][c].add(&allocation[c]); }
-    }
-    let witness:Witness=std::array::from_fn(|j|{
-        let mut cur=start[j].clone();
-        let mut by_query=std::array::from_fn(|_|zero());
-        for c in 0..3 { cur=cur.add(&fixed[j][c]); by_query[order[c]]=cur.div(&w[j]); }
-        by_query
-    });
-    for t in 0..3 {
-        let weighted: [Rat;3]=std::array::from_fn(|j|w[j].mul(&witness[j][t]));
-        if sum(weighted.iter())!=held[t] {return Err("internal held reconstruction failed".into());}
-    }
+    let witness=t.witness(&held)?;
     ans.source_witness_a=Some(std::array::from_fn(|j|std::array::from_fn(|t|witness[j][t].bracket())));
     ans.exact_witness=Some(witness); ans.status=Compatible; ans.reason="attained_three_point_common_source_trajectories";
     Ok(ans)
+}
+
+// Geometry and capacities depend on x, not on the yet-unknown third current.
+struct Transport {
+    order: [usize;3], w:[Rat;3], start:[Rat;3], end:[Rat;3],
+    rows:Vec<Row>, fixed:[Four;3], fixed_total:Four,
+}
+impl Transport {
+    // Requires the same global source, aperture, orientation and secant checks as
+    // the exact-pair API. This method separately checks the enlarged query span.
+    fn from_validated_sources(sweeps:&[DerivativeSweep;3],held_side:f64,x:&[Rat;3],a:&Rat,k:&Rat)
+        ->Result<Self,&'static str>{
+        let mut order = [0,1,2];
+        order.sort_by(|p,q|x[*p].cmp(&x[*q]).then_with(||p.cmp(q)));
+        let sides = [r(sweeps[0].side), r(sweeps[1].side), r(sweeps[2].side), r(held_side)];
+        let w: [Rat;3] = std::array::from_fn(|j| {
+            let (p,q) = (&sides[(j+1)%3],&sides[(j+2)%3]);
+            sides[3].sub(p).mul(&sides[3].sub(q)).div(&sides[j].sub(p).mul(&sides[j].sub(q)))
+        });
+        let mut fixed: [Four;3] = std::array::from_fn(|_|zeros());
+        let mut start: [Rat;3] = std::array::from_fn(|_|zero());
+        let mut end: [Rat;3] = std::array::from_fn(|_|zero());
+        let mut rows = Vec::new();
+        for j in 0..3 {
+            let s=&sweeps[j];
+            let mut y: Vec<_> = s.current_a.iter().copied().map(r).collect();
+            let mut v: Vec<_> = s.port_v.iter().zip(&y).map(|(&v,i)|registered(v,i,a,k)).collect();
+            let mut slopes=s.slope_bounds.clone();
+            if v.len()>1 && v[0]>v[1] { v.reverse(); y.reverse(); slopes.reverse(); }
+            let left=match v.binary_search(&x[order[0]]) {
+                Ok(e)=>e, Err(e)=>e.checked_sub(1).ok_or("registered_query_outside_source_support")?,
+            };
+            let right=v.binary_search(&x[order[2]]).unwrap_or_else(|e|e);
+            if right>=v.len() || left>right { return Err("registered_query_outside_source_support"); }
+            start[j]=w[j].mul(&y[left]); end[j]=w[j].mul(&y[right]);
+            for e in left..right {
+                let slope=slopes[e].ok_or("registered_query_crosses_denied_source_edge")?;
+                let g=w[j].mul(&r(slope[0]));
+                let h=w[j].mul(&r(slope[1]));
+                let (g,h)=if g<=h {(g,h)} else {(h,g)};
+                let mut last=v[e].clone();
+                let lengths: Four=std::array::from_fn(|c|{
+                    let next=if c<3 { x[order[c]].clone().clamp(v[e].clone(),v[e+1].clone()) }
+                        else { v[e+1].clone() };
+                    let dx=next.sub(&last); last=next; dx
+                });
+                let lower=std::array::from_fn(|c|g.mul(&lengths[c]));
+                let upper=std::array::from_fn(|c|h.mul(&lengths[c]));
+                let total=w[j].mul(&y[e+1].sub(&y[e]));
+                let forced=if sum(lower.iter())==total { Some(lower.clone()) }
+                    else if sum(upper.iter())==total { Some(upper.clone()) }
+                    else if lengths.iter().filter(|l|l.sign()==Ordering::Greater).count()==1 {
+                        Some(std::array::from_fn(|c|if lengths[c]==zero() {zero()} else {total.clone()}))
+                    } else {None};
+                if let Some(v)=forced {
+                    for c in 0..4 {
+                        if v[c]<lower[c] || v[c]>upper[c] {return Err("inconsistent_qualified_source_increment");}
+                        fixed[j][c]=fixed[j][c].add(&v[c]);
+                    }
+                } else { rows.push(Row{source:j,lower,upper,total}); }
+            }
+        }
+        let fixed_total=std::array::from_fn(|c|sum(fixed.iter().map(|z|&z[c])));
+        Ok(Self{order,w,start,end,rows,fixed,fixed_total})
+    }
+    fn columns(&self,held:&[Rat;3])->Four {
+        let o=self.order;
+        [held[o[0]].sub(&sum(self.start.iter())),held[o[1]].sub(&held[o[0]]),
+         held[o[2]].sub(&held[o[1]]),sum(self.end.iter()).sub(&held[o[2]])]
+    }
+    fn witness(&self,held:&[Rat;3])->Result<Witness,String>{
+        let Self {order,w,start,rows,fixed_total,..}=self;
+        let mut fixed=self.fixed.clone();
+        let columns=self.columns(held);
+        let remainder=std::array::from_fn(|c|columns[c].sub(&fixed_total[c]));
+        for (row,allocation) in rows.iter().zip(allocate(rows,&remainder)?) {
+            for c in 0..4 { fixed[row.source][c]=fixed[row.source][c].add(&allocation[c]); }
+        }
+        let witness:Witness=std::array::from_fn(|j|{
+            let mut cur=start[j].clone();
+            let mut by_query=std::array::from_fn(|_|zero());
+            for c in 0..3 { cur=cur.add(&fixed[j][c]); by_query[order[c]]=cur.div(&w[j]); }
+            by_query
+        });
+        for t in 0..3 {
+            let weighted: [Rat;3]=std::array::from_fn(|j|w[j].mul(&witness[j][t]));
+            if sum(weighted.iter())!=held[t] {return Err("internal held reconstruction failed".into());}
+        }
+        Ok(witness)
+    }
+}
+
+/// Classification of a preregistered, fixed LOCAL-voltage current forecast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisteredThirdStatus { Predicted, PrefixIncompatible, SourceIncompatible, Hold }
+
+#[derive(Clone, Debug)]
+pub struct RegisteredThirdForecast {
+    pub status: RegisteredThirdStatus,
+    pub reason: &'static str,
+    /// Lower and upper sharp endpoints; *each* is displayed by directed binary64 neighbors.
+    pub current_a: Option<[TripletDisplayBand;2]>,
+    /// Original indices (two observed points then the new point), sorted in local x.
+    pub registered_order: Option<[usize;3]>,
+    endpoint: Option<[Rat;2]>,
+    witnesses: Option<[Witness;2]>,
+    aperture: [f64;2],
+}
+impl RegisteredThirdForecast {
+    fn empty(status:RegisteredThirdStatus,reason:&'static str,aperture:[f64;2])->Self {
+        Self{status,reason,current_a:None,registered_order:None,endpoint:None,witnesses:None,aperture}
+    }
+    pub fn endpoint_cf(&self, endpoint:usize)->Option<(bool,Vec<String>)> {
+        Some(cf(self.endpoint.as_ref()?.get(endpoint)?))
+    }
+    /// Exact source current at original point index 0,1,2 in the witness attaining
+    /// one predicted endpoint. Encoding: sign and regular continued-fraction terms
+    /// as unsigned integers in base two. Endpoint zero is the minimum.
+    pub fn source_witness_cf(&self,endpoint:usize,source:usize,point:usize)
+        ->Option<(bool,Vec<String>)>{
+        Some(cf(self.witnesses.as_ref()?.get(endpoint)?.get(source)?.get(point)?))
+    }
+    /// Does the delayed hard measurement interval intersect the exact forecast?
+    /// None if no prediction was issued or the observed band leaves the aperture.
+    /// This is an existential compatibility check, not statistical coverage.
+    pub fn score(&self,observed_a:[f64;2])->Result<Option<bool>,String>{
+        let [l,h]=observed_a;
+        if !l.is_finite() || !h.is_finite() || l>h {
+            return Err("finite ordered observed current interval required".into());
+        }
+        if l<self.aperture[0] || h>self.aperture[1] {return Ok(None);}
+        Ok(self.endpoint.as_ref().map(|[a,b]| &r(h)>=a && &r(l)<=b))
+    }
+}
+
+/// Predict a new current before seeing it. The FIRST TWO inputs are exact achieved
+/// *terminal* (V,I) records. The LAST coordinate is independently set/observed
+/// registered voltage x, not a third terminal command V. With nonzero lead one
+/// cannot substitute V for x or obtain x=V-H(I) from the withheld current.
+/// All three points refer to one separately qualified branch/state/sense plane.
+///
+/// At fixed x the transport capacities do not depend on the future current z.
+/// Every nonempty proper subset of the four increment bins gives A+b z <= U,
+/// with b in {-1,0,1}. Intersecting these cuts gives the full interval; flow at
+/// both ends yields attained witnesses. Convex interpolation realizes the rest.
+/// No distributional assumptions or external-device guarantees are implied.
+#[allow(clippy::too_many_arguments)]
+pub fn forecast_registered_third_current(
+    sweeps:&[DerivativeSweep;3],held_side:f64,prefix_port_v:[f64;2],prefix_current_a:[f64;2],
+    query_local_v:f64,series_ohm:f64,lead_cubic:f64,qualified_current_a:[f64;2],assumptions_qualified:bool,
+)->Result<RegisteredThirdForecast,String>{
+    use RegisteredThirdStatus::*;
+    if !query_local_v.is_finite(){return Err("finite independently registered query voltage required".into());}
+    let prefix=certify_square_joint_exact_pair(sweeps,held_side,prefix_port_v,prefix_current_a,
+        series_ohm,lead_cubic,qualified_current_a,assumptions_qualified)?;
+    let no=|status,why|Ok(RegisteredThirdForecast::empty(status,why,qualified_current_a));
+    match prefix.status {
+        PairStatus::Compatible=>{},
+        PairStatus::SourceIncompatible=>return no(SourceIncompatible,prefix.reason),
+        PairStatus::Hold=>return no(Hold,prefix.reason),
+        PairStatus::MarginalPassJointFail|PairStatus::PointIncompatible=>
+            return no(PrefixIncompatible,prefix.reason),
+    }
+    let (a,k)=(r(series_ohm),r(lead_cubic));
+    let [p,q]=prefix_current_a.map(r);
+    let x=[registered(prefix_port_v[0],&p,&a,&k),registered(prefix_port_v[1],&q,&a,&k),r(query_local_v)];
+    let t=match Transport::from_validated_sources(sweeps,held_side,&x,&a,&k) {
+        Ok(t)=>t,Err(why)=>return no(Hold,why),
+    };
+    let const_cols=t.columns(&[p.clone(),q.clone(),zero()]);
+    // If z is the t-th sorted reading, +z goes into bin t and -z into t+1.
+    let zi=t.order.iter().position(|j|*j==2).expect("permutation has third point");
+    let (mut lo,mut hi):(Option<Rat>,Option<Rat>)=(None,None);
+    for mask in 1_u8..15 {
+        let bins=std::array::from_fn(|c| (mask>>c)&1==1);
+        let slack=cut_upper(&t.rows,&t.fixed_total,&bins).sub(&subset(&const_cols,&bins,true));
+        match (bins[zi],bins[zi+1]){
+            (true,false)=>{hi=Some(hi.map_or_else(||slack.clone(),|old|old.min(slack.clone())));}
+            (false,true)=>{let lower=zero().sub(&slack);
+                lo=Some(lo.map_or_else(||lower.clone(),|old|old.max(lower.clone())));}
+            _ if slack.sign()==Ordering::Less=>return no(PrefixIncompatible,"prefix_has_no_common_supported_extension"),
+            _=>{},
+        }
+    }
+    let ends=[lo.ok_or("missing finite attainable lower cut")?,hi.ok_or("missing finite attainable upper cut")?];
+    if ends[0]>ends[1] {return no(PrefixIncompatible,"prefix_has_no_common_supported_extension");}
+    // Aperture is a qualification, not new information about the hidden current.
+    // Do not chop off an unsupported outcome and call the shorter interval sharp.
+    if ends[0]<r(qualified_current_a[0]) || ends[1]>r(qualified_current_a[1]){
+        return no(Hold,"full_prediction_exceeds_qualified_current_aperture");
+    }
+    let witnesses=[t.witness(&[p.clone(),q.clone(),ends[0].clone()])?,
+        t.witness(&[p,q,ends[1].clone()])?];
+    let current_a=Some([ends[0].bracket(),ends[1].bracket()]);
+    Ok(RegisteredThirdForecast{status:Predicted,reason:"attained_registered_third_current_interval",
+        current_a,registered_order:Some(t.order),endpoint:Some(ends),witnesses:Some(witnesses),aperture:qualified_current_a})
 }
 
 #[cfg(test)]
@@ -438,5 +588,122 @@ mod tests {
                 if good {assert!(allocate(&rows,&input_r).is_ok());}
             }}}
         }}
+    }
+    fn forecast(s:&[DerivativeSweep;3],p:[f64;2],x:f64,y:[f64;2],a:f64,k:f64)->RegisteredThirdForecast {
+        let v=std::array::from_fn(|j|terminal(p[j],y[j],a,k));
+        forecast_registered_third_current(s,4.,v,y,x,a,k,AP,true).unwrap()
+    }
+    #[test]
+    fn prefix_forces_single_registered_current_before_reading_point_three(){
+        for (a,k) in [(0.,0.),(0.125,1./64.)] {
+            let s=data(a,k);
+            let out=forecast(&s,[1.,2.],3.,[6.,6.],a,k);
+            assert_eq!(out.status,RegisteredThirdStatus::Predicted);
+            assert_eq!(out.current_a,Some([exact_bound(9.);2]));
+            assert_eq!(out.endpoint_cf(0),Some((false,vec!["1001".into()])));
+            assert_eq!(out.endpoint_cf(1),out.endpoint_cf(0));
+            assert!(out.endpoint_cf(2).is_none() && out.source_witness_cf(2,0,0).is_none());
+            for endpoint in 0..2 {
+                assert_eq!(out.source_witness_cf(endpoint,0,2),Some((false,vec!["11".into()])));
+                assert_eq!(out.source_witness_cf(endpoint,1,2),Some((true,vec!["10".into()])));
+            }
+            assert_eq!(out.score([9.,9.]).unwrap(),Some(true));
+            assert_eq!(out.score([12.,12.]).unwrap(),Some(false));
+            assert_eq!(out.score([9.,12.]).unwrap(),Some(true));
+            // 3 is the independently registered local x, not a command of three volts.
+            if a>0. {assert_ne!(terminal(3.,9.,a,k),3.0);}
+            let rearranged=forecast(&s,[2.,1.],3.,[6.,6.],a,k);
+            assert_eq!(rearranged.current_a,out.current_a);
+            assert_eq!(rearranged.registered_order,Some([1,0,2]));
+        }
+    }
+    #[test]
+    fn nonbinary_singleton_does_not_admit_either_display_neighbor() {
+        let s=[src(1.,&[0.,3.],&[0.,0.],vec![Some([0.,0.])],0.,0.),
+            src(2.,&[0.,3.],&[0.,0.],vec![Some([0.,0.])],0.,0.),
+            src(4.,&[0.,3.],&[0.,3.],vec![Some([1.,1.])],0.,0.)];
+        // At side 3 the third coefficient is 1/3. Use endpoints as the
+        // available prefix and insert the unknown point strictly between them.
+        let out=forecast_registered_third_current(&s,3.,[0.,3.],[0.,1.],1.,0.,0.,AP,true).unwrap();
+        assert_eq!(out.status,RegisteredThirdStatus::Predicted);
+        assert_eq!(out.endpoint_cf(0),Some((false,vec!["0".into(),"11".into()])));
+        assert_eq!(out.registered_order,Some([0,2,1]));
+        let [l,h]=out.current_a.unwrap()[0].map(Option::unwrap);
+        assert_eq!(out.score([l,h]).unwrap(),Some(true));
+        assert_eq!(out.score([l,l]).unwrap(),Some(false));
+        assert_eq!(out.score([h,h]).unwrap(),Some(false));
+        assert_eq!(out.source_witness_cf(0,2,2),Some((false,vec!["1".into()])));
+        assert_eq!(out.score([-100.,0.]).unwrap(),None);
+        assert!(out.score([1.,0.]).is_err());
+    }
+    #[test]
+    fn registered_prediction_does_not_use_gaps_or_clip_unqualified_currents(){
+        let mut s=std::array::from_fn(|j|src(j as f64+1.,&[0.,1.,2.,4.],&[0.;4],
+            vec![Some([0.,0.]),None,Some([0.,0.])],0.,0.));
+        let mut check=forecast(&s,[0.,0.5],3.,[0.,0.],0.,0.);
+        assert_eq!(check.status,RegisteredThirdStatus::Hold);
+        assert!(check.current_a.is_none() && check.score([0.,0.]).unwrap().is_none());
+        assert_eq!(forecast(&s,[0.,0.5],1.5,[0.,0.],0.,0.).status,RegisteredThirdStatus::Hold);
+        assert_eq!(forecast(&s,[0.,0.5],1.,[0.,0.],0.,0.).status,RegisteredThirdStatus::Predicted);
+        assert_eq!(forecast(&s,[0.,0.5],-1.,[0.,0.],0.,0.).status,RegisteredThirdStatus::Hold);
+        assert_eq!(forecast(&s,[0.,0.5],5.,[0.,0.],0.,0.).status,RegisteredThirdStatus::Hold);
+        assert_eq!(forecast(&s,[0.,0.5],2.,[0.,1.],0.,0.).status,RegisteredThirdStatus::PrefixIncompatible);
+        s[2].slope_bounds[0]=Some([1.,1.]);
+        assert_eq!(forecast(&s,[0.,0.5],2.,[0.,0.],0.,0.).status,RegisteredThirdStatus::SourceIncompatible);
+        let s=data(0.,0.);
+        check=forecast_registered_third_current(&s,4.,[0.,0.],[0.,0.],4.,0.,0.,[-3.,3.],true).unwrap();
+        assert_eq!(check.status,RegisteredThirdStatus::Hold);
+        assert_eq!(check.reason,"full_prediction_exceeds_qualified_current_aperture");
+        assert!(forecast_registered_third_current(&s,4.,[0.,0.],[0.,0.],f64::NAN,0.,0.,AP,true).is_err());
+        assert_eq!(forecast_registered_third_current(&s,4.,[0.,0.],[0.,0.],0.,0.,0.,AP,false).unwrap().status,RegisteredThirdStatus::Hold);
+    }
+    #[test]
+    fn bounds_match_independent_integer_path_projection_in_every_query_order(){
+        use std::collections::BTreeMap;
+        // Each row is a signed-weighted source with integral capacities and a
+        // fixed total. The integral flow polytope has integer extrema for integer
+        // prefix data; enumeration here is independent of the subset-cut code.
+        fn options(total:i32)->Vec<[i32;4]>{
+            let mut out=vec![];for a in 0..=3{for b in 0..=3{for c in 0..=3{
+                let d=total-a-b-c;if (0..=3).contains(&d){out.push([a,b,c,d]);}
+            }}} out
+        }
+        let mut table=BTreeMap::new();
+        for row1 in options(3){for row2 in options(9){
+            let mut y=[0;3];let mut current=0;
+            for t in 0..3{current+=row1[t]+row2[t];y[t]=current;}
+            for z in 0..3 {
+                let (a,b)=((z+1)%3,(z+2)%3);
+                let e=table.entry((z,y[a],y[b])).or_insert((y[z],y[z]));
+                e.0=e.0.min(y[z]);e.1=e.1.max(y[z]);
+            }
+        }}
+        let xy=[1.,2.,3.];
+        for (r,k) in [(0.,0.),(0.125,1./64.)] {
+            let s=data(r,k);
+            for z in 0..3{let (a,b)=((z+1)%3,(z+2)%3);
+                for i in 0..=12{for j in 0..=12{
+                    let out=forecast(&s,[xy[a],xy[b]],xy[z],[i as f64,j as f64],r,k);
+                    if let Some(&(lo,hi))=table.get(&(z,i,j)) {
+                        assert_eq!(out.status,RegisteredThirdStatus::Predicted);
+                        assert_eq!(out.current_a.unwrap(),[exact_bound(lo as f64),exact_bound(hi as f64)]);
+                        for y in [lo,hi] {assert_eq!(out.score([y as f64,y as f64]).unwrap(),Some(true));}
+                    }else{
+                        assert_eq!(out.status,RegisteredThirdStatus::PrefixIncompatible);
+                        assert!(out.current_a.is_none());
+                    }
+                }}
+            }
+        }
+    }
+    #[test]
+    fn rational_fixed_triplet_lead_is_replayed_without_rounding(){
+        let s=std::array::from_fn(|j|src(j as f64+1.,&[-2.,2.],&[-1.,1.],
+            vec![Some([1.,1.])],0.,0.));
+        let a=Rat::from_i64(1).div(&Rat::from_i64(3));let k=a.add(&a);
+        let y=[-0.25,0.25,0.5];let v=[-11./32.,11./32.,3./4.];
+        let out=certify_square_joint_exact_triplet_at(&s,4.,v,y,&a,&k,AP,true).unwrap();
+        assert_eq!(out.status,TripletStatus::Compatible);
+        assert_ne!(certify_square_joint_exact_triplet(&s,4.,v,y,1./3.,2./3.,AP,true).unwrap().status,TripletStatus::Compatible);
     }
 }
