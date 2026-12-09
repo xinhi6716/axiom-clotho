@@ -52,7 +52,7 @@ impl HeterogeneousLeadForecast {
 // than padding ordinary laboratory readings with ~1074 leading binary places.
 // The signed arbitrary-length integer implementation is shared with the ABBA
 // feasibility solver. There are no comparisons against rounded square roots.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct D { n: Z, e: i32 }
 fn small(n: u64) -> Z {
     debug_assert!(n < 1 << 53);
@@ -141,6 +141,7 @@ fn enclose(guess: f64, cmp: impl Fn(f64) -> Ordering) -> Band {
     [Some(f64::from_bits(lo)),Some(f64::from_bits(hi))]
 }
 
+#[derive(Clone, Debug)]
 struct Fit {
     p: D, u: D, v: D, zero_resistance: bool, guess_r: f64,
 }
@@ -208,6 +209,72 @@ impl Fit {
         })
     }
 }
+/// A qualified two-branch point fit. Coordinates are finite positive terminal
+/// conductances in siemens; the raw point values are interpreted as exact
+/// binary64 numbers, not noisy measurements or centers of intervals.
+#[derive(Clone, Debug)]
+pub(crate) struct PairFit(Fit);
+
+impl PairFit {
+    pub(crate) fn new(a: f64, b: f64, p: f64) -> Result<Self, String> {
+        if ![a, b, p].iter().all(|v| v.is_finite() && *v > 0.) {
+            return Err("pair and singles require finite positive conductances".into());
+        }
+        if p <= a.max(b) {
+            return Err("pair conductance must exceed both singles".into());
+        }
+        if D::from(p).cmp(&D::from(a).add(&D::from(b))) == Greater {
+            return Err("pair conductance exceeds exact additive limit".into());
+        }
+        Ok(Self(Fit::new(a, b, p)))
+    }
+
+    /// Compare two unrounded shared resistances. Let s_i=sqrt(v_i/u_i)>0
+    /// and R_i=(1-s_i)/p_i. For R_1 versus R_2, L=p1-p2+p2*s1 is
+    /// p1*(1-p2*R_1). If L<=0, R_1 >= 1/p2 > R_2 (s2 strictly positive).
+    /// Otherwise both sides of L versus p1*s2 are positive: square once,
+    /// multiply by u1*u2, and reduce s1^2=v1/u1. The sign of the resulting
+    /// A+B*s1 is the REVERSE of the resistance ordering. This works for
+    /// ties between different measurements and roots in the same float bin.
+    pub(crate) fn cmp_root(&self, other: &Self) -> Ordering {
+        let (f, g) = (&self.0, &other.0);
+        match (f.zero_resistance, g.zero_resistance) {
+            (true, true) => return Equal,
+            (true, false) => return Less,
+            (false, true) => return Greater,
+            _ => {}
+        }
+        let delta = f.p.sub(&g.p);
+        if f.sign_of(&delta, &g.p) != Greater {
+            return Greater;
+        }
+        // u1*u2*L^2 - u1*p1^2*v2 = A + B*s1.
+        let a = g.u.mul(&f.u.mul(&delta.mul(&delta)).add(&f.v.mul(&g.p.mul(&g.p))))
+            .sub(&f.u.mul(&g.v).mul(&f.p.mul(&f.p)));
+        let b = f.u.mul(&g.u).mul(&delta).mul(&g.p).twice();
+        f.sign_of(&a, &b).reverse()
+    }
+
+    /// Directed numerical enclosure, never a substitute for cmp_root.
+    pub(crate) fn resistance(&self) -> [Option<f64>; 2] {
+        self.0.resistance()
+    }
+
+    /// Exact strict de-embedding condition on a positive conductance.
+    pub(crate) fn allows(&self, x: f64) -> bool {
+        x.is_finite() && x > 0. && self.0.allows(x)
+    }
+
+    /// Combine terminals x and y at this shared resistance. A missing upper
+    /// bound means the mathematical value exceeds binary64, not a pole.
+    pub(crate) fn merged(&self, x: f64, y: f64) -> Result<[Option<f64>; 2], String> {
+        if !self.allows(x) || !self.allows(y) {
+            return Err("merge needs positive finite conductances strictly below the pole".into());
+        }
+        Ok(self.0.merged(x, y))
+    }
+}
+
 fn outer(lo: Band, hi: Band) -> Option<Band> { Some([lo[0],hi[1]]) }
 
 /// Fit from the singleton A, B, C boxes and the sole training pair AB=p, in
@@ -282,6 +349,67 @@ mod tests {
         let [ol,oh]=outer.unwrap().map(Option::unwrap);
         let [il,ih]=inner.unwrap().map(Option::unwrap);
         assert!(ol<=il && ih<=oh,"{outer:?} does not contain {inner:?}");
+    }
+    #[test]
+    fn point_roots_distinguish_exact_equalities_from_identical_rounded_ranges() {
+        // Independent exact constructions: all four leads are 1/30 ohm,
+        // though their pairs, and even the pair conductances, differ.
+        let fits = [(2., 9., 10.), (6., 6., 10.), (10., 15., 18.), (10., 18., 20.)]
+            .map(|(a,b,p)| PairFit::new(a,b,p).unwrap());
+        for x in &fits { for y in &fits { assert_eq!(x.cmp_root(y), Equal); } }
+        // Different singleton pairs with equal p and equal irrational
+        // s=sqrt(1/6) also genuinely tie, not just the rational cases.
+        let x = PairFit::new(4.,9.,10.).unwrap();
+        let y = PairFit::new(6.,8.,10.).unwrap();
+        assert_eq!((x.cmp_root(&y), y.cmp_root(&x)), (Equal,Equal));
+        // At fixed b and p, R strictly increases with a. These adjacent a
+        // points give different R but even the OUTWARD enclosures coincide.
+        let b = f64::from_bits(2f64.to_bits()-1);
+        let low = PairFit::new(1.,b,2.).unwrap();
+        let high = PairFit::new(f64::from_bits(1f64.to_bits()+1),b,2.).unwrap();
+        assert_eq!(low.resistance(), high.resistance());
+        assert_eq!((low.cmp_root(&high), high.cmp_root(&low)), (Less,Greater));
+    }
+
+    #[test]
+    fn point_comparator_respects_the_unsquared_sign_gate_and_exponent_limits() {
+        // r=1/3; the comparison's other p=3 puts L exactly at zero.
+        // For the last pair p=6 makes L<0: blindly squaring reverses
+        // some such decisions. Zero roots and input permutations are included.
+        let order = [(1.,2.,3.), (5.,5.,6.), (2.,2.,3.), (1.,1.,1.5)];
+        for k in [2.0f64.powi(-900), 1., 2.0f64.powi(900)] {
+            let roots = order.map(|(a,b,p)| PairFit::new(k*a,k*b,k*p).unwrap());
+            for (i,x) in roots.iter().enumerate() {
+                for (j,y) in roots.iter().enumerate() { assert_eq!(x.cmp_root(y), i.cmp(&j)); }
+            }
+        }
+        // Two distinct true R both above f64::MAX. Still ordered exactly.
+        let q = f64::from_bits(1);
+        let x = PairFit::new(2.*q,2.*q,3.*q).unwrap();
+        let y = PairFit::new(4.*q,4.*q,6.*q).unwrap();
+        assert_eq!(x.resistance(), [Some(f64::MAX),None]);
+        assert_eq!(x.resistance(), y.resistance());
+        assert_eq!((x.cmp_root(&y), y.cmp_root(&x)), (Greater,Less));
+    }
+
+    #[test]
+    fn point_pair_gate_and_merged_domain_are_certified_before_projection() {
+        for (a,b,p) in [(0.,1.,1.), (1.,1.,1.), (1.,1.,3.), (f64::NAN,1.,1.5),
+                         (1., f64::INFINITY, 2.), (1.,1.,-0.)] {
+            assert!(PairFit::new(a,b,p).is_err());
+        }
+        let a = 2.0f64.powi(52);
+        assert!(PairFit::new(a,1.5,a+2.).is_err());
+        let x = PairFit::new(1.,1.,1.5).unwrap(); // exact R=1/3
+        assert_eq!(x.merged(1.5,2.).unwrap(), [Some(2.25);2]);
+        for bad in [-2., 0., 3., f64::INFINITY, f64::NAN] {
+            assert!(!x.allows(bad));
+            assert!(x.merged(bad,1.).is_err() && x.merged(1.,bad).is_err());
+        }
+        assert!(x.allows(f64::from_bits(3f64.to_bits()-1)));
+        // Finite true answer beyond f64::MAX: not an invalid merge.
+        let z=PairFit::new(0.25,0.25,0.5).unwrap();
+        assert_eq!(z.merged(f64::MAX,f64::MAX).unwrap(), [Some(f64::MAX),None]);
     }
     #[test]
     fn exact_additive_boundary_is_not_a_positive_resistance_discovery() {
