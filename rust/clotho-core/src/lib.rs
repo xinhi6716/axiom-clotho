@@ -253,3 +253,4 @@ pub mod iv_square_short_spectrum;
 pub mod iv_square_registered_port_iv;
 pub mod iv_square_quotient_calibration;
 pub mod iv_square_quotient_shrinkage;
+pub mod iv_square_relative_contrast;
