@@ -200,6 +200,7 @@ pub mod iv_port_crossover;
 
 pub mod iv_affine_coupon_projection;
 pub mod iv_island_edge_layout;
+pub mod iv_island_triple_layout;
 pub mod iv_island_edge_invariant;
 pub mod iv_cross_bias_edge;
 pub mod iv_joint_crossover_centroid;
