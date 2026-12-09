@@ -76,6 +76,7 @@ pub(super) fn run(opts:&HashMap<String,String>,m:Mode)->Result<()>{
             outcome(m,&h,json!({"relation":relation(score)}))
         }
         Mode::Pair=>score_pair(&raw,p,m)?,
+        Mode::Stable|Mode::Triplet=>return Err("Delayed score not available".into()),
         Mode::Outer=>{
             let h:Held<PairObs>=read_json(p)?;
             let Query::Outer(q)=verify(&raw,m,&h)? else{return Err("Wrong outer plan".into());};

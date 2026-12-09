@@ -8,10 +8,10 @@ use serde_json::{json,Value};
 use std::{collections::HashMap,path::Path};
 
 #[derive(Clone,Copy)]
-pub(super) enum Mode{Fixture,Secants,Pair,Outer}
+pub(super) enum Mode{Fixture,Secants,Pair,Outer,Stable,Triplet}
 impl Mode{
-    fn stem(self)->&'static str{match self{Self::Fixture=>"fixture",Self::Secants=>"secants",Self::Pair=>"pair",Self::Outer=>"outer"}}
-    pub(super) fn identify(s:&str,prefix:&str)->Option<Self>{let t=s.strip_prefix(prefix)?.strip_prefix("iv-joint-lead-")?;[Self::Fixture,Self::Secants,Self::Pair,Self::Outer].into_iter().find(|m|m.stem()==t)}
+    fn stem(self)->&'static str{match self{Self::Fixture=>"fixture",Self::Secants=>"secants",Self::Pair=>"pair",Self::Outer=>"outer",Self::Stable=>"stable",Self::Triplet=>"triplet"}}
+    pub(super) fn identify(s:&str,prefix:&str)->Option<Self>{let t=s.strip_prefix(prefix)?.strip_prefix("iv-joint-lead-")?;[Self::Fixture,Self::Secants,Self::Pair,Self::Outer,Self::Stable,Self::Triplet].into_iter().find(|m|m.stem()==t)}
     pub(super) fn schema(self,suffix:&str)->String{format!("clotho.iv-joint-lead-{}-{suffix}.v1",self.stem())}
 }
 #[derive(Serialize,Deserialize,PartialEq,Clone)]
@@ -32,16 +32,16 @@ fn issue<T:Serialize+Issue>(m:Mode,q:&Wire<T>)->Result<Value>{
     if q.schema!=m.schema("query")||!valid_id(&q.case_id){return Err("Wrong lead query schema or case ID".into());}
     Ok(json!({"schema":m.schema("issued"),"case_id":q.case_id,"query":q,"result":q.config.result()?}))
 }
-pub(super) enum Query{Fixture(Wire<Fixture>),Secants(Wire<Secants>),Pair(Wire<Pair>),Outer(Wire<Outer>)}
+pub(super) enum Query{Fixture(Wire<Fixture>),Secants(Wire<Secants>),Pair(Wire<Pair>),Outer(Wire<Outer>),Stable(Wire<Stable>),Triplet(Wire<Triplet>)}
 impl Query{
-    pub(super) fn decode(m:Mode,v:Value)->Result<Self>{Ok(match m{Mode::Fixture=>Self::Fixture(serde_json::from_value(v)?),Mode::Secants=>Self::Secants(serde_json::from_value(v)?),Mode::Pair=>Self::Pair(serde_json::from_value(v)?),Mode::Outer=>Self::Outer(serde_json::from_value(v)?)})}
-    pub(super) fn identity(&self)->(&str,&Plane){match self{Self::Fixture(q)=>(&q.case_id,&q.plane),Self::Secants(q)=>(&q.case_id,&q.plane),Self::Pair(q)=>(&q.case_id,&q.plane),Self::Outer(q)=>(&q.case_id,&q.plane)}}
-    pub(super) fn issue(&self)->Result<Value>{match self{Self::Fixture(q)=>issue(Mode::Fixture,q),Self::Secants(q)=>issue(Mode::Secants,q),Self::Pair(q)=>issue(Mode::Pair,q),Self::Outer(q)=>issue(Mode::Outer,q)}}
+    pub(super) fn decode(m:Mode,v:Value)->Result<Self>{Ok(match m{Mode::Fixture=>Self::Fixture(serde_json::from_value(v)?),Mode::Secants=>Self::Secants(serde_json::from_value(v)?),Mode::Pair=>Self::Pair(serde_json::from_value(v)?),Mode::Outer=>Self::Outer(serde_json::from_value(v)?),Mode::Stable=>Self::Stable(serde_json::from_value(v)?),Mode::Triplet=>Self::Triplet(serde_json::from_value(v)?)})}
+    pub(super) fn identity(&self)->(&str,&Plane){match self{Self::Fixture(q)=>(&q.case_id,&q.plane),Self::Secants(q)=>(&q.case_id,&q.plane),Self::Pair(q)=>(&q.case_id,&q.plane),Self::Outer(q)=>(&q.case_id,&q.plane),Self::Stable(q)=>(&q.case_id,&q.plane),Self::Triplet(q)=>(&q.case_id,&q.plane)}}
+    pub(super) fn issue(&self)->Result<Value>{match self{Self::Fixture(q)=>issue(Mode::Fixture,q),Self::Secants(q)=>issue(Mode::Secants,q),Self::Pair(q)=>issue(Mode::Pair,q),Self::Outer(q)=>issue(Mode::Outer,q),Self::Stable(q)=>issue(Mode::Stable,q),Self::Triplet(q)=>issue(Mode::Triplet,q)}}
 }
 pub(super) fn run(opts:&HashMap<String,String>,m:Mode)->Result<()>{
     if opts.keys().any(|x|x!="--input"&&x!="--out"){return Err("Unknown lead issuance option".into());}
     let p=Path::new(required(opts,"--input")?);
-    let q=match m{Mode::Fixture=>Query::Fixture(read_json(p)?),Mode::Secants=>Query::Secants(read_json(p)?),Mode::Pair=>Query::Pair(read_json(p)?),Mode::Outer=>Query::Outer(read_json(p)?)};
+    let q=match m{Mode::Fixture=>Query::Fixture(read_json(p)?),Mode::Secants=>Query::Secants(read_json(p)?),Mode::Pair=>Query::Pair(read_json(p)?),Mode::Outer=>Query::Outer(read_json(p)?),Mode::Stable=>Query::Stable(read_json(p)?),Mode::Triplet=>Query::Triplet(read_json(p)?)};
     create_file(Path::new(required(opts,"--out")?),&serde_json::to_vec(&q.issue()?)?)
 }
 pub(super) fn status(x:impl std::fmt::Debug)->String{
@@ -148,3 +148,39 @@ impl Issue for Outer{fn result(&self)->Result<Value>{
     let fixture=self.fixture.as_ref().map(Issue::result).transpose()?;
     Ok(json!({"status":"planned","fixture":fixture,"scope":"Unknown common cubic lead box; no positive certificate is inferred from outer bounds."}))
 }}
+
+/// The fixture calibration, source geometry and aperture are fixed before currents arrive.
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Stable {
+    pub sweeps:[Sweep;3], pub held_side:f64, pub port_v:[f64;2],
+    pub fixture:Fixture, pub qualified_current_a:[f64;2], pub qualified:bool,
+}
+impl Issue for Stable {
+    fn result(&self)->Result<Value>{
+        pair_check(&self.sweeps,self.held_side,self.port_v)?;
+        check_band(self.qualified_current_a)?;
+        Ok(json!({"status":"planned","fixture":self.fixture.result()?,
+            "scope":"Preissued exact terminal voltages and closed calibrated lead region; no candidate lead or held current is issued. A delayed verdict is conditional on stable acquired source cells."}))
+    }
+}
+
+/// Three registered points for one fixed lead, never three independently chosen paths.
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Triplet {
+    pub sweeps:[Sweep;3], pub held_side:f64, pub port_v:[f64;3],
+    pub r_ohm:f64, pub k_v_per_a3:f64, pub qualified_current_a:[f64;2], pub qualified:bool,
+}
+impl Issue for Triplet {
+    fn result(&self)->Result<Value>{
+        pair_check(&self.sweeps,self.held_side,[self.port_v[0],self.port_v[1]])?;
+        check_band([self.port_v[1],self.port_v[2]])?;
+        check_band(self.qualified_current_a)?;
+        if self.port_v[1]==self.port_v[2] || !self.r_ohm.is_finite() || !self.k_v_per_a3.is_finite()
+            || self.r_ohm<0.0 || self.k_v_per_a3<0.0 {
+            return Err("Separate held voltages and finite nonnegative fixed lead required".into());
+        }
+        Ok(json!({"status":"planned","scope":"Three exact preissued terminal voltages for one common source trajectory and a fixed qualified cubic lead."}))
+    }
+}
