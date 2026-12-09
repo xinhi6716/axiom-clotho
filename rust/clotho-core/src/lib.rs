@@ -280,3 +280,5 @@ pub mod iv_square_lead_current_sharing;
 pub mod iv_square_joint_stable_lead;
 
 pub mod iv_square_joint_exact_triplet;
+
+pub mod iv_square_affine_terminal_envelope;
