@@ -39,6 +39,10 @@ impl Query {
         }
     }
 
+    pub(super) fn omitted_pair(&self) -> Option<usize> {
+        self.pairs_s.iter().position(Option::is_none)
+    }
+
     pub(super) fn five_forecast(&self) -> Result<Option<FivePortForecast>> {
         if !self.five()? {
             return Err("Expected a five-mask reciprocal forecast".into());
