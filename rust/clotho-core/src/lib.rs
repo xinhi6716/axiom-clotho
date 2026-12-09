@@ -241,3 +241,4 @@ pub mod iv_fourth_square_fixed_current;
 pub mod iv_fourth_square_sparse_density;
 pub mod iv_fourth_square_cubic;
 pub mod iv_fourth_square_state_crossover;
+pub mod iv_fourth_square_cubic_registered;
