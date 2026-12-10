@@ -495,3 +495,6 @@ pub mod seventh_joint;
 
 #[path = "iv_short_mixture_aperture.rs"]
 pub mod mixture_aperture;
+
+#[path = "iv_short_range_bridge.rs"]
+pub mod range_bridge;

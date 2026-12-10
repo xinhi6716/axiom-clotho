@@ -73,7 +73,7 @@ fn contrast(single: &Band, array: &Band) -> Band {
     [array[0].sub(&single[1]), array[1].sub(&single[0])]
 }
 
-fn size_coefficients(s: &SizeLaw) -> Result<(Rat, Rat), String> {
+pub(super) fn size_coefficients(s: &SizeLaw) -> Result<(Rat, Rat), String> {
     if !ok_id(&s.id) || !s.side.is_finite() || s.side <= 0.0 || s.copies < 2
         || s.atoms.is_empty() || s.atoms.len() > 32 {
         return Err("each size needs a valid id, positive side, at least two copies and 1..32 actual per-cell atoms".into());
