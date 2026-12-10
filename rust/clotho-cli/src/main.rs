@@ -135,6 +135,7 @@ mod iv_reciprocal_exact_score;
 mod iv_reciprocal_extended_command;
 mod iv_reciprocal_extended_score;
 mod iv_reciprocal_idle_command;
+mod iv_equal_step_one_pole_command;
 mod iv_shared_lead_algebraic_command;
 mod iv_shared_lead_algebraic_score;
 mod iv_shared_lead_forest_joint_score;
@@ -991,6 +992,9 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-shared-lead-pair" || cmd == "predict-iv-shared-lead-count" {
         return iv_shared_lead_design_command::run(&opts,cmd == "plan-iv-shared-lead-pair");
     }
+    if cmd == "audit-iv-equal-step-one-pole" {
+        return iv_equal_step_one_pole_command::run(&opts);
+    }
     if cmd == "audit-iv-cross-bias-edge" {
         return iv_cross_bias_edge_command::run(&opts);
     }
@@ -1111,6 +1115,7 @@ fn run() -> Result<()> {
         println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
+        println!("audit-iv-equal-step-one-pole --input FOUR_POINTS.json --out NEW.json (exact retrospective one-pole feasible rates)");
         println!("issue-iv-three-point-shared-offset --input QUERY.json --out NEW.json (three received reports, latent or named raw target)");
         return Ok(());
     }
