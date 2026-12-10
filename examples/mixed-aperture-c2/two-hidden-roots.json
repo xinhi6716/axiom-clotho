@@ -1,0 +1,28 @@
+{
+  "schema": "clotho.iv-mixed-peano-query.v1",
+  "case_id": "boxcar-two-interior-roots",
+  "signal_unit": "A",
+  "issue_at_s": 2.5,
+  "operators_available_at_s": -2,
+  "bounds_available_at_s": -2,
+  "received_at_s": [1.25, 2.25],
+  "qualified_clock": true,
+  "ordered_ties": true,
+  "operators_qualified": true,
+  "independent_bounds_qualified": true,
+  "windows": [
+    {"parts": [
+      {"kind": "point", "at_s": -1, "weight": 1},
+      {"kind": "boxcar", "start_s": 0, "end_s": 1, "weight": 16}
+    ]},
+    {"parts": [
+      {"kind": "point", "at_s": 0, "weight": 9},
+      {"kind": "point", "at_s": 2, "weight": 16}
+    ]},
+    {"parts": [{"kind": "point", "at_s": 3.125, "weight": 1}]}
+  ],
+  "curvature_cap": 1,
+  "readings": [0, 0],
+  "errors": [[0, 0], [0, 0]],
+  "refinement_steps": 12
+}

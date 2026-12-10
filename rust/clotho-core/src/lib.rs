@@ -348,6 +348,7 @@ pub mod iv_curvature_aperture_bank;
 pub mod iv_curvature_aperture;
 pub mod iv_discrete_peano;
 pub mod iv_discrete_peano_contrast;
+pub mod iv_mixed_peano;
 pub mod iv_discrete_peano_bank;
 pub mod iv_two_point_curvature;
 pub mod iv_two_point_rate_box;

@@ -43,3 +43,8 @@ The baseline uses a valid independent moment-to-point conversion
 with exactly the same menu. The reported improvement compares the true
 widths of the two selected actions, not their numerically different bounds.
 This is design information, not signal issuance or measured latency.
+
+For overlapping continuous uniform dwells, including positive mixtures of
+points and boxcars in each acquisition, use the separate
+[mixed Peano issuer](iv_mixed_aperture_peano.md). It preserves the original
+operator and distinguishes exact radical endpoints from rational enclosures.
