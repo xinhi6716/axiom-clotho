@@ -106,3 +106,80 @@ fn a_prior_hold_and_an_unseparated_roster_are_not_rejections() {
         assert!(r["candidates"][1]["reported_extrema_by_prior_island"].is_null());
     }
 }
+
+fn measurement(q:&Value,issued:&[u8],v:f64)->Value {
+    json!({"schema":"clotho.iv-third-short-observed.v1","identity":q["identity"],"prediction_sha256":sha(issued),
+       "measurement":{"id":"split","operators":q["candidates"][1]["window"]["operators"],"reported_v":v},
+       "still_qualified":true})
+}
+fn rational(mut a:u32,mut b:u32)->Value {
+    let mut terms=Vec::new();
+    while b!=0 {terms.push(format!("{:b}",a/b));(a,b)=(b,a%b);}
+    json!({"rational_cf":[false,terms]})
+}
+#[test]
+fn independently_acquired_values_collapse_to_different_singletons_and_original_witnesses() {
+    let t=Temp::new(); let q=query(); let (_,b)=staged(&t,&q);
+    for (i,(v,k)) in [(2169u32,5u32),(1953,13)].into_iter().enumerate() {
+        let o=measurement(&q,&b,f64::from(v)/1024.);
+        t.write("new",&o);
+        let target=format!("score_{i}");invoke(&t,"score-iv-third-short-window","new",Some("issue"),&target).unwrap();
+        let out=t.read(&target); let r=&out["result"];
+        assert_eq!(out["observation_sha256"],sha(&fs::read(t.0.join("new")).unwrap()));
+        assert_eq!(r["status"],"compatible");let g=&r["by_prior_island"];
+        assert_eq!(g.as_array().unwrap().len(),2);
+        assert_eq!(g[1-i],json!([]));
+        let p=&g[i][0]; let w=&p["endpoints"][0];
+        assert_eq!(p["kappa"],json!([rational(k,128),rational(k,128)]));
+        assert_eq!(w,&p["endpoints"][1]);
+        assert_eq!(w["prior"]["kappa"],rational(k,128));
+        assert_eq!(w["actual_v"],rational(v+16,1024));
+        assert_eq!(w["actual_minus_reported_v"],rational(1,64));
+        assert_eq!(w["fraction_range_all_three"][0],w["prior"]["fraction_b"]);
+        assert_eq!(w["prior"]["fixed_short_volts"].as_array().unwrap().len(),4);
+        assert_eq!(w["prior"]["clock_coefficients"].as_array().unwrap().len(),5);
+        assert_eq!(w["prior"]["first_pair_v"],json!([rational(0,1),rational(7,8)]));
+    }
+    t.write("middle",&measurement(&q,&b,2.));
+    invoke(&t,"score-iv-third-short-window","middle",Some("issue"),"none").unwrap();
+    assert_eq!(t.read("none")["result"],json!({"status":"incompatible","by_prior_island":[[],[]]}));
+}
+#[test]
+fn independent_clock_qualification_and_digest_are_required_at_delayed_scoring() {
+    let t=Temp::new();let q=query();let (_,b)=staged(&t,&q);
+    let good=measurement(&q,&b,2169./1024.);
+    for j in 0..9 {
+        let mut v=good.clone();
+        match j {
+            0=>v["prediction_sha256"]=json!("old"),
+            1=>v["identity"]["clock_id"]=json!("newclock"),
+            2=>v["identity"]["plane"]["plane_id"]=json!("other-port"),
+            3=>v["measurement"]["id"]=json!("repeat"),
+            4=>v["measurement"]["operators"][0].as_array_mut().unwrap().reverse(),
+            5=>v["measurement"]["operators"][1][0]["time"]=json!(1.001),
+            6=>v["measurement"]["operators"][0][0]["weight"]=json!(2),
+            7=>v["measurement"]["true_minus_reported_v"]=json!([-1.,1.]),
+            _=>v["measurement"]=Value::Null,
+        }
+        t.write("altered",&v);
+        assert!(invoke(&t,"score-iv-third-short-window","altered",Some("issue"),"bad").is_err());
+        assert!(!t.0.join("bad").exists());
+    }
+    let mut issue=t.read("issue");issue["result"]["selected"]=json!("repeat");
+    t.write("forged",&issue);
+    let mut v=good.clone();v["prediction_sha256"]=json!(sha(&fs::read(t.0.join("forged")).unwrap()));t.write("new",&v);
+    assert!(invoke(&t,"score-iv-third-short-window","new",Some("forged"),"bad").is_err());
+    let mut v=good;v["still_qualified"]=json!(false);t.write("new",&v);
+    invoke(&t,"score-iv-third-short-window","new",Some("issue"),"hold").unwrap();
+    assert_eq!(t.read("hold")["result"],json!({"status":"acquisition_unqualified","by_prior_island":null}));
+}
+#[test]
+fn no_selected_window_cannot_use_third_raw_to_pick_a_substitute() {
+    let t=Temp::new();let mut q=query();q["candidates"][1]["independently_qualified"]=json!(false);
+    let (_,b)=staged(&t,&q);let mut v=measurement(&q,&b,2169./1024.);t.write("new",&v);
+    assert!(invoke(&t,"score-iv-third-short-window","new",Some("issue"),"bad").is_err());
+    assert!(!t.0.join("bad").exists());
+    v["measurement"]=Value::Null;t.write("new",&v);
+    invoke(&t,"score-iv-third-short-window","new",Some("issue"),"hold").unwrap();
+    assert_eq!(t.read("hold")["result"],json!({"status":"no_selected_window","by_prior_island":null}));
+}

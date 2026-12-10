@@ -1,5 +1,26 @@
 //! Three-stage, label-separated SHORT workflow. A digest binds supplied bytes;
 //! an external dated record is still needed to establish real-world chronology.
+//!
+//! Protocol (fresh output file each time):
+//! 1. `freeze-iv-third-short-bank --input query.json --out bank.json` freezes
+//!    the complete ordered roster, measured atom contracts, signed error bounds
+//!    and the known first active pair. No reference, mixed, or third raw label.
+//! 2. `issue-iv-third-short-window --prediction bank.json --input prior.json --out issued.json`
+//!    takes the bank SHA-256, observed fixed references and first two mixed
+//!    reports, and optionally already admitted second-size evidence. Every read
+//!    must have the registered identity and ordered attained operator. Exact
+//!    minima/maxima are reported for *each original island*, never their hull.
+//! 3. `score-iv-third-short-window --prediction issued.json --input observed.json --out scored.json`
+//!    takes the issued SHA-256 and ONLY the selected read; if none was selected,
+//!    send a null measurement. A score preserves all surviving k pieces and
+//!    complete original-raw witnesses. A null list is a hold, not an empty set.
+//!
+//! Each input has a versioned schema and the same case / clock / physical
+//! plane identity. Example complete packets are assembled in the sibling tests.
+//! Both parent artifacts are canonical, fresh-create JSON. Save the original
+//! bytes for the next stage; a semantically identical reserialization need not
+//! bind. Exact rationals are [negative, unsigned binary continued-fraction
+//! terms]; irrational roots specify monic x²+linear*x+constant and root order.
 use super::{create_file, iv_joint_lead_plan::Plane, iv_shared_lead_tree_score::read_frozen,
     iv_square_transfer_command::valid_id, required, Result};
 use clotho_core::iv_multiplicity_aperture_moments::ApertureAtom;
@@ -13,6 +34,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeSet, HashMap}, path::Path};
+
+#[path="iv_third_short_score.rs"]
+mod score;
 
 const QUERY: &str = "clotho.iv-third-short-query.v1";
 const FROZEN: &str = "clotho.iv-third-short-bank.v1";
@@ -241,6 +265,7 @@ pub(super) fn run(cmd:&str,opts:&HashMap<String,String>)->Result<()> {
             let(q,bank)=recover_bank(&b)?;
             serde_json::from_slice::<Prior>(&bytes)?.issue(&q,bank,&b)?.0
         }
+        "score-iv-third-short-window"=>score::score(&load("--prediction")?,&bytes)?,
         _=>return Err("Unknown third SHORT workflow command".into()),
     };
     create_file(Path::new(required(opts,"--out")?),&out)
