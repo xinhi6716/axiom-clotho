@@ -35,6 +35,7 @@ mod iv_paired_reference_ridge_command;
 mod numeric_json;
 mod rram_command;
 mod iv_fixed_waveform_replay;
+mod iv_phase_lag_rectangle;
 mod repeat_endpoint_command;
 mod iv_shape_command;
 mod iv_signed_shape_command;
@@ -1200,6 +1201,9 @@ fn run() -> Result<()> {
     if cmd == "compare-saved" || cmd == "compare-saved-order" {
         return saved_command::run(&opts, cmd == "compare-saved-order");
     }
+    if cmd == "plan-iv-phase-lag-rectangle" {
+        return iv_phase_lag_rectangle::run(&opts);
+    }
     if cmd == "extract-iv-fixed-prefix" || cmd == "extract-iv-fixed-targets" {
         return iv_fixed_waveform_replay::run(&opts, cmd == "extract-iv-fixed-prefix");
     }
@@ -1319,6 +1323,7 @@ fn run() -> Result<()> {
         println!("predict-iv-shared-affine-curve --input REGISTERED_CURVE.json --out NEW.json (shared gain and offset, no target readings)");
         println!("audit-iv-multivoltage-shared-gain --input QUALIFIED_ROWS.json --out NEW.json");
         println!("audit-iv-reference-gain-contrast --input MEASURED_BANDS.json --out NEW.json");
+        println!("plan-iv-phase-lag-rectangle --input REGISTERED_PREFIX_MENU.json --out NEW.json");
         println!("extract-iv-fixed-prefix --plan PLAN.json --csv PREFIX.csv --split held --arm NAME --out NEW.csv");
         println!("extract-iv-fixed-targets --plan PLAN.json --csv SUFFIX.csv --split held --out NEW.csv");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");

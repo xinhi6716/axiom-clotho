@@ -1,0 +1,160 @@
+{
+  "schema": "clotho.iv-phase-lag-rectangle.v1",
+  "owner_id": "specimen-1",
+  "waveform_id": "fixed-sweep",
+  "fixture_path_id": "qualified-route",
+  "target_contract_id": "registered-target",
+  "qualified_same_block_and_clock": true,
+  "frozen_outcome_blind_roster": true,
+  "anchor_ordinal": 2,
+  "target_ordinal": 20,
+  "anchor_uv": 500000,
+  "probe_uv": 1000000,
+  "anchor_phase": "outward",
+  "anchor_lag_ticks": 12,
+  "lag_ticks": [
+    4,
+    8
+  ],
+  "issue_lead_ticks": 2,
+  "episodes": [
+    {
+      "trace_id": "a",
+      "registered_tick": 0,
+      "target_tick": 20,
+      "points": [
+        {
+          "ordinal": 1,
+          "tick": 7,
+          "available_tick": 7,
+          "uv": 400000
+        },
+        {
+          "ordinal": 2,
+          "tick": 8,
+          "available_tick": 8,
+          "uv": 500000
+        },
+        {
+          "ordinal": 3,
+          "tick": 11,
+          "available_tick": 11,
+          "uv": 900000
+        },
+        {
+          "ordinal": 4,
+          "tick": 12,
+          "available_tick": 12,
+          "uv": 1000000
+        },
+        {
+          "ordinal": 7,
+          "tick": 15,
+          "available_tick": 15,
+          "uv": 900000
+        },
+        {
+          "ordinal": 8,
+          "tick": 16,
+          "available_tick": 16,
+          "uv": 1000000
+        }
+      ]
+    },
+    {
+      "trace_id": "b",
+      "registered_tick": 0,
+      "target_tick": 20,
+      "points": [
+        {
+          "ordinal": 1,
+          "tick": 7,
+          "available_tick": 7,
+          "uv": 400000
+        },
+        {
+          "ordinal": 2,
+          "tick": 8,
+          "available_tick": 8,
+          "uv": 500000
+        },
+        {
+          "ordinal": 7,
+          "tick": 15,
+          "available_tick": 15,
+          "uv": 900000
+        },
+        {
+          "ordinal": 8,
+          "tick": 16,
+          "available_tick": 16,
+          "uv": 1000000
+        }
+      ]
+    },
+    {
+      "trace_id": "c",
+      "registered_tick": 0,
+      "target_tick": 20,
+      "points": [
+        {
+          "ordinal": 1,
+          "tick": 7,
+          "available_tick": 7,
+          "uv": 400000
+        },
+        {
+          "ordinal": 2,
+          "tick": 8,
+          "available_tick": 8,
+          "uv": 500000
+        },
+        {
+          "ordinal": 3,
+          "tick": 11,
+          "available_tick": 11,
+          "uv": 1100000
+        },
+        {
+          "ordinal": 4,
+          "tick": 12,
+          "available_tick": 12,
+          "uv": 1000000
+        }
+      ]
+    },
+    {
+      "trace_id": "d",
+      "registered_tick": 0,
+      "target_tick": 20,
+      "points": [
+        {
+          "ordinal": 1,
+          "tick": 7,
+          "available_tick": 7,
+          "uv": 400000
+        },
+        {
+          "ordinal": 2,
+          "tick": 8,
+          "available_tick": 8,
+          "uv": 500000
+        },
+        {
+          "ordinal": 7,
+          "tick": 15,
+          "available_tick": 15,
+          "uv": 1100000
+        },
+        {
+          "ordinal": 8,
+          "tick": 16,
+          "available_tick": 16,
+          "uv": 1000000
+        }
+      ]
+    }
+  ],
+  "block_id": "block-1",
+  "tick_ps": 1000
+}
