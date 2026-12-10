@@ -1,5 +1,6 @@
 //! Match attained clock metadata before inspecting either history's readings.
 pub(crate) mod transfer;
+pub(crate) mod curved;
 
 use super::{
     create_file, iv_square_transfer_command::valid_id,

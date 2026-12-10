@@ -1,0 +1,200 @@
+{
+  "schema": "clotho.iv-curvature-history-target-query.v1",
+  "signal_unit": "A",
+  "common_fixture_qualified": true,
+  "matched_preparation_qualified": true,
+  "matched_readout_qualified": true,
+  "joint_signed_errors_qualified": true,
+  "registered_tick": 9,
+  "issue_tick": 34,
+  "registered_delays": [
+    0,
+    1,
+    3,
+    6
+  ],
+  "histories": [
+    {
+      "history_id": "Synthetic-H1",
+      "device_id": "Synthetic-device",
+      "path_id": "path-A",
+      "plane_id": "terminal",
+      "reference_id": "shared-fixture",
+      "protocol_id": "matched-probe",
+      "trigger_tick": 10,
+      "points": [
+        {
+          "acquired_tick": 10,
+          "received_tick": 10,
+          "report": [
+            10,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "acquired_tick": 11,
+          "received_tick": 11,
+          "report": [
+            -8,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "acquired_tick": 13,
+          "received_tick": 13,
+          "report": [
+            20,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "acquired_tick": 16,
+          "received_tick": 16,
+          "report": [
+            31,
+            1
+          ],
+          "signed_error": [
+            [
+              -1,
+              4
+            ],
+            [
+              1,
+              2
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "history_id": "Synthetic-H2",
+      "device_id": "Synthetic-device",
+      "path_id": "path-A",
+      "plane_id": "terminal",
+      "reference_id": "shared-fixture",
+      "protocol_id": "matched-probe",
+      "trigger_tick": 30,
+      "points": [
+        {
+          "acquired_tick": 30,
+          "received_tick": 30,
+          "report": [
+            10,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "acquired_tick": 31,
+          "received_tick": 31,
+          "report": [
+            -6,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              2,
+              1
+            ]
+          ]
+        },
+        {
+          "acquired_tick": 33,
+          "received_tick": 33,
+          "report": [
+            26,
+            1
+          ],
+          "signed_error": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "target_tick": 36,
+  "max_trigger_gap_ticks": 20,
+  "target_signed_error": [
+    [
+      -1,
+      2
+    ],
+    [
+      1,
+      4
+    ]
+  ],
+  "discrete_curvature_prespecified": true,
+  "curvature_band": [
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "target_fixture_difference_qualified": true,
+  "target_fixture_difference": [
+    [
+      -1,
+      4
+    ],
+    [
+      1,
+      2
+    ]
+  ]
+}

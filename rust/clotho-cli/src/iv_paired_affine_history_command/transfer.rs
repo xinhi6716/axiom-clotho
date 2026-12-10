@@ -37,6 +37,85 @@ fn cert(v: &Witness) -> Value {
         "target_h1_error_cf":v.target_h1_error_cf,"target_h1_corrected_cf":v.target_h1_corrected_cf,
         "differential_cf":v.differential_cf,"target_h2_error_cf":v.target_h2_error_cf,"target_report_cf":v.target_report_cf})
 }
+/// Both history-target experiments use identical acquisition and label gates.
+/// Measurements are still IgnoredAny and the future error contract is presence-only.
+pub(super) fn timing(
+    reg: i64,
+    issue: i64,
+    target: i64,
+    age: i64,
+    t: &[i64],
+    h: &[History<IgnoredAny, IgnoredAny>; 2],
+    has_future_error: bool,
+    counts: std::ops::RangeInclusive<usize>,
+) -> Result<Option<&'static str>> {
+    if !counts.contains(&t.len()) || t[0] < 0 || t.windows(2).any(|v| v[0] >= v[1]) {
+        return Ok(Some("unsupported_registered_delays"));
+    }
+    let [a, b] = h;
+    if !known(&a.history_id)
+        || !known(&b.history_id)
+        || a.history_id == b.history_id
+        || !same(&a.device_id, &b.device_id)
+        || !same(&a.path_id, &b.path_id)
+        || !same(&a.plane_id, &b.plane_id)
+        || !same(&a.reference_id, &b.reference_id)
+        || !same(&a.protocol_id, &b.protocol_id)
+    {
+        return Ok(Some("history_or_configuration_mismatch"));
+    }
+    let (a0, b0) = match (a.trigger_tick, b.trigger_tick) {
+        (Some(x), Some(y)) => (x, y),
+        _ => return Ok(Some("missing_trigger")),
+    };
+    if age < 0 {
+        return Err("maximum trigger gap must be nonnegative".into());
+    }
+    let gap = i128::from(b0) - i128::from(a0);
+    if reg >= a0 || gap <= 0 || i128::from(a0) + i128::from(*t.last().unwrap()) >= i128::from(b0) {
+        return Ok(Some("unregistered_or_overlapping_histories"));
+    }
+    if gap > i128::from(age) {
+        return Ok(Some("source_history_too_old"));
+    }
+    if i128::from(target) - i128::from(b0) != i128::from(*t.last().unwrap()) || issue >= target {
+        return Ok(Some("future_target_not_attainable_at_registered_delay"));
+    }
+    if !has_future_error {
+        return Ok(Some("missing_future_error_contract"));
+    }
+    for (idx, run) in h.iter().enumerate() {
+        let want = t.len() - idx;
+        let points = match run.points.as_ref() {
+            Some(p) => p,
+            None => return Ok(Some("incomplete_history")),
+        };
+        if idx == 1 && points.len() > want {
+            return Err("a target-bearing second history is not a prospective query".into());
+        }
+        if points.len() != want {
+            return Ok(Some("incomplete_history"));
+        }
+        let origin = if idx == 0 { a0 } else { b0 };
+        let deadline = if idx == 0 { b0 } else { issue };
+        for (p, delay) in points.iter().zip(t) {
+            let (at, received) = match (p.acquired_tick, p.received_tick) {
+                (Some(x), Some(y)) => (x, y),
+                _ => return Ok(Some("missing_acquisition_clock")),
+            };
+            if i128::from(at) - i128::from(origin) != i128::from(*delay) {
+                return Ok(Some("unmatched_attained_delay"));
+            }
+            if received < at || received >= deadline {
+                return Ok(Some("ineligible_receipt"));
+            }
+            if p.report.is_none() || p.signed_error.is_none() {
+                return Ok(Some("missing_read_or_error"));
+            }
+        }
+    }
+    Ok(None)
+}
 fn evaluate(bytes: &[u8]) -> Result<Value> {
     type Gate = Packet<IgnoredAny, IgnoredAny, IgnoredAny, IgnoredAny>;
     let gate: Gate = serde_json::from_slice(bytes)?;
@@ -76,70 +155,17 @@ fn evaluate(bytes: &[u8]) -> Result<Value> {
         (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) => (a, b, c, d, e, f),
         _ => return Ok(hold("incomplete_packet")),
     };
-    if !(3..=6).contains(&t.len()) || t[0] < 0 || t.windows(2).any(|v| v[0] >= v[1]) {
-        return Ok(hold("unsupported_registered_delays"));
-    }
-    let [a, b] = &h;
-    if !known(&a.history_id)
-        || !known(&b.history_id)
-        || a.history_id == b.history_id
-        || !same(&a.device_id, &b.device_id)
-        || !same(&a.path_id, &b.path_id)
-        || !same(&a.plane_id, &b.plane_id)
-        || !same(&a.reference_id, &b.reference_id)
-        || !same(&a.protocol_id, &b.protocol_id)
-    {
-        return Ok(hold("history_or_configuration_mismatch"));
-    }
-    let (a0, b0) = match (a.trigger_tick, b.trigger_tick) {
-        (Some(x), Some(y)) => (x, y),
-        _ => return Ok(hold("missing_trigger")),
-    };
-    if age < 0 {
-        return Err("maximum trigger gap must be nonnegative".into());
-    }
-    let gap = i128::from(b0) - i128::from(a0);
-    if reg >= a0 || gap <= 0 || i128::from(a0) + i128::from(*t.last().unwrap()) >= i128::from(b0) {
-        return Ok(hold("unregistered_or_overlapping_histories"));
-    }
-    if gap > i128::from(age) {
-        return Ok(hold("source_history_too_old"));
-    }
-    if i128::from(target) - i128::from(b0) != i128::from(*t.last().unwrap()) || issue >= target {
-        return Ok(hold("future_target_not_attainable_at_registered_delay"));
-    }
-    if g.target_signed_error.is_none() {
-        return Ok(hold("missing_future_error_contract"));
-    }
-    for (idx, run) in h.iter().enumerate() {
-        let want = t.len() - idx;
-        let points = match run.points.as_ref() {
-            Some(p) => p,
-            None => return Ok(hold("incomplete_history")),
-        };
-        if idx == 1 && points.len() > want {
-            return Err("a target-bearing second history is not a prospective query".into());
-        }
-        if points.len() != want {
-            return Ok(hold("incomplete_history"));
-        }
-        let origin = if idx == 0 { a0 } else { b0 };
-        let deadline = if idx == 0 { b0 } else { issue };
-        for (p, delay) in points.iter().zip(&t) {
-            let (at, received) = match (p.acquired_tick, p.received_tick) {
-                (Some(x), Some(y)) => (x, y),
-                _ => return Ok(hold("missing_acquisition_clock")),
-            };
-            if i128::from(at) - i128::from(origin) != i128::from(*delay) {
-                return Ok(hold("unmatched_attained_delay"));
-            }
-            if received < at || received >= deadline {
-                return Ok(hold("ineligible_receipt"));
-            }
-            if p.report.is_none() || p.signed_error.is_none() {
-                return Ok(hold("missing_read_or_error"));
-            }
-        }
+    if let Some(reason) = timing(
+        reg,
+        issue,
+        target,
+        age,
+        &t,
+        &h,
+        g.target_signed_error.is_some(),
+        3..=6,
+    )? {
+        return Ok(hold(reason));
     }
     type Ready = Packet<i64, Vec<i64>, [History<Fraction, Band>; 2], Band>;
     let ready: Ready = serde_json::from_slice(bytes)?;

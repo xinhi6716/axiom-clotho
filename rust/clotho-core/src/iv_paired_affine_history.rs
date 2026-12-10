@@ -1,6 +1,7 @@
 //! An exact common-line falsifier on registered matched history differences.
 //! There is no waveform interpolant: the line is the nuisance null being tested.
 pub mod transfer;
+pub mod curved;
 
 use crate::{
     iv_affine_gain_target::{Band, Fraction},

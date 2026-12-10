@@ -859,6 +859,7 @@ fn run() -> Result<()> {
         "plan-iv-pinned-adc-reference" => return iv_pinned_adc_reference_command::run(&opts),
         "freeze-iv-paired-service-arms" | "bound-iv-paired-service-success" => return iv_paired_service_support_command::run(&cmd, &opts),
         "audit-iv-paired-affine-history" => return iv_paired_affine_history_command::run(&opts),
+        "predict-iv-curvature-history-target" => return iv_paired_affine_history_command::curved::run(&opts),
         "predict-iv-paired-history-target" => return iv_paired_affine_history_command::transfer::run(&opts),
         "bound-iv-history-fixture-contrast" => return iv_history_fixture_contrast_command::run(&opts),
         "issue-iv-two-point-shared-drift" => return iv_two_point_shared_drift_command::run(&opts),
@@ -1275,6 +1276,7 @@ fn run() -> Result<()> {
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         println!("predict-iv-affine-first-crossing --input REGISTERED_GRID.json --out NEW.json");
         println!("audit-iv-paired-affine-history --input QUERY.json --out NEW.json (common line across matched history differences)");
+        println!("predict-iv-curvature-history-target --input QUERY.json --out NEW.json");
         println!("predict-iv-paired-history-target --input QUERY.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
         println!("predict-iv-boxed-affine-fifth --query QUERY.json --out NEW.json (four signed-error points, pre-target only)");

@@ -13,3 +13,8 @@ This command predicts **one future terminal report** on the second of two sequen
 Intersect these intervals; an empty intersection means no affine differential explains the attained prefix, not missing evidence. Add the *known* first-history target report minus its signed error, and the future second-history signed error, to obtain the forecast for Y2(T). The same two operations on just the latest prefix pair provide a comparator with less information. Intersecting **all** pair projections is already the full joint solution, not an inferior comparator. Each endpoint provides one common line, admissible corrected readings and signed errors for every prefix point, and the endpoint target error decomposition.
 
 **Synthetic example.** At delays 0,1,2 the corrected differences are {0},[0,2],{2}; at T=4 they force z=4. The first-history target reads 31 A with error [−1/4,1/2] A. The future second-history error is [−1/2,1/4] A. Its predicted report is [34,71/2] A versus [32,75/2] A from the latest pair alone. The fixture itself may be highly nonlinear. Independent per-row choices inside the declared simultaneous boxes make the endpoints sharp; known cross-row dependence may shrink the true range. Unmatched fixtures, device history outside the affine family, or unqualified targets invalidate this interpretation. A fit is not evidence of device memory; failure is not a physical mechanism diagnosis. No hardware is operated.
+
+For exactly three matched prefix delays, the
+[bounded discrete-curvature forecast](IV_CURVATURE_HISTORY_TARGET.md) relaxes
+the affine differential and separates a registered target-only fixture offset
+from the predicted terminal difference.
