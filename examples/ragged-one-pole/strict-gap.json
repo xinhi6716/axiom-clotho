@@ -1,0 +1,15 @@
+{
+  "schema": "clotho.iv-ragged-one-pole-query.v1",
+  "same_path_qualified": true,
+  "grid_and_rate_qualified": true,
+  "hard_bounds_qualified": true,
+  "sample_ticks": [0, 1, 3, 4],
+  "step_s": [1, 1],
+  "pole_ratio": [1, 2],
+  "curvature_cap": [1, 1],
+  "reports": [[0, 1], [0, 1], [0, 1], [2, 1]],
+  "signed_errors": [
+    [[0, 1], [0, 1]], [[0, 1], [0, 1]],
+    [[0, 1], [0, 1]], [[0, 1], [0, 1]]
+  ]
+}

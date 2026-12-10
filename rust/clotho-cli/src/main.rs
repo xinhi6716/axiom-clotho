@@ -88,6 +88,7 @@ mod iv_shared_lead_design_command;
 mod iv_shared_lead_command;
 mod iv_shared_lead_tree_command;
 mod iv_shared_lead_tree_score;
+mod iv_ragged_one_pole_command;
 mod iv_shared_lead_tree_box_command;
 mod iv_shared_lead_tree_box_score;
 mod iv_shared_lead_forest_command;
@@ -1101,6 +1102,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-five-point-hankel" {
         return iv_five_point_hankel_command::run(&opts);
     }
+    if cmd == "audit-iv-ragged-one-pole" {
+        return iv_ragged_one_pole_command::run(&opts);
+    }
     if cmd == "extract-fet" {
         return fet_command::run(&opts);
     }
@@ -1116,6 +1120,7 @@ fn run() -> Result<()> {
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
         println!("issue-iv-discrete-peano-contrast --bind-query true --input QUERY.json --out ISSUED.json\nscore-iv-discrete-peano-contrast --query QUERY.json --prediction ISSUED.json --input HELD.json --out NEW.json (signed hard difference of two registered, delivered acquisitions)");
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
+        println!("audit-iv-ragged-one-pole --input QUERY.json --out NEW.json (four achieved points, fixed rate, one shared curvature)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
