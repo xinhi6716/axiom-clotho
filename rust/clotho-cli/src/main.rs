@@ -56,6 +56,7 @@ mod iv_calibration_bonferroni_command;
 mod iv_calibrated_forecast_command;
 mod iv_forecast_adc_threshold_command;
 mod iv_shared_nuisance_adc_command;
+mod iv_two_point_report_plane_command;
 mod iv_finite_adc_codebook_command;
 mod iv_fused_deadline_command;
 mod iv_fusion_shared_nuisance_command;
@@ -693,6 +694,9 @@ fn run() -> Result<()> {
     if cmd == "inspect-evaluation" {
         return evaluation_projection::run(&opts);
     }
+    if cmd == "issue-iv-two-point-report-plane" {
+        return iv_two_point_report_plane_command::run(&opts);
+    }
     if cmd == "group-max-intervals" {
         return group_max_command::run(&opts);
     }
@@ -1048,6 +1052,7 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         return Ok(());

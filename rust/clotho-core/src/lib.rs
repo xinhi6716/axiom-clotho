@@ -352,3 +352,5 @@ pub mod iv_calibration_bonferroni;
 pub mod iv_calibrated_forecast;
 pub mod iv_forecast_adc_threshold;
 pub mod iv_shared_nuisance_adc;
+
+pub mod iv_two_point_report_plane;
