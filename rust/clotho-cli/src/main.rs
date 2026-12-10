@@ -9,6 +9,7 @@ mod iv_held_lot_power_command;
 mod iv_reference_gain_contrast_command;
 mod iv_affine_gain_target_command;
 mod iv_calibrated_summary_region_command;
+mod iv_affine_curve_score_command;
 mod iv_shared_affine_curve_command;
 mod iv_multivoltage_shared_gain_command;
 mod fet_command;
@@ -733,6 +734,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-shared-affine-curve" {
         return iv_shared_affine_curve_command::run(&opts);
     }
+    if cmd == "freeze-iv-affine-curve" || cmd == "score-iv-affine-curve" {
+        return iv_affine_curve_score_command::run(&opts, cmd == "score-iv-affine-curve");
+    }
     if cmd == "predict-iv-calibrated-summary-region" {
         return iv_calibrated_summary_region_command::run(&opts);
     }
@@ -1182,6 +1186,8 @@ fn run() -> Result<()> {
         println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
         println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");
+        println!("freeze-iv-affine-curve --input PLAN.json --out FROZEN.json");
+        println!("score-iv-affine-curve --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-shared-affine-curve --input REGISTERED_CURVE.json --out NEW.json (shared gain and offset, no target readings)");
         println!("audit-iv-multivoltage-shared-gain --input QUALIFIED_ROWS.json --out NEW.json");
         println!("audit-iv-reference-gain-contrast --input MEASURED_BANDS.json --out NEW.json");

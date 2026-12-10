@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-affine-curve-seal.v1",
+  "slot_id": "trial-001",
+  "receipt_clock": "external-clock",
+  "attestor": "registry",
+  "prediction_sha256": "REPLACE_WITH_SHA256_OF_EXACT_ISSUED_BYTES",
+  "issue_window": [16, 17],
+  "independent_unique_slot_qualified": true
+}

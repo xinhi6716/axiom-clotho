@@ -1,0 +1,88 @@
+{
+  "schema": "clotho.iv-affine-curve-plan.v1",
+  "slot_id": "trial-001",
+  "identity": {
+    "device": "synthetic-D",
+    "route": "route-A",
+    "plane": "terminal",
+    "preparation": "reset0",
+    "point_operator": "instantaneous",
+    "grid_clock": "sweep-grid",
+    "receipt_clock": "external-clock",
+    "current_unit": "uA",
+    "voltage_unit": "V"
+  },
+  "same_transfer_qualified": true,
+  "joint_boxes_qualified": true,
+  "independent_calibration_qualified": true,
+  "target_boxes_prespecified": true,
+  "clock_qualified": true,
+  "calibration_ready": [0, 1],
+  "gain": [[1, 1], [2, 1]],
+  "offset": [[-1, 1], [1, 1]],
+  "past": [
+    {
+      "key": {
+        "id": "p0",
+        "branch": "cal",
+        "voltage": [-2, 1],
+        "grid_tick": 1
+      },
+      "acquired": [2, 3],
+      "available": [4, 5],
+      "device": [[0, 1], [0, 1]],
+      "reference": [[0, 1], [0, 1]],
+      "latent": [[0, 1], [0, 1]]
+    },
+    {
+      "key": {
+        "id": "p1",
+        "branch": "cal",
+        "voltage": [-1, 1],
+        "grid_tick": 2
+      },
+      "acquired": [6, 7],
+      "available": [8, 9],
+      "device": [[0, 1], [0, 1]],
+      "reference": [[0, 1], [0, 1]],
+      "latent": [[0, 1], [0, 1]]
+    },
+    {
+      "key": {
+        "id": "p2",
+        "branch": "cal",
+        "voltage": [0, 1],
+        "grid_tick": 3
+      },
+      "acquired": [10, 11],
+      "available": [12, 13],
+      "device": [[0, 1], [0, 1]],
+      "reference": [[0, 1], [0, 1]],
+      "latent": [[0, 1], [0, 1]]
+    }
+  ],
+  "knots": [
+    {
+      "key": {
+        "id": "h0",
+        "branch": "out",
+        "voltage": [1, 1],
+        "grid_tick": 4
+      },
+      "available": [14, 15],
+      "reference": [[1, 1], [1, 1]],
+      "latent": [[0, 1], [0, 1]]
+    },
+    {
+      "key": {
+        "id": "h1",
+        "branch": "back",
+        "voltage": [1, 1],
+        "grid_tick": 5
+      },
+      "available": [14, 15],
+      "reference": [[1, 1], [1, 1]],
+      "latent": [[0, 1], [0, 1]]
+    }
+  ]
+}
