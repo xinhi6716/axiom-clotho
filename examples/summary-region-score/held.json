@@ -1,0 +1,43 @@
+{
+  "schema": "clotho.iv-affine-curve-held.v1",
+  "slot_id": "trial-001",
+  "identity": {
+    "device": "synthetic-D",
+    "route": "route-A",
+    "plane": "terminal",
+    "preparation": "reset0",
+    "point_operator": "instantaneous",
+    "grid_clock": "sweep-grid",
+    "receipt_clock": "external-clock",
+    "current_unit": "uA",
+    "voltage_unit": "V"
+  },
+  "recorder": "measurement-log",
+  "qualified": true,
+  "rows": [
+    {
+      "key": {
+        "id": "h0",
+        "branch": "out",
+        "voltage": [1, 1],
+        "grid_tick": 4
+      },
+      "acquired": [20, 21],
+      "available": [22, 23],
+      "qualified": true,
+      "device": [[1, 1], [1, 1]]
+    },
+    {
+      "key": {
+        "id": "h1",
+        "branch": "out",
+        "voltage": [2, 1],
+        "grid_tick": 5
+      },
+      "acquired": [24, 25],
+      "available": [26, 27],
+      "qualified": true,
+      "device": [[2, 1], [2, 1]]
+    }
+  ]
+}

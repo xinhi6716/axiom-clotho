@@ -1,6 +1,6 @@
 //! Exact two-functional I–V image under one common affine fixture calibration.
 pub mod next_read;
-
+pub mod score;
 use crate::{
     iv_forest_rational::Rat, iv_short_clock_moments::Exact, iv_square_joint_exact_triplet::cf,
 };
@@ -151,6 +151,29 @@ pub fn summarize(
     {
         return Ok(Outcome::TimingHold);
     }
+    Ok(match qualified_support(gain, offset, cal, knots)? {
+        Some(x) => Outcome::Region(x.forecast),
+        None => Outcome::Incompatible,
+    })
+}
+/// Closed planar image, retaining exact coordinates for later scoring without
+/// parsing the display encoding. No clock qualification is inferred here.
+pub struct Support {
+    pub forecast: Region,
+    points: Vec<P>,
+    weights: Vec<[Fraction; 2]>,
+}
+/// Algebra only. Callers must establish eligibility and chronology externally;
+/// `summarize` retains the stand-alone command's original clock checks.
+pub fn qualified_support(
+    gain: Band,
+    offset: Band,
+    cal: &[Cal],
+    knots: &[Knot],
+) -> Result<Option<Support>, &'static str> {
+    if cal.len() > 16 || !(2..=16).contains(&knots.len()) {
+        return Err("use at most 16 calibration rows and 2..=16 target knots");
+    }
     let g = band(gain)?;
     let b = band(offset)?;
     if g[0] <= n(0) {
@@ -197,7 +220,7 @@ pub fn summarize(
     for line in &lines {
         poly = clip(&poly, line);
         if poly.is_empty() {
-            return Ok(Outcome::Incompatible);
+            return Ok(None);
         }
     }
     // Every nonzero generator provides two boundary normals. One infinitesimal
@@ -256,20 +279,24 @@ pub fn summarize(
         _ => 2,
     };
     let vertices = points
-        .into_iter()
+        .iter()
         .map(|c| {
-            let (p, raw) = nodes.remove(&c).unwrap();
+            let (p, raw) = nodes.remove(c).unwrap();
             Vertex {
-                coords_cf: c.map(|a| cf(&a)),
+                coords_cf: std::array::from_fn(|j| cf(&c[j])),
                 gain_cf: cf(&p[0]),
                 offset_cf: cf(&p[1]),
                 knot_values_cf: raw.iter().map(cf).collect(),
             }
         })
         .collect();
-    Ok(Outcome::Region(Region {
-        vertices,
-        axis_bounds_cf,
-        dimension,
+    Ok(Some(Support {
+        forecast: Region {
+            vertices,
+            axis_bounds_cf,
+            dimension,
+        },
+        points,
+        weights: knots.iter().map(|k| k.weights).collect(),
     }))
 }

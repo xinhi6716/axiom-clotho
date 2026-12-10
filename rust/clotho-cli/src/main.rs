@@ -738,6 +738,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-shared-affine-curve" {
         return iv_shared_affine_curve_command::run(&opts);
     }
+    if cmd == "freeze-iv-summary-region" || cmd == "score-iv-summary-region" {
+        return iv_affine_curve_score_command::run_mode(&opts, cmd == "score-iv-summary-region", true);
+    }
     if cmd == "freeze-iv-affine-curve" || cmd == "score-iv-affine-curve" {
         return iv_affine_curve_score_command::run(&opts, cmd == "score-iv-affine-curve");
     }
@@ -1203,6 +1206,8 @@ fn run() -> Result<()> {
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
         println!("plan-iv-minimax-next-read --input PREDECLARED.json --out NEW.json (worst-case equal-cost read choice)");
         println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");
+        println!("freeze-iv-summary-region --input PLAN.json --out FROZEN.json");
+        println!("score-iv-summary-region --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("freeze-iv-affine-curve --input PLAN.json --out FROZEN.json");
         println!("score-iv-affine-curve --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-shared-affine-curve --input REGISTERED_CURVE.json --out NEW.json (shared gain and offset, no target readings)");

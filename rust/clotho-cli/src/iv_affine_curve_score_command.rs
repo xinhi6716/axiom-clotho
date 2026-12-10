@@ -1,5 +1,6 @@
 //! Predeclare a whole curve, bind two externally logged artifacts, and only
 //! then test one affine transfer against every held point.
+mod summary;
 use super::{
     create_file,
     iv_three_point_curvature_command::{canonical_query_bytes, read_bounded_bytes},
@@ -285,6 +286,7 @@ fn read(k: &str, o: &HashMap<String, String>) -> Result<Vec<u8>> {
     read_bounded_bytes(Path::new(required(o, k)?))
 }
 struct Counts<'a> {
+    summary: bool,
     slot: &'a str,
     prediction: &'a str,
     held: Option<&'a str>,
@@ -297,6 +299,9 @@ impl Counts<'_> {
         marginal: Option<Vec<bool>>,
         joint: Option<Value>,
     ) -> Result<Vec<u8>> {
+        if self.summary {
+            return summary::report(self, status, marginal, joint);
+        }
         let scored = marginal.is_some();
         Ok(serde_json::to_vec(&json!({
             "schema":SCORED,"slot_id":self.slot,"prediction_sha256":self.prediction,"held_sha256":self.held,
@@ -307,18 +312,28 @@ impl Counts<'_> {
         }))?)
     }
 }
-fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
+fn adjudicate(o: &HashMap<String, String>, summary_mode: bool) -> Result<Vec<u8>> {
     let fraw = read("--prediction", o)?;
-    let f: Frozen = serde_json::from_slice(&fraw)?;
     let s: Seal = serde_json::from_slice(&read("--seal", o)?)?;
     let fdig = format!("{:x}", Sha256::digest(&fraw));
-    let p = &f.plan;
-    if f.schema != FROZEN || s.schema != SEAL || s.prediction_sha256 != fdig {
-        return Err("wrong schema or independent issue fingerprint".into());
+    if s.schema != SEAL || s.prediction_sha256 != fdig {
+        return Err("wrong independent issue fingerprint or seal schema".into());
     }
-    if p.bytes()? != fraw {
-        return Err("original canonical frozen bytes required".into());
-    }
+    let f: Frozen;
+    let sf: summary::Frozen;
+    let (p, issue_status, summary_plan) = if summary_mode {
+        sf = serde_json::from_slice(&fraw)?;
+        if sf.schema != summary::FROZEN || sf.plan.bytes()? != fraw {
+            return Err("original canonical frozen summary bytes required".into());
+        }
+        (&sf.plan.curve_plan, sf.status.as_str(), Some(&sf.plan))
+    } else {
+        f = serde_json::from_slice(&fraw)?;
+        if f.schema != FROZEN || f.plan.bytes()? != fraw {
+            return Err("original canonical frozen curve bytes required".into());
+        }
+        (&f.plan, f.status.as_str(), None)
+    };
     if [&s.slot_id, &s.receipt_clock, &s.attestor]
         .iter()
         .any(|x| !label(x))
@@ -328,6 +343,7 @@ fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
     window(s.issue_window)?;
     let n = p.knots.len();
     let mut counts = Counts {
+        summary: summary_mode,
         slot: &p.slot_id,
         prediction: &fdig,
         held: None,
@@ -340,8 +356,8 @@ fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
             "hold_identity"
         } else if !s.independent_unique_slot_qualified {
             "hold_unqualified_attestation"
-        } else if f.status != "frozen" {
-            &f.status
+        } else if issue_status != "frozen" {
+            issue_status
         } else if s.issue_window.is_none()
             || p.past.iter().any(|r| !before(r.available, s.issue_window))
             || p.knots.iter().any(|r| !before(r.available, s.issue_window))
@@ -402,8 +418,8 @@ fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
     {
         return result("hold_unqualified_attestation", None, None);
     }
-    if f.status != "frozen" {
-        return result(&f.status, None, None);
+    if issue_status != "frozen" {
+        return result(issue_status, None, None);
     }
     if h.rows.len() != n {
         return result("hold_roster", None, None);
@@ -439,6 +455,9 @@ fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
         let d: Band = serde_json::from_value(r.device.clone().ok_or("no held D")?)?;
         rows.push((d, k.reference.ok_or("no R")?, k.latent.ok_or("no L")?));
     }
+    if let Some(sp) = summary_plan {
+        return summary::geometry(sp, &rows.iter().map(|r| r.0).collect::<Vec<_>>(), &counts);
+    }
     let z = score(
         p.gain.ok_or("no gain")?,
         p.offset.ok_or("no offset")?,
@@ -458,6 +477,13 @@ fn adjudicate(o: &HashMap<String, String>) -> Result<Vec<u8>> {
     )
 }
 pub(super) fn run(o: &HashMap<String, String>, scoring: bool) -> Result<()> {
+    run_mode(o, scoring, false)
+}
+pub(super) fn run_mode(
+    o: &HashMap<String, String>,
+    scoring: bool,
+    summary_mode: bool,
+) -> Result<()> {
     if o.keys().any(|k| {
         !matches!(k.as_str(), "--input" | "--out")
             && !(scoring && matches!(k.as_str(), "--prediction" | "--seal" | "--receipt"))
@@ -465,7 +491,9 @@ pub(super) fn run(o: &HashMap<String, String>, scoring: bool) -> Result<()> {
         return Err("unknown affine curve option".into());
     }
     let bytes = if scoring {
-        adjudicate(o)?
+        adjudicate(o, summary_mode)?
+    } else if summary_mode {
+        summary::freeze(o)?
     } else {
         let p: Plan = serde_json::from_slice(&read("--input", o)?)?;
         p.bytes()?
