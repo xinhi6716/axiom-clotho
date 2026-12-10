@@ -1,0 +1,14 @@
+{
+  "schema": "clotho.iv-sparse-decaying-pole-query.v1",
+  "case_id": "negative-rate-only",
+  "signal_unit": "A",
+  "affine_latent_independently_qualified": true,
+  "attained_point_samples_qualified": true,
+  "common_undisturbed_path_qualified": true,
+  "simultaneous_error_qualified": true,
+  "independent_rate_band_qualified": true,
+  "point_times_s": [[0,1],[1,1],[2,1],[3,1],[4,1]],
+  "rate_band": [[1,8],[3,4]],
+  "readings": [[-2,1],[0,1],[0,1],[-1,1],[-2,1]],
+  "report_minus_truth": [[[0,1],[0,1]],[[0,1],[0,1]],[[1,2],[2,1]],[[0,1],[0,1]],[[0,1],[0,1]]]
+}
