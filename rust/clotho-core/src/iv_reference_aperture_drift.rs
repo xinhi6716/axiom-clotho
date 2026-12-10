@@ -349,3 +349,6 @@ pub mod profile;
 
 #[path = "iv_reference_aperture_design.rs"]
 pub mod design;
+
+// The general worst-section planner uses the full profile, not the equal-pin shortcut.
+pub use profile::asymmetric;

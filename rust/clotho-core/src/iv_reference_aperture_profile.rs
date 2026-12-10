@@ -458,3 +458,6 @@ mod pinned_tests {
         }
     }
 }
+
+#[path = "iv_reference_aperture_asymmetric.rs"]
+pub mod asymmetric;
