@@ -1,7 +1,7 @@
 //! Replay the frozen range bridge and assess both original held bands together.
 use super::{
     create_file, iv_joint_lead_plan::Plane, iv_shared_lead_tree_score::read_frozen,
-    iv_short_range_bridge_command::{HeldShort,HeldSize,Query,ISSUED}, required, Result,
+    iv_short_range_bridge_command::{present,HeldShort,HeldSize,Query,ISSUED,TIME_ISSUED}, required, Result,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -10,6 +10,8 @@ use std::{collections::HashMap,path::Path};
 
 const OBSERVED:&str="clotho.iv-short-range-bridge-observed.v1";
 const SCORED:&str="clotho.iv-short-range-bridge-scored.v1";
+const TIME_OBSERVED:&str="clotho.iv-short-range-bridge-observed.v2";
+const TIME_SCORED:&str="clotho.iv-short-range-bridge-scored.v2";
 
 #[derive(Deserialize)]
 struct Frozen{schema:String,query:Query}
@@ -22,6 +24,8 @@ struct Held {
     plane:Plane,
     prediction_sha256:String,
     bridge_id:String,
+    #[serde(default, deserialize_with="present")]
+    epoch_times_s:Option<[f64;2]>,
     still_qualified:bool,
     held_size:HeldSize,
     held_short:HeldShort,
@@ -38,7 +42,10 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
     let obs=read_frozen(Path::new(required(opts,"--input")?))?;
     let f:Frozen=serde_json::from_slice(&raw)?;
     let h:Held=serde_json::from_slice(&obs)?;
-    if f.schema!=ISSUED || h.schema!=OBSERVED
+    let epochs=f.query.time_epochs();
+    let timed=epochs.is_some();
+    if f.schema!=(if timed{TIME_ISSUED}else{ISSUED})
+        || h.schema!=(if timed{TIME_OBSERVED}else{OBSERVED})
         || h.prediction_sha256!=format!("{:x}",Sha256::digest(&raw)){
         return Err("Wrong SHORT range bridge schema or prediction SHA-256".into());
     }
@@ -46,10 +53,13 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
         || !f.query.held_size.same_as(&h.held_size) || !f.query.held_short.same_as(&h.held_short){
         return Err("Wrong range bridge ID, measurement identity, or registered held operator and range".into());
     }
+    if epochs.map(|t|t.map(f64::to_bits))!=h.epoch_times_s.map(|t|t.map(f64::to_bits)) {
+        return Err("Observed epoch times must match the frozen time-bridge registration".into());
+    }
     let (canonical,p)=f.query.build()?;
     if canonical!=raw{return Err("Expected original frozen SHORT range bridge prediction bytes".into());}
     let s=p.score(h.short_voltage_v,h.single_terminal_v,h.array_terminal_v,h.still_qualified)?;
-    let o=json!({"schema":SCORED,"case_id":h.case_id,"prediction_sha256":h.prediction_sha256,
+    let mut o=json!({"schema":if timed{TIME_SCORED}else{SCORED},"case_id":h.case_id,"prediction_sha256":h.prediction_sha256,
         "score":{"status":s.status(),"marginal_hits":s.marginal_hits(),"witness_cf":s.witness_cf(),
             "marginal_order":["seventh_raw_short","second_size_raw_contrast"],
             "witness_order":["pre_range_zero","post_range_zero","r","k",
@@ -57,6 +67,11 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
                 "reference_1","reference_2","reference_3","reference_4","reference_5","reference_6",
                 "offset","time_linear","time_squared","total_linear_current","time_current"]},
         "scope":"Scores the ORIGINAL delayed hard bands conditional on the independently fixed bridge limits. Both observations share one post-epoch offset and the same fitted fixture. This does not refit or identify a material versus an instrument fault."});
+    if timed {
+        o["time_transport_result"]=json!({"witness_cf":s.time_witness_cf(),
+            "knot_order":["time_s","range_zero_v"]});
+        o["scope"]=json!("Scores the original delayed hard bands with one pair of registered epoch offsets, not two separate marginal fits. Each compatible result reconstructs those same exact offsets on a single anchor-compatible time path; lines between knots witness the declared hard slope bound. Requalification of common zero within each epoch is still required. This does not estimate a drift rate, prove anchor independence, or identify material versus instrument faults.");
+    }
     create_file(Path::new(required(opts,"--out")?),&serde_json::to_vec(&o)?)
 }
 
@@ -86,6 +101,35 @@ mod tests {
         t.write("held",h);
         run(&t.opts(&[("--prediction","issued"),("--input","held"),("--out",n)]))
     }
+    #[test]
+    fn time_score_binds_epochs_and_returns_path_for_same_raw_witness() {
+        let t=Temp::new();
+        let q=issue::tests::time_query();t.write("query",&q);
+        issue::run(&t.opts(&[("--input","query"),("--out","issued")])).unwrap();
+        let h=format!("{:x}",Sha256::digest(fs::read(t.0.join("issued")).unwrap()));
+        let mut observed=json!({"schema":TIME_OBSERVED,"case_id":q["case_id"],"plane":q["plane"],
+            "prediction_sha256":h,"bridge_id":q["bridge"]["id"],"still_qualified":true,
+            "epoch_times_s":[0.,1.],"held_size":q["held_size"],"held_short":q["held_short"],
+            "single_terminal_v":[8.,8.],"array_terminal_v":[8.+43./32.,8.+43./32.],"short_voltage_v":[11./32.,11./32.]});
+        score(&t,&observed,"good").unwrap();
+        let hit=t.read("good");
+        assert_eq!(hit["schema"],TIME_SCORED);
+        assert_eq!(hit["score"]["status"],"compatible");
+        let w=hit["time_transport_result"]["witness_cf"].as_array().unwrap();
+        assert_eq!(w.len(),3);
+        assert_eq!(w[1][1],hit["score"]["witness_cf"][1]);
+        assert_ne!(w[1][1],w[0][1]);
+        observed["epoch_times_s"]=json!([0.,1.5]);
+        assert!(score(&t,&observed,"time-mismatch").is_err());
+        assert!(!t.0.join("time-mismatch").exists());
+        observed["epoch_times_s"]=json!([0.,1.]);
+        observed["still_qualified"]=json!(false);
+        score(&t,&observed,"requalification-hold").unwrap();
+        let held=t.read("requalification-hold");
+        assert_eq!(held["score"]["status"],"acquisition_unqualified");
+        assert!(held["time_transport_result"]["witness_cf"].is_null());
+    }
+
     #[test]
     fn separate_passes_do_not_allow_two_offsets_for_one_bridge() {
         let t=Temp::new();let mut h=start(&t);
