@@ -1,0 +1,21 @@
+{
+  "schema":"clotho.iv-multi-reference-fifth-query.v1","case_id":"all-pairs-fit","signal_unit":"A",
+  "qualifications": {
+    "independently_calibrated_modes_and_loadings":true,
+    "common_amplitudes_and_offset_correction":true,
+    "achieved_point_grid_and_same_plane":true,
+    "known_timing_and_provenance":true,
+    "joint_reference_bounds":true
+  },
+  "clock": {
+    "origin_s":[0,1],"spacing_s":[1,1],"calibration_frozen_s":[-1,1],"as_of_s":[7,2],
+    "registered_reads":[{"id":"ref0","tick":0},{"id":"ref1","tick":1},{"id":"ref2","tick":2},{"id":"ref3","tick":3}]
+  },
+  "transfer":{"rates_per_tick":[[1,2],[3,4]],"monitor_loadings":[[1,1],[1,1]],"fifth_loading":[[1,1],[1,1]]},
+  "reads": [
+    {"id":"ref0","tick":0,"attained_s":[0,1],"received_s":[1,4],"truth_band":[[0,1],[0,1]]},
+    {"id":"ref1","tick":1,"attained_s":[1,1],"received_s":[5,4],"truth_band":[[0,1],[0,1]]},
+    {"id":"ref2","tick":2,"attained_s":[2,1],"received_s":[9,4],"truth_band":[[0,1],[0,1]]},
+    {"id":"ref3","tick":3,"attained_s":[3,1],"received_s":[13,4],"truth_band":[[1,1],[1,1]]}
+  ]
+}

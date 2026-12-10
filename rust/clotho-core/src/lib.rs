@@ -288,6 +288,7 @@ pub mod iv_square_joint_exact_triplet;
 pub mod iv_ragged_one_pole;
 pub mod iv_equal_step_two_pole;
 pub mod iv_reference_mode_observability;
+pub mod iv_multi_reference_fifth;
 pub mod iv_reference_pair_plan;
 pub mod iv_sparse_decaying_pole;
 pub mod iv_banded_two_mode_reference;

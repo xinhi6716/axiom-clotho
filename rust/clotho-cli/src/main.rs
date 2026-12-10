@@ -94,6 +94,7 @@ mod iv_shared_lead_tree_score;
 mod iv_ragged_one_pole_command;
 mod iv_equal_step_two_pole_command;
 mod iv_reference_mode_observability_command;
+mod iv_multi_reference_fifth_command;
 mod iv_reference_pair_plan_command;
 mod iv_fifth_c2_errors_command;
 mod iv_sparse_decaying_pole_command;
@@ -1144,6 +1145,9 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-two-mode-reference-pair" {
         return iv_reference_pair_plan_command::run(&opts);
     }
+    if cmd == "predict-iv-multi-reference-fifth" {
+        return iv_multi_reference_fifth_command::run(&opts);
+    }
     if cmd == "predict-iv-two-mode-reference" {
         return iv_reference_mode_observability_command::run(&opts);
     }
@@ -1173,6 +1177,7 @@ fn run() -> Result<()> {
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("audit-iv-ragged-one-pole --input QUERY.json --out NEW.json (four achieved points, fixed rate, one shared curvature)");
         println!("audit-iv-equal-step-two-pole --input FIVE_POINTS.json --out NEW.json (two independently fixed fixture rates)");
+        println!("predict-iv-multi-reference-fifth --input QUERY.json --out NEW.json (3 or 4 pretarget common-route reads; fifth fixture polytope vs every single pair)");
         println!("predict-iv-two-mode-reference --input REFERENCE.json --out NEW.json (fifth-point fixture only; two prior monitors)");
         println!("plan-iv-two-mode-reference-pair --input DESIGN.json --out NEW.json (two pretarget reference slots; exact worst halfwidth)");
         println!("predict-iv-fifth-c2-errors --input PREFIX.json --out NEW.json (same signed errors and path, future report)");
