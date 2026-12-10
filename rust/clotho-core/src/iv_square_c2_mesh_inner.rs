@@ -1,6 +1,6 @@
 //! A constructive counterweight to the joint raw-prefix outer relaxation.
 //!
-//! Register a mesh of one to four intervals before either prefix is supplied.
+//! Register a mesh of one to sixteen intervals before either prefix is supplied.
 //! The intrinsic second derivative is continuous, linear between adjacent
 //! mesh nodes, and its nodal values vary independently within the stipulated
 //! curvature bounds. This is a C² *subset* of either supported regularity
@@ -8,9 +8,9 @@
 //! anchors and both already-observed raw voltage bands on the SAME panel.
 //!
 //! At issue, optimize the held raw voltage over this entire finite basis,
-//! with no target reading. The search is exact: a vertex of a bounded box
-//! cut by two closed slabs has at most two coordinates off box faces. Every
-//! such active set is visited, including singleton and rank-deficient cases.
+//! with no target reading. Two hard prefix bands reduce to two affine
+//! equations in unit-box coordinates; an exact two-dimensional dual yields
+//! sharp extrema, matched by independently recovered primal curves.
 //! A successful delayed match gives an actual continuously curved source
 //! and one jointly admissible fixture. The gap between the attained inner
 //! interval and the necessary outer is unknown, not excluded. No probability,
@@ -20,6 +20,9 @@ use super::{
     freeze_joint_prefix, BankScore, BankStatus, ContrastDirection, ExactBand, FrozenJointPrefix,
     IssuedJointPrefix, RawContrastModel, R, f, n, valid,
 };
+#[path = "iv_square_c2_mesh_section.rs"]
+mod section;
+
 use crate::iv_square_joint_exact_triplet::cf;
 use crate::iv_square_lead_coupon::fit_lead_coupon;
 
@@ -86,7 +89,7 @@ pub struct FrozenC2Mesh {
 }
 
 /// Freeze the achieved currents, future index, finite outer directions and
-/// up to three strictly increasing INTERIOR mesh knots. Anchor currents are
+/// up to fifteen strictly increasing INTERIOR mesh knots. Anchor currents are
 /// added automatically. The three read currents need not be mesh knots.
 /// No prefix or held raw voltage can be supplied here.
 pub fn freeze_c2_mesh(
@@ -95,10 +98,10 @@ pub fn freeze_c2_mesh(
 ) -> Result<FrozenC2Mesh, String> {
     let outer = freeze_joint_prefix(model, achieved_current_a, held, outer_directions)?;
     let [[a, va], [b, vb]] = model.anchors_iv;
-    if interior_mesh_a.len() > 3 ||
+    if interior_mesh_a.len() > 15 ||
         interior_mesh_a.iter().any(|x| !x.is_finite() || *x <= a || *x >= b) ||
         interior_mesh_a.windows(2).any(|p| p[0] >= p[1]) {
-        return Err("one to four mesh cells: at most three ordered finite knots strictly inside the anchors".into());
+        return Err("one to sixteen mesh cells: at most fifteen ordered finite knots strictly inside the anchors".into());
     }
     // Exclusion remains useful for restricted families, but a witness for a
     // larger mathematical class must not become a positive physical claim.
@@ -123,6 +126,7 @@ pub fn freeze_c2_mesh(
 #[derive(Clone, Debug)]
 struct Vertex { v: R, x: Vec<R> }
 type Extremes = [Vertex; 2];
+#[cfg(test)]
 fn ends(b: &ExactBand) -> Vec<&R> {
     if b[0] == b[1] { vec![&b[0]] } else { vec![&b[0], &b[1]] }
 }
@@ -130,7 +134,8 @@ fn ends(b: &ExactBand) -> Vec<&R> {
 // A vertex has at least as many independent active equations as dimensions.
 // With m off-box coordinates it needs m independent prefix faces restricted
 // to those coordinates: opposite faces of one slab can never count twice.
-fn optimize(b: &Basis, known: &[ExactBand; 2]) -> Option<Extremes> {
+#[cfg(test)]
+fn enumerate_small_oracle(b: &Basis, known: &[ExactBand; 2]) -> Option<Extremes> {
     let prefix: Vec<_> = b.rows.iter().enumerate().filter(|(j,_)| *j != b.held).map(|(_,r)|r).collect();
     let held = &b.rows[b.held];
     let axes: Vec<_> = (0..b.bounds.len()).filter(|&i| b.bounds[i][0] != b.bounds[i][1]).collect();
@@ -205,7 +210,9 @@ impl FrozenC2Mesh {
     pub fn issue(&self, known_raw_v: [[f64; 2]; 2]) -> Result<IssuedC2Mesh, String> {
         let outer = self.outer.issue(known_raw_v)?;
         let ext = if outer.status() == BankStatus::ConditionalOuter {
-            self.basis.as_ref().and_then(|b| optimize(b, &known_raw_v.map(|v| v.map(f))))
+            match self.basis.as_ref() {
+                Some(b) => section::optimize(b, &known_raw_v.map(|v| v.map(f)))?, None => None,
+            }
         } else { None };
         if let (Some(p), Some(e)) = (outer.held_voltage_outer(), ext.as_ref()) {
             if e.iter().any(|v| !p.intersects(&[v.v.clone(), v.v.clone()])) {
@@ -394,6 +401,33 @@ mod tests {
     }
 
     #[test]
+    fn fine_mesh_issues_certified_sharp_raw_extrema_without_target_access() {
+        // Forward integration and an independent exact primal/dual recovery
+        // from the resulting LP give these golden rationals, not f64 tolerances.
+        let mesh:Vec<_>=(1..16).map(|j|f64::from(j)/8.).collect();
+        let p=freeze_c2_mesh(&model(),READS,1,&nine(),&mesh).unwrap();
+        let bands=[[459./256.-1./2048.,459./256.+1./2048.],
+                   [27./256.-1./512.,27./256.+1./512.]];
+        let p=p.issue(bands).unwrap();
+        let extremes=[q(15231,20480),q(41919,53248)];
+        assert_eq!(p.attained_inner_cf(),Some(extremes.clone().map(|x|cf(&x))));
+        for (curve,y) in p.endpoint_curves().unwrap().iter().zip(&extremes) {
+            near(curve,1.,y); near(curve,0.,&n(3)); near(curve,2.,&n(0));
+            assert_eq!(curve.u.len(),17);
+            assert!(within(&curve.raw(&f(0.5)),&bands[0].map(f)));
+            assert!(within(&curve.raw(&f(1.5)),&bands[1].map(f)));
+            assert_eq!(curve.r.mul(&q(1,2)).add(&curve.k.mul(&q(7,8))),q(1,2));
+        }
+        let held=[0.747;2];
+        assert_eq!(p.score_closed(held).unwrap(),MeshScore::ConstructiveMatch);
+        near(&p.witness_in_band(held).unwrap().unwrap(),1.,&f(held[0]));
+        let coarse=freeze_c2_mesh(&model(),READS,1,&nine(),&READS).unwrap().issue(bands).unwrap();
+        assert_eq!(coarse.score_closed(held).unwrap(),MeshScore::Unresolved);
+        assert_eq!(coarse.same_input_outer().held_voltage_outer().unwrap().exact_cf(),
+                   p.same_input_outer().held_voltage_outer().unwrap().exact_cf());
+    }
+
+    #[test]
     fn empty_coarse_basis_is_unknown_and_refinement_recovers_actual_curve() {
         let mut m=model(); m.anchors_iv=[[0.,0.],[2.,0.]];
         m.k_prior_v_per_a3=[0.;2]; m.curvature_v_per_a2=[-3.,3.];
@@ -459,7 +493,7 @@ mod tests {
     #[test]
     fn qualification_restricted_family_prefix_exclusion_and_input_errors_are_distinct() {
         let mut m=model();
-        for bad in [vec![0.,1.],vec![0.5,0.5],vec![2.],vec![f64::NAN],vec![0.1,0.2,0.3,0.4]] {
+        for bad in [vec![0.,1.],vec![0.5,0.5],vec![2.],vec![f64::NAN],(1..=16).map(|j| f64::from(j)/16.).collect()] {
             assert!(freeze_c2_mesh(&m,READS,1,&nine(),&bad).is_err());
         }
         m.full_independent_family=false;
@@ -478,5 +512,48 @@ mod tests {
         let p=plan.issue([[1.;2],[0.;2]]).unwrap();
         assert_eq!(p.status(),MeshStatus::PrefixExcluded);
         assert_eq!(p.score_closed([0.;2]),Ok(MeshScore::PrefixExcluded));
+    }
+}
+
+#[cfg(test)]
+mod section_crosschecks {
+    use super::*;
+
+    // Independent primal enumeration is retained only as a small oracle. Round
+    // numbers are used here so equality checks are exact even in degenerate LPs.
+    #[test]
+    fn two_multiplier_sections_match_independent_vertex_enumeration() {
+        let mut state=741u32;
+        let mut rand=|m:u32| {
+            state=state.wrapping_mul(1664525).wrapping_add(1013904223);
+            i64::from((state>>8)%m)
+        };
+        for case in 0..54 {
+            let dim=2+case%3;
+            let bounds:Vec<_>=(0..dim).map(|_|{ let l=rand(5)-3; [n(l),n(l+rand(4))] }).collect();
+            let planted:Vec<_>=bounds.iter().map(|b| interp(&b[0],&b[1],&n(rand(3)).div(&n(2)))).collect();
+            let mut rows:[ReadRow;3]=std::array::from_fn(|_| ReadRow {
+                chord:n(rand(5)-2),coeff:(0..dim).map(|_|n(rand(7)-3)).collect()
+            });
+            let held=case%3;
+            let ids:Vec<_>=(0..3).filter(|&j|j!=held).collect();
+            if case%6==0 { rows[ids[0]].coeff.fill(n(0)); rows[ids[1]].coeff.fill(n(0)); }
+            if case%6==1 { rows[ids[1]].coeff=rows[ids[0]].coeff.iter().map(|x|n(-2).mul(x)).collect(); }
+            if case%6==2 { rows[held].coeff.fill(n(0)); }
+            if case%6==3 { rows[held].coeff=rows[ids[0]].coeff.clone(); }
+            let b=Basis {mesh:vec![n(0),n(1)],raw_anchors:[n(0),n(0)],rows,bounds,fixture:[[n(0),n(0)],[n(0),n(0)]],held};
+            let mut known:[ExactBand;2]=std::array::from_fn(|j|{
+                let v=b.rows[ids[j]].at(&planted);
+                if case%3==0 || (case+j)%2==0 { [v.clone(),v] }
+                else { [v.sub(&n(rand(3)).div(&n(2))),v.add(&n(rand(3)).div(&n(2)))] }
+            });
+            for impossible in [false,true] {
+                if impossible { known[0]=[n(1234),n(1235)]; }
+                let expected=enumerate_small_oracle(&b,&known).map(|e|e.map(|v|v.v));
+                let actual=section::optimize(&b,&known).unwrap().map(|e|e.map(|v|v.v));
+                assert_eq!(actual,expected,"case {case}, impossible {impossible}");
+                assert_eq!(actual.is_none(),impossible);
+            }
+        }
     }
 }
