@@ -11,6 +11,7 @@ mod iv_attained_read_command;
 mod iv_affine_gain_target_command;
 mod iv_calibrated_summary_region_command;
 mod iv_minimax_next_read_command;
+mod iv_adaptive_read_command;
 mod iv_minimax_pair_command;
 mod iv_shared_offset_loss_command;
 mod iv_paired_forecast_loss_command;
@@ -762,6 +763,15 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-minimax-mixed-pair" {
         return iv_minimax_pair_command::mixed::run(&opts);
     }
+    if cmd == "choose-iv-adaptive-second-read" {
+        return iv_adaptive_read_command::choose(&opts);
+    }
+    if cmd == "apply-iv-adaptive-second-read" {
+        return iv_adaptive_read_command::apply(&opts);
+    }
+    if cmd == "plan-iv-adaptive-second-read" {
+        return iv_adaptive_read_command::run(&opts);
+    }
     if cmd == "plan-iv-minimax-read-pair" {
         return iv_minimax_pair_command::run(&opts);
     }
@@ -1248,6 +1258,9 @@ fn run() -> Result<()> {
         println!("condition-iv-attained-read --plan PLAN.json --seal SEAL.json [--input READ.json --receipt RECEIPT.json] --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
         println!("plan-iv-minimax-mixed-pair --input REGISTERED_MIXED_PAIRS.json --out NEW.json");
+        println!("choose-iv-adaptive-second-read --input REGISTERED_MENU.json --first FIRST_RECEIPT.json --out NEW.json");
+        println!("apply-iv-adaptive-second-read --input REGISTERED_MENU.json --first FIRST_RECEIPT.json --choice FROZEN_CHOICE.json --second SECOND_RECEIPT.json --out NEW.json");
+        println!("plan-iv-adaptive-second-read --input REGISTERED_MENU.json --out NEW.json");
         println!("plan-iv-minimax-read-pair --input REGISTERED_PAIRS.json --out NEW.json");
         println!("plan-iv-minimax-next-read --input PREDECLARED.json --out NEW.json (worst-case equal-cost read choice)");
         println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");

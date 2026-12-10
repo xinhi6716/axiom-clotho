@@ -1,4 +1,5 @@
 //! Exact two-functional I–V image under one common affine fixture calibration.
+pub mod adaptive_read;
 pub mod next_read;
 pub mod pair_read;
 pub mod score;

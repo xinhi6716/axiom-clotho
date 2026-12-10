@@ -1,0 +1,20 @@
+{
+  "schema": "clotho.iv-adaptive-second-receipt.v1",
+  "case_id": "synthetic-triangle",
+  "plan_sha256": "97eed8fa31244fb9a9c371de43f80fe871d1a0999cd6e5141238fc4cdbb014b7",
+  "choice_sha256": "f020ac1f58dc1279bcec98a3b0d01f04c5882a0d55b43b352efab08c47b1588d",
+  "qualified": true,
+  "id": "minus",
+  "voltage": [
+    -1,
+    1
+  ],
+  "command_tick": 8,
+  "acquired_tick": 9,
+  "received_tick": 10,
+  "forecast_tick": 11,
+  "reported": [
+    -1,
+    1
+  ]
+}
