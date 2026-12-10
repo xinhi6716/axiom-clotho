@@ -336,3 +336,4 @@ pub mod iv_finite_adc_codebook;
 pub mod iv_adaptive_buffered_fusion;
 
 pub mod iv_joint_forecast_calibration;
+pub mod iv_calibrated_forecast;
