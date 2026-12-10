@@ -286,6 +286,7 @@ pub mod iv_square_joint_stable_lead;
 
 pub mod iv_square_joint_exact_triplet;
 pub mod iv_ragged_one_pole;
+pub mod iv_equal_step_two_pole;
 
 pub mod iv_square_affine_terminal_envelope;
 

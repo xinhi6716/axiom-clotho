@@ -1,0 +1,16 @@
+{
+  "schema": "clotho.iv-equal-step-two-pole-query.v1",
+  "same_path_qualified": true,
+  "grid_and_rates_qualified": true,
+  "independent_calibration_qualified": true,
+  "hard_bounds_qualified": true,
+  "sample_ticks": [40, 42, 44, 46, 48],
+  "step_s": [1, 2],
+  "pole_ratios": [[1, 4], [3, 4]],
+  "curvature_cap": [0, 1],
+  "reports": [[2, 1], [1, 1], [5, 8], [7, 16], [41, 128]],
+  "signed_errors": [
+    [[0, 1], [0, 1]], [[0, 1], [0, 1]], [[0, 1], [0, 1]],
+    [[0, 1], [0, 1]], [[0, 1], [0, 1]]
+  ]
+}
