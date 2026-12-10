@@ -89,6 +89,7 @@ pub mod iv_hurdle_scores;
 pub mod iv_pool_rps;
 
 pub mod iv_pool_simplex;
+pub mod iv_owner_robust_blend;
 
 pub mod iv_pool_predict;
 
