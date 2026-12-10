@@ -5,7 +5,8 @@ use super::{create_file,iv_shared_lead_tree_score::read_frozen,iv_square_transfe
 use clotho_core::iv_range_aperture_contrast::{
     ApertureTimeAtom,
     reference::{asymmetric::rank_pinned_reference_apertures,
-        design::{ReferenceCandidate,deadline::{DeadlineCandidate,DeadlineClock,rank_reference_by_deadline}}},
+        design::{ReferenceCandidate,deadline::{DeadlineCandidate,DeadlineClock,DeadlinePlan,rank_reference_by_deadline,
+            portfolio::{choose_deadline_portfolio,DeliveryScenario}}}},
 };
 use serde::{Deserialize,Serialize};
 use serde_json::json;
@@ -60,6 +61,56 @@ fn roster<'a>(a:&'a Operator,b:&'a Operator,cs:impl Iterator<Item=&'a Candidate>
 fn pack<'a>(a:&'a Candidate, atoms:&'a [ApertureTimeAtom])->ReferenceCandidate<'a> {
     ReferenceCandidate{id:&a.operator.id,atoms,symmetric_read_error_v:a.symmetric_read_error_v}
 }
+impl Timed {
+    fn build(&self)->Result<DeadlinePlan> {
+        if self.schema!=DEADLINE || !valid_id(&self.clock.clock_id)
+            || self.candidates.iter().any(|c|!valid_id(&c.receipt_clock_id)) {
+            return Err("Expected timed-reference design query and valid clock IDs".into());
+        }
+        roster(&self.first,&self.second,self.candidates.iter().map(|c|&c.operator))?;
+        let atoms=self.candidates.iter().map(|c|c.operator.operator.core()).collect::<Vec<_>>();
+        let bank=self.candidates.iter().zip(&atoms).map(|(c,a)|DeadlineCandidate{
+            reference:pack(&c.operator,a),receipt_clock_id:&c.receipt_clock_id,
+            receipt_window_s:c.receipt_window_s,may_drop:c.may_drop,
+        }).collect::<Vec<_>>();
+        let clock=DeadlineClock {clock_id:&self.clock.clock_id,plan_at_s:self.clock.plan_at_s,deadline_s:self.clock.deadline_s,
+            prior_available_at_s:self.clock.prior_available_at_s,qualified_common_clock:self.clock.qualified_common_clock,
+            ordered_ties:self.clock.ordered_ties};
+        let qualified=self.assumptions_qualified&&self.clock.external_prior_not_future_measurement
+            &&self.clock.noninformative_delivery&&self.candidates.iter().all(|c|c.operator.independent_of_targets);
+        Ok(rank_reference_by_deadline(&self.first.core(),&self.second.core(),self.endpoint_times_s,self.same_endpoint_zero_v,
+            self.rate_v_per_s,qualified,&clock,&bank)?)
+    }
+}
+
+const PORTFOLIO:&str="clotho.iv-finite-reference-portfolio-query.v1";
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mask {id:String,arrived_ids:Vec<String>}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Portfolio {
+    schema:String,design:Timed,equal_unit_budget:usize,
+    exhaustive_exogenous_subset_stable:bool,concurrent_operators_qualified:bool,
+    scenarios:Vec<Mask>,
+}
+
+fn portfolio(q:&Portfolio)->Result<serde_json::Value> {
+    if q.schema!=PORTFOLIO || q.scenarios.iter().any(|s|!valid_id(&s.id)) {
+        return Err("Expected finite-reference portfolio query and named delivery scenarios".into());
+    }
+    let plan=q.design.build()?;
+    let arrived=q.scenarios.iter().map(|m|m.arrived_ids.iter().map(String::as_str).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let cases=q.scenarios.iter().zip(&arrived).map(|(m,a)|DeliveryScenario{id:&m.id,arrived_ids:a}).collect::<Vec<_>>();
+    let p=choose_deadline_portfolio(&plan,q.equal_unit_budget,&cases,
+        q.exhaustive_exogenous_subset_stable,q.concurrent_operators_qualified)?;
+    let rows=p.scenario_actions().iter().map(|a|json!({"id":a.id(),"used_id":a.used_id(),
+        "worst_width_cf":a.worst_width_cf()})).collect::<Vec<_>>();
+    Ok(json!({"schema":"clotho.iv-finite-reference-portfolio-designed.v1","query":q,"status":p.status(),
+        "selected_ids":p.selected_ids(),"tied_minimal_portfolios":p.tied_minimal_portfolios(),
+        "prior_width_cf":p.prior_width_cf(),"deadline_worst_width_cf":p.worst_width_cf(),"actions":rows,
+        "scope":"Robust equal-unit portfolio under the stated joint receipt masks, not independent probabilities. Per observed receipt mask, select at most one predeclared reference by timely IDs alone; this is not joint voltage fusion. A mask with no usable receipt retains the unchanged prior. Sufficiency of the complete scenario set and qualified coexecution are external premises."}))
+}
 pub(super) fn run(cmd:&str,opts:&HashMap<String,String>)->Result<()> {
     if opts.keys().any(|k|k!="--input"&&k!="--out") {return Err("Unknown extended finite reference option".into());}
     let input=read_frozen(Path::new(required(opts,"--input")?))?;
@@ -78,25 +129,11 @@ pub(super) fn run(cmd:&str,opts:&HashMap<String,String>)->Result<()> {
             "winner_id":plan.winner_id(),"tied_best_ids":plan.tied_best_ids(),
             "unconditioned_width_cf":plan.unconditioned_width_cf(),"candidates":rows,
             "scope":"Exact worst width over possible reported finite averages given both pinned endpoints and hard error. A worst report is hypothetical. Unequal endpoints need not have a centered worst report. This conditional design does not establish timing of endpoint evidence."})
+    } else if cmd=="plan-iv-finite-reference-portfolio" {
+        portfolio(&serde_json::from_slice(&input)?)?
     } else {
         let q:Timed=serde_json::from_slice(&input)?;
-        if q.schema!=DEADLINE || !valid_id(&q.clock.clock_id)
-            || q.candidates.iter().any(|c|!valid_id(&c.receipt_clock_id)) {
-            return Err("Expected timed-reference design query and valid clock IDs".into());
-        }
-        roster(&q.first,&q.second,q.candidates.iter().map(|c|&c.operator))?;
-        let atoms=q.candidates.iter().map(|c|c.operator.operator.core()).collect::<Vec<_>>();
-        let bank=q.candidates.iter().zip(&atoms).map(|(c,a)|DeadlineCandidate{
-            reference:pack(&c.operator,a),receipt_clock_id:&c.receipt_clock_id,
-            receipt_window_s:c.receipt_window_s,may_drop:c.may_drop,
-        }).collect::<Vec<_>>();
-        let clock=DeadlineClock {clock_id:&q.clock.clock_id,plan_at_s:q.clock.plan_at_s,deadline_s:q.clock.deadline_s,
-            prior_available_at_s:q.clock.prior_available_at_s,qualified_common_clock:q.clock.qualified_common_clock,
-            ordered_ties:q.clock.ordered_ties};
-        let qualified=q.assumptions_qualified&&q.clock.external_prior_not_future_measurement
-            &&q.clock.noninformative_delivery&&q.candidates.iter().all(|c|c.operator.independent_of_targets);
-        let plan=rank_reference_by_deadline(&q.first.core(),&q.second.core(),q.endpoint_times_s,q.same_endpoint_zero_v,
-            q.rate_v_per_s,qualified,&clock,&bank)?;
+        let plan=q.build()?;
         let rows=plan.candidates().iter().map(|c|json!({"id":c.id(),"arrival_status":c.arrival_status(),
             "on_time_width_cf":c.on_time_width_cf(),"deadline_worst_width_cf":c.worst_width_cf(),
             "no_arrival_width_cf":c.no_arrival_width_cf()})).collect::<Vec<_>>();
@@ -129,6 +166,26 @@ mod tests {
         let out=t.read("r");assert_eq!(out["winner_id"],"B");
         assert_eq!(out["candidates"][0]["worst_width_cf"],json!([false,["10"]]));
         assert_eq!(out["candidates"][1]["worst_width_cf"],json!([false,["1","10"]]));
+    }
+    #[test]
+    fn same_marginal_arrivals_can_change_which_portfolio_guarantees_gain() {
+        let timed=|id:&str,x:f64,drop:bool|json!({"operator":cand(id,&[x],0.),"receipt_clock_id":"clock",
+            "receipt_window_s":[x,3.25],"may_drop":drop});
+        let mut q=json!({"schema":PORTFOLIO,"equal_unit_budget":2,"exhaustive_exogenous_subset_stable":true,
+            "concurrent_operators_qualified":true,
+            "design":{"schema":DEADLINE,"endpoint_times_s":[0.,10.],"same_endpoint_zero_v":0.,
+                "rate_v_per_s":1.,"assumptions_qualified":true,"first":op("later",&[4.]),"second":op("end",&[10.]),
+                "candidates":[timed("A",1.,true),timed("B",3.,true),timed("C",0.5,false)],
+                "clock":{"clock_id":"clock","plan_at_s":0.25,"deadline_s":3.5,"prior_available_at_s":0.,
+                    "qualified_common_clock":true,"ordered_ties":true,"external_prior_not_future_measurement":true,"noninformative_delivery":true}},
+            "scenarios":[{"id":"A-plus-C","arrived_ids":["A","C"]},{"id":"B-plus-C","arrived_ids":["B","C"]}]});
+        let t=Temp::new();t.write("q",&q);
+        run("plan-iv-finite-reference-portfolio",&t.opts(&[("--input","q"),("--out","different")])).unwrap();
+        assert_eq!(t.read("different")["selected_ids"],json!(["A","B"]));
+        q["scenarios"]=json!([{"id":"xyz","arrived_ids":["A","B","C"]},{"id":"C-alone","arrived_ids":["C"]}]);
+        t.write("q",&q);
+        run("plan-iv-finite-reference-portfolio",&t.opts(&[("--input","q"),("--out","shared")])).unwrap();
+        assert_eq!(t.read("shared")["selected_ids"],json!(["C"]));
     }
     #[test]
     fn finite_plan_never_calls_either_unknown_delivery_a_guaranteed_gain() {
