@@ -1,0 +1,20 @@
+{
+  "schema": "clotho.iv-affine-first-crossing-query.v1",
+  "same_transfer_qualified": true,
+  "joint_hard_boxes_qualified": true,
+  "independent_calibration_qualified": true,
+  "registered_ordered_grid_qualified": true,
+  "matched_voltages_qualified": true,
+  "calibrated_gain": [[1,1],[2,1]],
+  "calibrated_offset": [[0,1],[0,1]],
+  "threshold": [3,2],
+  "calibration_ready_tick": 0,
+  "grid_ready_tick": 10,
+  "issue_tick": 20,
+  "rows": [],
+  "knots": [
+    {"id":"K0","voltage":[1,10],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]],"available_tick":12,"target_tick":21},
+    {"id":"K1","voltage":[2,10],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]],"available_tick":12,"target_tick":22},
+    {"id":"K2","voltage":[1,10],"reference":[[1,1],[1,1]],"latent":[[1,2],[1,2]],"available_tick":12,"target_tick":23}
+  ]
+}

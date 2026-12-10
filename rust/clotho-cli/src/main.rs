@@ -47,6 +47,7 @@ mod iv_point_deadline_command;
 mod iv_reference_plan_extended;
 mod iv_finite_fusion_command;
 mod iv_future_prefix_command;
+mod iv_affine_first_crossing_command;
 mod iv_adaptive_buffered_command;
 mod iv_joint_forecast_calibration_command;
 mod iv_forecast_opportunity_score_command;
@@ -857,6 +858,9 @@ fn run() -> Result<()> {
     if matches!(cmd.as_str(),"predict-iv-causal-contrast"|"score-iv-causal-contrast") {
         return iv_causal_contrast_command::run(&cmd,&opts);
     }
+    if cmd == "predict-iv-affine-first-crossing" {
+        return iv_affine_first_crossing_command::run(&opts);
+    }
     if cmd == "plan-iv-reference-aperture" {
         return iv_reference_aperture_design_command::run(&opts);
     }
@@ -1187,6 +1191,7 @@ fn run() -> Result<()> {
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
+        println!("predict-iv-affine-first-crossing --input REGISTERED_GRID.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
         println!("predict-iv-boxed-affine-fifth --query QUERY.json --out NEW.json (four signed-error points, pre-target only)");
         println!("predict-iv-sealed-affine-fifth --input QUERY.json --out NEW.json (three exact points plus one signed-error point)");
