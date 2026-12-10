@@ -118,6 +118,7 @@ pub struct InputAudit {
     id: String,
     role: InputRole,
     timing: InputTiming,
+    stamp: FrozenStamp,
 }
 
 impl InputAudit {
@@ -139,6 +140,91 @@ impl AvailabilityAudit {
     pub fn inputs(&self) -> &[InputAudit] { &self.rows }
     /// Only usable rows, in *declared* order; every HOLD yields an empty list.
     pub fn selected_indices(&self) -> &[usize] { &self.selected }
+}
+
+/// The audited and the fetched record must be the *same revision*. Timestamps
+/// compare bit-for-bit for identity (not with the time-order comparator).
+/// Stamp binding does not attest raw bytes; use a content-addressed record ID
+/// or verify the value against the acquisition log in the supplied reader.
+#[derive(Clone, Debug)]
+struct FrozenStamp {
+    clock_id: String,
+    start_bits: u64,
+    end_bits: u64,
+    availability: Option<(String, u64)>,
+}
+
+impl FrozenStamp {
+    fn from_event(r: &InputEvent<'_>) -> Self {
+        Self {
+            clock_id: r.event.clock_id.into(),
+            start_bits: r.event.start.to_bits(),
+            end_bits: r.event.end.to_bits(),
+            availability: r.available_at.map(|a| (a.clock_id.into(), a.at.to_bits())),
+        }
+    }
+
+    fn matches(&self, r: &InputEvent<'_>) -> bool {
+        self.clock_id == r.event.clock_id && self.start_bits == r.event.start.to_bits()
+            && self.end_bits == r.event.end.to_bits()
+            && match (&self.availability, r.available_at) {
+                (None, None) => true,
+                (Some((c, b)), Some(a)) => c == a.clock_id && *b == a.at.to_bits(),
+                _ => false,
+            }
+    }
+}
+
+/// A source reader returns both the payload and its independently stored
+/// provenance, not an unlabelled vector indexed by a post-hoc sort order.
+#[derive(Clone, Debug)]
+pub struct RecordedValue<'a, T> {
+    pub event: InputEvent<'a>,
+    pub value: T,
+}
+
+/// The consumer must explicitly handle historical replays. Each retained
+/// value carries its original input ID and appears in the preregistered order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectedMeasurements<T> {
+    Live(Vec<(String, T)>),
+    Retrospective(Vec<(String, T)>),
+}
+
+impl AvailabilityAudit {
+    /// Materialize an issued plan without ever requesting a withheld record's
+    /// value (and without requesting **any** values on HOLD). The callback is
+    /// keyed by ID, not position. A changed event window, visibility timestamp,
+    /// role or identity aborts the whole result; the caller must not fit a new
+    /// model from a partly loaded roster. External I/O performed by the reader
+    /// is not reversible, so it should be a side-effect-free acquisition read.
+    ///
+    /// ID must identify a single immutable measurement vintage: if a source
+    /// can silently rewrite payloads under an identical ID and stamp, check
+    /// a separately obtained digest or use content-addressed IDs. Do not
+    /// substitute *present-day* last revision for the version visible then.
+    pub fn load_selected<'a, T, F>(&self, mut by_id: F) -> Result<SelectedMeasurements<T>, String>
+    where
+        F: FnMut(&str) -> Result<RecordedValue<'a, T>, String>,
+    {
+        let live = match self.status {
+            AvailabilityStatus::LivePrefix => true,
+            AvailabilityStatus::RetrospectiveOnly => false,
+            _ => return Err("held availability audit: no measurements requested".into()),
+        };
+        let mut out = Vec::with_capacity(self.selected.len());
+        for &i in &self.selected {
+            let row = &self.rows[i];
+            let recorded = by_id(&row.id)?;
+            if row.id != recorded.event.id || row.role != recorded.event.role
+                || !row.stamp.matches(&recorded.event)
+            {
+                return Err(format!("fetched record differs from audited identity or timing: {}", row.id));
+            }
+            out.push((row.id.clone(), recorded.value));
+        }
+        Ok(if live { SelectedMeasurements::Live(out) } else { SelectedMeasurements::Retrospective(out) })
+    }
 }
 
 fn valid_name(s: &str) -> bool {
@@ -220,7 +306,7 @@ pub fn audit_availability(
         };
         if eligible { selected.push(index); }
         else if r.role == InputRole::Required { required_gap = true; }
-        rows.push(InputAudit { id: r.id.into(), role: r.role, timing });
+        rows.push(InputAudit { id: r.id.into(), role: r.role, timing, stamp: FrozenStamp::from_event(r) });
     }
     let status = if !clock_qualified {
         AvailabilityStatus::UnqualifiedClock
@@ -386,5 +472,97 @@ mod tests {
         }}}}
         assert_eq!(counts.iter().sum::<usize>(),1715);
         assert!(counts.into_iter().all(|n| n>0));
+    }
+}
+
+#[cfg(test)]
+mod materialization_tests {
+    use super::*;
+
+    fn at(t: f64) -> ClockInstant<'static> { ClockInstant { clock_id:"one-clock", at:t } }
+    fn win(t0: f64, t1: f64) -> EventWindow<'static> { EventWindow { clock_id:"one-clock",start:t0,end:t1 } }
+    fn src(id: &'static str, end: f64, available: Option<f64>, role: InputRole) -> InputEvent<'static> {
+        InputEvent { id,role,event:win(-10.,end),available_at:available.map(at) }
+    }
+    fn audit(mode: AvailabilityMode, events: &[InputEvent<'_>]) -> AvailabilityAudit {
+        audit_availability(mode, at(2.), &[TargetEvent { id:"never request held", event:win(3.,5.) }], events, true).unwrap()
+    }
+
+    #[test]
+    fn loads_selected_by_identity_only_and_keeps_historical_predictions_separate() {
+        let rows = [src("not released",-3.,Some(4.),InputRole::Optional),
+            src("second aperture",1.,Some(2.),InputRole::Required),
+            src("first aperture",-4.,Some(0.),InputRole::Optional)];
+        let values = [999,40,20];
+        for (mode, expected) in [(AvailabilityMode::Live, vec![1,2]), (AvailabilityMode::Retrospective,vec![0,1,2])] {
+            let mut calls = Vec::new();
+            let loaded = audit(mode,&rows).load_selected(|id| {
+                let i = rows.iter().position(|r|r.id==id).unwrap();
+                calls.push(i);
+                Ok(RecordedValue { event:rows[i],value:values[i] })
+            }).unwrap();
+            assert_eq!(calls,expected);
+            let expected_values:Vec<_>=expected.iter().map(|&i|(rows[i].id.to_owned(),values[i])).collect();
+            assert_eq!(loaded,match mode {
+                AvailabilityMode::Live=> SelectedMeasurements::Live(expected_values),
+                AvailabilityMode::Retrospective=> SelectedMeasurements::Retrospective(expected_values),
+            });
+        }
+    }
+
+    #[test]
+    fn held_ticket_does_not_even_open_the_source_store() {
+        let rows = [src("late required",-1.,None,InputRole::Required),src("ready",0.,Some(1.),InputRole::Optional)];
+        let plan=audit(AvailabilityMode::Live,&rows);
+        let fail=plan.load_selected::<i64,_>(|_|panic!("HOLD must not ask for values"));
+        assert!(fail.is_err());
+    }
+
+    #[test]
+    fn same_time_values_do_not_make_distinct_registrations_interchangeable() {
+        let base = src("stored v1",-0.,Some(1.),InputRole::Required);
+        let plan = audit(AvailabilityMode::Live,&[base]);
+        let mut wrong_id=base; wrong_id.id="new revision";
+        let mut wrong_role=base; wrong_role.role=InputRole::Optional;
+        let mut shifted_open=base; shifted_open.event.start=-9.;
+        let mut shifted_close=base; shifted_close.event.end=0.; // changed exact archived bits, same clock order
+        let mut wrong_event_clock=base; wrong_event_clock.event.clock_id="scope2";
+        let mut wrong_av_clock=base; wrong_av_clock.available_at.as_mut().unwrap().clock_id="scope2";
+        let mut later=base; later.available_at=Some(at(4.));
+        let mut missing=base; missing.available_at=None;
+        for changed in [wrong_id,wrong_role,shifted_open,shifted_close,wrong_event_clock,wrong_av_clock,later,missing] {
+            assert!(plan.load_selected(|_| Ok(RecordedValue {event:changed,value:17})).is_err());
+        }
+        assert_eq!(plan.load_selected(|_|Ok(RecordedValue{event:base,value:17})).unwrap(),
+            SelectedMeasurements::Live(vec![("stored v1".into(),17)]));
+    }
+
+    #[test]
+    fn changing_a_rejected_value_or_its_physical_order_cannot_change_live_inputs() {
+        let first = src("known",1.,Some(2.),InputRole::Required);
+        for (end,release) in [(-2.,None),(0.,Some(4.)),(20.,Some(30.))] {
+            let late = src("unknown",end,release,InputRole::Optional);
+            for rows in [[first,late],[late,first]] {
+                let loaded=audit(AvailabilityMode::Live,&rows).load_selected(|id|{
+                    assert_eq!(id,"known");
+                    Ok(RecordedValue{event:first,value:7})
+                }).unwrap();
+                assert_eq!(loaded,SelectedMeasurements::Live(vec![("known".into(),7)]));
+            }
+        }
+    }
+
+    #[test]
+    fn missing_a_selected_record_is_not_an_implicit_refit_on_the_remaining_rows() {
+        let a=src("a",0.,Some(0.),InputRole::Required);
+        let b=src("b",1.,Some(2.),InputRole::Optional);
+        let plan=audit(AvailabilityMode::Live,&[a,b]);
+        let mut calls=Vec::new();
+        let result=plan.load_selected(|id|{
+            calls.push(id.to_owned());
+            if id=="a" { Ok(RecordedValue{event:a,value:1}) } else { Err("record no longer stored".to_owned()) }
+        });
+        assert_eq!(calls,["a","b"]);
+        assert_eq!(result,Err("record no longer stored".into()));
     }
 }
