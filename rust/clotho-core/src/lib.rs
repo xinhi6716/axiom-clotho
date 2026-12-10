@@ -347,6 +347,7 @@ pub mod iv_curvature_aperture;
 pub mod iv_discrete_peano;
 pub mod iv_discrete_peano_bank;
 pub mod iv_two_point_curvature;
+pub mod iv_two_point_rate_curvature;
 pub mod iv_calibration_bonferroni;
 pub mod iv_calibrated_forecast;
 pub mod iv_forecast_adc_threshold;
