@@ -1,0 +1,135 @@
+{
+  "schema": "clotho.iv-attained-read-plan.v1",
+  "case_id": "synthetic-knot",
+  "chain_id": "route-a",
+  "scope_qualified": true,
+  "gain": [
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "offset": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "calibration": [],
+  "probe": {
+    "id": "p",
+    "voltage": [
+      1,
+      1
+    ],
+    "acquisition_window": [
+      3,
+      5
+    ],
+    "reference": [
+      [
+        2,
+        1
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    "latent": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "error": [
+      [
+        -1,
+        10
+      ],
+      [
+        1,
+        10
+      ]
+    ]
+  },
+  "targets": [
+    {
+      "id": "a",
+      "voltage": [
+        2,
+        1
+      ],
+      "weight": [
+        -1,
+        1
+      ],
+      "reference": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "latent": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "b",
+      "voltage": [
+        3,
+        1
+      ],
+      "weight": [
+        1,
+        1
+      ],
+      "reference": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "latent": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    }
+  ],
+  "registered_tick": 0,
+  "issue_tick": 8,
+  "target_tick": 9
+}

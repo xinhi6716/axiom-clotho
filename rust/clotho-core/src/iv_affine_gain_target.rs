@@ -388,3 +388,4 @@ pub fn predict(
 
 /// A distinct post-issue whole-curve compatibility score under the same transfer law.
 pub mod curve_score;
+pub mod attained_read;

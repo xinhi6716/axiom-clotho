@@ -7,6 +7,7 @@ mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
 mod iv_reference_gain_contrast_command;
+mod iv_attained_read_command;
 mod iv_affine_gain_target_command;
 mod iv_calibrated_summary_region_command;
 mod iv_minimax_next_read_command;
@@ -759,6 +760,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-calibrated-summary-region" {
         return iv_calibrated_summary_region_command::run(&opts);
     }
+    if cmd == "condition-iv-attained-read" {
+        return iv_attained_read_command::run(&opts);
+    }
     if cmd == "predict-iv-affine-gain-target" {
         return iv_affine_gain_target_command::run(&opts);
     }
@@ -1221,6 +1225,7 @@ fn run() -> Result<()> {
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("issue-iv-three-point-curvature-algebraic --input QUERY.json --out NEW.json");
         println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
+        println!("condition-iv-attained-read --plan PLAN.json --seal SEAL.json [--input READ.json --receipt RECEIPT.json] --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
         println!("plan-iv-minimax-read-pair --input REGISTERED_PAIRS.json --out NEW.json");
         println!("plan-iv-minimax-next-read --input PREDECLARED.json --out NEW.json (worst-case equal-cost read choice)");

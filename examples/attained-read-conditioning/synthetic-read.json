@@ -1,0 +1,15 @@
+{
+  "schema": "clotho.iv-attained-read-observation.v1",
+  "case_id": "synthetic-knot",
+  "chain_id": "route-a",
+  "id": "p",
+  "voltage": [
+    1,
+    1
+  ],
+  "acquired_tick": 4,
+  "reported": [
+    11,
+    5
+  ]
+}

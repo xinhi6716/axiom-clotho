@@ -1,0 +1,8 @@
+{
+  "schema": "clotho.iv-attained-read-receipt.v1",
+  "case_id": "synthetic-knot",
+  "plan_sha256": "70dcf0d67f81d0577c3dd41d88d95f390b0778850cb41a3003ffbec4a445ccdc",
+  "read_sha256": "f146a18044a85371ed570e66b3ffced4285c4b2f8a5b0f6c1af285aa6749b1fa",
+  "qualified": true,
+  "tick": 6
+}
