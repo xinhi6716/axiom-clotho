@@ -75,7 +75,7 @@ impl AcquisitionWindow {
     }
 
     /// Exact temporal centroid and variance of a validated operator.
-    fn moments(&self) -> (Rat, Rat) {
+    pub(crate) fn moments(&self) -> (Rat, Rat) {
         match self {
             Self::Point(t) => (r(*t), i(0)),
             Self::Boxcar { start_s, end_s } => {
