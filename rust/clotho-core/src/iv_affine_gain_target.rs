@@ -185,13 +185,14 @@ impl Calibration<'_> {
     pub(crate) fn gain_band(&self) -> I {
         self.gain.clone()
     }
-    /// Evaluate the exact piecewise-linear lower envelope at a feasible gain.
-    pub(crate) fn lower_offset_at(&self, g: &Rat) -> Rat {
-        match self.lower.binary_search_by(|(x, _)| x.cmp(g)) {
-            Ok(i) => self.lower[i].1.clone(),
+    /// Evaluate the exact piecewise-linear offset envelope at a feasible gain.
+    pub(crate) fn offset_at(&self, g: &Rat, lower: bool) -> Rat {
+        let arc = if lower { &self.lower } else { &self.upper };
+        match arc.binary_search_by(|(x, _)| x.cmp(g)) {
+            Ok(i) => arc[i].1.clone(),
             Err(i) => {
-                let (g0, b0) = &self.lower[i - 1];
-                let (g1, b1) = &self.lower[i];
+                let (g0, b0) = &arc[i - 1];
+                let (g1, b1) = &arc[i];
                 b0.add(&b1.sub(b0).mul(&g.sub(g0)).div(&g1.sub(g0)))
             }
         }

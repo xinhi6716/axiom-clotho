@@ -108,3 +108,92 @@ pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
         &serde_json::to_vec(&out)?,
     )
 }
+
+// The base command parses its unchanged original schema. This uses the
+// same wire fields with an additional strictly registered target ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetQuery {
+    schema: String,
+    qualified: bool,
+    calibrated_gain: Band,
+    calibrated_offset: Band,
+    clock: [i64; 3],
+    slope: Band,
+    rows: Vec<Past>,
+    knots: Vec<Knot>,
+    target_id: String,
+}
+pub(super) fn run_target(opts: &HashMap<String, String>) -> Result<()> {
+    use clotho_core::iv_secant_branch::target::{predict, Outcome};
+    if opts.keys().any(|k| k != "--input" && k != "--out") {
+        return Err("unknown secant target option".into());
+    }
+    let q: TargetQuery =
+        serde_json::from_slice(&read_frozen(Path::new(required(opts, "--input")?))?)?;
+    if q.schema != "clotho.iv-secant-target-query.v1" {
+        return Err("unsupported secant target schema".into());
+    }
+    let schema = "clotho.iv-secant-target-result.v1";
+    let empty = |status: &str, reason: &str| json!({"schema":schema,"status":status,"reason":reason,"target_cf":null,"unconstrained_target_cf":null,"witnesses":null});
+    let z = if !q.qualified {
+        empty("hold", "unqualified")
+    } else {
+        let [calibration_ready_tick, issue_tick, target_tick] = q.clock;
+        let clock = Clock {
+            calibration_ready_tick,
+            issue_tick,
+            target_tick,
+        };
+        let rows = q
+            .rows
+            .into_iter()
+            .map(|r| Row {
+                id: r.id,
+                voltage: r.voltage,
+                acquired_tick: r.acquired_tick,
+                received_tick: r.received_tick,
+                device: r.device,
+                reference: r.reference,
+                latent: r.latent,
+            })
+            .collect::<Vec<_>>();
+        let knots = q
+            .knots
+            .into_iter()
+            .map(|k| Target {
+                id: k.id,
+                voltage: k.voltage,
+                available_tick: k.available_tick,
+                reference: k.reference,
+                latent: k.latent,
+            })
+            .collect::<Vec<_>>();
+        match predict(
+            q.calibrated_gain,
+            q.calibrated_offset,
+            q.slope,
+            &clock,
+            &rows,
+            &knots,
+            &q.target_id,
+        )? {
+            Outcome::Hold => empty("hold", "ineligible_timing"),
+            Outcome::IncompatibleCalibration => {
+                empty("incompatible_calibration", "no_common_calibration")
+            }
+            Outcome::IncompatibleSlope => empty("incompatible_slope", "no_joint_secant_selection"),
+            Outcome::Predicted {
+                target_cf,
+                unconstrained_target_cf,
+                witnesses,
+            } => {
+                json!({"schema":schema,"status":"predicted","reason":null,"target_id":q.target_id,"target_cf":target_cf,"unconstrained_target_cf":unconstrained_target_cf,"witnesses":[witness(&witnesses[0]),witness(&witnesses[1])]})
+            }
+        }
+    };
+    create_file(
+        Path::new(required(opts, "--out")?),
+        &serde_json::to_vec(&z)?,
+    )
+}

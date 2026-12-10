@@ -1,7 +1,10 @@
 //! One common calibration and a closed signed secant-slope budget at attained knots.
+pub mod target;
+
 use crate::{
     iv_affine_gain_target::{
-        band, enc, fit, gain_support, q, valid_id, Band, Clock, Line, Row, RowWitness, Target,
+        band, enc, fit, gain_support, q, valid_id, Band, Calibration, Clock, Line, Row, RowWitness,
+        Target,
     },
     iv_forest_rational::Rat,
     iv_short_clock_moments::Exact,
@@ -25,17 +28,31 @@ pub enum Outcome {
     },
 }
 
+struct Feasible<'a> {
+    calibration: Calibration<'a>,
+    slope: [Rat; 2],
+    gain: [Rat; 2],
+    voltages: Vec<Rat>,
+    lines: Vec<[Line; 2]>,
+}
+enum State<'a> {
+    Hold,
+    IncompatibleCalibration,
+    IncompatibleSlope,
+    Feasible(Box<Feasible<'a>>),
+}
+
 /// Each earlier conditional interval can reach the later one iff the lower
 /// and upper bounds shifted by the signed budget intersect. Checking *all*
 /// pairs is equivalent to forward interval propagation, for each fixed gain.
-pub fn predict(
+fn prepare<'a>(
     gain: Band,
     offset: Band,
     slope: Band,
     clock: &Clock,
-    rows: &[Row],
-    knots: &[Target],
-) -> Result<Outcome, &'static str> {
+    rows: &'a [Row],
+    knots: &'a [Target],
+) -> Result<State<'a>, &'static str> {
     if rows.len() > 24 || !(2..=24).contains(&knots.len()) {
         return Err("requires 2–24 knots and at most 24 calibration rows");
     }
@@ -48,7 +65,7 @@ pub fn predict(
         })
         || knots.iter().any(|k| k.available_tick >= clock.issue_tick)
     {
-        return Ok(Outcome::Hold);
+        return Ok(State::Hold);
     }
     let mut ids = BTreeSet::new();
     let mut voltages = Vec::new();
@@ -73,7 +90,7 @@ pub fn predict(
     let offset = band(offset)?;
     let calibration = match fit(gain, offset, rows, ids, voltages.iter().cloned().collect())? {
         Some(x) => x,
-        None => return Ok(Outcome::IncompatibleCalibration),
+        None => return Ok(State::IncompatibleCalibration),
     };
     let mut g = calibration.gain_band();
     for j in 1..knots.len() {
@@ -88,15 +105,37 @@ pub fn predict(
                     gain_support(s, slice::from_ref(&lines[j][0]), slice::from_ref(&reach_hi))
                 }) {
                 Some(g) => g,
-                None => return Ok(Outcome::IncompatibleSlope),
+                None => return Ok(State::IncompatibleSlope),
             };
         }
     }
-    let witness = |g: &Rat| {
-        let b = calibration.lower_offset_at(g);
-        let mut bands: Vec<[Rat; 2]> = Vec::with_capacity(knots.len());
+    Ok(State::Feasible(Box::new(Feasible {
+        calibration,
+        slope,
+        gain: g,
+        voltages,
+        lines,
+    })))
+}
+
+impl Feasible<'_> {
+    fn witness(&self, g: &Rat, b: &Rat, anchor: Option<(usize, &Rat)>) -> Witness {
+        let Self {
+            calibration,
+            slope,
+            voltages,
+            lines,
+            ..
+        } = self;
+        let mut bands: Vec<[Rat; 2]> = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
-            let mut here = [line[0].at(g).add(&b), line[1].at(g).add(&b)];
+            let mut here = [line[0].at(g).add(b), line[1].at(g).add(b)];
+            if let Some((k, x)) = anchor {
+                if i == k {
+                    debug_assert!(here[0] <= *x && *x <= here[1]);
+                    here = [x.clone(), x.clone()];
+                }
+            }
             if i > 0 {
                 let h = voltages[i].sub(&voltages[i - 1]);
                 here[0] = here[0].clone().max(bands[i - 1][0].add(&slope[0].mul(&h)));
@@ -116,13 +155,34 @@ pub fn predict(
         xs.reverse();
         Witness {
             gain_cf: cf(g),
-            offset_cf: cf(&b),
+            offset_cf: cf(b),
             device_cf: xs.iter().map(cf).collect(),
-            calibration_rows: calibration.rows_at(g, &b),
+            calibration_rows: calibration.rows_at(g, b),
         }
-    };
-    Ok(Outcome::Feasible {
-        gain_cf: enc(&g),
-        witnesses: Box::new([witness(&g[0]), witness(&g[1])]),
+    }
+}
+
+pub fn predict(
+    gain: Band,
+    offset: Band,
+    slope: Band,
+    clock: &Clock,
+    rows: &[Row],
+    knots: &[Target],
+) -> Result<Outcome, &'static str> {
+    Ok(match prepare(gain, offset, slope, clock, rows, knots)? {
+        State::Hold => Outcome::Hold,
+        State::IncompatibleCalibration => Outcome::IncompatibleCalibration,
+        State::IncompatibleSlope => Outcome::IncompatibleSlope,
+        State::Feasible(s) => {
+            let [lo, hi] = &s.gain;
+            Outcome::Feasible {
+                gain_cf: enc(&s.gain),
+                witnesses: Box::new([
+                    s.witness(lo, &s.calibration.offset_at(lo, true), None),
+                    s.witness(hi, &s.calibration.offset_at(hi, true), None),
+                ]),
+            }
+        }
     })
 }

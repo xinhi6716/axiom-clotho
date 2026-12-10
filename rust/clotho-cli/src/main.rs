@@ -1192,6 +1192,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-common-error-pair" {
         return iv_common_error_pair_command::run(&opts);
     }
+    if cmd == "predict-iv-secants-target" {
+        return iv_secant_branch_command::run_target(&opts);
+    }
     if cmd == "predict-iv-secants" {
         return iv_secant_branch_command::run(&opts);
     }
@@ -1205,6 +1208,7 @@ fn run() -> Result<()> {
         print!("{HELP}");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
+        println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");
         println!("predict-iv-common-error-pair --input ATTAINED_PAIR.json --out NEW.json");
         println!("predict-iv-read-ratio --input REGISTERED_KNOT_PAIR.json --out NEW.json");
         println!("issue-iv-two-point-rate-linked-residual --input QUERY.json --out NEW.json (shared affine calibration plus signed point residuals)");
