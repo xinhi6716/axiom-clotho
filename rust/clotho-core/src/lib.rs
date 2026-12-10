@@ -297,6 +297,7 @@ pub mod iv_multi_reference_fifth;
 pub mod iv_reference_pair_plan;
 pub mod iv_sparse_decaying_pole;
 pub mod iv_banded_two_mode_reference;
+pub mod iv_common_decay_contrast;
 pub mod iv_fifth_c2;
 
 pub mod iv_square_affine_terminal_envelope;
