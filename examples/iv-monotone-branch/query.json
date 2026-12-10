@@ -1,0 +1,24 @@
+{
+  "schema": "clotho.iv-monotone-branch-query.v1",
+  "same_transfer_qualified": true,
+  "joint_hard_boxes_qualified": true,
+  "independent_calibration_qualified": true,
+  "target_bounds_prespecified": true,
+  "matched_voltages_qualified": true,
+  "single_branch_nondecreasing_prespecified": true,
+  "calibrated_gain": [[1, 1], [3, 1]],
+  "calibrated_offset": [[-2, 1], [0, 1]],
+  "calibration_ready_tick": 2,
+  "issue_tick": 16,
+  "target_tick": 20,
+  "rows": [
+    {"id":"prior0","voltage":[-4,1],"acquired_tick":5,"received_tick":9,"device":[[1,1],[1,1]],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]]},
+    {"id":"prior1","voltage":[-3,1],"acquired_tick":6,"received_tick":10,"device":[[1,1],[1,1]],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]]},
+    {"id":"prior2","voltage":[-2,1],"acquired_tick":7,"received_tick":11,"device":[[1,1],[1,1]],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]]}
+  ],
+  "knots": [
+    {"id":"future0","voltage":[0,1],"available_tick":12,"reference":[[1,1],[1,1]],"latent":[[-1,1],[-1,1]]},
+    {"id":"future1","voltage":[1,1],"available_tick":12,"reference":[[0,1],[0,1]],"latent":[[-4,1],[4,1]]},
+    {"id":"future2","voltage":[2,1],"available_tick":12,"reference":[[-1,1],[-1,1]],"latent":[[2,1],[2,1]]}
+  ]
+}

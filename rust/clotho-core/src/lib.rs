@@ -12,6 +12,7 @@ pub mod knn;
 pub mod numeric_bytes;
 pub mod regression;
 
+pub mod iv_monotone_branch;
 pub mod classification_metrics;
 pub mod preprocessing;
 
