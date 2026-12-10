@@ -492,3 +492,6 @@ mod tests {
 
 #[path = "iv_short_seventh_joint.rs"]
 pub mod seventh_joint;
+
+#[path = "iv_short_mixture_aperture.rs"]
+pub mod mixture_aperture;
