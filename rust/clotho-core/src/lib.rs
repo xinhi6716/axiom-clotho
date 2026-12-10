@@ -312,3 +312,4 @@ pub mod iv_read_order_finite_aperture;
 pub mod iv_multiplicity_held_raw_joint;
 pub mod iv_short_bipolar_bank;
 pub mod iv_forced_extremum_drift;
+pub mod iv_short_clock_moments;
