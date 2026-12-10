@@ -33,7 +33,7 @@ impl Spec {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Episode {
+pub(super) struct Episode {
     owner: String,
     episode: String,
     base_rate: f64,
@@ -41,6 +41,19 @@ struct Episode {
     right_band: [f64; 2],
     observed_right: f64,
 }
+impl Episode {
+    pub(super) fn core(self) -> JointCalibrationEpisode {
+        JointCalibrationEpisode {
+            owner: self.owner,
+            episode: self.episode,
+            base_rate: self.base_rate,
+            required_rate: self.required_rate,
+            right_band: self.right_band,
+            observed_right: self.observed_right,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fit {
@@ -122,18 +135,7 @@ pub(super) fn fit_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
     if q.schema != FIT_QUERY {
         return Err("Wrong joint calibration query schema".into());
     }
-    let episodes = q
-        .episodes
-        .into_iter()
-        .map(|o| JointCalibrationEpisode {
-            owner: o.owner,
-            episode: o.episode,
-            base_rate: o.base_rate,
-            required_rate: o.required_rate,
-            right_band: o.right_band,
-            observed_right: o.observed_right,
-        })
-        .collect::<Vec<_>>();
+    let episodes = q.episodes.into_iter().map(Episode::core).collect::<Vec<_>>();
     let cal = calibrate_joint_forecast(
         &q.spec.core(),
         &q.design_owners,
