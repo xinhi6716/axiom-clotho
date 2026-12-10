@@ -148,22 +148,17 @@ impl Design {
     }
 }
 
-/// All times, rates, offsets and hard bounds are exact binary64 inputs.
-/// Duplicate times merge within and across acquired operators. Up to 64
-/// atoms per read and 64 positive time intervals on the combined grid.
-/// A missing independent measurement or rate is HOLD, never a zero value.
-/// Distinct acquisitions may legitimately have identical attained operators.
-pub fn condition_aperture_drift(
+// Normalize the three finite operators once. Both retrospective conditioning
+// and prospective read design use this same exact raw-knot geometry.
+fn reference_design(
     first:&[ApertureTimeAtom], second:&[ApertureTimeAtom], reference:&[ApertureTimeAtom],
     endpoint_times_s:[f64;2], same_endpoint_zero_v:f64, rate_v_per_s:Option<f64>,
-    reference_mean_v:Option<[f64;2]>, independently_qualified:bool,
-)->Result<ReferenceContrast,String> {
+)->Result<Option<Design>,String> {
     let [start,end]=endpoint_times_s;
     if !start.is_finite() || !end.is_finite() || start>=end || !same_endpoint_zero_v.is_finite()
         || rate_v_per_s.map_or(false,|r|!r.is_finite()||r<0.)
-        || reference_mean_v.map_or(false,|[l,h]|!l.is_finite()||!h.is_finite()||l>h)
         || [first,second,reference].iter().any(|v|v.is_empty()||v.len()>64) {
-        return Err("expected finite positive time span, common finite endpoint, nonnegative optional rate, ordered reference band and 1..64 attained atoms per read".into());
+        return Err("expected finite positive time span, common finite endpoint, nonnegative optional rate and 1..64 attained atoms per read".into());
     }
     let f=Rat::from_f64;
     let mut mass=BTreeMap::from([(f(start),[zero(),zero()]),(f(end),[zero(),zero()])]);
@@ -180,10 +175,7 @@ pub fn condition_aperture_drift(
     }
     if mass.len()>65 {return Err("combined aperture grid exceeds 64 positive time intervals".into());}
     let center=f(same_endpoint_zero_v);
-    let empty=|status,reference_support|ReferenceContrast{status,reference_support,endpoints:None,times:Vec::new(),center:center.clone()};
-    if !independently_qualified {return Ok(empty("unqualified_reference_aperture",None));}
-    let Some(rate)=rate_v_per_s else {return Ok(empty("missing_drift_rate",None));};
-    let Some(band)=reference_mean_v else {return Ok(empty("missing_reference_band",None));};
+    let Some(rate)=rate_v_per_s else {return Ok(None);};
     let rate=f(rate);
     let (times,weights):(Vec<_>,Vec<_>)=mass.into_iter().unzip();
     let size=times.len()-1;
@@ -194,6 +186,29 @@ pub fn condition_aperture_drift(
         design.a[i]=tail[0].clone();design.b[i]=tail[1].clone();
         design.capacity[i]=rate.mul(&design.times[i+1].sub(&design.times[i]));
     }
+    Ok(Some(design))
+}
+
+/// All times, rates, offsets and hard bounds are exact binary64 inputs.
+/// Duplicate times merge within and across acquired operators. Up to 64
+/// atoms per read and 64 positive time intervals on the combined grid.
+/// A missing independent measurement or rate is HOLD, never a zero value.
+/// Distinct acquisitions may legitimately have identical attained operators.
+pub fn condition_aperture_drift(
+    first:&[ApertureTimeAtom], second:&[ApertureTimeAtom], reference:&[ApertureTimeAtom],
+    endpoint_times_s:[f64;2], same_endpoint_zero_v:f64, rate_v_per_s:Option<f64>,
+    reference_mean_v:Option<[f64;2]>, independently_qualified:bool,
+)->Result<ReferenceContrast,String> {
+    if reference_mean_v.map_or(false,|[l,h]|!l.is_finite()||!h.is_finite()||l>h) {
+        return Err("finite ordered absolute reference band required".into());
+    }
+    let design=reference_design(first,second,reference,endpoint_times_s,same_endpoint_zero_v,rate_v_per_s)?;
+    let f=Rat::from_f64;
+    let center=f(same_endpoint_zero_v);
+    let empty=|status,reference_support|ReferenceContrast{status,reference_support,endpoints:None,times:Vec::new(),center:center.clone()};
+    if !independently_qualified {return Ok(empty("unqualified_reference_aperture",None));}
+    let Some(design)=design else {return Ok(empty("missing_drift_rate",None));};
+    let Some(band)=reference_mean_v else {return Ok(empty("missing_reference_band",None));};
     let negative_b:Vec<_>=design.b.iter().map(|x|zero().sub(x)).collect();
     let raw=[design.pick(&negative_b,&design.a).reference,design.pick(&design.b,&design.a).reference];
     let allowed=[raw[0].clone().max(f(band[0])),raw[1].clone().min(f(band[1]))];
@@ -324,3 +339,6 @@ mod tests {
         assert!(feasible>50 && rejected>10 && asymmetric>20);
     }
 }
+
+#[path = "iv_reference_aperture_profile.rs"]
+pub mod profile;
