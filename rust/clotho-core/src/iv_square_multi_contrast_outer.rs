@@ -284,3 +284,6 @@ mod tests {
         assert!(h.held_voltage_outer().is_none());assert!(h.consistent_k_outer([1.;2]).unwrap().is_none());
     }
 }
+
+#[path = "iv_square_joint_prefix_outer.rs"]
+pub mod joint_prefix;
