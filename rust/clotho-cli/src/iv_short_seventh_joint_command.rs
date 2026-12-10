@@ -29,7 +29,7 @@ pub(super) struct Query {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Model {
+pub(super) struct Model {
     quadratic_time: bool,
     time_current_interaction: bool,
     common_route_qualified: bool,
@@ -73,7 +73,7 @@ struct CurrentAtom {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawPair {
+pub(super) struct RawPair {
     registration: Size,
     single_terminal_v: [f64;2],
     array_terminal_v: [f64;2],
@@ -87,7 +87,8 @@ struct Reference {
 }
 
 impl Size {
-    fn to_core(&self) -> SizeLaw {
+    pub(super) fn id(&self) -> &str { &self.id }
+    pub(super) fn to_core(&self) -> SizeLaw {
         SizeLaw { id:self.id.clone(), side:self.side, copies:self.copies,
             atoms:self.atoms.iter().map(|a| CellAtom{current_a:a.current_a, weight:a.weight}).collect(),
             qualified:self.qualified }
@@ -101,7 +102,8 @@ impl Size {
 }
 
 impl Window {
-    fn to_core(&self) -> ClockWindow {
+    pub(super) fn id(&self) -> &str { &self.id }
+    pub(super) fn to_core(&self) -> ClockWindow {
         ClockWindow { id:self.id.clone(), voltage_halfwidth_v:self.voltage_halfwidth_v,
             atoms:self.atoms.iter().map(|a|
                 ClockAtom{time:a.time,current_a:a.current_a,weight:a.weight}).collect() }
@@ -114,26 +116,39 @@ impl Window {
     }
 }
 
+impl Model {
+    pub(super) fn to_core(&self) -> ClockModel {
+        ClockModel {
+            quadratic_time:self.quadratic_time,
+            time_current_interaction:self.time_current_interaction,
+            common_route_qualified:self.common_route_qualified,
+            measured_apertures_qualified:self.measured_apertures_qualified,
+            nuisance_law_qualified:self.nuisance_law_qualified,
+            metal_nonlinearity_corrected:self.metal_nonlinearity_corrected,
+        }
+    }
+}
+
+impl RawPair {
+    pub(super) fn id(&self) -> &str { self.registration.id() }
+    pub(super) fn to_core(&self) -> SeventhRawPair {
+        SeventhRawPair {
+            registration:self.registration.to_core(),
+            single_terminal_v:self.single_terminal_v,array_terminal_v:self.array_terminal_v,
+        }
+    }
+}
+
 impl Query {
     pub(super) fn build(&self) -> Result<(Vec<u8>,SeventhForecast)> {
         self.plane.check()?;
         if self.schema!=QUERY || !valid_id(&self.case_id) {
             return Err("Expected withheld-SHORT joint query schema and valid case ID".into());
         }
-        let a=&self.training_pair;
-        let train=SeventhRawPair{registration:a.registration.to_core(),
-            single_terminal_v:a.single_terminal_v,array_terminal_v:a.array_terminal_v};
+        let train=self.training_pair.to_core();
         let train_refs:Vec<_>=self.references.iter().map(|r| ShortBand{
             window:r.window.to_core(),voltage_v:r.voltage_v}).collect();
-        let m=&self.model;
-        let model=ClockModel{
-            quadratic_time:m.quadratic_time,
-            time_current_interaction:m.time_current_interaction,
-            common_route_qualified:m.common_route_qualified,
-            measured_apertures_qualified:m.measured_apertures_qualified,
-            nuisance_law_qualified:m.nuisance_law_qualified,
-            metal_nonlinearity_corrected:m.metal_nonlinearity_corrected,
-        };
+        let model=self.model.to_core();
         let p=issue_seventh_joint(&train,&train_refs,&self.held_size.to_core(),
             &self.held_short.to_core(),model)?;
         let out=json!({
