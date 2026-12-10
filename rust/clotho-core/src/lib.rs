@@ -376,3 +376,4 @@ pub mod iv_two_point_report_plane;
 pub mod iv_three_point_curvature_algebraic;
 
 pub mod iv_reference_gain_contrast;
+pub mod iv_multivoltage_shared_gain;

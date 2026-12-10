@@ -7,6 +7,7 @@ mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
 mod iv_reference_gain_contrast_command;
+mod iv_multivoltage_shared_gain_command;
 mod fet_command;
 mod iv_five_point_hankel_command;
 mod group_max_command;
@@ -715,6 +716,9 @@ fn run() -> Result<()> {
     if matches!(cmd.as_str(), "issue-iv-three-point-curvature-algebraic" | "score-iv-three-point-curvature-algebraic") {
         return iv_three_point_curvature_algebraic_command::run(&cmd, &opts);
     }
+    if cmd == "audit-iv-multivoltage-shared-gain" {
+        return iv_multivoltage_shared_gain_command::run(&opts);
+    }
     if cmd == "audit-iv-reference-gain-contrast" {
         return iv_reference_gain_contrast_command::run(&opts);
     }
@@ -1119,6 +1123,7 @@ fn run() -> Result<()> {
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("issue-iv-three-point-curvature-algebraic --input QUERY.json --out NEW.json");
         println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
+        println!("audit-iv-multivoltage-shared-gain --input QUALIFIED_ROWS.json --out NEW.json");
         println!("audit-iv-reference-gain-contrast --input MEASURED_BANDS.json --out NEW.json");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
