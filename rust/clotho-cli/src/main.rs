@@ -143,6 +143,7 @@ mod iv_reciprocal_extended_command;
 mod iv_reciprocal_extended_score;
 mod iv_reciprocal_idle_command;
 mod iv_sealed_affine_fifth_command;
+mod iv_boxed_affine_fifth_command;
 mod iv_equal_step_one_pole_command;
 mod iv_shared_lead_algebraic_command;
 mod iv_shared_lead_algebraic_score;
@@ -1006,6 +1007,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-equal-step-one-pole" {
         return iv_equal_step_one_pole_command::run(&opts);
     }
+    if cmd == "predict-iv-boxed-affine-fifth" {
+        return iv_boxed_affine_fifth_command::run(&opts);
+    }
     if cmd == "predict-iv-sealed-affine-fifth" || cmd == "score-iv-sealed-affine-fifth" {
         return iv_sealed_affine_fifth_command::run(&opts, cmd == "score-iv-sealed-affine-fifth");
     }
@@ -1154,6 +1158,7 @@ fn run() -> Result<()> {
         println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
+        println!("predict-iv-boxed-affine-fifth --query QUERY.json --out NEW.json (four signed-error points, pre-target only)");
         println!("predict-iv-sealed-affine-fifth --input QUERY.json --out NEW.json (three exact points plus one signed-error point)");
         println!("score-iv-sealed-affine-fifth --prediction ISSUED.json --seal EXTERNAL.json --input HELD.json --out NEW.json");
         println!("audit-iv-equal-step-one-pole --input FOUR_POINTS.json --out NEW.json (exact retrospective one-pole feasible rates)");
