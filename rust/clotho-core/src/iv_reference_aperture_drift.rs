@@ -35,6 +35,8 @@ struct Design {
     a: Vec<Rat>,
     b: Vec<Rat>,
     center: Rat,
+    // Required ending minus starting offset. The legacy equal-pin API uses zero.
+    end_change: Rat,
 }
 
 /// Conditional extrema and two full piecewise-linear, jointly attaining paths.
@@ -83,11 +85,13 @@ impl Design {
         Path{contrast:dot(&self.a,&d),reference:self.center.add(&dot(&self.b,&d)),increments:d}
     }
 
-    // Lexicographic optimum of (key,secondary) over this capped equal-endpoint flow.
+    // Translate d_i to fills d_i + cap_i. Their exact total is
+    // sum(cap_i) + (last_zero - first_zero), even for unequal endpoints.
+    // Callers must first establish abs(end_change) <= sum(cap_i).
     fn pick(&self,key:&[Rat],secondary:&[Rat])->Path {
         let mut order:Vec<_>=(0..self.capacity.len()).collect();
         order.sort_by(|&i,&j|key[j].cmp(&key[i]).then(secondary[j].cmp(&secondary[i])).then(i.cmp(&j)));
-        let mut left=self.capacity.iter().fold(zero(),|x,y|x.add(y));
+        let mut left=self.capacity.iter().fold(self.end_change.clone(),|x,y|x.add(y));
         let mut d=vec![zero();order.len()];
         for i in order {
             let cap=&self.capacity[i];
@@ -179,7 +183,7 @@ fn reference_design(
     let rate=f(rate);
     let (times,weights):(Vec<_>,Vec<_>)=mass.into_iter().unzip();
     let size=times.len()-1;
-    let mut design=Design{times,a:vec![zero();size],b:vec![zero();size],capacity:vec![zero();size],center:center.clone()};
+    let mut design=Design{times,a:vec![zero();size],b:vec![zero();size],capacity:vec![zero();size],center:center.clone(),end_change:zero()};
     let mut tail=[zero(),zero()];
     for i in (0..size).rev() {
         tail=[tail[0].add(&weights[i+1][0]),tail[1].add(&weights[i+1][1])];

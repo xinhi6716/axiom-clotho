@@ -185,13 +185,35 @@ pub fn reference_read_profile(
     endpoint_times_s: [f64; 2], same_endpoint_zero_v: f64, rate_v_per_s: Option<f64>,
     symmetric_read_error_v: Option<f64>, independently_qualified: bool,
 ) -> Result<ReferenceReadProfile, String> {
+    pinned_reference_read_profile(first, second, reference, endpoint_times_s, [same_endpoint_zero_v; 2],
+                                  rate_v_per_s, symmetric_read_error_v, independently_qualified)
+}
+
+/// Prospectively project an attained finite reference operator when two
+/// **independently fixed**, potentially unequal, boundary values are known.
+/// The endpoint change consumes part of the signed increment budget; it is
+/// not a linear trend to subtract from otherwise independently saturated
+/// residual increments. A change larger than L times the span has no path.
+/// Neither these pins nor the completed reference are implicitly known at the
+/// earlier target or issue time. No target or reported reference value enters.
+pub fn pinned_reference_read_profile(
+    first: &[ApertureTimeAtom], second: &[ApertureTimeAtom], reference: &[ApertureTimeAtom],
+    endpoint_times_s: [f64; 2], endpoint_zero_v: [f64; 2], rate_v_per_s: Option<f64>,
+    symmetric_read_error_v: Option<f64>, independently_qualified: bool,
+) -> Result<ReferenceReadProfile, String> {
+    if !endpoint_zero_v[1].is_finite() { return Err("finite ending offset required".into()); }
     if symmetric_read_error_v.map_or(false, |e| !e.is_finite() || e < 0.) {
         return Err("finite nonnegative symmetric read error required".into());
     }
-    let d = reference_design(first, second, reference, endpoint_times_s, same_endpoint_zero_v, rate_v_per_s)?;
+    let d = reference_design(first, second, reference, endpoint_times_s, endpoint_zero_v[0], rate_v_per_s)?;
     let hold = |status| ReferenceReadProfile { status, body: None };
     if !independently_qualified { return Ok(hold("unqualified_reference_aperture")); }
-    let Some(design) = d else { return Ok(hold("missing_drift_rate")); };
+    let Some(mut design) = d else { return Ok(hold("missing_drift_rate")); };
+    design.end_change = Rat::from_f64(endpoint_zero_v[1]).sub(&design.center);
+    let capacity = design.capacity.iter().fold(zero(), |s,c| s.add(c));
+    if design.end_change < zero().sub(&capacity) || design.end_change > capacity {
+        return Ok(hold("incompatible_endpoint_offsets"));
+    }
     let Some(error) = symmetric_read_error_v else { return Ok(hold("missing_reference_error")); };
     let e = Rat::from_f64(error);
     let hulls = [reported_chain(raw_chain(&design, false)?, &e, false),
@@ -353,5 +375,86 @@ impl ReferenceReadProfile {
             let out=self.section_exact(&v.report).records.unwrap();
             out[1][0].sub(&out[0][0])
         }).max().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod pinned_tests {
+    use super::*;
+    fn at(t:f64)->Vec<ApertureTimeAtom> { vec![ApertureTimeAtom{time_s:t,weight:1}] }
+    fn rat(x:i64)->Rat { Rat::from_i64(x) }
+    fn pin(ends:[f64;2],rate:Option<f64>,error:Option<f64>,ok:bool)->Result<ReferenceReadProfile,String>{
+        pinned_reference_read_profile(&at(1.),&at(0.),&at(2.),[0.,3.],ends,rate,error,ok)
+    }
+
+    #[test]
+    fn nonzero_endpoint_flow_rebuilds_both_raw_traces_and_triangle_sections() {
+        // Project the original three extremal paths (-1,+1,+1), (+1,-1,+1),
+        // (+1,+1,-1). In (reference z2, target z1) their vertices are
+        // (0,-1),(0,+1),(2,+1); the lower boundary is z1=z2-1.
+        let p=pin([0.,1.],Some(1.),Some(0.),true).unwrap();
+        assert_eq!(p.report_support_cf(),Some([cf(&rat(0)),cf(&rat(2))]));
+        for k in 0..=16 {
+            let x=Rat::from_i64(k).div(&rat(8));
+            let section=p.section_exact(&x);
+            assert_eq!(section.bounds_cf(),Some([cf(&x.sub(&rat(1))),cf(&rat(1))]));
+            for (i,path) in section.paths.as_ref().unwrap().iter().enumerate() {
+                assert_eq!(path.len(),4);
+                assert_eq!(path[0][1],rat(0)); assert_eq!(path[3][1],rat(1));
+                assert_eq!(path[2][1],x);
+                assert_eq!(path[1][1],section.records.as_ref().unwrap()[i][0]);
+                for w in path.windows(2) {
+                    let dy=w[1][1].sub(&w[0][1]);
+                    assert!(dy>=rat(-1) && dy<=rat(1));
+                }
+            }
+        }
+        let changed=pin([1.,0.],Some(1.),Some(0.),true).unwrap();
+        for k in 0..=8 {
+            let x=Rat::from_i64(k).div(&rat(4));
+            let p0=p.section_exact(&x);let p1=changed.section_exact(&rat(1).sub(&x));
+            let r=p0.records.as_ref().unwrap();
+            assert_eq!(p1.bounds_cf(),Some([cf(&zero().sub(&r[1][0])),cf(&zero().sub(&r[0][0]))]));
+        }
+    }
+
+    #[test]
+    fn saturated_offset_has_one_actual_trace_even_when_reports_vary() {
+        let p=pin([1.,4.],Some(1.),Some(0.5),true).unwrap();
+        assert_eq!(p.report_support_cf(),Some([cf(&Rat::from_f64(2.5)),cf(&Rat::from_f64(3.5))]));
+        for x in [2.5,3.,3.5] {
+            let s=p.section(x).unwrap(); assert_eq!(s.bounds_cf(),Some([cf(&rat(1)),cf(&rat(1))]));
+            assert_eq!(s.paths.as_ref().unwrap()[0],s.paths.as_ref().unwrap()[1]);
+        }
+        let above=f64::from_bits(4f64.to_bits()+1);
+        let no=pin([1.,above],Some(1.),Some(0.),true).unwrap();
+        assert_eq!(no.status(),"incompatible_endpoint_offsets"); assert!(no.frontiers_cf().is_none());
+        assert_eq!(pin([1.,4.],None,Some(0.),true).unwrap().status(),"missing_drift_rate");
+        assert_eq!(pin([1.,4.],Some(0.),None,false).unwrap().status(),"unqualified_reference_aperture");
+        assert!(pin([0.,f64::NAN],Some(1.),None,false).is_err());
+    }
+
+    #[test]
+    fn normalization_and_target_sign_survive_unequal_pins() {
+        // Signed contrast of two genuine discrete averages, including duplicate
+        // knot masses. Multiplying all masses by a constant leaves the law.
+        let v=|t,w|ApertureTimeAtom{time_s:t,weight:w};
+        let b=vec![v(0.,1),v(3.,2)];
+        let a=vec![v(1.,2),v(2.,1)];
+        let r=vec![v(0.5,1),v(2.,3)];
+        let rr=vec![v(2.,3),v(0.5,2),v(2.,3)];
+        let issue=|u:&[ApertureTimeAtom],v:&[ApertureTimeAtom],w:&[ApertureTimeAtom]| {
+            pinned_reference_read_profile(u,v,w,[0.,3.],[-1.,0.5],Some(0.75),Some(0.125),true).unwrap()
+        };
+        let p=issue(&a,&b,&r); let p2=issue(&a,&b,&rr); let neg=issue(&b,&a,&r);
+        assert_eq!(p.frontiers_cf(),p2.frontiers_cf());
+        for i in -16..=16 {
+            let q=Rat::from_i64(i).div(&rat(16));
+            let s=p.section_exact(&q); let sn=neg.section_exact(&q);
+            assert_eq!(s.status(),sn.status());
+            if let Some(c)=s.records {
+                assert_eq!(sn.bounds_cf(),Some([cf(&zero().sub(&c[1][0])),cf(&zero().sub(&c[0][0]))]));
+            }
+        }
     }
 }
