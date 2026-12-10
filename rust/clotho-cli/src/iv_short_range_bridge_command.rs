@@ -2,12 +2,13 @@
 use super::{
     create_file, iv_joint_lead_plan::Plane, iv_shared_lead_tree_score::read_frozen,
     iv_short_seventh_joint_command::{Model, RawPair, Size, Window},
-    iv_square_transfer_command::valid_id, required, Result,
+    iv_swapped_reference_command::BridgePacket, iv_square_transfer_command::valid_id, required, Result,
 };
 use clotho_core::{
     iv_bridge_time_transfer::{issue_time_transfer, TimeAnchor},
+    iv_joint_raw_time_bridge::issue_joint_raw_time_bridge,
     iv_short_clock_moments::range_bridge::{
-        issue_with_time_transfer, RangeBridge, RangeForecast, RangePair, RangeRead, RangeSize, RangeWindow,
+        issue_with_raw_time_bridge, issue_with_time_transfer, RangeBridge, RangeForecast, RangePair, RangeRead, RangeSize, RangeWindow,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ const QUERY: &str = "clotho.iv-short-range-bridge-query.v1";
 pub(super) const ISSUED: &str = "clotho.iv-short-range-bridge-issued.v1";
 const TIME_QUERY: &str = "clotho.iv-short-range-bridge-query.v2";
 pub(super) const TIME_ISSUED: &str = "clotho.iv-short-range-bridge-issued.v2";
+const RAW_TIME_QUERY: &str = "clotho.iv-short-range-bridge-query.v3";
+pub(super) const RAW_TIME_ISSUED: &str = "clotho.iv-short-range-bridge-issued.v3";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +62,8 @@ struct Bridge {
     require_nonnegative_metal_linear: bool,
     #[serde(default, skip_serializing_if="Option::is_none", deserialize_with="present")]
     time_transport: Option<TimeTransportRequest>,
+    #[serde(default, skip_serializing_if="Option::is_none", deserialize_with="present")]
+    raw_time_transport: Option<RawTimeTransportRequest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,6 +74,18 @@ struct TimeTransportRequest {
     pre_time_s: f64,
     post_time_s: f64,
     anchors: Vec<Anchor>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTimeTransportRequest {
+    rate_v_per_s: Option<f64>,
+    rate_qualified: bool,
+    calibration_times_s: [f64;2],
+    pre_time_s: f64,
+    post_time_s: f64,
+    anchors: Vec<Anchor>,
+    reference: BridgePacket,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,12 +115,22 @@ impl Query {
 
     pub(super) fn time_epochs(&self)->Option<[f64;2]> {
         self.bridge.time_transport.as_ref().map(|t|[t.pre_time_s,t.post_time_s])
+            .or_else(||self.bridge.raw_time_transport.as_ref().map(|t|[t.pre_time_s,t.post_time_s]))
+    }
+
+    pub(super) fn raw_reference_id(&self)->Option<&str> {
+        self.bridge.raw_time_transport.as_ref().map(|t|t.reference.id.as_str())
     }
 
     pub(super) fn build(&self)->Result<(Vec<u8>,RangeForecast)> {
         self.plane.check()?;
         let b=&self.bridge;
-        let query_schema=if b.time_transport.is_some(){TIME_QUERY}else{QUERY};
+        let (query_schema,issued_schema)=match (&b.time_transport,&b.raw_time_transport) {
+            (None,None)=>(QUERY,ISSUED),
+            (Some(_),None)=>(TIME_QUERY,TIME_ISSUED),
+            (None,Some(_))=>(RAW_TIME_QUERY,RAW_TIME_ISSUED),
+            (Some(_),Some(_))=>return Err("Select exactly one time-bridge mode".into()),
+        };
         if self.schema!=query_schema || !valid_id(&self.case_id) || !valid_id(&b.id)
             || [self.training_pair.pair.id(), self.held_size.registration.id(), self.held_short.window.id()]
                 .into_iter().any(|x| x==b.id.as_str())
@@ -119,27 +146,45 @@ impl Query {
         let bridge=RangeBridge{pre_zero_v:b.pre_zero_v,post_zero_v:b.post_zero_v,
             post_minus_pre_v:b.post_minus_pre_v,qualified:b.qualified,
             require_nonnegative_metal_linear:b.require_nonnegative_metal_linear};
-        let time_transfer=if let Some(t)=&b.time_transport {
+        let validate_independent=|ids_in:&[&str]| -> Result<()> {
             let mut seen=std::collections::BTreeSet::new();
-            for a in &t.anchors {
-                if !valid_id(&a.id) || !seen.insert(a.id.as_str())
+            for &id in ids_in {
+                if !valid_id(id) || !seen.insert(id)
                     || [self.case_id.as_str(),b.id.as_str(),self.training_pair.pair.id(),
-                        self.held_size.registration.id(),self.held_short.window.id()].contains(&a.id.as_str())
-                    || self.references.iter().any(|r|r.window.id()==a.id)
+                        self.held_size.registration.id(),self.held_short.window.id()].contains(&id)
+                    || self.references.iter().any(|r|r.window.id()==id)
                 {
-                    return Err("Need distinct independent time-anchor IDs, not training or held observations".into());
+                    return Err("Need distinct independent calibration IDs, not training or held observations".into());
                 }
             }
-            let anchors:Vec<_>=t.anchors.iter().map(|a|TimeAnchor{time:a.time_s,zero_v:a.zero_v}).collect();
-            Some(issue_time_transfer(&anchors,[t.pre_time_s,t.post_time_s],t.rate_v_per_s,t.rate_qualified)?)
-        } else {None};
-        let temporal=time_transfer.as_ref().map(|t|json!({
-            "status":t.status(),"bands_cf":t.bounds_cf(),
-            "band_order":["pre_zero_v","post_zero_v","post_minus_pre_v"]
-        }));
-        let p=issue_with_time_transfer(&training,&references,&size,&short,self.model.to_core(),bridge,time_transfer)?;
+            Ok(())
+        };
+        let anchors_to_core=|rows:&[Anchor]|rows.iter().map(|a|
+            TimeAnchor{time:a.time_s,zero_v:a.zero_v}).collect::<Vec<_>>();
+        let (p, temporal,raw_temporal)=if let Some(t)=&b.raw_time_transport {
+            let ids=t.anchors.iter().map(|a|a.id.as_str())
+                .chain([t.reference.id.as_str(),t.reference.pre_epoch_id.as_str(),t.reference.post_epoch_id.as_str()])
+                .chain(t.reference.record_ids()).collect::<Vec<_>>();
+            validate_independent(&ids)?;
+            let raw=t.reference.calibrate()?;
+            let joint=issue_joint_raw_time_bridge(&raw,t.calibration_times_s,[t.pre_time_s,t.post_time_s],
+                &anchors_to_core(&t.anchors),t.rate_v_per_s,t.rate_qualified)?;
+            let summary=json!({"status":joint.status(),"vertices_cf":joint.vertices_cf(),"bands_cf":joint.bands_cf(),
+                "band_order":["pre_zero_v","post_zero_v","post_minus_pre_v","post_plus_pre_v"]});
+            let forecast=issue_with_raw_time_bridge(&training,&references,&size,&short,self.model.to_core(),bridge,joint)?;
+            (forecast,None,Some(summary))
+        } else if let Some(t)=&b.time_transport {
+            validate_independent(&t.anchors.iter().map(|a|a.id.as_str()).collect::<Vec<_>>())?;
+            let clock=issue_time_transfer(&anchors_to_core(&t.anchors),[t.pre_time_s,t.post_time_s],t.rate_v_per_s,t.rate_qualified)?;
+            let summary=json!({"status":clock.status(),"bands_cf":clock.bounds_cf(),
+                "band_order":["pre_zero_v","post_zero_v","post_minus_pre_v"]});
+            let forecast=issue_with_time_transfer(&training,&references,&size,&short,self.model.to_core(),bridge,Some(clock))?;
+            (forecast,Some(summary),None)
+        } else {
+            (issue_with_time_transfer(&training,&references,&size,&short,self.model.to_core(),bridge,None)?,None,None)
+        };
         let mut out=json!({
-            "schema":if temporal.is_some(){TIME_ISSUED}else{ISSUED},"case_id":self.case_id,"query":self,
+            "schema":issued_schema,"case_id":self.case_id,"query":self,
             "result":{"status":p.status(),"vertices":p.vertices(),"vertices_cf":p.vertices_cf(),
                 "marginals_cf":p.marginals_cf(),
                 "coordinate_order":["seventh_raw_short_v","second_size_raw_array_minus_single_v"]},
@@ -148,6 +193,10 @@ impl Query {
         if let Some(evidence)=temporal {
             out["time_transport_result"]=evidence;
             out["scope"]=json!("The six reference SHORTs and first size share one pre-epoch zero; the two held reads share one post-epoch zero. An independent qualified point-anchor trajectory with a hard Lipschitz rate adds three jointly exact closed bounds; the original bridge constraints still apply. Each epoch must already have qualified common-zero stability across its measurements. Epoch seconds are not aperture atoms or measurement-start evidence of stability. The two held voltage outcomes are not inputs. Bracketing with anchors acquired after the held epoch is a blinded replay, not a live forecast made before that epoch. IDs and attestation do not verify physical independence, the rate, or instrument settings.");
+        }
+        if let Some(evidence)=raw_temporal {
+            out["raw_time_transport_result"]=evidence;
+            out["scope"]=json!("Four independent acquired reference bands and their matched operators calibrate a joint pair of range offsets. This projection transports their full coupled domain, including the sum direction, on one trajectory with a separately qualified hard drift rate. Reference and model target epochs may differ. Explicit bridge limits and independently qualified within-epoch common-zero stability still apply. If calibration arrives after the held epoch this is blinded replay, not a live forward forecast. IDs and declarations cannot prove acquisition, physical comparability, independence, temporal stability, or rate. Neither held voltage is an issue input.");
         }
         Ok((serde_json::to_vec(&out)?,p))
     }
@@ -196,6 +245,54 @@ pub(super) mod tests {
                        {"id":"bracket-after","time_s":2.,"zero_v":[0.,0.]}]
         });
         q
+    }
+
+    pub(crate) fn raw_time_query()->Value {
+        let mut q=query();
+        q["schema"]=json!(RAW_TIME_QUERY);
+        for key in ["pre_zero_v","post_zero_v","post_minus_pre_v"] {
+            q["bridge"][key]=json!([-1.,1.]);
+        }
+        let read=|id:&str,op:&str|json!({"id":id,"operator_id":op,"raw_v":[0.,0.]});
+        q["bridge"]["raw_time_transport"]=json!({
+            "rate_v_per_s":0.25,"rate_qualified":true,"calibration_times_s":[0.,4.],
+            "pre_time_s":1.,"post_time_s":3.,"anchors":[],
+            "reference":{"id":"swapped-ref","pre_epoch_id":"cal-before","post_epoch_id":"cal-after",
+                "qualified":true,"matched_operators_qualified":true,"independent_bounds_qualified":true,
+                "independent_of_held_qualified":true,
+                "pre_low":read("l0","A"),"pre_high":read("h0","B"),"post_low":read("l1","B"),"post_high":read("h1","A"),
+                "pre_shape_v":[-1.,1.],"baseline_drift_v":[-1.,1.],"shape_drift_v":[0.,0.],
+                "pre_zero_v":[-1.,1.],"post_zero_v":[-1.,1.]}
+        });
+        q
+    }
+
+    #[test]
+    fn independently_calibrated_raw_time_query_preserves_joint_sum() {
+        use crate::iv_short_seventh_joint_command::tests::Temp;
+        let t=Temp::new();
+        let issue=|q:&Value,n:&str| {
+            t.write("input",q);
+            run(&t.opts(&[("--input","input"),("--out",n)]))
+        };
+        let q=raw_time_query();
+        issue(&q,"good").unwrap();
+        let good=t.read("good");
+        assert_eq!(good["schema"],RAW_TIME_ISSUED);
+        assert_eq!(good["result"]["status"],"issued");
+        assert_eq!(good["raw_time_transport_result"]["bands_cf"][3],
+            json!([[true,["0","10"]],[false,["0","10"]]]));
+        let mut bad=q.clone();
+        bad["bridge"]["raw_time_transport"]["reference"]["pre_low"]["id"]=bad["held_short"]["window"]["id"].clone();
+        assert!(issue(&bad,"reused").is_err());
+        let mut both=q.clone();
+        both["bridge"]["time_transport"]=time_query()["bridge"]["time_transport"].clone();
+        assert!(issue(&both,"two").is_err());
+        let mut qualified=q.clone();
+        qualified["bridge"]["raw_time_transport"]["reference"]["independent_of_held_qualified"]=json!(false);
+        issue(&qualified,"hold").unwrap();
+        assert_ne!(t.read("hold")["result"]["status"],"issued");
+        assert!(!t.0.join("reused").exists() && !t.0.join("two").exists());
     }
 
     #[test]
