@@ -1,0 +1,151 @@
+{
+  "schema": "clotho.iv-minimax-next-read-query.v1",
+  "case_id": "synthetic-shared-gain",
+  "independent_calibration_qualified": true,
+  "joint_hard_boxes_qualified": true,
+  "nondisturbing_route_qualified": true,
+  "target_weights_preregistered": true,
+  "clock": {
+    "registered_tick": 0,
+    "issue_tick": 5,
+    "target_tick": 15
+  },
+  "gain": [
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "offset": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "calibration": [],
+  "target": [
+    {
+      "id": "final",
+      "voltage": [
+        3,
+        1
+      ],
+      "reference": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "latent": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "weight": [
+        1,
+        1
+      ]
+    }
+  ],
+  "candidates": [
+    {
+      "id": "tracks-gain",
+      "voltage": [
+        1,
+        1
+      ],
+      "reference": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "latent": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          10
+        ]
+      ],
+      "acquire_tick": 8,
+      "available_tick": 10,
+      "cost": 1,
+      "attainable": true
+    },
+    {
+      "id": "flat",
+      "voltage": [
+        2,
+        1
+      ],
+      "reference": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "latent": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          10
+        ]
+      ],
+      "acquire_tick": 8,
+      "available_tick": 10,
+      "cost": 1,
+      "attainable": true
+    }
+  ]
+}

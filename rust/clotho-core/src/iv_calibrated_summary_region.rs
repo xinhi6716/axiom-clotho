@@ -1,4 +1,6 @@
 //! Exact two-functional I–V image under one common affine fixture calibration.
+pub mod next_read;
+
 use crate::{
     iv_forest_rational::Rat, iv_short_clock_moments::Exact, iv_square_joint_exact_triplet::cf,
 };
