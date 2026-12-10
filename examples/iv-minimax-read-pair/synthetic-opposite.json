@@ -1,0 +1,177 @@
+{
+  "schema": "clotho.iv-minimax-read-pair-query.v1",
+  "case_id": "synthetic-opposite",
+  "independent_calibration_qualified": true,
+  "joint_independent_probe_errors_qualified": true,
+  "nondisturbing_route_qualified": true,
+  "target_preregistered": true,
+  "clock": {
+    "registered_tick": 0,
+    "issue_tick": 5,
+    "target_tick": 20
+  },
+  "gain": [
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "offset": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "calibration": [],
+  "target": [
+    {
+      "id": "tk0",
+      "voltage": [
+        3,
+        1
+      ],
+      "weight": [
+        -1,
+        1
+      ],
+      "reference": [
+        0,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "tk1",
+      "voltage": [
+        4,
+        1
+      ],
+      "weight": [
+        1,
+        1
+      ],
+      "reference": [
+        1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "id": "positive",
+      "voltage": [
+        1,
+        1
+      ],
+      "reference": [
+        1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 6,
+      "available_tick": 7,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          -1,
+          10
+        ],
+        [
+          1,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "opposite",
+      "voltage": [
+        -1,
+        1
+      ],
+      "reference": [
+        -1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 9,
+      "available_tick": 10,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          -1,
+          10
+        ],
+        [
+          1,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "repeat",
+      "voltage": [
+        1,
+        1
+      ],
+      "reference": [
+        1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 12,
+      "available_tick": 13,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          -1,
+          10
+        ],
+        [
+          1,
+          10
+        ]
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "id": "balanced",
+      "first": "positive",
+      "second": "opposite",
+      "attainable": true
+    },
+    {
+      "id": "replicate",
+      "first": "positive",
+      "second": "repeat",
+      "attainable": true
+    }
+  ]
+}
