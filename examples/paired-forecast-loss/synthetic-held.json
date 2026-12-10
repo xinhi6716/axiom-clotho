@@ -1,0 +1,77 @@
+{
+  "schema": "clotho.paired-forecast-loss-held.v1",
+  "slot_id": "synthetic-batch",
+  "identity": {
+    "route": "synthetic-route",
+    "plane": "terminal",
+    "operator": "signed-read",
+    "unit": "uA",
+    "clock": "bench-tick"
+  },
+  "recorder": "instrument",
+  "rows": [
+    {
+      "id": "s1",
+      "device": "d1",
+      "group": "g1",
+      "acquired": [
+        10,
+        11
+      ],
+      "available": [
+        13,
+        14
+      ],
+      "qualified": true,
+      "truth": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "s2",
+      "device": "d2",
+      "group": "g1",
+      "acquired": [
+        10,
+        11
+      ],
+      "available": [
+        13,
+        14
+      ],
+      "qualified": true,
+      "truth": [
+        [
+          -1,
+          1
+        ],
+        [
+          3,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "s3",
+      "device": "d3",
+      "group": "g2",
+      "acquired": [
+        10,
+        11
+      ],
+      "available": [
+        13,
+        14
+      ],
+      "qualified": true,
+      "truth": null
+    }
+  ]
+}

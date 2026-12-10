@@ -1,0 +1,12 @@
+{
+  "schema": "clotho.paired-forecast-loss-seal.v1",
+  "slot_id": "synthetic-batch",
+  "clock": "bench-tick",
+  "attestor": "registry",
+  "prediction_sha256": "REPLACE_WITH_FROZEN_BYTES_SHA256",
+  "issue": [
+    5,
+    5
+  ],
+  "independent_unique_slot_qualified": true
+}

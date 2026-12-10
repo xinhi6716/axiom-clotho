@@ -1,0 +1,12 @@
+{
+  "schema": "clotho.paired-forecast-loss-receipt.v1",
+  "slot_id": "synthetic-batch",
+  "clock": "bench-tick",
+  "attestor": "registry",
+  "held_sha256": "REPLACE_WITH_HELD_BYTES_SHA256",
+  "logged": [
+    17,
+    17
+  ],
+  "independent_receipts_qualified": true
+}
