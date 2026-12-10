@@ -22,7 +22,8 @@ single-mode restriction; neither sign identifies the physical origin.
 
 A nonzero sign is certified only if **all** values compatible with the joint
 hard error bounds have that sign. If zero lies in the outer interval, the
-result is **inconclusive**, not a one-pole fit: zero may be unattainable, a
+result is **inconclusive**, not a one-pole fit: a conservative multi-read
+enclosure need not attain zero, a
 ratio may be inadmissible, or the second differences can be degenerate.
 Unknown or nonlinear latent signal, unsupported clock, integrated windows,
 disturbed states and unqualified joint errors do not acquire qualification
@@ -45,7 +46,23 @@ give the exact linear gradient
     g = [ c, -2(c+b), c+4b+a, -2(b+a), a ]
     L = sum_i |g_i| s_i
 
-The remainder is $\delta a\,\delta c-(\delta b)^2$, so its lower bound is
+When all five radii vanish the true raw readings are fixed; a known signed
+bias can still make their determinant differ from the reported one. If only
+read $j$ varies, every value of its true deviation $t\in[-s_j,s_j]$ gives
+
+    D(t) = D(m) + g_j t + q_j t^2,    q = [0, -1, -3, -1, 0].
+
+These quadratic coefficients follow by moving that same raw point in every
+second difference that uses it. Evaluate both closed endpoints and, when
+$q_j\ne0$, the stationary point $-g_j/(2q_j)$ if it lies in the segment.
+Continuity gives the complete closed range over the supplied box. Example:
+$[0,0,2,0,0]$ with only its middle error $[-1,1]$ gives $[-27,-3]$, enough
+to rule out rank one. For a middle report $1/2$ instead, the range is
+$[-27/4,0]$: both error endpoints give negative determinants, but the
+interior true read zero attains zero. A corners-only test would wrongly
+reject. Neither case determines where a second mode originates.
+
+For two or more nonzero radii, the remainder is $\delta a\,\delta c-(\delta b)^2$, so its lower bound is
 $-R_0 R_2-R_1^2$ and its upper bound is $R_0 R_2$. Intersect the
 resulting enclosure around $D(m)$ with interval multiplication of
 $[a-R_0,a+R_0]\,[c-R_2,c+R_2]$ minus the squared interval
@@ -97,7 +114,11 @@ and $D=-9/64$ at zero error: a **fixture-only** negative rejection.
 
 The output schema is `clotho.iv-five-point-hankel-audited.v1`.
 `second_differences_cf` and `determinant_cf` describe the reported values;
-`determinant_support_outer_cf` bounds the true raw determinant. Exact values
+`determinant_support_outer_cf` bounds the true raw determinant. The additive
+`determinant_support_kind` field is `exact_point` (no variable read),
+`exact_one_varying_read` (one) or `conservative_outer` (two or more);
+it is null on HOLD. Exactness refers only to the supplied Cartesian hard box,
+not to a probability model or to unknown cross-read restrictions. Exact values
 use `[is_negative, ["binary CF quotient", ...]]`, applied to the magnitude;
 e.g. $9/1024$ is `[false,["0","1110001","1","11","10"]]`. Determinants
 have units A² or V², not A or V. Closed-endpoint equality is

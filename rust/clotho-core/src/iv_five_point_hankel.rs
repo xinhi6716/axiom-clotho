@@ -45,8 +45,10 @@ pub struct Score {
     /// Raw signed second differences; not deconvolved latent quantities.
     pub second_differences_cf: [Exact; 3],
     pub determinant_cf: Exact,
-    /// Certified closed enclosure, in squared signal units. NOT claimed sharp.
+    /// Closed range when zero or one input error has width; certified outer otherwise.
     pub determinant_support_outer_cf: [Exact; 2],
+    /// Refers to the supplied simultaneous Cartesian hard box, not a distribution.
+    pub determinant_support_kind: &'static str,
 }
 
 fn integer(x: i64) -> Rat {
@@ -127,13 +129,10 @@ fn squares(x: &[Rat; 2]) -> [Rat; 2] {
 
 // Enclose D for all attainable errors simultaneously, preserving shared-point
 // cancellations in the exact linear term before relaxing the quadratic term.
-fn enclose(center: &[Rat; 5], widths: &[Rat; 5]) -> [Rat; 2] {
+fn enclose(center: &[Rat; 5], widths: &[Rat; 5]) -> ([Rat; 2], &'static str) {
     let v = d2(center);
     let [a, b, c] = &v;
     let d = det(&v);
-    let radii: [Rat; 3] =
-        std::array::from_fn(|i| widths[i].add(&twice(&widths[i + 1])).add(&widths[i + 2]));
-    let [ra, rb, rc] = &radii;
     let gradient = [
         c.clone(),
         integer(0).sub(&twice(&c.add(b))),
@@ -141,6 +140,37 @@ fn enclose(center: &[Rat; 5], widths: &[Rat; 5]) -> [Rat; 2] {
         integer(0).sub(&twice(&a.add(b))),
         a.clone(),
     ];
+    let mut active = widths
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.sign() != Ordering::Equal);
+    match (active.next(), active.next()) {
+        (None, _) => return ([d.clone(), d], "exact_point"),
+        (Some((j, w)), None) => {
+            // Moving one true reading by t perturbs all differences containing
+            // it. D(t) = D(0) + g_j t + q_j t^2 on the CLOSED interval [-w,w].
+            // The q_j are det(d2(e_j)) for unit vectors in the raw coordinates.
+            let q = integer([0, -1, -3, -1, 0][j]);
+            let g = &gradient[j];
+            let eval = |t: &Rat| d.add(&g.add(&q.mul(t)).mul(t));
+            let neg_w = integer(0).sub(w);
+            let (a, b) = (eval(&neg_w), eval(w));
+            let (mut lo, mut hi) = (a.clone().min(b.clone()), a.max(b));
+            if q.sign() != Ordering::Equal {
+                let t = integer(0).sub(g).div(&twice(&q));
+                if neg_w <= t && t <= *w {
+                    let at_vertex = eval(&t);
+                    lo = lo.min(at_vertex.clone());
+                    hi = hi.max(at_vertex);
+                }
+            }
+            return ([lo, hi], "exact_one_varying_read");
+        }
+        _ => {}
+    }
+    let radii: [Rat; 3] =
+        std::array::from_fn(|i| widths[i].add(&twice(&widths[i + 1])).add(&widths[i + 2]));
+    let [ra, rb, rc] = &radii;
     let linear = gradient
         .iter()
         .zip(widths.iter())
@@ -153,10 +183,13 @@ fn enclose(center: &[Rat; 5], widths: &[Rat; 5]) -> [Rat; 2] {
     let shifted = |v: &Rat, r: &Rat| [v.sub(r), v.add(r)];
     let product = products(&shifted(a, ra), &shifted(c, rc));
     let square = squares(&shifted(b, rb));
-    [
-        lo.max(product[0].sub(&square[1])),
-        hi.min(product[1].sub(&square[0])),
-    ]
+    (
+        [
+            lo.max(product[0].sub(&square[1])),
+            hi.min(product[1].sub(&square[0])),
+        ],
+        "conservative_outer",
+    )
 }
 
 /// Each signed error band bounds *report minus true raw signal*, jointly for
@@ -187,7 +220,7 @@ pub fn audit_five_point_hankel(
         widths[i] = u.sub(&l).div(&two);
     }
     let d2_raw = d2(&y);
-    let bounds = enclose(&center, &widths);
+    let (bounds, determinant_support_kind) = enclose(&center, &widths);
     let status = if bounds[0].sign() == Ordering::Greater {
         "positive_rank_one_excluded"
     } else if bounds[1].sign() == Ordering::Less {
@@ -200,6 +233,7 @@ pub fn audit_five_point_hankel(
         determinant_cf: cf(&det(&d2_raw)),
         second_differences_cf: std::array::from_fn(|i| cf(&d2_raw[i])),
         determinant_support_outer_cf: [cf(&bounds[0]), cf(&bounds[1])],
+        determinant_support_kind,
     }))
 }
 
@@ -306,7 +340,8 @@ mod tests {
         ];
         let widths = [2, 1, 0, 2, 1];
         for x in x_cases {
-            let [lo, hi] = enclose(&x.map(integer), &widths.map(integer));
+            let ([lo, hi], kind) = enclose(&x.map(integer), &widths.map(integer));
+            assert_eq!(kind, "conservative_outer");
             for j in 0..243 {
                 let mut digits = j;
                 let y: [i64; 5] = std::array::from_fn(|i| {
@@ -329,6 +364,62 @@ mod tests {
                     ]
                 });
                 assert_eq!(score(y, NO).status, "zero_not_excluded");
+            }
+        }
+    }
+    #[test]
+    fn single_uncertain_middle_read_exact_range_and_interior_equality() {
+        let mut y = [[0, 1]; 5];
+        y[2] = [2, 1];
+        let mut e = NO;
+        e[2] = [[-1, 1], [1, 1]];
+        let s = score(y, e);
+        assert_eq!(s.determinant_support_kind, "exact_one_varying_read");
+        assert_eq!(s.determinant_support_outer_cf, [f(-27, 1), f(-3, 1)]);
+        assert_eq!(s.status, "negative_rank_one_excluded");
+        y[2] = [1, 2];
+        let s = score(y, e);
+        assert_eq!(s.determinant_support_outer_cf, [f(-27, 4), f(0, 1)]);
+        assert_eq!(s.status, "zero_not_excluded"); // only an interior raw read gives 0.
+        e[2] = [[1, 2]; 2];
+        let s = score(y, e);
+        assert_eq!(s.determinant_support_kind, "exact_point");
+        assert_eq!(s.determinant_cf, f(-3, 4));
+        assert_eq!(s.determinant_support_outer_cf, [f(0, 1), f(0, 1)]);
+    }
+    #[test]
+    fn single_uncertain_coordinate_matches_direct_raw_grid_including_stationary_points() {
+        // With integer fixed readings, integer closed error limits and one
+        // varying raw coordinate, every quadratic vertex is on the 1/6 grid.
+        // Sum/products below use only raw integer samples scaled by 6: no
+        // derivative or interval code from the production method is reused.
+        let mut seed = 113u32;
+        let mut draw = |n: i64| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as i64) % n
+        };
+        for j in 0..5 {
+            for _ in 0..100 {
+                let reports: [i64; 5] = std::array::from_fn(|_| draw(23) - 11);
+                let biases: [i64; 5] = std::array::from_fn(|_| draw(5) - 2);
+                let low = draw(7) - 4;
+                let high = low + 1 + draw(5);
+                let mut e = biases.map(|z| [[z, 1]; 2]);
+                e[j] = [[low, 1], [high, 1]];
+                let s = score(reports.map(|v| [v, 1]), e);
+                let mut lo = i64::MAX;
+                let mut hi = i64::MIN;
+                for k in 6 * low..=6 * high {
+                    let mut y: [i64; 5] = std::array::from_fn(|i| 6 * (reports[i] - biases[i]));
+                    y[j] = 6 * reports[j] - k;
+                    let [a, b, c]: [i64; 3] =
+                        std::array::from_fn(|i| y[i] - 2 * y[i + 1] + y[i + 2]);
+                    let det36 = a * c - b * b;
+                    lo = lo.min(det36);
+                    hi = hi.max(det36);
+                }
+                assert_eq!(s.determinant_support_outer_cf, [f(lo, 36), f(hi, 36)]);
+                assert_eq!(s.determinant_support_kind, "exact_one_varying_read");
             }
         }
     }

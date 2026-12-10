@@ -52,8 +52,8 @@ fn score(p: Packet) -> Result<Value> {
     };
     let mut v = json!({"schema":"clotho.iv-five-point-hankel-audited.v1",
         "case_id": p.case_id, "signal_unit": p.signal_unit, "determinant_unit":format!("{}^2",p.signal_unit),
-        "status":null,"determinant_cf":null,"second_differences_cf":null,"determinant_support_outer_cf":null,
-        "scope":"Post-acquisition necessary rank-one diagnostic conditional on independently qualified affine latent path, common undisturbed point sampling and joint hard errors. Outer bounds are conservative. Neither a fit, a pole count, intrinsic memory, nor a forecast."});
+        "status":null,"determinant_cf":null,"second_differences_cf":null,"determinant_support_outer_cf":null,"determinant_support_kind":null,
+        "scope":"Post-acquisition necessary rank-one diagnostic conditional on independently qualified affine latent path, common undisturbed point sampling and joint hard errors. The determinant range is exact for the supplied box with at most one varying read, otherwise conservative. Neither a fit, a pole count, intrinsic memory, nor a forecast."});
     match scored {
         Audit::Hold(why) => v["status"] = json!(why),
         Audit::Scored(s) => {
@@ -61,6 +61,7 @@ fn score(p: Packet) -> Result<Value> {
             v["second_differences_cf"] = json!(s.second_differences_cf);
             v["determinant_cf"] = json!(s.determinant_cf);
             v["determinant_support_outer_cf"] = json!(s.determinant_support_outer_cf);
+            v["determinant_support_kind"] = json!(s.determinant_support_kind);
         }
     }
     Ok(v)

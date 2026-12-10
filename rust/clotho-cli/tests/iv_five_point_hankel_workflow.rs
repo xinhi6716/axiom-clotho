@@ -69,6 +69,7 @@ fn cli_certifies_and_refuses_overwrite() {
         json!([false, ["0", "1110001", "1", "11", "10"]])
     );
     assert_eq!(v["determinant_unit"], "A^2");
+    assert_eq!(v["determinant_support_kind"], "conservative_outer");
     assert!(!d.run(&p));
     assert_eq!(d.out().unwrap(), v);
 }
@@ -89,6 +90,7 @@ fn cli_holds_before_reading_unqualified_payload_and_checks_each_gate() {
         let v = d.out().unwrap();
         assert!(v["status"].as_str().unwrap().starts_with("hold_"));
         assert!(v["determinant_cf"].is_null() && v["determinant_support_outer_cf"].is_null());
+        assert!(v["determinant_support_kind"].is_null());
     }
     let d = Dir::new();
     let mut p = packet();
@@ -115,4 +117,30 @@ fn cli_rejects_unknown_fields_floats_bad_fractions_or_reversed_boxes_before_publ
         assert!(!d.run(&p));
         assert!(d.out().is_none());
     }
+}
+
+#[test]
+fn cli_distinguishes_exact_sparse_box_from_a_conservative_outer() {
+    let mut p = packet();
+    p["readings"] = json!([[0, 1], [0, 1], [2, 1], [0, 1], [0, 1]]);
+    p["report_minus_truth"] = json!(vec![[[0, 1], [0, 1]]; 5]);
+    p["report_minus_truth"][2] = json!([[-1, 1], [1, 1]]);
+    let d = Dir::new();
+    assert!(d.run(&p));
+    let v = d.out().unwrap();
+    assert_eq!(v["status"], "negative_rank_one_excluded");
+    assert_eq!(v["determinant_support_kind"], "exact_one_varying_read");
+    assert_eq!(
+        v["determinant_support_outer_cf"],
+        json!([[true, ["11011"]], [true, ["11"]]])
+    );
+    p["readings"][2] = json!([1, 2]);
+    let d = Dir::new();
+    assert!(d.run(&p));
+    let v = d.out().unwrap();
+    assert_eq!(v["status"], "zero_not_excluded");
+    assert_eq!(
+        v["determinant_support_outer_cf"],
+        json!([[true, ["110", "1", "11"]], [false, ["0"]]])
+    );
 }
