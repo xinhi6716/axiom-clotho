@@ -31,6 +31,7 @@ mod iv_offset_coupon_command;
 mod iv_paired_offset_coupon_command;
 mod iv_crossover_command;
 mod iv_timed_crossover_command;
+mod iv_range_aperture_drift_command;
 mod iv_island_edge_command;
 mod iv_joint_centroid_command;
 mod iv_cross_bias_edge_command;
@@ -868,6 +869,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-island-edge" {
         return iv_island_edge_command::run(&opts);
     }
+    if cmd == "bound-iv-range-aperture-drift" {
+        return iv_range_aperture_drift_command::run(&opts);
+    }
     if cmd == "plan-iv-timed-port-crossover" || cmd == "condition-iv-timed-port-crossover" {
         return iv_timed_crossover_command::run(&opts, cmd == "condition-iv-timed-port-crossover");
     }
@@ -951,6 +955,7 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         return Ok(());
     }
     if cmd == "--version" {
