@@ -15,6 +15,9 @@
 //! reporting errors. This is neither average-case optimality nor evidence that
 //! a chosen read will be acquired or available in time.
 
+#[path = "iv_reference_aperture_deadline.rs"]
+pub mod deadline;
+
 use super::{cf, profile::knot_values, reference_design, zero, ApertureTimeAtom, Exact, Rat};
 use std::collections::BTreeSet;
 
