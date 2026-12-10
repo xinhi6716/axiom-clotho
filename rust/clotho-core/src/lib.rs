@@ -333,3 +333,4 @@ pub mod iv_shared_nuisance_section;
 
 pub mod iv_future_prefix_gate;
 pub mod iv_finite_adc_codebook;
+pub mod iv_adaptive_buffered_fusion;
