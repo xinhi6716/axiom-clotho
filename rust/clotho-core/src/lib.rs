@@ -12,6 +12,7 @@ pub mod knn;
 pub mod numeric_bytes;
 pub mod regression;
 pub mod iv_paired_reference_ridge;
+pub mod iv_complementary_reveal;
 
 pub mod iv_monotone_branch;
 pub mod iv_secant_branch;

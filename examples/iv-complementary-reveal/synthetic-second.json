@@ -1,0 +1,16 @@
+{
+  "schema": "clotho.iv-complementary-second.v1",
+  "case_id": "synthetic-normalized",
+  "query_sha256": "af04c92902cbccad7f6f4b22965bc048d02f6e9ba42846df3c78257053f1fbe5",
+  "choice_sha256": "0aea13d4b9eaa71e417c8947978025f49c957803e2055323165601938a4d4587",
+  "key": "A",
+  "qualified": true,
+  "selection_tick": 3,
+  "reveal_tick": 4,
+  "received_tick": 4,
+  "forecast_tick": 5,
+  "reported": [
+    2,
+    1
+  ]
+}
