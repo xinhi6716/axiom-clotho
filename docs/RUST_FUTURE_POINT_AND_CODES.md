@@ -1,5 +1,7 @@
 # Future point forecasts, buffered decisions, and finite ADC codes
 
+See [joint owner calibration and forecast-directed codes](RUST_JOINT_OWNER_CALIBRATION.md) for same-owner rank calibration and the shared-offset extension.
+
 These are three different observation contracts. A narrower interval under
 one contract is not automatically a better live forecast under another.
 The examples below are synthetic hard-bound checks, not semiconductor
