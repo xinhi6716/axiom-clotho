@@ -361,6 +361,7 @@ pub mod iv_pinned_adc_menu;
 pub mod iv_pinned_adc_reference;
 pub mod iv_paired_service_support;
 pub mod iv_history_fixture_contrast;
+pub mod iv_paired_affine_history;
 pub mod iv_two_point_shared_drift;
 pub mod iv_curvature_aperture_bank;
 pub mod iv_curvature_aperture;
