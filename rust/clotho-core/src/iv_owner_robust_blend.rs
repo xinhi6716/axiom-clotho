@@ -202,6 +202,14 @@ pub fn predict(weight: &Exact, arms: [f64; 2]) -> Result<(Exact, [Option<f64>; 2
     if value > one || &cf(&value) != weight {
         return Err("weight must be canonical and in [0,1]");
     }
+    apply_weight(&value, arms)
+}
+
+// Share the exact interpolation with callers that validated a frozen weight once.
+pub(crate) fn apply_weight(
+    value: &Rat,
+    arms: [f64; 2],
+) -> Result<(Exact, [Option<f64>; 2]), &'static str> {
     let [a, b] = finite(arms)?;
     let p = b.add(&value.mul(&a.sub(&b)));
     Ok((cf(&p), p.bracket()))

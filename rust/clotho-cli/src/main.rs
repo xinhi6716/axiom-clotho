@@ -826,7 +826,8 @@ fn run() -> Result<()> {
     if cmd == "group-max-intervals" {
         return group_max_command::run(&opts);
     }
-    if matches!(cmd.as_str(), "fit-iv-paired-reference-ridge" | "predict-iv-paired-reference-ridge") {
+    if matches!(cmd.as_str(), "fit-iv-paired-reference-ridge" | "predict-iv-paired-reference-ridge"
+        | "fit-iv-paired-reference-oof-blend" | "predict-iv-paired-reference-oof-blend") {
         return iv_paired_reference_ridge_command::run(&cmd, &opts);
     }
     if cmd == "fit-repeat-endpoint" || cmd == "predict-repeat-endpoint" {
@@ -1273,6 +1274,8 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("fit-iv-paired-reference-oof-blend --input TRAIN.json --out MODEL.json");
+        println!("predict-iv-paired-reference-oof-blend --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-complete-grid-ridge --input TRAIN.json --out MODEL.json");

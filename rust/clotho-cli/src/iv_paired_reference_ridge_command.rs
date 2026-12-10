@@ -1,4 +1,6 @@
 //! Frozen whole-owner fit and row-free prediction. No fit at query time.
+#[path = "iv_paired_reference_oof_blend_command.rs"]
+mod oof_blend;
 use super::{
     repeat_endpoint_command::read_json,
     required,
@@ -6,7 +8,7 @@ use super::{
     Result,
 };
 use clotho_core::{
-    iv_paired_reference_ridge::{Models, Plan},
+    iv_paired_reference_ridge::{Models, Plan, Prediction},
     iv_shape_basis::canonical_shape_id,
 };
 use serde::{Deserialize, Serialize};
@@ -153,6 +155,24 @@ fn roster(ids: &[String]) -> Result<BTreeSet<&str>> {
     Ok(out)
 }
 
+fn training_pair(r: &TrainRow, spec: &Spec) -> Result<([f64; 5], f64)> {
+    let x = r.visible.visible(spec)?;
+    let t = r
+        .visible
+        .h2_trigger
+        .checked_add(i64::from(spec.delay_ticks[2]))
+        .ok_or("clock overflow")?;
+    if r.h2_later.acquired != Some(t) || !matches!(r.h2_later.received,Some(v) if v>=t) {
+        return Err("training target must be the actual later H2 report".into());
+    }
+    let y = r
+        .h2_later
+        .current_a
+        .filter(|v| v.is_finite())
+        .ok_or("missing training target")?;
+    Ok((x, y))
+}
+
 fn fit(f: Fit) -> Result<Model> {
     if f.schema != "clotho.iv-paired-reference-ridge-fit.v1" || !(2..=CAP).contains(&f.rows.len()) {
         return Err("unsupported paired-reference training schema or size".into());
@@ -170,21 +190,9 @@ fn fit(f: Fit) -> Result<Model> {
         if !canonical_shape_id(id) || held.contains(id) || !seen.insert(id) {
             return Err("invalid, repeated, or held training owner".into());
         }
-        x.push(r.visible.visible(&f.spec)?);
-        let t = r
-            .visible
-            .h2_trigger
-            .checked_add(i64::from(f.spec.delay_ticks[2]))
-            .ok_or("clock overflow")?;
-        if r.h2_later.acquired != Some(t) || !matches!(r.h2_later.received,Some(v) if v>=t) {
-            return Err("training target must be the actual later H2 report".into());
-        }
-        y.push(
-            r.h2_later
-                .current_a
-                .filter(|v| v.is_finite())
-                .ok_or("missing training target")?,
-        );
+        let (features, target) = training_pair(r, &f.spec)?;
+        x.push(features);
+        y.push(target);
     }
     let [d, c] = Models::fit(plan, &x, &y, f.alpha)?.summaries();
     Ok(Model {
@@ -215,18 +223,35 @@ fn predict(m: Model, q: Query) -> Result<Value> {
         [m.direct.into_core(), m.residual.into_core()],
     )?;
     let held = roster(&m.held_owners)?;
+    let (issued, rows) = issue_rows(&m.spec, &held, q.rows, &model, |p| Ok(arm_values(p)))?;
+    Ok(
+        json!({"schema":"clotho.iv-paired-reference-ridge-prediction.v1","spec":q.spec,
+        "registered_held_owners":held.len(),"submitted_owners":rows.len(),"issued":issued,"rows":rows}),
+    )
+}
+
+fn arm_values(p: &Prediction) -> Value {
+    json!({"affine_reference":p.anchor,"direct_ridge":p.direct,
+           "residual_correction":p.correction,"reference_plus_ridge":p.hybrid})
+}
+
+fn issue_rows(
+    spec: &Spec,
+    held: &BTreeSet<&str>,
+    submitted: Vec<Visible>,
+    model: &Models,
+    forecast: impl Fn(&Prediction) -> Result<Value>,
+) -> Result<(usize, Vec<Value>)> {
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
-    for r in q.rows {
+    for r in submitted {
         if !held.contains(r.owner.as_str()) || !seen.insert(r.owner.clone()) {
             return Err("new or repeated query owner outside the predeclared held roster".into());
         }
-        let v = match r.visible(&m.spec) {
+        let v = match r.visible(spec) {
             Ok(x) => {
-                let p = model.predict(&x)?;
-                json!({"owner":r.owner,"status":"predicted","reason":null,"prediction_a":{
-                    "affine_reference":p.anchor,"direct_ridge":p.direct,
-                    "residual_correction":p.correction,"reference_plus_ridge":p.hybrid}})
+                let point = forecast(&model.predict(&x)?)?;
+                json!({"owner":r.owner,"status":"predicted","reason":null,"prediction_a":point})
             }
             Err(reason) => {
                 json!({"owner":r.owner,"status":"hold","reason":reason,"prediction_a":null})
@@ -235,13 +260,13 @@ fn predict(m: Model, q: Query) -> Result<Value> {
         rows.push(v);
     }
     let issued = rows.iter().filter(|v| v["status"] == "predicted").count();
-    Ok(
-        json!({"schema":"clotho.iv-paired-reference-ridge-prediction.v1","spec":q.spec,
-        "registered_held_owners":held.len(),"submitted_owners":rows.len(),"issued":issued,"rows":rows}),
-    )
+    Ok((issued, rows))
 }
 
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
+    if cmd.ends_with("-oof-blend") {
+        return oof_blend::run(cmd, opts);
+    }
     let is_fit = cmd == "fit-iv-paired-reference-ridge";
     if opts
         .keys()

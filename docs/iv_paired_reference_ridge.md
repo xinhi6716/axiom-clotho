@@ -64,3 +64,6 @@ numbers are deliberately large synthetic arithmetic fixtures, not actual
 test currents or suggested settings. If future data violate the qualified
 relationship, the anchor, learned correction or both may fail. Evaluate all
 arms on the same submitted roster and report holds separately.
+
+For a data-selected compromise between these two fixed Ridge arms, see the
+[strict whole-owner OOF blend](iv_paired_reference_oof_blend.md).
