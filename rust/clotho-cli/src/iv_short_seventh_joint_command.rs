@@ -108,6 +108,11 @@ impl Window {
             atoms:self.atoms.iter().map(|a|
                 ClockAtom{time:a.time,current_a:a.current_a,weight:a.weight}).collect() }
     }
+    pub(super) fn support_times(&self) -> Option<[f64;2]> {
+        let first=self.atoms.first()?.time;
+        if self.atoms.iter().any(|a| !a.time.is_finite()) {return None;}
+        Some(self.atoms.iter().fold([first,first],|[lo,hi],a|[lo.min(a.time),hi.max(a.time)]))
+    }
     pub(super) fn same_as(&self, b:&Self) -> bool {
         self.id==b.id && self.voltage_halfwidth_v.to_bits()==b.voltage_halfwidth_v.to_bits()
             && self.atoms.len()==b.atoms.len() && self.atoms.iter().zip(&b.atoms).all(|(a,b)|

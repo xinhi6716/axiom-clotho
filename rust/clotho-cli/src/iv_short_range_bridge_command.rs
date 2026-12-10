@@ -122,6 +122,28 @@ impl Query {
         self.bridge.raw_time_transport.as_ref().map(|t|t.reference.id.as_str())
     }
 
+    // Each chronology role must cover its actual registered point or atom support.
+    // Training and held size have no time atoms; their epoch points are necessary,
+    // not a substitute for the separately attested attained aperture.
+    pub(super) fn chronology_roster(&self) -> Result<(Vec<(&str,[f64;2])>,[(&str,[f64;2]);2])> {
+        let t=self.bridge.raw_time_transport.as_ref().ok_or("Expected v3 raw bridge")?;
+        if self.schema!=RAW_TIME_QUERY || self.bridge.time_transport.is_some() {
+            return Err("Expected only the v3 raw bridge query".into());
+        }
+        let mut inputs=vec![(self.training_pair.pair.id(),[t.pre_time_s;2])];
+        for r in &self.references {
+            let [lo,hi]=r.window.support_times().ok_or("Missing finite registered SHORT atoms")?;
+            inputs.push((r.window.id(),[lo,hi]));
+        }
+        for (i,id) in t.reference.record_ids().into_iter().enumerate() {
+            inputs.push((id,[t.calibration_times_s[i/2];2]));
+        }
+        inputs.extend(t.anchors.iter().map(|a|(a.id.as_str(),[a.time_s;2])));
+        let [lo,hi]=self.held_short.window.support_times().ok_or("Missing finite held SHORT atoms")?;
+        Ok((inputs,[(self.held_size.registration.id(),[t.post_time_s;2]),
+            (self.held_short.window.id(),[lo.min(t.post_time_s),hi.max(t.post_time_s)])]))
+    }
+
     pub(super) fn build(&self)->Result<(Vec<u8>,RangeForecast)> {
         self.plane.check()?;
         let b=&self.bridge;
