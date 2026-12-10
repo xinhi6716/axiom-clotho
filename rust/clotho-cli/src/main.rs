@@ -136,6 +136,7 @@ mod iv_shared_lead_forest_joint_score;
 mod iv_shared_scale_command;
 mod iv_scale_band_command;
 mod iv_waveform_gain_command;
+mod iv_three_point_shared_offset_command;
 mod iv_read_point_command;
 mod iv_read_command;
 mod iv_hurdle_command;
@@ -749,6 +750,7 @@ fn run() -> Result<()> {
     }
     match cmd.as_str() {
         "fit-iv-square-quotient" => return iv_square_quotient_command::fit(&opts),
+        "issue-iv-three-point-shared-offset" => return iv_three_point_shared_offset_command::run(&opts),
         "fit-iv-square-quotient-shrunk" => return iv_square_quotient_command::fit_shrunk(&opts),
         "calibrate-iv-square-quotient" => return iv_square_quotient_command::calibrate(&opts),
         "predict-iv-square-quotient" => return iv_square_quotient_command::predict(&opts),
@@ -1087,6 +1089,7 @@ fn run() -> Result<()> {
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
+        println!("issue-iv-three-point-shared-offset --input QUERY.json --out NEW.json (three received reports, latent or named raw target)");
         return Ok(());
     }
     if cmd == "--version" {

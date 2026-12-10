@@ -125,6 +125,35 @@ fn pair_control(box_: &[[Rat; 2]; 3], t: &[Rat; 3], target: &Rat, m: &Rat) -> [R
     out
 }
 
+/// Rational limits and feasible conditioning pasts before transport encoding.
+/// Used by the Cartesian and shared-offset forecasts without binary64 round trips.
+pub(crate) struct ErrorBoxProjection {
+    pub(crate) bounds: [Rat; 2],
+    pub(crate) attained: [bool; 2],
+    pub(crate) worlds: [[Rat; 3]; 2],
+}
+
+/// Internal sharp rational solver. Inputs have already been qualified and
+/// converted: a,b,tau>0, M>=0, and each point interval is closed and ordered.
+pub(crate) fn project_error_box(
+    box_: &[[Rat; 2]; 3],
+    a: &Rat,
+    b: &Rat,
+    tau: &Rat,
+    m: &Rat,
+) -> Result<ErrorBoxProjection, &'static str> {
+    let h = m.mul(&a.add(b)).div(&Rat::from_i64(2));
+    let upper = upper_world(box_, a, b, &h).ok_or("incompatible_error_box")?;
+    let reflected = upper_world(&reflect(box_), a, b, &h).ok_or("incompatible_error_box")?;
+    let (hi, hi_attained) = upper_exact_points(a, b, tau, m, &upper)?;
+    let (minus_lo, lo_attained) = upper_exact_points(a, b, tau, m, &reflected)?;
+    Ok(ErrorBoxProjection {
+        bounds: [neg(&minus_lo), hi],
+        attained: [lo_attained, hi_attained],
+        worlds: [reflected.map(|x| neg(&x)), upper],
+    })
+}
+
 /// Both error endpoints and each reading are in the same signal unit. A
 /// false Cartesian declaration (including shared but unresolved drift) is
 /// not permission to replace a coupled set by a product. The hard cap is in
@@ -169,20 +198,12 @@ pub fn forecast_three_point_error_box(
     let b = t2.sub(&t1);
     let tau = r(clock.target_at_s).sub(&t2);
     let m = r(cap);
-    let h = m.mul(&a.add(&b)).div(&Rat::from_i64(2));
-    let Some(x_hi) = upper_world(&box_, &a, &b, &h)
-    else { return Ok(hold("incompatible_error_box")); };
-    let Some(x_reflected) = upper_world(&reflect(&box_), &a, &b, &h)
-    else { return Ok(hold("incompatible_error_box")); };
-    let (hi, hi_attained) = match upper_exact_points(&a, &b, &tau, &m, &x_hi) {
-        Ok(v) => v,
-        Err(status) => return Ok(hold(status)),
+    let q = match project_error_box(&box_, &a, &b, &tau, &m) {
+        Ok(q) => q,
+        Err(reason) => return Ok(hold(reason)),
     };
-    let (minus_lo, lo_attained) = match upper_exact_points(&a, &b, &tau, &m, &x_reflected) {
-        Ok(v) => v,
-        Err(status) => return Ok(hold(status)),
-    };
-    let lo = neg(&minus_lo);
+    let [lo, hi] = q.bounds;
+    let [lo_attained, hi_attained] = q.attained;
     let all = pair_control(&box_, &[t0, t1, t2], &r(clock.target_at_s), &m);
     debug_assert!(lo >= all[0] && hi <= all[1] && lo <= hi);
     let width = hi.sub(&lo);
@@ -190,7 +211,6 @@ pub fn forecast_three_point_error_box(
     let zero = Rat::from_i64(0);
     let zero_member =
         (lo < zero || (lo_attained && lo == zero)) && (hi > zero || (hi_attained && hi == zero));
-    let x_lo = x_reflected.map(|v| neg(&v));
     Ok(ThreePointErrorBoxForecast {
         status: "issued",
         support_cf: Some([cf(&lo), cf(&hi)]),
@@ -200,7 +220,7 @@ pub fn forecast_three_point_error_box(
         strict_width_gain_vs_all_pairs: Some(gain),
         strict_set_gain_vs_all_pairs: Some(gain || !lo_attained || !hi_attained),
         zero_in_support: Some(zero_member),
-        extremal_true_points_cf: Some([x_lo.map(|v| cf(&v)), x_hi.map(|v| cf(&v))]),
+        extremal_true_points_cf: Some(q.worlds.map(|row| row.map(|v| cf(&v)))),
     })
 }
 

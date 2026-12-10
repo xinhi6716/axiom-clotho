@@ -1,0 +1,55 @@
+{
+  "schema": "clotho.iv-three-point-shared-offset-query.v1",
+  "case_id": "common-offset-nonzero-residuals",
+  "signal_unit": "V",
+  "issue_at_s": 0,
+  "target_at_s": 1,
+  "curvature_cap": 1,
+  "common_offset": [
+    -0.5,
+    0.5
+  ],
+  "bounds_available_at_s": -4,
+  "independent_bounds_qualified": true,
+  "common_offset_qualified": true,
+  "qualified_clock": true,
+  "ordered_ties": true,
+  "points": [
+    {
+      "event_at_s": -2,
+      "available_at_s": -2,
+      "reading": 1,
+      "residual": [
+        -0.125,
+        0
+      ]
+    },
+    {
+      "event_at_s": -1,
+      "available_at_s": -1,
+      "reading": 1,
+      "residual": [
+        0,
+        0.125
+      ]
+    },
+    {
+      "event_at_s": 0,
+      "available_at_s": 0,
+      "reading": 1,
+      "residual": [
+        -0.125,
+        0
+      ]
+    }
+  ],
+  "target_plane": {
+    "kind": "shared_raw",
+    "independently_qualified": true,
+    "model_available_at_s": -4,
+    "residual": [
+      0,
+      0.125
+    ]
+  }
+}
