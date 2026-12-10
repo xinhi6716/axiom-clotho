@@ -1209,6 +1209,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-common-error-pair" {
         return iv_common_error_pair_command::run(&opts);
     }
+    if cmd == "predict-iv-secants-chord" {
+        return iv_secant_branch_command::run_chord(&opts);
+    }
     if cmd == "predict-iv-secants-target" {
         return iv_secant_branch_command::run_target(&opts);
     }
@@ -1226,6 +1229,7 @@ fn run() -> Result<()> {
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");
+        println!("predict-iv-secants-chord --input REGISTERED_CHORD.json --out NEW.json");
         println!("predict-iv-common-error-pair --input ATTAINED_PAIR.json --out NEW.json");
         println!("predict-iv-regime-union --input ATTAINED_PAIR_AND_REGIMES.json --out NEW.json");
         println!("predict-iv-read-ratio --input REGISTERED_KNOT_PAIR.json --out NEW.json");

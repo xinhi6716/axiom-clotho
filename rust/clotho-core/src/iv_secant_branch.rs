@@ -1,4 +1,5 @@
 //! One common calibration and a closed signed secant-slope budget at attained knots.
+pub mod chord;
 pub mod target;
 
 use crate::{
