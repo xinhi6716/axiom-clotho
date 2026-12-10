@@ -179,6 +179,9 @@ pub(crate) struct Calibration<'a> {
     rows: Vec<Prior<'a>>,
 }
 impl Calibration<'_> {
+    pub(crate) fn vertices(&self) -> impl Iterator<Item = &(Rat, Rat)> {
+        self.lower.iter().chain(self.upper.iter())
+    }
     pub(crate) fn gain_band(&self) -> I {
         self.gain.clone()
     }

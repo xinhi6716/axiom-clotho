@@ -29,6 +29,7 @@ mod iv_shape_command;
 mod iv_signed_shape_command;
 mod iv_monotone_branch_command;
 mod iv_secant_branch_command;
+mod iv_read_ratio_command;
 mod iv_tube_command;
 mod iv_read_score;
 mod iv_read_point_score;
@@ -1171,6 +1172,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-ragged-one-pole" {
         return iv_ragged_one_pole_command::run(&opts);
     }
+    if cmd == "predict-iv-read-ratio" {
+        return iv_read_ratio_command::run(&opts);
+    }
     if cmd == "predict-iv-secants" {
         return iv_secant_branch_command::run(&opts);
     }
@@ -1184,6 +1188,7 @@ fn run() -> Result<()> {
         print!("{HELP}");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
+        println!("predict-iv-read-ratio --input REGISTERED_KNOT_PAIR.json --out NEW.json");
         println!("issue-iv-two-point-rate-linked-residual --input QUERY.json --out NEW.json (shared affine calibration plus signed point residuals)");
         println!("issue-iv-two-point-rate-linked --input QUERY.json --out NEW.json (one affine calibration variable, joint rate and curvature)");
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
