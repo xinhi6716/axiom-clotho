@@ -220,3 +220,117 @@ mod tests {
         }
     }
 }
+
+const OBSERVED:&str="clotho.iv-short-range-available-observed.v1";
+const SCORED:&str="clotho.iv-short-range-available-scored.v1";
+
+#[derive(Deserialize)]
+struct Frozen {schema:String,query:Query}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    schema:String,
+    prediction_sha256:String,
+    targets:Vec<Span>,
+    bridge_observed:serde_json::Value,
+}
+
+pub(super) fn score(opts:&HashMap<String,String>)->Result<()> {
+    use sha2::{Digest,Sha256};
+    if opts.keys().any(|k| !matches!(k.as_str(),"--input"|"--out"|"--prediction")) {
+        return Err("Unknown SHORT availability score option".into());
+    }
+    let raw=read_frozen(Path::new(required(opts,"--prediction")?))?;
+    let f:Frozen=serde_json::from_slice(&raw)?;
+    let h:Observed=serde_json::from_slice(&read_frozen(Path::new(required(opts,"--input")?))?)?;
+    let actual=format!("{:x}",Sha256::digest(&raw));
+    if f.schema!=ISSUED || h.schema!=OBSERVED || h.prediction_sha256!=actual {
+        return Err("Wrong SHORT availability score schema or original prediction digest".into());
+    }
+    // Typed canonical serialization checks all IDs, clocks, binary64 values
+    // (including signed zero), and the original order of held registrations.
+    if serde_json::to_vec(&f.query.targets)?!=serde_json::to_vec(&h.targets)? {
+        return Err("Held chronology differs from the issued registration".into());
+    }
+    let (canonical,inner)=f.query.build()?;
+    if canonical!=raw {
+        return Err("Only a byte-canonical issue is eligible for score".into());
+    }
+    let inner=inner.ok_or("A chronology HOLD is not eligible for delayed scoring")?;
+    let mut observed=h.bridge_observed;
+    let o=observed.as_object_mut().ok_or("Expected original v3 observed fields")?;
+    if o.contains_key("prediction_sha256") {
+        return Err("Bind the outer issued digest only, not a second supplied inner digest".into());
+    }
+    o.insert("prediction_sha256".into(),json!(format!("{:x}",Sha256::digest(&inner))));
+    let scored=super::iv_short_range_bridge_score::score_bytes(&inner,&serde_json::to_vec(&observed)?)?;
+    let out=json!({"schema":SCORED,"case_id":f.query.bridge_query.case_id,
+        "prediction_sha256":actual,"mode":f.query.mode,"bridge_score":serde_json::from_slice::<serde_json::Value>(&scored)?,
+        "scope":"Canonical replay of the original chronology mode and both held observations. A retrospective result never promotes to live, and a compatibility witness is not device validation."});
+    create_file(Path::new(required(opts,"--out")?),&serde_json::to_vec(&out)?)
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+    use serde_json::Value;
+    use sha2::{Digest,Sha256};
+    use crate::iv_short_seventh_joint_command::tests::Temp;
+
+    fn held(q:&Value,raw:&[u8])->Value {
+        let b=&q["bridge_query"];
+        json!({"schema":OBSERVED,"prediction_sha256":format!("{:x}",Sha256::digest(raw)),
+            "targets":q["targets"],"bridge_observed":{
+                "schema":"clotho.iv-short-range-bridge-observed.v3","case_id":b["case_id"],
+                "plane":b["plane"],"bridge_id":b["bridge"]["id"],"epoch_times_s":[1.,8.],
+                "reference_id":"swapped-ref","still_qualified":true,
+                "held_size":b["held_size"],"held_short":b["held_short"],
+                "single_terminal_v":[8.,8.],"array_terminal_v":[8.+43./32.,8.+43./32.],
+                "short_voltage_v":[17./32.,17./32.]}})
+    }
+
+    fn score_file(t:&Temp,issued:&str,h:&Value,out:&str)->Result<()> {
+        t.write("held-new",h);
+        score(&t.opts(&[("--input","held-new"),("--prediction",issued),("--out",out)]))
+    }
+
+    #[test]
+    fn original_held_witness_is_scored_in_its_frozen_mode() {
+        let t=Temp::new();let mut q=tests::query();
+        tests::issue(&t,&q,"live").unwrap();
+        let raw=std::fs::read(t.0.join("live")).unwrap();
+        let mut h=held(&q,&raw);
+        score_file(&t,"live",&h,"live-res").unwrap();
+        let res=t.read("live-res");
+        assert_eq!(res["mode"],"live");
+        assert_eq!(res["bridge_score"]["score"]["status"],"compatible");
+        assert_eq!(res["bridge_score"]["raw_time_transport_result"]["raw_witness_cf"].as_array().unwrap().len(),10);
+        h["targets"][0]["end"]["time_s"]=json!(9.);assert!(score_file(&t,"live",&h,"changed-span").is_err());
+        q["mode"]=json!("retrospective");
+        q["receipts"][10]["available_at"]["time_s"]=json!(9.);
+        tests::issue(&t,&q,"replay").unwrap();
+        let raw=std::fs::read(t.0.join("replay")).unwrap();
+        score_file(&t,"replay",&held(&q,&raw),"replay-res").unwrap();
+        assert_eq!(t.read("replay-res")["mode"],"retrospective");
+    }
+
+    #[test]
+    fn changed_outer_artifact_and_inner_digest_override_fail_closed() {
+        let t=Temp::new();let q=tests::query();
+        tests::issue(&t,&q,"live").unwrap();
+        let raw=std::fs::read(t.0.join("live")).unwrap();
+        let mut h=held(&q,&raw);
+        h["bridge_observed"]["prediction_sha256"]=json!("caller override");
+        assert!(score_file(&t,"live",&h,"override").is_err());
+        let mut altered=t.read("live");
+        altered["mode"]=json!("retrospective");t.write("altered",&altered);
+        let raw=std::fs::read(t.0.join("altered")).unwrap();
+        assert!(score_file(&t,"altered",&held(&q,&raw),"changed-mode").is_err());
+        let mut q=q;q["shared_clock_qualified"]=json!(false);
+        tests::issue(&t,&q,"hold").unwrap();
+        let raw=std::fs::read(t.0.join("hold")).unwrap();
+        assert!(score_file(&t,"hold",&held(&q,&raw),"hold-score").is_err());
+        for output in ["override","changed-mode","hold-score"] {assert!(!t.0.join(output).exists());}
+    }
+}

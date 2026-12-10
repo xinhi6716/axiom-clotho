@@ -44,8 +44,12 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
     }
     let raw=read_frozen(Path::new(required(opts,"--prediction")?))?;
     let obs=read_frozen(Path::new(required(opts,"--input")?))?;
-    let f:Frozen=serde_json::from_slice(&raw)?;
-    let h:Held=serde_json::from_slice(&obs)?;
+    create_file(Path::new(required(opts,"--out")?),&score_bytes(&raw,&obs)?)
+}
+
+pub(super) fn score_bytes(raw:&[u8],obs:&[u8])->Result<Vec<u8>> {
+    let f:Frozen=serde_json::from_slice(raw)?;
+    let h:Held=serde_json::from_slice(obs)?;
     let epochs=f.query.time_epochs();
     let timed=epochs.is_some();
     let raw_reference=f.query.raw_reference_id();
@@ -54,7 +58,7 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
     }else if timed{(TIME_ISSUED,TIME_OBSERVED,TIME_SCORED)}
     else{(ISSUED,OBSERVED,SCORED)};
     if f.schema!=issued_schema || h.schema!=observed_schema
-        || h.prediction_sha256!=format!("{:x}",Sha256::digest(&raw)){
+        || h.prediction_sha256!=format!("{:x}",Sha256::digest(raw)){
         return Err("Wrong SHORT range bridge schema or prediction SHA-256".into());
     }
     if f.query.case_id!=h.case_id || f.query.plane!=h.plane || f.query.bridge_id()!=h.bridge_id
@@ -92,7 +96,7 @@ pub(super) fn run(opts:&HashMap<String,String>)->Result<()> {
             "knot_order":["time_s","range_zero_v"]});
         o["scope"]=json!("Scores the original delayed hard bands with one pair of registered epoch offsets, not two separate marginal fits. Each compatible result reconstructs those same exact offsets on a single anchor-compatible time path; lines between knots witness the declared hard slope bound. Requalification of common zero within each epoch is still required. This does not estimate a drift rate, prove anchor independence, or identify material versus instrument faults.");
     }
-    create_file(Path::new(required(opts,"--out")?),&serde_json::to_vec(&o)?)
+    Ok(serde_json::to_vec(&o)?)
 }
 
 #[cfg(test)]
