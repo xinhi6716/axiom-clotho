@@ -31,6 +31,7 @@ mod ridge_inference;
 mod iv_paired_reference_ridge_command;
 mod numeric_json;
 mod rram_command;
+mod iv_fixed_waveform_replay;
 mod repeat_endpoint_command;
 mod iv_shape_command;
 mod iv_signed_shape_command;
@@ -1184,6 +1185,9 @@ fn run() -> Result<()> {
     if cmd == "compare-saved" || cmd == "compare-saved-order" {
         return saved_command::run(&opts, cmd == "compare-saved-order");
     }
+    if cmd == "extract-iv-fixed-prefix" || cmd == "extract-iv-fixed-targets" {
+        return iv_fixed_waveform_replay::run(&opts, cmd == "extract-iv-fixed-prefix");
+    }
     if cmd == "extract-rram" {
         return rram_command::run(&opts);
     }
@@ -1290,6 +1294,8 @@ fn run() -> Result<()> {
         println!("predict-iv-shared-affine-curve --input REGISTERED_CURVE.json --out NEW.json (shared gain and offset, no target readings)");
         println!("audit-iv-multivoltage-shared-gain --input QUALIFIED_ROWS.json --out NEW.json");
         println!("audit-iv-reference-gain-contrast --input MEASURED_BANDS.json --out NEW.json");
+        println!("extract-iv-fixed-prefix --plan PLAN.json --csv PREFIX.csv --split held --arm NAME --out NEW.csv");
+        println!("extract-iv-fixed-targets --plan PLAN.json --csv SUFFIX.csv --split held --out NEW.csv");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
         println!("issue-iv-discrete-peano-contrast --bind-query true --input QUERY.json --out ISSUED.json\nscore-iv-discrete-peano-contrast --query QUERY.json --prediction ISSUED.json --input HELD.json --out NEW.json (signed hard difference of two registered, delivered acquisitions)");

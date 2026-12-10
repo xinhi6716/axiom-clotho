@@ -1,0 +1,18 @@
+{
+  "schema": "clotho.iv-fixed-waveform-replay.v1",
+  "source_id": "synthetic-archive-v1",
+  "waveform_id": "recorded-sweep-1",
+  "regime_id": "fixture-A",
+  "issue_after_ordinal": 4,
+  "target_ordinal": 6,
+  "voltage_bands_v": [[-1.01,-0.99],[0.49,0.51],[0.99,1.01],[0.49,0.51],[-0.01,0.01],[-1.01,-0.99],[-2.01,-1.99]],
+  "owners": [
+    {"owner_id":"D01","split":"train","trace_ids":["D01-a"]},
+    {"owner_id":"D02","split":"train","trace_ids":["D02-a"]},
+    {"owner_id":"D03","split":"held","trace_ids":["D03-a","D03-b"]}
+  ],
+  "arms":[
+    {"arm_id":"outward","read_ordinals":[1,2]},
+    {"arm_id":"return","read_ordinals":[2,4]}
+  ]
+}
