@@ -373,3 +373,6 @@ mod tests {
         assert_eq!(none.status,ThirdConditionStatus::NoSelectedWindow);assert!(none.by_prior_island.is_none());
     }
 }
+
+#[path = "iv_short_third_minimax.rs"]
+pub mod minimax;
