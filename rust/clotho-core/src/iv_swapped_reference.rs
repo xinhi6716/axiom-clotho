@@ -190,6 +190,12 @@ impl SwappedCalibration {
         Ok(self.witness_exact_at(&pair_v.map(Rat::from_f64)).map(|v| v.iter().map(cf).collect()))
     }
 
+    /// Directed neighboring binary64 values for each exact jump endpoint;
+    /// an unrepresentable outward neighbor is None, not an unbounded feasible set.
+    pub fn post_minus_pre_brackets(&self) -> Option<[[Option<f64>; 2]; 2]> {
+        Some(self.endpoints()?.map(|p| p[1].sub(&p[0]).bracket()))
+    }
+
     pub fn endpoint_witnesses_cf(&self) -> Option<[Vec<Exact>; 2]> {
         Some(self.endpoints()?.map(|p| self.witness_exact_at(p)
             .expect("every projected vertex has a raw reference witness").iter().map(cf).collect()))
