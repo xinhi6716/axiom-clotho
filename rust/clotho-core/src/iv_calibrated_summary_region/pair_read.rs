@@ -1,5 +1,6 @@
 //! Exact prospective two-read design for point-transfer I–V targets with
 //! independent, signed bounded report errors at each registered probe.
+pub mod mixed;
 use super::next_read::Earlier;
 use super::{
     band, cf, clip, diff, dot, hull, id_ok, n, neg, rat, Band, Clock, Exact, Fraction, Line, Rat, P,
@@ -94,8 +95,7 @@ fn best<'a>(d: &'a [P], ts: &P) -> (Rat, &'a P) {
 fn reading(p: &P, r: &Rat, l: &Rat) -> Rat {
     l.add(&p[0].mul(r)).add(&p[1])
 }
-fn certificate(m: &Model, ds: &[P], probes: &[&Read]) -> (Rat, Cert) {
-    let (w, d) = best(ds, &m.ts);
+fn world_pair(m: &Model, d: &P) -> (P, P) {
     // p_lo belongs to P and p_lo+d belongs to P. Clip by all translated
     // original half-planes, including equalities for degenerate P. This avoids
     // assuming clipped difference vertices are differences of original vertices.
@@ -104,51 +104,63 @@ fn certificate(m: &Model, ds: &[P], probes: &[&Read]) -> (Rat, Cert) {
         let c = k[2].add(&k[0].mul(&d[0])).add(&k[1].mul(&d[1]));
         pre = clip(&pre, &[k[0].clone(), k[1].clone(), c]);
     }
-    let p = &pre[0]; // nonempty by membership in P-P
+    let p = pre.into_iter().next().expect("difference must lift"); // nonempty by membership in P-P
     let q = [p[0].add(&d[0]), p[1].add(&d[1])];
+    (p, q)
+}
+fn world_at(m: &Model, z: &P, errors_cf: Vec<Exact>) -> World {
+    let k: Vec<_> = m.knots.iter().map(|(r, l, _)| reading(z, r, l)).collect();
+    let s = m
+        .knots
+        .iter()
+        .zip(&k)
+        .fold(n(0), |v, ((_, _, wt), k)| v.add(&wt.mul(k)));
+    World {
+        gain_cf: cf(&z[0]),
+        offset_cf: cf(&z[1]),
+        summary_cf: cf(&s),
+        knots_cf: k.iter().map(cf).collect(),
+        errors_cf,
+    }
+}
+fn certificate(m: &Model, ds: &[P], probes: &[&Read]) -> (Rat, Cert) {
+    let (w, d) = best(ds, &m.ts);
+    let (p, q) = world_pair(m, d);
     let reports: Vec<Rat> = probes
         .iter()
         .map(|x| {
-            let y = reading(p, &x.r, &x.l)
+            let y = reading(&p, &x.r, &x.l)
                 .max(reading(&q, &x.r, &x.l))
                 .add(&x.e[0]);
             debug_assert!(
-                y <= reading(p, &x.r, &x.l).add(&x.e[1])
+                y <= reading(&p, &x.r, &x.l).add(&x.e[1])
                     && y <= reading(&q, &x.r, &x.l).add(&x.e[1])
             );
             y
         })
         .collect();
     let world = |z: &P| {
-        let k: Vec<_> = m.knots.iter().map(|(r, l, _)| reading(z, r, l)).collect();
-        let s = m
-            .knots
-            .iter()
-            .zip(&k)
-            .fold(n(0), |v, ((_, _, wt), k)| v.add(&wt.mul(k)));
-        World {
-            gain_cf: cf(&z[0]),
-            offset_cf: cf(&z[1]),
-            summary_cf: cf(&s),
-            knots_cf: k.iter().map(cf).collect(),
-            errors_cf: probes
+        world_at(
+            m,
+            z,
+            probes
                 .iter()
                 .zip(&reports)
                 .map(|(r, y)| cf(&y.sub(&reading(z, &r.r, &r.l))))
                 .collect(),
-        }
+        )
     };
     (
         w.clone(),
         Cert {
             width_cf: cf(&w),
             same_report_cf: reports.iter().map(cf).collect(),
-            low_world: world(p),
+            low_world: world(&p),
             high_world: world(&q),
         },
     )
 }
-pub fn plan(
+fn prepare(
     clock: Clock,
     gain: Band,
     offset: Band,
@@ -156,7 +168,7 @@ pub fn plan(
     targets: &[Target],
     probes: &[Probe],
     pairs: &[Schedule],
-) -> Result<Outcome, &'static str> {
+) -> Result<Prepared, &'static str> {
     if earlier.len() > 12
         || !(1..=16).contains(&targets.len())
         || !(2..=16).contains(&probes.len())
@@ -253,7 +265,7 @@ pub fn plan(
             !(reg < r.acquired_tick && r.acquired_tick < r.received_tick && r.received_tick < issue)
         })
     {
-        return Ok(Outcome::TimingHold);
+        return Ok(Prepared::TimingHold);
     }
     let mut p = hull(vec![
         [g[0].clone(), b[0].clone()],
@@ -264,7 +276,7 @@ pub fn plan(
     for line in lines.iter().skip(4) {
         p = clip(&p, line);
         if p.is_empty() {
-            return Ok(Outcome::Incompatible);
+            return Ok(Prepared::Incompatible);
         }
     }
     let d = hull(
@@ -279,6 +291,41 @@ pub fn plan(
         knots: target_vec,
         ts,
     };
+    Ok(Prepared::Ready(m, reads, members))
+}
+enum Prepared {
+    TimingHold,
+    Incompatible,
+    Ready(Model, Vec<Read>, Vec<(usize, usize)>),
+}
+fn pair_status(clock: Clock, a: &Probe, b: &Probe, s: &Schedule) -> &'static str {
+    if !s.attainable || !a.attainable || !b.attainable {
+        "hold_unattainable"
+    } else if !(clock.issue_tick < a.acquire_tick
+        && a.acquire_tick < a.available_tick
+        && a.available_tick < b.acquire_tick
+        && b.acquire_tick < b.available_tick
+        && b.available_tick < clock.target_tick)
+    {
+        "hold_timing"
+    } else {
+        "eligible"
+    }
+}
+pub fn plan(
+    clock: Clock,
+    gain: Band,
+    offset: Band,
+    earlier: &[Earlier],
+    targets: &[Target],
+    probes: &[Probe],
+    pairs: &[Schedule],
+) -> Result<Outcome, &'static str> {
+    let (m, reads, members) = match prepare(clock, gain, offset, earlier, targets, probes, pairs)? {
+        Prepared::TimingHold => return Ok(Outcome::TimingHold),
+        Prepared::Incompatible => return Ok(Outcome::Incompatible),
+        Prepared::Ready(m, reads, members) => (m, reads, members),
+    };
     let (w0, no_read) = certificate(&m, &m.diffs, &[]);
     let single: Vec<_> = reads.iter().map(|x| restrict(&m.diffs, x)).collect();
     let singles: Vec<_> = single.iter().map(|d| best(d, &m.ts).0).collect();
@@ -286,15 +333,9 @@ pub fn plan(
     let mut scores = Vec::new();
     for (s, (i, j)) in pairs.iter().zip(members) {
         let (a, b) = (&probes[i], &probes[j]);
-        let valid = issue < a.acquire_tick
-            && a.acquire_tick < a.available_tick
-            && a.available_tick < b.acquire_tick
-            && b.acquire_tick < b.available_tick
-            && b.available_tick < future;
-        let (status, cert, baselines) = if !s.attainable || !a.attainable || !b.attainable {
-            ("hold_unattainable", None, None)
-        } else if !valid {
-            ("hold_timing", None, None)
+        let gate = pair_status(clock, a, b, s);
+        let (status, cert, baselines) = if gate != "eligible" {
+            (gate, None, None)
         } else {
             let d = restrict(&single[i], &reads[j]);
             let (w, c) = certificate(&m, &d, &[&reads[i], &reads[j]]);

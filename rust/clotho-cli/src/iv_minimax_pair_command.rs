@@ -1,4 +1,6 @@
 //! Rank preregistered sequential two-read schedules before either report arrives.
+#[path = "iv_minimax_mixed_pair_command.rs"]
+pub(crate) mod mixed;
 use super::{
     create_file, iv_shared_lead_tree_score::read_frozen, iv_square_transfer_command::valid_id,
     required, Result,
@@ -76,6 +78,40 @@ struct Query {
     probes: Option<Vec<ProbeWire>>,
     pairs: Option<Vec<ScheduleWire>>,
 }
+impl From<Prior> for Earlier {
+    fn from(r: Prior) -> Self {
+        Earlier {
+            id: r.id,
+            voltage: r.voltage,
+            acquired_tick: r.acquired_tick,
+            received_tick: r.received_tick,
+            device: r.device,
+            reference: r.reference,
+            latent: r.latent,
+        }
+    }
+}
+impl From<TargetWire> for Target {
+    fn from(r: TargetWire) -> Self {
+        Target {
+            id: r.id,
+            voltage: r.voltage,
+            weight: r.weight,
+            reference: r.reference,
+            latent: r.latent,
+        }
+    }
+}
+impl From<ScheduleWire> for Schedule {
+    fn from(r: ScheduleWire) -> Self {
+        Schedule {
+            id: r.id,
+            first: r.first,
+            second: r.second,
+            attainable: r.attainable,
+        }
+    }
+}
 fn world(w: World) -> Value {
     json!({"gain_cf":w.gain_cf,"offset_cf":w.offset_cf,"summary_cf":w.summary_cf,"knots_cf":w.knots_cf,"errors_cf":w.errors_cf})
 }
@@ -96,28 +132,8 @@ fn eval(q: Query) -> Result<Value> {
         return Ok(z);
     }
     let (Some(c),Some(g),Some(b),Some(r),Some(t),Some(p),Some(s))=(q.clock,q.gain,q.offset,q.calibration,q.target,q.probes,q.pairs) else {z["status"]=json!("hold_missing_input");return Ok(z)};
-    let rows: Vec<_> = r
-        .into_iter()
-        .map(|r| Earlier {
-            id: r.id,
-            voltage: r.voltage,
-            acquired_tick: r.acquired_tick,
-            received_tick: r.received_tick,
-            device: r.device,
-            reference: r.reference,
-            latent: r.latent,
-        })
-        .collect();
-    let t: Vec<_> = t
-        .into_iter()
-        .map(|r| Target {
-            id: r.id,
-            voltage: r.voltage,
-            weight: r.weight,
-            reference: r.reference,
-            latent: r.latent,
-        })
-        .collect();
+    let rows: Vec<_> = r.into_iter().map(Earlier::from).collect();
+    let t: Vec<_> = t.into_iter().map(Target::from).collect();
     let p: Vec<_> = p
         .into_iter()
         .map(|r| Probe {
@@ -132,15 +148,7 @@ fn eval(q: Query) -> Result<Value> {
             error: r.error,
         })
         .collect();
-    let s: Vec<_> = s
-        .into_iter()
-        .map(|r| Schedule {
-            id: r.id,
-            first: r.first,
-            second: r.second,
-            attainable: r.attainable,
-        })
-        .collect();
+    let s: Vec<_> = s.into_iter().map(Schedule::from).collect();
     match plan(
         Clock {
             registered_tick: c.registered_tick,

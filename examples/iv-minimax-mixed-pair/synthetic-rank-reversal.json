@@ -1,0 +1,232 @@
+{
+  "schema": "clotho.iv-minimax-mixed-pair-query.v1",
+  "case_id": "synthetic-shared-rank-reversal",
+  "independent_calibration_qualified": true,
+  "nondisturbing_route_qualified": true,
+  "target_preregistered": true,
+  "clock": {
+    "registered_tick": 0,
+    "issue_tick": 5,
+    "target_tick": 20
+  },
+  "gain": [
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "offset": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "calibration": [],
+  "target": [
+    {
+      "id": "tk0",
+      "voltage": [
+        3,
+        1
+      ],
+      "weight": [
+        -1,
+        1
+      ],
+      "reference": [
+        0,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "tk1",
+      "voltage": [
+        4,
+        1
+      ],
+      "weight": [
+        1,
+        1
+      ],
+      "reference": [
+        1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "id": "Ap",
+      "voltage": [
+        1,
+        1
+      ],
+      "reference": [
+        2,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 6,
+      "available_tick": 7,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "common_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "Am",
+      "voltage": [
+        -1,
+        1
+      ],
+      "reference": [
+        -2,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 9,
+      "available_tick": 10,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "common_loading": [
+        -1,
+        1
+      ]
+    },
+    {
+      "id": "Bp",
+      "voltage": [
+        2,
+        1
+      ],
+      "reference": [
+        1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 6,
+      "available_tick": 7,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "common_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "Bm",
+      "voltage": [
+        -2,
+        1
+      ],
+      "reference": [
+        -1,
+        1
+      ],
+      "latent": [
+        0,
+        1
+      ],
+      "acquire_tick": 11,
+      "available_tick": 12,
+      "cost": 1,
+      "attainable": true,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "common_loading": [
+        1,
+        1
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "id": "A",
+      "first": "Ap",
+      "second": "Am",
+      "attainable": true
+    },
+    {
+      "id": "B",
+      "first": "Bp",
+      "second": "Bm",
+      "attainable": true
+    }
+  ],
+  "shared_loading_law_qualified": true,
+  "common_error": [
+    [
+      -1,
+      5
+    ],
+    [
+      1,
+      5
+    ]
+  ]
+}

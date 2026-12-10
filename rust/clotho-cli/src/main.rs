@@ -756,6 +756,9 @@ fn run() -> Result<()> {
     if cmd == "freeze-iv-affine-curve" || cmd == "score-iv-affine-curve" {
         return iv_affine_curve_score_command::run(&opts, cmd == "score-iv-affine-curve");
     }
+    if cmd == "plan-iv-minimax-mixed-pair" {
+        return iv_minimax_pair_command::mixed::run(&opts);
+    }
     if cmd == "plan-iv-minimax-read-pair" {
         return iv_minimax_pair_command::run(&opts);
     }
@@ -1240,6 +1243,7 @@ fn run() -> Result<()> {
         println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
         println!("condition-iv-attained-read --plan PLAN.json --seal SEAL.json [--input READ.json --receipt RECEIPT.json] --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
+        println!("plan-iv-minimax-mixed-pair --input REGISTERED_MIXED_PAIRS.json --out NEW.json");
         println!("plan-iv-minimax-read-pair --input REGISTERED_PAIRS.json --out NEW.json");
         println!("plan-iv-minimax-next-read --input PREDECLARED.json --out NEW.json (worst-case equal-cost read choice)");
         println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");
