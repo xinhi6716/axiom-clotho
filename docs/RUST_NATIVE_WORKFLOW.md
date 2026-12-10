@@ -1,5 +1,7 @@
 # Native Rust modelling workflow
 
+For exact joint reference calibration, see [finite fusion, deadline masks, and continuous boxcars](RUST_FINITE_REFERENCE_FUSION.md).
+
 This is a runnable Rust-only path through CSV loading, fitting, saved model
 specifications, prediction and held-out grouped evaluation. It launches **no
 Python process** and makes **no runtime network calls**. It is additive: it does
