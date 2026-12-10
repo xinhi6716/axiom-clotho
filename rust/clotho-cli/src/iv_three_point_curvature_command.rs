@@ -103,6 +103,11 @@ fn maybe(raw: Option<&RawValue>) -> Result<Option<f64>> {
 
 /// Read a bounded query and isolate binary64 transport failures before evaluating payloads.
 pub(super) fn read_query_bytes(path: &Path) -> Result<Vec<u8>> {
+    canonical_query_bytes(&read_bounded_bytes(path)?)
+}
+
+/// Preserve exact on-disk bytes when checking a frozen issue.
+pub(super) fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>> {
     const MAX: u64 = 1024 * 1024;
     if !path.metadata()?.is_file() {
         return Err("Query must be a regular file".into());
@@ -116,14 +121,27 @@ pub(super) fn read_query_bytes(path: &Path) -> Result<Vec<u8>> {
     if bytes.len() as u64 > MAX {
         return Err("Query exceeds 1 MiB".into());
     }
-    canonical_query_bytes(&bytes)
+    Ok(bytes)
 }
 
 fn coordinates(p: &Point) -> Result<(f64, Option<f64>)> {
     Ok((number(&p.event_at_s)?, maybe(p.available_at_s.as_deref())?))
 }
 
-fn issue(q: Query) -> Result<Value> {
+pub(super) struct ThreePointInput {
+    pub case_id: String,
+    pub signal_unit: String,
+    pub clock: ThreePointClock,
+    pub exact_points_qualified: bool,
+    pub curvature_cap: Option<f64>,
+    pub readings: [Option<f64>; 3],
+}
+
+pub(super) fn read_input(path: &Path) -> Result<ThreePointInput> {
+    decode_input(serde_json::from_slice(&read_query_bytes(path)?)?)
+}
+
+fn decode_input(q: Query) -> Result<ThreePointInput> {
     if q.schema != "clotho.iv-three-point-curvature-query.v1"
         || !valid_id(&q.case_id)
         || !matches!(q.signal_unit.as_str(), "A" | "V")
@@ -142,25 +160,41 @@ fn issue(q: Query) -> Result<Value> {
         qualified_clock: q.qualified_clock,
         ordered_ties: q.ordered_ties,
     };
-    let out = if clock.hold_reason()?.is_none() && q.exact_points_qualified {
-        forecast_three_point_curvature(
-            &clock,
-            true,
+    // No numerical payload is used, reported, or allowed to affect a HOLD
+    // for failed clock or exact-point validity.
+    let (curvature_cap, readings) = if clock.hold_reason()?.is_none() && q.exact_points_qualified {
+        (
             maybe(q.curvature_cap.as_deref())?,
             [
                 maybe(p0.reading.as_deref())?,
                 maybe(p1.reading.as_deref())?,
                 maybe(p2.reading.as_deref())?,
             ],
-        )?
+        )
     } else {
-        // No numerical payload is used, reported, or allowed to affect this HOLD.
-        forecast_three_point_curvature(&clock, q.exact_points_qualified, None, [None; 3])?
+        (None, [None; 3])
     };
+    Ok(ThreePointInput {
+        case_id: q.case_id,
+        signal_unit: q.signal_unit,
+        clock,
+        exact_points_qualified: q.exact_points_qualified,
+        curvature_cap,
+        readings,
+    })
+}
+
+fn issue(q: ThreePointInput) -> Result<Value> {
+    let out = forecast_three_point_curvature(
+        &q.clock,
+        q.exact_points_qualified,
+        q.curvature_cap,
+        q.readings,
+    )?;
     Ok(json!({
         "schema": "clotho.iv-three-point-curvature-issued.v1",
         "case_id": q.case_id, "signal_unit": q.signal_unit,
-        "issue_at_s": clock.issue_at_s, "target_at_s": clock.target_at_s,
+        "issue_at_s": q.clock.issue_at_s, "target_at_s": q.clock.target_at_s,
         "status": out.status, "support_cf": out.support_cf,
         "endpoints_attained": out.endpoints_attained, "width_cf": out.width_cf,
         "latest_pair_hull_cf": out.latest_pair_hull_cf,
@@ -176,7 +210,7 @@ pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
     if opts.keys().any(|k| k != "--input" && k != "--out") {
         return Err("Unexpected three-point curvature option".into());
     }
-    let query = serde_json::from_slice(&read_query_bytes(Path::new(required(opts, "--input")?))?)?;
+    let query = read_input(Path::new(required(opts, "--input")?))?;
     let encoded = serde_json::to_vec(&issue(query)?)?;
     create_file(Path::new(required(opts, "--out")?), &encoded)
 }
@@ -199,7 +233,9 @@ mod tests {
         })
     }
     fn raw(bytes: &[u8]) -> Result<Value> {
-        issue(serde_json::from_slice(&canonical_query_bytes(bytes)?)?)
+        issue(decode_input(serde_json::from_slice(
+            &canonical_query_bytes(bytes)?,
+        )?)?)
     }
     fn go(q: &Value) -> Result<Value> {
         raw(&serde_json::to_vec(q)?)

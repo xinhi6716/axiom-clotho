@@ -63,6 +63,7 @@ mod iv_two_point_curvature_command;
 mod iv_two_point_rate_box_command;
 mod iv_two_point_rate_curvature_command;
 mod iv_three_point_curvature_command;
+mod iv_three_point_curvature_algebraic_command;
 mod iv_three_point_error_box_command;
 mod iv_calibration_bonferroni_command;
 mod iv_calibrated_forecast_command;
@@ -704,6 +705,9 @@ fn predictions_bytes(values: &[f64]) -> Result<Vec<u8>> {
 }
 fn run() -> Result<()> {
     let (cmd, opts) = args()?;
+    if matches!(cmd.as_str(), "issue-iv-three-point-curvature-algebraic" | "score-iv-three-point-curvature-algebraic") {
+        return iv_three_point_curvature_algebraic_command::run(&cmd, &opts);
+    }
     if cmd == "plan-iv-held-lot-power" {
         return iv_held_lot_power_command::run(&opts);
     }
@@ -1086,6 +1090,8 @@ fn run() -> Result<()> {
         print!("{HELP}");
         println!("issue-iv-two-point-rate-linked --input QUERY.json --out NEW.json (one affine calibration variable, joint rate and curvature)");
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
+        println!("issue-iv-three-point-curvature-algebraic --input QUERY.json --out NEW.json");
+        println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
         println!("issue-iv-discrete-peano-contrast --bind-query true --input QUERY.json --out ISSUED.json\nscore-iv-discrete-peano-contrast --query QUERY.json --prediction ISSUED.json --input HELD.json --out NEW.json (signed hard difference of two registered, delivered acquisitions)");

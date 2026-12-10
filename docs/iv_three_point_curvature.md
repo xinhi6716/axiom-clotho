@@ -128,3 +128,6 @@ Malformed clock metadata, unknown fields and invalid visible inputs are
 rejected. The output file must be new. These are deterministic conditional
 supports, not statistical prediction intervals or evidence of success on a
 device, held wafer, process lot or RRAM mechanism.
+
+For exact irrational endpoints and native held-band comparison, use the
+separate [algebraic issue and score commands](iv_three_point_curvature_algebraic.md).

@@ -367,3 +367,5 @@ pub mod iv_forecast_adc_threshold;
 pub mod iv_shared_nuisance_adc;
 
 pub mod iv_two_point_report_plane;
+
+pub mod iv_three_point_curvature_algebraic;

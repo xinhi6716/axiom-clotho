@@ -4,7 +4,7 @@
 //! exact after the documented binary64 input conversion.
 use crate::{
     iv_forest_rational::Rat, iv_short_clock_moments::Exact, iv_square_joint_exact_triplet::cf,
-    iv_two_point_curvature::TwoPointClock,
+    iv_three_point_curvature_algebraic::Surd, iv_two_point_curvature::TwoPointClock,
 };
 
 /// Three physical events on a common clock. Receipt is distinct from the
@@ -85,7 +85,7 @@ fn half(n: Rat) -> Rat {
     n.div(&Rat::from_i64(2))
 }
 
-fn pack(pair: &[Rat; 2]) -> [Exact; 2] {
+pub(crate) fn pack(pair: &[Rat; 2]) -> [Exact; 2] {
     [cf(&pair[0]), cf(&pair[1])]
 }
 
@@ -106,6 +106,20 @@ pub(crate) fn upper_exact_points(
     m: &Rat,
     x: &[Rat; 3],
 ) -> Result<(Rat, bool), &'static str> {
+    let (value, attained) = upper_algebraic(a, b, tau, m, x)?;
+    value
+        .into_rational()
+        .map(|v| (v, attained))
+        .ok_or("nonrational_exact_endpoint")
+}
+
+pub(crate) fn upper_algebraic(
+    a: &Rat,
+    b: &Rat,
+    tau: &Rat,
+    m: &Rat,
+    x: &[Rat; 3],
+) -> Result<(Surd, bool), &'static str> {
     let zero = Rat::from_i64(0);
     if *a <= zero || *b <= zero || *tau <= zero || *m < zero {
         return Err("invalid_three_point_geometry");
@@ -120,7 +134,7 @@ pub(crate) fn upper_exact_points(
         return Err("incompatible_exact_points");
     }
     if *m == zero {
-        return Ok((center, true));
+        return Ok((Surd::rational(center), true));
     }
     let c = s.div(m);
     let c_star = half(b.sub(a));
@@ -128,7 +142,7 @@ pub(crate) fn upper_exact_points(
     if c >= c_star {
         // Equality forces -M to the left of the middle event and +M to its
         // right, so a continuous second derivative cannot attain the limit.
-        return Ok((center.add(&m.mul(&base)), c > c_star));
+        return Ok((Surd::rational(center.add(&m.mul(&base))), c > c_star));
     }
     // Spend free negative curvature on the earliest interval. On the next
     // interval the objective cost / past-moment weight is strictly increasing,
@@ -136,10 +150,81 @@ pub(crate) fn upper_exact_points(
     // still interior to the prediction domain and still incompatible with C².
     let one = Rat::from_i64(1);
     let radicand = one.sub(&c_star.sub(&c).div(b));
-    let root = radicand.sqrt_exact().ok_or("nonrational_exact_endpoint")?;
-    let u = one.sub(&root);
-    let loss = tau.mul(b).mul(&u).mul(&u);
-    Ok((center.add(&m.mul(&base.sub(&loss))), false))
+    // (1-sqrt(r))² = 1+r-2sqrt(r).
+    let scale = m.mul(tau).mul(b);
+    let offset = center
+        .add(&m.mul(&base))
+        .sub(&scale.mul(&one.add(&radicand)));
+    Ok((
+        Surd::plus_scaled_root(offset, &scale.add(&scale), &radicand),
+        false,
+    ))
+}
+
+pub(crate) struct PreparedPoints {
+    pub(crate) a: Rat,
+    pub(crate) b: Rat,
+    pub(crate) tau: Rat,
+    pub(crate) m: Rat,
+    pub(crate) x: [Rat; 3],
+}
+
+pub(crate) fn prepare_inputs(
+    clock: &ThreePointClock,
+    exact_points_qualified: bool,
+    curvature_cap: Option<f64>,
+    readings: [Option<f64>; 3],
+) -> Result<Result<PreparedPoints, &'static str>, String> {
+    if let Some(reason) = clock.hold_reason()? {
+        return Ok(Err(reason));
+    }
+    if !exact_points_qualified {
+        return Ok(Err("unqualified_exact_points"));
+    }
+    let Some(m) = curvature_cap else {
+        return Ok(Err("missing_hard_bounds"));
+    };
+    if !m.is_finite() || m < 0.0 {
+        return Err("Require a finite nonnegative hard curvature cap".into());
+    }
+    let [Some(y0), Some(y1), Some(y2)] = readings else {
+        return Ok(Err("missing_point_reading"));
+    };
+    if [y0, y1, y2].iter().any(|v| !v.is_finite()) {
+        return Err("All visible exact readings must be finite".into());
+    }
+    let rat = Rat::from_f64;
+    let [t0, t1, t2] = clock.event_at_s.map(rat);
+    Ok(Ok(PreparedPoints {
+        a: t1.sub(&t0),
+        b: t2.sub(&t1),
+        tau: rat(clock.target_at_s).sub(&t2),
+        m: rat(m),
+        x: [y0, y1, y2].map(rat),
+    }))
+}
+
+impl PreparedPoints {
+    pub(crate) fn pair_controls(&self) -> ([Rat; 2], [Rat; 2]) {
+        let Self { a, b, tau, m, x } = self;
+        let latest = pair_hull(b, tau, m, &x[1], &x[2]);
+        let oldest = pair_hull(a, &b.add(tau), m, &x[0], &x[1]);
+        let outer = pair_hull(&a.add(b), tau, m, &x[0], &x[2]);
+        let intersection = [
+            latest[0]
+                .clone()
+                .max(oldest[0].clone())
+                .max(outer[0].clone()),
+            latest[1]
+                .clone()
+                .min(oldest[1].clone())
+                .min(outer[1].clone()),
+        ];
+        // For compatible triples this independently evaluated intersection
+        // equals the latest-pair interval. See the derivation in docs.
+        debug_assert_eq!(intersection, latest);
+        (latest, intersection)
+    }
 }
 
 /// Issue a latent target-point forecast for a single unchanged path on
@@ -152,57 +237,22 @@ pub fn forecast_three_point_curvature(
     curvature_cap: Option<f64>,
     readings: [Option<f64>; 3],
 ) -> Result<ThreePointForecast, String> {
-    if let Some(reason) = clock.hold_reason()? {
-        return Ok(hold(reason));
-    }
-    if !exact_points_qualified {
-        return Ok(hold("unqualified_exact_points"));
-    }
-    let Some(m) = curvature_cap else {
-        return Ok(hold("missing_hard_bounds"));
+    let p = match prepare_inputs(clock, exact_points_qualified, curvature_cap, readings)? {
+        Ok(p) => p,
+        Err(reason) => return Ok(hold(reason)),
     };
-    if !m.is_finite() || m < 0.0 {
-        return Err("Require a finite nonnegative hard curvature cap".into());
-    }
-    let [Some(y0), Some(y1), Some(y2)] = readings else {
-        return Ok(hold("missing_point_reading"));
-    };
-    if [y0, y1, y2].iter().any(|v| !v.is_finite()) {
-        return Err("All visible exact readings must be finite".into());
-    }
-    let rat = Rat::from_f64;
-    let x = [y0, y1, y2].map(rat);
-    let m = rat(m);
-    let [t0, t1, t2] = clock.event_at_s.map(rat);
-    let a = t1.sub(&t0);
-    let b = t2.sub(&t1);
-    let tau = rat(clock.target_at_s).sub(&t2);
-    let (hi, upper_attained) = match upper_exact_points(&a, &b, &tau, &m, &x) {
+    let PreparedPoints { a, b, tau, m, x } = &p;
+    let (hi, upper_attained) = match upper_exact_points(a, b, tau, m, x) {
         Ok(v) => v,
         Err(reason) => return Ok(hold(reason)),
     };
     let reflected = [&x[0], &x[1], &x[2]].map(neg);
-    let (reflected_hi, lower_attained) = match upper_exact_points(&a, &b, &tau, &m, &reflected) {
+    let (reflected_hi, lower_attained) = match upper_exact_points(a, b, tau, m, &reflected) {
         Ok(v) => v,
         Err(reason) => return Ok(hold(reason)),
     };
     let lo = neg(&reflected_hi);
-    let latest = pair_hull(&b, &tau, &m, &x[1], &x[2]);
-    let oldest = pair_hull(&a, &b.add(&tau), &m, &x[0], &x[1]);
-    let outer = pair_hull(&a.add(&b), &tau, &m, &x[0], &x[2]);
-    let intersection = [
-        latest[0]
-            .clone()
-            .max(oldest[0].clone())
-            .max(outer[0].clone()),
-        latest[1]
-            .clone()
-            .min(oldest[1].clone())
-            .min(outer[1].clone()),
-    ];
-    // On compatible exact triples, even the strongest separate pairwise
-    // control reduces to the latest-pair interval. See the algebra in docs.
-    debug_assert_eq!(intersection, latest);
+    let (latest, intersection) = p.pair_controls();
     debug_assert!(intersection[0] <= lo && lo <= hi && hi <= intersection[1]);
     let tighter = intersection[0] < lo || hi < intersection[1];
     let z = Rat::from_i64(0);
