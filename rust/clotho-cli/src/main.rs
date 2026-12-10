@@ -37,6 +37,7 @@ mod iv_monotone_branch_command;
 mod iv_secant_branch_command;
 mod iv_common_error_pair_command;
 mod iv_regime_union_command;
+mod iv_regime_minimax_read_command;
 mod iv_read_ratio_command;
 mod iv_tube_command;
 mod iv_read_score;
@@ -1224,6 +1225,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-read-ratio" {
         return iv_read_ratio_command::run(&opts);
     }
+    if cmd == "plan-iv-regime-minimax-read" {
+        return iv_regime_minimax_read_command::run(&opts);
+    }
     if cmd == "predict-iv-regime-union" {
         return iv_regime_union_command::run(&opts);
     }
@@ -1252,6 +1256,7 @@ fn run() -> Result<()> {
         println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");
         println!("predict-iv-secants-chord --input REGISTERED_CHORD.json --out NEW.json");
         println!("predict-iv-common-error-pair --input ATTAINED_PAIR.json --out NEW.json");
+        println!("plan-iv-regime-minimax-read --input REGISTERED_MENU_AND_REGIMES.json --out NEW.json");
         println!("predict-iv-regime-union --input ATTAINED_PAIR_AND_REGIMES.json --out NEW.json");
         println!("predict-iv-read-ratio --input REGISTERED_KNOT_PAIR.json --out NEW.json");
         println!("issue-iv-two-point-rate-linked-residual --input QUERY.json --out NEW.json (shared affine calibration plus signed point residuals)");

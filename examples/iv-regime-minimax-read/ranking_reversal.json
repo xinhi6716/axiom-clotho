@@ -1,0 +1,104 @@
+{
+  "schema": "clotho.iv-regime-minimax-read-query.v1",
+  "catalogue_and_calibration_qualified": true,
+  "joint_hard_bounds_qualified": true,
+  "nonintervening_reveal_qualified": true,
+  "clean_target_law_qualified": true,
+  "clock": [
+    0,
+    10,
+    20
+  ],
+  "modes": [
+    {
+      "id": "minus",
+      "vertices": [
+        [
+          [1, 1],
+          [0, 1]
+        ],
+        [
+          [2, 1],
+          [0, 1]
+        ]
+      ]
+    },
+    {
+      "id": "plus",
+      "vertices": [
+        [
+          [1, 1],
+          [0, 1]
+        ],
+        [
+          [2, 1],
+          [0, 1]
+        ]
+      ]
+    }
+  ],
+  "target": {
+    "id": "clean_later",
+    "voltage": [3, 1],
+    "reference": [1, 1],
+    "latent": [0, 1]
+  },
+  "candidates": [
+    {
+      "id": "A",
+      "voltage": [1, 1],
+      "reference": [1, 1],
+      "latent": [0, 1],
+      "cost": 1,
+      "attainable": true,
+      "acquire_tick": 11,
+      "available_tick": 12,
+      "laws": [
+        {
+          "mode": "minus",
+          "bias": [-1, 4],
+          "error": [
+            [0, 1],
+            [0, 1]
+          ]
+        },
+        {
+          "mode": "plus",
+          "bias": [1, 4],
+          "error": [
+            [0, 1],
+            [0, 1]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "voltage": [2, 1],
+      "reference": [1, 1],
+      "latent": [0, 1],
+      "cost": 1,
+      "attainable": true,
+      "acquire_tick": 11,
+      "available_tick": 12,
+      "laws": [
+        {
+          "mode": "minus",
+          "bias": [0, 1],
+          "error": [
+            [-1, 8],
+            [1, 8]
+          ]
+        },
+        {
+          "mode": "plus",
+          "bias": [0, 1],
+          "error": [
+            [-1, 8],
+            [1, 8]
+          ]
+        }
+      ]
+    }
+  ]
+}
