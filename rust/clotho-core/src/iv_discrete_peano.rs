@@ -24,7 +24,7 @@ fn magnitude(x: &Rat) -> Rat {
     }
 }
 
-fn atoms(w: &AcquisitionWindow) -> Option<Vec<(Rat, Rat)>> {
+pub(crate) fn atoms(w: &AcquisitionWindow) -> Option<Vec<(Rat, Rat)>> {
     match w {
         AcquisitionWindow::Point(x) => Some(vec![(r(*x), n(1))]),
         AcquisitionWindow::Discrete { samples } => {
@@ -52,7 +52,7 @@ pub(crate) struct Geometry {
 // For one affine kernel segment integrate |linear| exactly. A direct
 // sign change forces an open endpoint in C². Sign changes separated
 // by an open interval of zero kernel can be joined continuously.
-fn area(weights: BTreeMap<Rat, Rat>) -> (Rat, bool) {
+pub(crate) fn area(weights: BTreeMap<Rat, Rat>) -> (Rat, bool) {
     let mut it = weights.into_iter().rev().peekable();
     let (mut d, mut y, mut mass) = (n(0), n(0), n(0));
     let mut prior = Ordering::Equal;
