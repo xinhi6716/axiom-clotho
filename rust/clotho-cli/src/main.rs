@@ -7,6 +7,7 @@ mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
 mod iv_reference_gain_contrast_command;
 mod fet_command;
+mod iv_five_point_hankel_command;
 mod group_max_command;
 mod prepare_command;
 mod predict_saved;
@@ -1089,6 +1090,9 @@ fn run() -> Result<()> {
     if cmd == "prepare-measurements" {
         return prepare_command::run(&opts);
     }
+    if cmd == "audit-iv-five-point-hankel" {
+        return iv_five_point_hankel_command::run(&opts);
+    }
     if cmd == "extract-fet" {
         return fet_command::run(&opts);
     }
@@ -1104,6 +1108,7 @@ fn run() -> Result<()> {
         println!("issue-iv-discrete-peano-contrast --bind-query true --input QUERY.json --out ISSUED.json\nscore-iv-discrete-peano-contrast --query QUERY.json --prediction ISSUED.json --input HELD.json --out NEW.json (signed hard difference of two registered, delivered acquisitions)");
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
+        println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
         println!("issue-iv-three-point-shared-offset --input QUERY.json --out NEW.json (three received reports, latent or named raw target)");

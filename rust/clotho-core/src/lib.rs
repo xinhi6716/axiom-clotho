@@ -22,6 +22,7 @@ pub mod iv_held_lot_transfer;
 pub mod iv_held_lot_power;
 
 pub mod fet;
+pub mod iv_five_point_hankel;
 
 pub mod measurement;
 pub mod availability_contract;
