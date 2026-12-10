@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod device_csv;
 mod evaluation_projection;
+mod iv_held_lot_transfer_command;
 mod fet_command;
 mod group_max_command;
 mod prepare_command;
@@ -692,6 +693,9 @@ fn predictions_bytes(values: &[f64]) -> Result<Vec<u8>> {
 }
 fn run() -> Result<()> {
     let (cmd, opts) = args()?;
+    if cmd == "score-iv-held-lot-transfer" {
+        return iv_held_lot_transfer_command::run(&opts);
+    }
     if cmd == "inspect-evaluation" {
         return evaluation_projection::run(&opts);
     }
@@ -1055,6 +1059,7 @@ fn run() -> Result<()> {
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
+        println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
         return Ok(());

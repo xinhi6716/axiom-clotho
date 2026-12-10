@@ -18,6 +18,7 @@ pub mod preprocessing;
 pub mod classification;
 
 pub mod selection;
+pub mod iv_held_lot_transfer;
 
 pub mod fet;
 
