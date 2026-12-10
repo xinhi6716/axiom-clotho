@@ -179,6 +179,21 @@ pub(crate) struct Calibration<'a> {
     rows: Vec<Prior<'a>>,
 }
 impl Calibration<'_> {
+    pub(crate) fn gain_band(&self) -> I {
+        self.gain.clone()
+    }
+    /// Evaluate the exact piecewise-linear lower envelope at a feasible gain.
+    pub(crate) fn lower_offset_at(&self, g: &Rat) -> Rat {
+        match self.lower.binary_search_by(|(x, _)| x.cmp(g)) {
+            Ok(i) => self.lower[i].1.clone(),
+            Err(i) => {
+                let (g0, b0) = &self.lower[i - 1];
+                let (g1, b1) = &self.lower[i];
+                b0.add(&b1.sub(b0).mul(&g.sub(g0)).div(&g1.sub(g0)))
+            }
+        }
+    }
+
     // Ties are broken at the smallest gain, matching the scalar contract.
     pub(crate) fn extreme(&self, r: &Rat, l: &Rat, minimize: bool) -> (Rat, Rat, Rat) {
         let arc = if minimize { &self.lower } else { &self.upper };
