@@ -355,6 +355,7 @@ pub mod iv_two_point_curvature;
 pub mod iv_two_point_rate_box;
 pub mod iv_two_point_rate_curvature;
 pub mod iv_three_point_curvature;
+pub mod iv_three_point_error_box;
 pub mod iv_calibration_bonferroni;
 pub mod iv_calibrated_forecast;
 pub mod iv_forecast_adc_threshold;

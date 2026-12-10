@@ -1,0 +1,42 @@
+{
+  "schema": "clotho.iv-three-point-error-box-query.v1",
+  "case_id": "three-signed-nonzero-widths",
+  "signal_unit": "A",
+  "issue_at_s": 0,
+  "target_at_s": 1,
+  "curvature_cap": 1,
+  "bounds_available_at_s": -3,
+  "independent_bounds_qualified": true,
+  "cartesian_errors_qualified": true,
+  "qualified_clock": true,
+  "ordered_ties": true,
+  "points": [
+    {
+      "event_at_s": -2,
+      "available_at_s": -2,
+      "reading": 0,
+      "error": [
+        0.8125,
+        0.875
+      ]
+    },
+    {
+      "event_at_s": -1,
+      "available_at_s": -1,
+      "reading": 0,
+      "error": [
+        -0.0625,
+        0
+      ]
+    },
+    {
+      "event_at_s": 0,
+      "available_at_s": 0,
+      "reading": 0,
+      "error": [
+        -0.0625,
+        0
+      ]
+    }
+  ]
+}
