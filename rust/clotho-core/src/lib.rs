@@ -323,3 +323,5 @@ pub mod iv_bridge_time_transfer;
 pub mod iv_registered_peak_envelope;
 pub mod iv_opposite_peak_orders;
 pub mod iv_multiplicity_robust_design;
+
+pub mod iv_finite_reference_fusion;
