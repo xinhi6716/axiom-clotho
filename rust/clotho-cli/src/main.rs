@@ -3,6 +3,7 @@
 mod device_csv;
 mod iv_two_point_rate_linked_command;
 mod iv_two_point_rate_linked_residual_command;
+mod iv_complete_grid_ridge_command;
 mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
@@ -813,6 +814,9 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
+    if matches!(cmd.as_str(), "fit-iv-complete-grid-ridge" | "predict-iv-complete-grid-ridge") {
+        return iv_complete_grid_ridge_command::run(&cmd, &opts);
+    }
     if cmd == "inspect-evaluation" {
         return evaluation_projection::run(&opts);
     }
@@ -1271,6 +1275,8 @@ fn run() -> Result<()> {
         print!("{HELP}");
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("fit-iv-complete-grid-ridge --input TRAIN.json --out MODEL.json");
+        println!("predict-iv-complete-grid-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");

@@ -1,0 +1,81 @@
+{
+  "schema": "clotho.iv-complete-grid-ridge-query.v1",
+  "spec": {
+    "protocol_id": "synthetic-bipolar-v1",
+    "fixture_id": "synthetic-no-hardware",
+    "features": [
+      "process_index",
+      "constant_control"
+    ],
+    "grid": [
+      {
+        "branch": "forward",
+        "bias_uv": -1000000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": -250000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 250000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 1000000
+      },
+      {
+        "branch": "return",
+        "bias_uv": 1000000
+      },
+      {
+        "branch": "return",
+        "bias_uv": 250000
+      },
+      {
+        "branch": "return",
+        "bias_uv": -250000
+      },
+      {
+        "branch": "return",
+        "bias_uv": -1000000
+      }
+    ],
+    "signal_unit": "A"
+  },
+  "rows": [
+    {
+      "owner": "held-X",
+      "registered_tick": 0,
+      "features_ready_tick": 2,
+      "issue_tick": 3,
+      "sweep_start_tick": 5,
+      "features": [
+        2,
+        1
+      ]
+    },
+    {
+      "owner": "held-Y",
+      "registered_tick": 0,
+      "features_ready_tick": 2,
+      "issue_tick": 3,
+      "sweep_start_tick": 5,
+      "features": [
+        null,
+        1
+      ]
+    },
+    {
+      "owner": "held-Z",
+      "registered_tick": 0,
+      "features_ready_tick": 3,
+      "issue_tick": 3,
+      "sweep_start_tick": 5,
+      "features": [
+        -1,
+        1
+      ]
+    }
+  ]
+}

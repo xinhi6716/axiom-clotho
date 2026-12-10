@@ -1,0 +1,375 @@
+{
+  "schema": "clotho.iv-complete-grid-ridge-fit.v1",
+  "spec": {
+    "protocol_id": "synthetic-bipolar-v1",
+    "fixture_id": "synthetic-no-hardware",
+    "features": [
+      "process_index",
+      "constant_control"
+    ],
+    "grid": [
+      {
+        "branch": "forward",
+        "bias_uv": -1000000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": -250000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 250000
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 1000000
+      },
+      {
+        "branch": "return",
+        "bias_uv": 1000000
+      },
+      {
+        "branch": "return",
+        "bias_uv": 250000
+      },
+      {
+        "branch": "return",
+        "bias_uv": -250000
+      },
+      {
+        "branch": "return",
+        "bias_uv": -1000000
+      }
+    ],
+    "signal_unit": "A"
+  },
+  "alpha": 3,
+  "held_owners": [
+    "held-X",
+    "held-Y",
+    "held-Z"
+  ],
+  "rows": [
+    {
+      "visible": {
+        "owner": "train-A",
+        "registered_tick": 0,
+        "features_ready_tick": 2,
+        "issue_tick": 3,
+        "sweep_start_tick": 5,
+        "features": [
+          -1,
+          1
+        ]
+      },
+      "repeats": [
+        {
+          "repeat_id": "rep-1",
+          "start_tick": 5,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -1e-05
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": -2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 8e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": -3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -1e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": -1e-06
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "visible": {
+        "owner": "train-B",
+        "registered_tick": 0,
+        "features_ready_tick": 2,
+        "issue_tick": 3,
+        "sweep_start_tick": 5,
+        "features": [
+          0,
+          1
+        ]
+      },
+      "repeats": [
+        {
+          "repeat_id": "rep-1",
+          "start_tick": 5,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -6e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": -3e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 5e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": 0.0
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 2e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": 0.0
+            }
+          ]
+        },
+        {
+          "repeat_id": "rep-2",
+          "start_tick": 15,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 3e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -8e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": -2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 7e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": 0.0
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -4e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": 1e-06
+            }
+          ]
+        },
+        {
+          "repeat_id": "rep-3",
+          "start_tick": 25,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 4e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -1e-05
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": -1e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 9e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": 0.0
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 4e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -5e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": 2e-06
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "visible": {
+        "owner": "train-C",
+        "registered_tick": 0,
+        "features_ready_tick": 2,
+        "issue_tick": 3,
+        "sweep_start_tick": 5,
+        "features": [
+          1,
+          1
+        ]
+      },
+      "repeats": [
+        {
+          "repeat_id": "rep-1",
+          "start_tick": 5,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -2e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": -4e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 2e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": 3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 1e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -5e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": 1e-06
+            }
+          ]
+        },
+        {
+          "repeat_id": "rep-2",
+          "start_tick": 15,
+          "points": [
+            {
+              "branch": "forward",
+              "bias_uv": -1000000,
+              "current_a": 6e-06
+            },
+            {
+              "branch": "forward",
+              "bias_uv": -250000,
+              "current_a": -1e-05
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 250000,
+              "current_a": 0.0
+            },
+            {
+              "branch": "forward",
+              "bias_uv": 1000000,
+              "current_a": 1e-05
+            },
+            {
+              "branch": "return",
+              "bias_uv": 1000000,
+              "current_a": 3e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": 250000,
+              "current_a": 5e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -250000,
+              "current_a": -9e-06
+            },
+            {
+              "branch": "return",
+              "bias_uv": -1000000,
+              "current_a": 5e-06
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
