@@ -13,6 +13,10 @@ use super::{
 };
 use std::collections::BTreeSet;
 
+#[path = "iv_short_third_condition.rs"]
+mod condition;
+pub use condition::{ThirdCondition, ThirdConditionStatus, ThirdKComponent, ThirdRawWitness};
+
 #[derive(Clone,Debug)]
 pub struct ThirdCandidate {
     pub id: String,
@@ -302,5 +306,70 @@ mod tests {
         // Explicitly retain when endpoints touch (strict separation only).
         assert!(!separated(&av(0,1),&av(1,1),&av(2,2),&av(3,1)));
         assert!(separated(&av(0,1),&av(1,1),&av(9007199254740993,9007199254740992),&av(3,1)));
+    }
+
+    #[test]
+    fn selected_raw_narrows_one_specific_island_and_reconstructs_all_three() {
+        let probe=fixed("split",vec![a(1.,-2.,1),a(1.,1.,1)],[1./64.,1./64.]);
+        let z=calc(&[probe.clone()],1./1024.,true).unwrap();
+        for (axis,k,report) in [(0,5,2169.),(1,13,1953.)] {
+            let value=ReportedMixedShort {id:"split".into(),reported_v:report/1024.};
+            let result=z.condition(&value,&probe.operators,true).unwrap();
+            assert_eq!(result.status,ThirdConditionStatus::Compatible);
+            let groups=result.by_prior_island.unwrap();
+            assert_eq!(groups.len(),2);assert!(groups[1-axis].is_empty());
+            assert_eq!(groups[axis].len(),1);
+            let interval=&groups[axis][0];assert_eq!(interval.kappa,[av(k,128),av(k,128)]);
+            let out=&interval.endpoints[0];assert_eq!(out,&interval.endpoints[1]);
+            assert_eq!(out.actual_minus_reported_v,av(1,64));
+            assert_eq!(out.actual_v,av(report as i64+16,1024));
+            assert_eq!(out.prior.kappa,av(k,128));
+            assert_eq!(out.prior.fraction_b,out.fraction_range_all_three[0]);
+            assert_eq!(out.endpoint_operator_volts,[out.actual_v.clone(),out.actual_v.clone()]);
+            assert!(out.prior.mixed_short_volts[0]>=av(143*8-1,1024));
+            assert!(out.prior.mixed_short_volts[0]<=av(143*8+1,1024));
+            assert!(out.prior.mixed_short_volts[1]>=av(21*128-1,1024));
+            assert!(out.prior.mixed_short_volts[1]<=av(21*128+1,1024));
+        }
+        let invalid=ReportedMixedShort{id:"split".into(),reported_v:2.};
+        let rejected=z.condition(&invalid,&probe.operators,true).unwrap();
+        assert_eq!(rejected.status,ThirdConditionStatus::Incompatible);
+        assert!(rejected.by_prior_island.unwrap().iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn delayed_read_checks_selected_identity_attained_operators_and_external_qualifications() {
+        let mut w=fixed("first",vec![a(1.,-2.,1),a(1.,1.,1)],[0.;2]);
+        // B has a distinct attained window with the same mean current. It is
+        // close to A but depends genuinely on the one physical fraction.
+        w.operators[1]=vec![a(1.,-2.,511),a(1.,1.,511),a(1.,-0.5,2)];
+        let mut tie=w.clone();tie.id="second".into();
+        let z=calc(&[w.clone(),tie.clone()],1./1024.,true).unwrap();
+        assert_eq!(z.selected().unwrap().id,"first");
+        let report=ReportedMixedShort{id:"first".into(),reported_v:2185./1024.};
+        let result=z.condition(&report,&w.operators,true).unwrap();
+        assert_eq!(result.status,ThirdConditionStatus::Compatible);
+        let groups=result.by_prior_island.unwrap();assert!(groups[1].is_empty());
+        for part in &groups[0] { for e in &part.endpoints {
+            assert_ne!(e.endpoint_operator_volts[0],e.endpoint_operator_volts[1]);
+            let rhs=e.endpoint_operator_volts[0].add(&e.prior.fraction_b.mul(
+                &e.endpoint_operator_volts[1].sub(&e.endpoint_operator_volts[0])));
+            assert_eq!(rhs,e.actual_v);assert_eq!(e.actual_v,av(2185,1024));
+            assert_eq!(e.actual_minus_reported_v,av(0,1));
+        }}
+        let mut changed=w.operators.clone();changed.swap(0,1);
+        assert!(z.condition(&report,&changed,true).is_err());
+        changed=w.operators.clone(); changed[0].swap(0,1);
+        assert!(z.condition(&report,&changed,true).is_err());
+        let other=ReportedMixedShort{id:tie.id,reported_v:report.reported_v};
+        assert!(z.condition(&other,&tie.operators,true).is_err());
+        let bad=ReportedMixedShort{id:"first".into(),reported_v:f64::NAN};
+        assert!(z.condition(&bad,&w.operators,true).is_err());
+        let h=z.condition(&report,&w.operators,false).unwrap();
+        assert_eq!(h.status,ThirdConditionStatus::AcquisitionUnqualified);assert!(h.by_prior_island.is_none());
+        let flat=fixed("no-split",vec![a(1.,-0.5,1)],[0.;2]);
+        let unresolved=calc(&[flat.clone()],1./1024.,true).unwrap();
+        let none=unresolved.condition(&report,&flat.operators,true).unwrap();
+        assert_eq!(none.status,ThirdConditionStatus::NoSelectedWindow);assert!(none.by_prior_island.is_none());
     }
 }
