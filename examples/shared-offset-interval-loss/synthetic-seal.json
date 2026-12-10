@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-shared-offset-loss-seal.v1",
+  "slot_id": "demo",
+  "clock": "T",
+  "attestor": "seal-clock",
+  "plan_sha256": "ff41aa02946ef7b51fd1b448179e4326e9c85a86f2f9a4d0948398a0fb965fca",
+  "issued": 10,
+  "independent": true
+}

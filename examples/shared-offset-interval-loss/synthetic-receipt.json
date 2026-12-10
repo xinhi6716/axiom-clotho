@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-shared-offset-loss-receipt.v1",
+  "slot_id": "demo",
+  "clock": "T",
+  "attestor": "receipt-clock",
+  "held_sha256": "aa92885ad9359628a49ebc565157745920eb9fec0756b0b8c324e56fb10f7d84",
+  "logged": 30,
+  "independent": true
+}

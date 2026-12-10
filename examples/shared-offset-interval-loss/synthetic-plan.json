@@ -1,0 +1,98 @@
+{
+  "schema": "clotho.iv-shared-offset-loss-plan.v1",
+  "slot_id": "demo",
+  "route": "R",
+  "clock": "T",
+  "unit": "uA",
+  "baseline_id": "A",
+  "candidate_id": "B",
+  "alpha": [
+    1,
+    2
+  ],
+  "offset": [
+    [
+      -2,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "law_registered": 3,
+  "shared_law_qualified": true,
+  "same_inputs_qualified": true,
+  "rows": [
+    {
+      "id": "row0",
+      "device": "dev0",
+      "group": "g",
+      "shared_input_sha256": "3852ad1f4759d071340c8650f5691034b8a117f3a91512ff6b6bb4ebe2e21608",
+      "ready": 4,
+      "target": [
+        20,
+        25
+      ],
+      "loading": [
+        1,
+        1
+      ],
+      "baseline": [
+        [
+          -2,
+          1
+        ],
+        [
+          -1,
+          1
+        ]
+      ],
+      "candidate": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "row1",
+      "device": "dev1",
+      "group": "g",
+      "shared_input_sha256": "e979b29ee8bcaf3f544784e34d467b70c683ab5d09e55c25e3b435245a77ccff",
+      "ready": 4,
+      "target": [
+        20,
+        25
+      ],
+      "loading": [
+        1,
+        1
+      ],
+      "baseline": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "candidate": [
+        [
+          -2,
+          1
+        ],
+        [
+          -1,
+          1
+        ]
+      ]
+    }
+  ]
+}

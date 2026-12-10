@@ -12,6 +12,7 @@ mod iv_affine_gain_target_command;
 mod iv_calibrated_summary_region_command;
 mod iv_minimax_next_read_command;
 mod iv_minimax_pair_command;
+mod iv_shared_offset_loss_command;
 mod iv_paired_forecast_loss_command;
 mod iv_affine_curve_score_command;
 mod iv_shared_affine_curve_command;
@@ -745,6 +746,9 @@ fn run() -> Result<()> {
     if cmd == "freeze-iv-summary-region" || cmd == "score-iv-summary-region" {
         return iv_affine_curve_score_command::run_mode(&opts, cmd == "score-iv-summary-region", true);
     }
+    if cmd == "score-iv-shared-offset-interval-loss" {
+        return iv_shared_offset_loss_command::run(&opts);
+    }
     if cmd == "freeze-iv-paired-forecast-loss" || cmd == "score-iv-paired-forecast-loss" {
         return iv_paired_forecast_loss_command::run(&opts, cmd == "score-iv-paired-forecast-loss");
     }
@@ -1232,6 +1236,7 @@ fn run() -> Result<()> {
         println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");
         println!("freeze-iv-summary-region --input PLAN.json --out FROZEN.json");
         println!("score-iv-summary-region --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
+        println!("score-iv-shared-offset-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("freeze-iv-paired-forecast-loss --input PLAN.json --out FROZEN.json");
         println!("score-iv-paired-forecast-loss --prediction FROZEN.json --seal SEAL.json [--input HELD.json --receipt RECEIPT.json] --out NEW.json");
         println!("freeze-iv-affine-curve --input PLAN.json --out FROZEN.json");
