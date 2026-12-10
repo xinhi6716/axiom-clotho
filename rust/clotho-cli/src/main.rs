@@ -8,6 +8,7 @@ mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
 mod iv_reference_gain_contrast_command;
 mod iv_affine_gain_target_command;
+mod iv_calibrated_summary_region_command;
 mod iv_multivoltage_shared_gain_command;
 mod fet_command;
 mod iv_five_point_hankel_command;
@@ -725,6 +726,9 @@ fn run() -> Result<()> {
     if matches!(cmd.as_str(), "issue-iv-three-point-curvature-algebraic" | "score-iv-three-point-curvature-algebraic") {
         return iv_three_point_curvature_algebraic_command::run(&cmd, &opts);
     }
+    if cmd == "predict-iv-calibrated-summary-region" {
+        return iv_calibrated_summary_region_command::run(&opts);
+    }
     if cmd == "predict-iv-affine-gain-target" {
         return iv_affine_gain_target_command::run(&opts);
     }
@@ -1160,6 +1164,7 @@ fn run() -> Result<()> {
         println!("issue-iv-three-point-curvature-algebraic --input QUERY.json --out NEW.json");
         println!("score-iv-three-point-curvature-algebraic --input QUERY.json --issued FROZEN.json --observed HELD.json --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
+        println!("predict-iv-calibrated-summary-region --input FROZEN_DESIGN.json --out NEW.json (exact two-functional I-V region)");
         println!("audit-iv-multivoltage-shared-gain --input QUALIFIED_ROWS.json --out NEW.json");
         println!("audit-iv-reference-gain-contrast --input MEASURED_BANDS.json --out NEW.json");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");

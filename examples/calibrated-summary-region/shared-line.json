@@ -1,0 +1,14 @@
+{
+  "schema":"clotho.iv-calibrated-summary-region-query.v1",
+  "case_id":"common-gain-line",
+  "independent_calibration_qualified":true,
+  "joint_hard_boxes_qualified":true,
+  "same_route_and_time_qualified":true,
+  "registered_weights_qualified":true,
+  "clock":{"registered_tick":0,"issue_tick":5,"target_tick":10},
+  "gain":[[1,1],[2,1]],"offset":[[0,1],[0,1]],"calibration":[],
+  "knots":[
+    {"id":"v1","voltage":[1,1],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]],"weights":[[1,1],[0,1]]},
+    {"id":"v2","voltage":[2,1],"reference":[[1,1],[1,1]],"latent":[[0,1],[0,1]],"weights":[[0,1],[1,1]]}
+  ]
+}
