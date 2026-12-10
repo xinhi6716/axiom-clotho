@@ -15,6 +15,11 @@
 //!    send a null measurement. A score preserves all surviving k pieces and
 //!    complete original-raw witnesses. A null list is a hold, not an empty set.
 //!
+//! Alternative commands freeze/issue/score-iv-third-short-minimax use their
+//! own bank, prior and observation schemas. They minimize the worst remaining
+//! diameter of k for a qualified fixed affine read and can therefore select
+//! on a single island. Choose that wire at freeze, not after reading priors.
+//!
 //! Each input has a versioned schema and the same case / clock / physical
 //! plane identity. Example complete packets are assembled in the sibling tests.
 //! Both parent artifacts are canonical, fresh-create JSON. Save the original
@@ -28,7 +33,7 @@ use clotho_core::iv_short_clock_moments::{ClockAtom, ClockModel, mixture_apertur
     FirstPair, MixtureDesign, MixturePlanStatus, MixtureQualification, RawBand,
     ReferenceWindow, SecondBands, SizeLaw, shared_mixture::{
         issue_shared, AdditionalWindow, AlgebraicValue, ExactAlgebraic, MixedErrorOffsets,
-        ReportedMixedShort, SharedStatus, third_window::{IssuedThird, ThirdBank, ThirdCandidate},
+        ReportedMixedShort, SharedHardBandPlan, SharedStatus, third_window::{IssuedThird, ThirdBank, ThirdCandidate},
     }}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +42,8 @@ use std::{collections::{BTreeSet, HashMap}, path::Path};
 
 #[path="iv_third_short_score.rs"]
 mod score;
+#[path="iv_third_short_minimax_command.rs"]
+mod minimax;
 
 const QUERY: &str = "clotho.iv-third-short-query.v1";
 const FROZEN: &str = "clotho.iv-third-short-bank.v1";
@@ -144,8 +151,7 @@ fn encode(v:Value) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 impl Query {
-    fn freeze(&self) -> Result<(Vec<u8>, ThirdBank)> {
-        if self.schema!=QUERY {return Err("Expected third SHORT freeze query".into());}
+    fn design(&self) -> Result<(SharedHardBandPlan,Vec<ThirdCandidate>)> {
         self.identity.verify()?;
         let m=&self.model;
         let d=MixtureDesign{first:self.sizes[0].core(),second:self.sizes[1].core(),references:
@@ -163,10 +169,16 @@ impl Query {
         let p=issue_shared(&d,&extra,qualification,m.same_fraction_prequalified,&FirstPair{id:d.first.id.clone(),volts:self.first_pair_v})?
             .freeze_mixed_errors(std::array::from_fn(|i|MixedErrorOffsets{id:self.mixed[i].id.clone(),
                 true_minus_reported_v:self.mixed[i].true_minus_reported_v}),m.mixed_errors_prequalified)?;
-        let status=plan_status(p.status());
-        let bank=p.freeze_third_bank(&self.candidates.iter().map(|c|ThirdCandidate{id:c.window.id.clone(),
+        let candidates=self.candidates.iter().map(|c|ThirdCandidate{id:c.window.id.clone(),
             operators:to_ops(&c.window.operators),true_minus_reported_v:c.window.true_minus_reported_v,
-            independently_qualified:c.independently_qualified}).collect::<Vec<_>>())?;
+            independently_qualified:c.independently_qualified}).collect::<Vec<_>>();
+        Ok((p,candidates))
+    }
+    fn freeze(&self) -> Result<(Vec<u8>, ThirdBank)> {
+        if self.schema!=QUERY {return Err("Expected third SHORT freeze query".into());}
+        let (p,candidates)=self.design()?;
+        let status=plan_status(p.status());
+        let bank=p.freeze_third_bank(&candidates)?;
         Ok((encode(json!({"schema":FROZEN,"query":self,"plan_status":status,
             "selection_rule":"Count strictly disjoint pairs of closed reported supports across original k islands. First registered maximizer; no selection when all counts are zero."}))?,bank))
     }
@@ -187,8 +199,8 @@ struct Prior {
     second:Option<Second>, still_qualified:bool,
 }
 impl Prior {
-    fn issue(&self,q:&Query,bank:ThirdBank,bank_bytes:&[u8]) -> Result<(Vec<u8>,IssuedThird)> {
-        if self.schema!=PRIOR || !q.identity.matches(&self.identity) || self.bank_sha256!=sha(bank_bytes) {
+    fn readings(&self,q:&Query,bank_bytes:&[u8],schema:&str) -> Result<(Vec<RawBand>,[ReportedMixedShort;2],Option<SecondBands>)> {
+        if self.schema!=schema || !q.identity.matches(&self.identity) || self.bank_sha256!=sha(bank_bytes) {
             return Err("Prior reads do not identify the frozen SHORT bank, clock and plane".into());
         }
         if self.references.len()!=q.references.len()
@@ -218,6 +230,10 @@ impl Prior {
         let refs=self.references.iter().map(|r|RawBand{id:r.id.clone(),volts:r.volts}).collect::<Vec<_>>();
         let old:[ReportedMixedShort;2]=std::array::from_fn(|i| ReportedMixedShort {id:self.mixed[i].id.clone(),reported_v:self.mixed[i].reported_v});
         let second=self.second.as_ref().map(|r|SecondBands{id:r.id.clone(),volts:r.volts});
+        Ok((refs,old,second))
+    }
+    fn issue(&self,q:&Query,bank:ThirdBank,bank_bytes:&[u8]) -> Result<(Vec<u8>,IssuedThird)> {
+        let (refs,old,second)=self.readings(q,bank_bytes,PRIOR)?;
         let issued=bank.issue(&refs,[&old[0],&old[1]],second.as_ref(),self.still_qualified)?;
         let k=issued.k_components().map(|v|v.iter().map(|a|exact_vec(a)).collect::<Vec<_>>());
         let forecasts=issued.candidates().iter().map(|f|{
@@ -252,13 +268,16 @@ fn recover_issue(b:&[u8])->Result<(Query,IssuedThird)> {
 }
 
 pub(super) fn run(cmd:&str,opts:&HashMap<String,String>)->Result<()> {
-    let freeze=cmd=="freeze-iv-third-short-bank";
+    let freeze=cmd=="freeze-iv-third-short-bank" || cmd=="freeze-iv-third-short-minimax";
     if opts.keys().any(|k|k!="--input" && k!="--out" && (freeze || k!="--prediction")) {
         return Err("Unknown third SHORT workflow option".into());
     }
     let load=|key:&str|read_frozen(Path::new(required(opts,key)?));
     let bytes=load("--input")?;
     let out=match cmd {
+        "freeze-iv-third-short-minimax"=>minimax::freeze(&serde_json::from_slice::<Query>(&bytes)?)?.0,
+        "issue-iv-third-short-minimax"=>minimax::issue_from_bytes(&load("--prediction")?,&bytes)?,
+        "score-iv-third-short-minimax"=>score::score_as(&load("--prediction")?,&bytes,true)?,
         "freeze-iv-third-short-bank"=>serde_json::from_slice::<Query>(&bytes)?.freeze()?.0,
         "issue-iv-third-short-window"=>{
             let b=load("--prediction")?;

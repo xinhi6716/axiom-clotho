@@ -183,3 +183,85 @@ fn no_selected_window_cannot_use_third_raw_to_pick_a_substitute() {
     invoke(&t,"score-iv-third-short-window","new",Some("issue"),"hold").unwrap();
     assert_eq!(t.read("hold")["result"],json!({"status":"no_selected_window","by_prior_island":null}));
 }
+
+fn one_island_query()->Value {
+    let mut q=query();q["schema"]=json!(minimax::QUERY);
+    q["prior_k"]=json!([1./32.,1./16.]);
+    q["candidates"][1]["window"]["true_minus_reported_v"]=json!([-1./1024.,1./1024.]);
+    q
+}
+
+#[test]
+fn preregistered_minimax_selects_on_one_island_and_scores_exactly() {
+    let t=Temp::new();let mut q=one_island_query();
+    // Old policy on exactly the same registered physics still refuses to
+    // select. It is NOT silently upgraded to the new objective.
+    let mut old=q.clone();old["schema"]=json!(QUERY);let (_,b)=staged(&t,&old);
+    assert!(serde_json::from_slice::<Value>(&b).unwrap()["result"]["selected"].is_null());
+    let mut tie=q["candidates"][1].clone();tie["window"]["id"]=json!("biased");
+    tie["window"]["true_minus_reported_v"]=json!([1./128.,5./512.]);
+    q["candidates"].as_array_mut().unwrap().push(tie);
+    t.write("qm",&q);
+    invoke(&t,"freeze-iv-third-short-minimax","qm",None,"bm").unwrap();
+    let b=fs::read(t.0.join("bm")).unwrap();
+    let mut p=packet(&q,&b);p["schema"]=json!(minimax::PRIOR);t.write("pm",&p);
+    invoke(&t,"issue-iv-third-short-minimax","pm",Some("bm"),"im").unwrap();
+    let issued=fs::read(t.0.join("im")).unwrap();let z:Value=serde_json::from_slice(&issued).unwrap();
+    let r=&z["result"];assert_eq!(r["selected"],"split");assert_eq!(r["design_status"],"selected");
+    assert_eq!(r["tied_strict_minimizers"],json!(["split","biased"]));
+    let f=&r["candidates"][1];assert_eq!(f["width_rational"],rational(1,1728));
+    assert_eq!(f["affine_intercept_v"],rational(145,64));assert_eq!(f["prior_worlds"].as_array().unwrap().len(),2);
+    for i in 0..2 {assert_eq!(f["prior_worlds"][i]["kappa"],f["width_as_hi_minus_lo"][i]);}
+    let mut o=measurement(&q,&issued,2185./1024.);o["schema"]=json!(minimax::OBSERVED);t.write("om",&o);
+    invoke(&t,"score-iv-third-short-minimax","om",Some("im"),"sm").unwrap();
+    let s=t.read("sm");assert_eq!(s["schema"],minimax::SCORED);
+    let part=&s["result"]["by_prior_island"][0][0];
+    assert_eq!(part["kappa"],json!([rational(67,1728),rational(17,432)]));
+    assert_eq!(part["endpoints"][0]["prior"]["fraction_b"],rational(2957,14021));
+    assert_eq!(part["endpoints"][1]["prior"]["fraction_b"],rational(739,3481));
+}
+
+#[test]
+fn cannot_change_design_objective_downstream_forge_width_or_replace_observation() {
+    let t=Temp::new();let q=one_island_query();t.write("qm",&q);
+    invoke(&t,"freeze-iv-third-short-minimax","qm",None,"bm").unwrap();
+    assert!(invoke(&t,"freeze-iv-third-short-bank","qm",None,"bad").is_err());
+    let b=fs::read(t.0.join("bm")).unwrap();
+    let mut p=packet(&q,&b);t.write("pold",&p);
+    assert!(invoke(&t,"issue-iv-third-short-minimax","pold",Some("bm"),"bad").is_err());
+    p["schema"]=json!(minimax::PRIOR);t.write("pm",&p);
+    assert!(invoke(&t,"issue-iv-third-short-window","pm",Some("bm"),"bad").is_err());
+    invoke(&t,"issue-iv-third-short-minimax","pm",Some("bm"),"im").unwrap();
+    let b=fs::read(t.0.join("im")).unwrap();
+    let mut o=measurement(&q,&b,2185./1024.);t.write("o",&o);
+    assert!(invoke(&t,"score-iv-third-short-minimax","o",Some("im"),"bad").is_err());
+    o["schema"]=json!(minimax::OBSERVED);t.write("o",&o);
+    assert!(invoke(&t,"score-iv-third-short-window","o",Some("im"),"bad").is_err());
+    let mut forged=t.read("im");forged["result"]["candidates"][1]["width_rational"]=rational(0,1);
+    t.write("forgery",&forged);
+    let mut altered=o.clone();altered["prediction_sha256"]=json!(sha(&fs::read(t.0.join("forgery")).unwrap()));t.write("forged_obs",&altered);
+    assert!(invoke(&t,"score-iv-third-short-minimax","forged_obs",Some("forgery"),"bad").is_err());
+    let mut alt=o.clone();alt["measurement"]["id"]=json!("repeat");t.write("wrong",&alt);
+    assert!(invoke(&t,"score-iv-third-short-minimax","wrong",Some("im"),"bad").is_err());
+    o["measurement"]["operators"][1][0]["weight"]=json!(2);t.write("op",&o);
+    assert!(invoke(&t,"score-iv-third-short-minimax","op",Some("im"),"bad").is_err());
+    let mut old=q.clone();old["schema"]=json!(QUERY);let (_,oldb)=staged(&t,&old);
+    let mut ox=measurement(&q,&oldb,2185./1024.);ox["schema"]=json!(minimax::OBSERVED);t.write("cross",&ox);
+    assert!(invoke(&t,"score-iv-third-short-minimax","cross",Some("issue"),"bad").is_err());
+    assert!(!t.0.join("bad").exists());
+}
+
+#[test]
+fn unqualified_minimax_roster_may_not_invent_a_measurement_or_drop_a_competitor() {
+    let t=Temp::new();let mut q=one_island_query();q["candidates"][0]["independently_qualified"]=json!(false);
+    t.write("q",&q);invoke(&t,"freeze-iv-third-short-minimax","q",None,"b").unwrap();
+    let b=fs::read(t.0.join("b")).unwrap();let mut p=packet(&q,&b);p["schema"]=json!(minimax::PRIOR);t.write("p",&p);
+    invoke(&t,"issue-iv-third-short-minimax","p",Some("b"),"i").unwrap();
+    let r=t.read("i");assert_eq!(r["result"]["design_status"],"unqualified_candidate");
+    assert!(r["result"]["selected"].is_null() && r["result"]["candidates"].is_null());
+    let mut o=measurement(&q,&fs::read(t.0.join("i")).unwrap(),2185./1024.);o["schema"]=json!(minimax::OBSERVED);t.write("o",&o);
+    assert!(invoke(&t,"score-iv-third-short-minimax","o",Some("i"),"bad").is_err());
+    o["measurement"]=Value::Null;t.write("null",&o);
+    invoke(&t,"score-iv-third-short-minimax","null",Some("i"),"s").unwrap();
+    assert_eq!(t.read("s")["result"],json!({"status":"no_selected_window","by_prior_island":null}));
+}

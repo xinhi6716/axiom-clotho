@@ -19,7 +19,7 @@ fn status(s:ThirdConditionStatus)->&'static str {
     match s { NoSelectedWindow=>"no_selected_window", AcquisitionUnqualified=>"acquisition_unqualified",
         Incompatible=>"incompatible", Compatible=>"compatible" }
 }
-fn prior(w:&SharedWitness)->Value {
+pub(super) fn prior(w:&SharedWitness)->Value {
     json!({"kappa":exact(&w.kappa),"fixture_r":exact(&w.fixture_r),"fraction_b":exact(&w.fraction_b),
         "fraction_range":exact_vec(&w.fraction_range),"clock_coefficients":exact_vec(&w.clock_coefficients),
         "fixed_short_volts":exact_vec(&w.fixed_short_volts),
@@ -35,11 +35,15 @@ fn witness(w:&ThirdRawWitness)->Value {
 }
 
 pub(super) fn score(b:&[u8],payload:&[u8])->Result<Vec<u8>>{
+    score_as(b,payload,false)
+}
+pub(super) fn score_as(b:&[u8],payload:&[u8],minimax_mode:bool)->Result<Vec<u8>>{
     let observed:Observed=serde_json::from_slice(payload)?;
-    if observed.schema!=OBSERVED || observed.prediction_sha256!=sha(b) {
+    let (observed_schema,scored_schema)=if minimax_mode {(minimax::OBSERVED,minimax::SCORED)} else {(OBSERVED,SCORED)};
+    if observed.schema!=observed_schema || observed.prediction_sha256!=sha(b) {
         return Err("Third read does not bind the exact canonical issued SHORT selection".into());
     }
-    let (query,issued)=recover_issue(b)?;
+    let (query,issued)=if minimax_mode {minimax::recover_issue(b)?} else {recover_issue(b)?};
     if !query.identity.matches(&observed.identity) {
         return Err("Third read case, clock or acquisition plane differs".into());
     }
@@ -62,7 +66,7 @@ pub(super) fn score(b:&[u8],payload:&[u8])->Result<Vec<u8>>{
             json!({"status":status(z.status),"by_prior_island":islands})
         }
     };
-    encode(json!({"schema":SCORED,"prediction_sha256":observed.prediction_sha256,"identity":query.identity,
+    encode(json!({"schema":scored_schema,"prediction_sha256":observed.prediction_sha256,"identity":query.identity,
         "selected":selected,"prior_status":prior_status(issued.prior_status()),
         "observation_sha256":sha(payload),"reported_v":observed.measurement.as_ref().map(|m|m.reported_v),
         "result":result,"scope":"Components are in original k-island order (empty lists mean exclusion; null means not scored). Endpoints share the previous raw witnesses and one fraction across all three readings. Witness second-pair values are conditional realizations, not new measured voltages. No independent hardware qualification."}))
