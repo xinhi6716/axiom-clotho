@@ -1,0 +1,15 @@
+{
+  "schema": "clotho.iv-two-mode-reference-pair-plan-query.v1",
+  "case_id": "unequal-blank",
+  "signal_unit": "A",
+  "independent_rates_and_transfer_qualified": true,
+  "signed_error_and_receipt_limits_qualified": true,
+  "clock": {"origin_s":[0,1],"spacing_s":[1,1],"registered_s":[-2,1],"as_of_s":[-1,1]},
+  "rates_per_tick": [[1,4],[3,4]],
+  "options": [
+    {"tick":0,"id":"blank-0","eligible":true,"halfwidth":[32,1],"max_receipt_delay_s":[0,1]},
+    {"tick":1,"id":"blank-1","eligible":true,"halfwidth":[1,1],"max_receipt_delay_s":[0,1]},
+    {"tick":2,"id":"blank-2","eligible":true,"halfwidth":[1,1],"max_receipt_delay_s":[0,1]},
+    {"tick":3,"id":"blank-3","eligible":true,"halfwidth":[1,1],"max_receipt_delay_s":[0,1]}
+  ]
+}
