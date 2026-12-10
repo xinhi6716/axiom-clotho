@@ -313,6 +313,7 @@ pub mod iv_multiplicity_held_raw_joint;
 pub mod iv_short_bipolar_bank;
 pub mod iv_forced_extremum_drift;
 pub mod iv_short_clock_moments;
+pub mod iv_range_aperture_contrast;
 pub mod iv_registered_peak_envelope;
 pub mod iv_opposite_peak_orders;
 pub mod iv_multiplicity_robust_design;
