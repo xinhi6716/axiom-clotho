@@ -23,6 +23,8 @@ use std::cmp::Ordering;
 
 #[path = "iv_short_shared_hardbands.rs"]
 mod hardbands;
+#[path = "iv_short_third_window.rs"]
+pub mod third_window;
 
 /// The second mixed read: A,B are normalized separately, just as for the first.
 #[derive(Clone, Debug)]
@@ -36,6 +38,11 @@ pub struct SharedMixturePlan {
     first: MixturePlan,
     extra_id: String,
     extra_ops: [Row; 2],
+    // Retain the very same achieved-current qualification and clock model
+    // when pre-registering a possible third read.
+    clock_cols: Vec<usize>,
+    current_window: Span,
+    first_size_id: String,
 }
 
 /// Freeze both candidate pairs and a single common p BEFORE reading any SHORT
@@ -76,7 +83,8 @@ pub fn issue_shared(
             one.frozen = None;
         }
     }
-    Ok(SharedMixturePlan { first: one, extra_id: extra.id.clone(), extra_ops: ops })
+    Ok(SharedMixturePlan { first: one, extra_id: extra.id.clone(), extra_ops: ops, clock_cols:cols,
+        current_window:design.fixture_current_window_a.map(f), first_size_id:design.first.id.clone() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,7 +417,8 @@ impl SharedHardBandPlan {
 
 /// One full clock/fixture witness. Arrays use issue order, NOT input order.
 /// fraction_range is the entire attainable p interval at this k. fraction_b
-/// chooses its lower end to reconstruct both raw observations.
+/// generally chooses its lower end; downstream conditional forecasts may use
+/// another member of that same interval to reconstruct all raw observations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedWitness {
     pub kappa: AlgebraicValue,
@@ -429,6 +438,9 @@ pub struct SharedWitness {
 
 impl Joint {
     fn witness(&self,k: &AlgebraicValue) -> Option<SharedWitness> {
+        self.witness_with(k, None)
+    }
+    fn witness_with(&self,k: &AlgebraicValue, selected_p: Option<&AlgebraicValue>) -> Option<SharedWitness> {
         if !self.support.iter().any(|s| within(k,s)) { return None; }
         let c = &self.first;
         let z = &c.f;
@@ -436,7 +448,8 @@ impl Joint {
             MixedReads::Points { eq, .. } => common_fraction(eq, &z.p, k),
             MixedReads::Bands => hardbands::fraction_at([&c.law, &self.extra_laws], &self.bands, &z.p, k),
         }?;
-        let p = &fraction_range[0];
+        let p = selected_p.unwrap_or(&fraction_range[0]);
+        if !within(p,&fraction_range) { return None; }
         let eval = |v: &Aff| AlgebraicValue::from_line(v,k);
         let theta = c.coeff.iter().map(eval).collect();
         let refs = z.clock_rows.iter().map(|r| eval(&row_law(r,&c.coeff))).collect();
@@ -524,13 +537,13 @@ mod tests {
     fn size(id:&str,side:f64,j:f64)->SizeLaw {
         SizeLaw{id:id.into(),side,copies:2,per_cell:vec![ApertureAtom{current_a:j,ticks:1}]}
     }
-    fn qual()->MixtureQualification {
+    pub(super) fn qual()->MixtureQualification {
         MixtureQualification{achieved_sharing_and_matched_within_pair_laws:true,
             independent_stable_active_contrasts:true,common_fixture_and_current_window:true,
             single_aperture_family_and_fraction_prequalified:true}
     }
     fn point(id:&str,v:f64)->RawBand { RawBand{id:id.into(),volts:[v;2]} }
-    fn setup()->(MixtureDesign,AdditionalWindow,FirstPair,Vec<RawBand>,[RawBand;2]) {
+    pub(super) fn setup()->(MixtureDesign,AdditionalWindow,FirstPair,Vec<RawBand>,[RawBand;2]) {
         let coords=[(0.,-1.),(1.,-0.5),(3.,-1.),(4.,1.)];
         let refv=[31./16.,145./64.,-1357./128.,-233./16.];
         let ws=coords.iter().enumerate().map(|(j,&(t,i))|ReferenceWindow{id:format!("r{}",j),atoms:vec![atom(t,i,1)]}).collect();
