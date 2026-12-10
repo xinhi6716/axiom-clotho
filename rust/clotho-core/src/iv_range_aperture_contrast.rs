@@ -182,3 +182,6 @@ mod tests {
         assert_eq!(fit(&[(0.5,1)],&[(0.,1),(1.,1)],0.).bound,Some(Rat::from_i64(0)));
     }
 }
+
+#[path = "iv_reference_aperture_drift.rs"]
+pub mod reference;
