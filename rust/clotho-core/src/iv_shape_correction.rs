@@ -20,8 +20,11 @@ fn frexp(x: f64) -> (f64, i32) {
 fn asinh_scaled(current: f64, scale: f64) -> f64 {
     let ratio = current / scale;
     if ratio.is_finite() {
-        return ratio.asinh();
+        let z = ratio.asinh();
+        if z.is_finite() { return z; }
     }
+    // Rust 1.70 can overflow inside asinh even when the ratio itself is
+    // finite. Reuse the same log-domain expansion as for ratio overflow.
     let (m, e) = frexp(current.abs());
     let (m_scale, e_scale) = frexp(scale);
     ((m / m_scale).ln() + f64::from(e - e_scale + 1) * LN2).copysign(current)
@@ -162,6 +165,15 @@ mod tests {
         }
         let off = apply_shape_correction(&base,&rows,Some(&[10.0]),1e-9,-0.0).unwrap();
         assert_eq!(off[2].unwrap().to_bits(),(-0.0_f64).to_bits());
+    }
+
+    #[test]
+    fn finite_extreme_ratio_can_still_move_toward_zero() {
+        let out = apply_shape_correction(&[Some(2.0), Some(-2.0)], &[vec![-1.0], vec![1.0]],
+            Some(&[0.25]), f64::MIN_POSITIVE, 0.5).unwrap();
+        let expected = 2.0 * (-0.25_f64).exp();
+        assert!((out[0].unwrap() - expected).abs() < 1e-12);
+        assert_eq!(out[1], Some(-out[0].unwrap()));
     }
 
     #[test]

@@ -47,12 +47,13 @@ fn label(s: &str) -> bool {
 fn z(y: f64, scale: f64) -> f64 {
     let q = y / scale;
     if q.is_finite() {
-        q.asinh()
-    } else {
-        // Ratio overflow means log(2|q|) and asinh(q) agree to working
-        // precision. Both logs are of finite nonzero operands.
-        (y.abs().ln() - scale.ln() + std::f64::consts::LN_2).copysign(y)
+        let width_coordinate = q.asinh();
+        if width_coordinate.is_finite() { return width_coordinate; }
     }
+    // Either the ratio overflowed, or its finite magnitude overflowed
+    // inside Rust 1.70's asinh. Both original operands are finite and
+    // nonzero here, and log(2|q|) agrees with asinh(|q|) to working precision.
+    (y.abs().ln() - scale.ln() + std::f64::consts::LN_2).copysign(y)
 }
 
 fn knot(truth: Option<f64>, band: Option<[f64; 2]>) -> Coverage {
@@ -152,6 +153,17 @@ pub fn compare_tubes(rows: &[TubeCompareRow], current_scale: f64) -> Result<Tube
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_finite_ratios_do_not_report_zero_width() {
+        let r = row("g", "d", &[Some(2.5)], &[Some([2.0, 3.0])], &[Some([-3.0, -2.0])]);
+        let out = compare_tubes(&[r], f64::MIN_POSITIVE).unwrap();
+        // At this scale asinh(3/s) - asinh(2/s) equals ln(3/2) to working precision.
+        let expected = 1.5_f64.ln();
+        for width in [out.baseline_mean_asinh_width, out.candidate_mean_asinh_width] {
+            assert!((width.unwrap() - expected).abs() < 3e-13);
+        }
+    }
 
     fn row(g: &str, d: &str, y: &[Option<f64>], b: &[Option<[f64;2]>], c: &[Option<[f64;2]>]) -> TubeCompareRow {
         TubeCompareRow { group_id:g.into(), device_id:d.into(), observed:y.to_vec(), baseline:b.to_vec(), candidate:c.to_vec() }
