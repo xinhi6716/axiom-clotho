@@ -326,3 +326,4 @@ pub mod iv_multiplicity_robust_design;
 
 pub mod iv_finite_reference_fusion;
 pub mod iv_finite_reference_section;
+pub mod iv_fusion_shared_nuisance;
