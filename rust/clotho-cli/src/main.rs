@@ -94,6 +94,7 @@ mod iv_ragged_one_pole_command;
 mod iv_equal_step_two_pole_command;
 mod iv_reference_mode_observability_command;
 mod iv_reference_pair_plan_command;
+mod iv_fifth_c2_errors_command;
 mod iv_sparse_decaying_pole_command;
 mod iv_banded_two_mode_reference_command;
 mod iv_fifth_c2_command;
@@ -1133,6 +1134,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-sparse-decaying-pole" {
         return iv_sparse_decaying_pole_command::run(&opts);
     }
+    if cmd == "predict-iv-fifth-c2-errors" {
+        return iv_fifth_c2_errors_command::run(&opts);
+    }
     if cmd == "plan-iv-two-mode-reference-pair" {
         return iv_reference_pair_plan_command::run(&opts);
     }
@@ -1166,6 +1170,7 @@ fn run() -> Result<()> {
         println!("audit-iv-equal-step-two-pole --input FIVE_POINTS.json --out NEW.json (two independently fixed fixture rates)");
         println!("predict-iv-two-mode-reference --input REFERENCE.json --out NEW.json (fifth-point fixture only; two prior monitors)");
         println!("plan-iv-two-mode-reference-pair --input DESIGN.json --out NEW.json (two pretarget reference slots; exact worst halfwidth)");
+        println!("predict-iv-fifth-c2-errors --input PREFIX.json --out NEW.json (same signed errors and path, future report)");
         println!("audit-iv-sparse-decaying-pole --input PACKET.json --out NEW.json (exact positive decaying-rate membership with at most one nonpoint raw band)");
         println!("predict-iv-banded-two-mode-reference --input QUERY.json --out NEW.json (same load; banded modes; attained 0,2 to 4)");
         println!("predict-iv-fifth-c2 --input PREFIX.json --out NEW.json (sharp conditional next point; registered half-pole)");

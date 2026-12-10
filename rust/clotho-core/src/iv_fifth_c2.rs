@@ -359,3 +359,6 @@ mod oracle {
         }
     }
 }
+
+/// Signed report-error boxes for the same fixed half-pole fixture.
+pub mod errors;
