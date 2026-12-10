@@ -48,3 +48,8 @@ For overlapping continuous uniform dwells, including positive mixtures of
 points and boxcars in each acquisition, use the separate
 [mixed Peano issuer](iv_mixed_aperture_peano.md). It preserves the original
 operator and distinguishes exact radical endpoints from rational enclosures.
+
+To compare a **later measurement** with this issue, bind the original
+query at issuance with `--bind-query true`. See the
+[delayed score workflow](iv_discrete_peano_delayed_score.md) for target
+identity, receipt chronology, open endpoints and legacy-file handling.

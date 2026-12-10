@@ -7,11 +7,12 @@ use super::{
     required, Result,
 };
 use clotho_core::{
-    iv_curvature_aperture::ApertureClock,
-    iv_discrete_peano::{discrete_hold, issue_discrete_peano},
+    iv_curvature_aperture::{AcquisitionWindow, ApertureClock},
+    iv_discrete_peano::{discrete_hold, issue_discrete_peano, DiscreteForecast},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
 #[derive(Deserialize)]
@@ -40,7 +41,7 @@ fn complete<T>(xs: Option<[Option<T>; 2]>) -> Option<[T; 2]> {
     let [a, b] = xs?;
     Some([a?, b?])
 }
-fn issue(q: Query) -> Result<Value> {
+fn compute(q: Query) -> Result<(Value, DiscreteForecast)> {
     if q.schema != "clotho.iv-discrete-peano-query.v1"
         || !valid_id(&q.case_id)
         || !matches!(q.signal_unit.as_str(), "A" | "V")
@@ -77,20 +78,78 @@ fn issue(q: Query) -> Result<Value> {
     } else {
         issue_discrete_peano(&clk, ws.as_ref(), None, None, None)?
     };
-    Ok(
+    Ok((
         json!({"schema":"clotho.iv-discrete-peano-issued.v1","case_id":q.case_id,"signal_unit":q.signal_unit,
         "issue_at_s":q.issue_at_s,"status":forecast.status,
         "centroids_cf":forecast.centroids_cf,"kernel_area_cf":forecast.kernel_area_cf,
         "support_cf":forecast.support_cf,"endpoints_included":forecast.endpoints_included,
         "scope":"Sharp conditional support of a future latent finite-atom acquisition on one qualified C2 trace. Kernel areas are [signed, absolute]. Error bands are report minus latent means. Exact coordinates use [negative,[binary continued-fraction terms]]. Endpoint bits indicate actual C2 attainment, not outward rounding or statistical coverage. No target observations are accepted."}),
-    )
+        forecast,
+    ))
 }
+
+#[cfg(test)]
+fn issue(q: Query) -> Result<Value> {
+    Ok(compute(q)?.0)
+}
+
+pub(super) const BOUND: &str = "clotho.iv-discrete-peano-issued.v2";
+pub(super) const LEGACY: &str = "clotho.iv-discrete-peano-issued.v1";
+
+#[derive(Deserialize)]
+struct RegisteredWire {
+    windows: [WireWindow; 3],
+    ordered_ties: bool,
+}
+
+pub(super) struct Replay {
+    pub(super) document: Value,
+    pub(super) forecast: DiscreteForecast,
+    pub(super) registration: Option<(AcquisitionWindow, bool)>,
+}
+
+pub(super) fn sha(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) fn replay(bytes: &[u8], bind: bool) -> Result<Replay> {
+    let (mut document, forecast) = compute(serde_json::from_slice(bytes)?)?;
+    let mut registration = None;
+    if bind {
+        document["schema"] = json!(BOUND);
+        // Do not fingerprint unauthorized/late numerical payloads on a HOLD.
+        document["query_sha256"] = if forecast.status == "issued" {
+            // Parse operators directly from the original bytes, rather than
+            // accepting duplicate keys collapsed by a generic JSON Value.
+            let w: RegisteredWire = serde_json::from_slice(bytes)?;
+            let [_, _, target] = w.windows;
+            registration = Some((target.into_core(), w.ordered_ties));
+            json!(sha(bytes))
+        } else {
+            Value::Null
+        };
+    }
+    Ok(Replay {
+        document,
+        forecast,
+        registration,
+    })
+}
+
 pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
-    if opts.keys().any(|k| k != "--input" && k != "--out") {
+    if opts
+        .keys()
+        .any(|k| k != "--input" && k != "--out" && k != "--bind-query")
+    {
         return Err("unexpected finite-aperture Peano option".into());
     }
-    let q = serde_json::from_slice(&read_frozen(Path::new(required(opts, "--input")?))?)?;
-    let bytes = serde_json::to_vec(&issue(q)?)?;
+    let bind = match opts.get("--bind-query").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err("--bind-query expects true or false".into()),
+    };
+    let q = read_frozen(Path::new(required(opts, "--input")?))?;
+    let bytes = serde_json::to_vec(&replay(&q, bind)?.document)?;
     create_file(Path::new(required(opts, "--out")?), &bytes)
 }
 
