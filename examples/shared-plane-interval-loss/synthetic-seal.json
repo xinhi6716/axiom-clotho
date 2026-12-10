@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-shared-plane-loss-seal.v1",
+  "slot_id": "demo",
+  "clock": "T",
+  "attestor": "seal-clock",
+  "plan_sha256": "6ad80be17dcb3cdc3fab056a1f6d37c54eabc2aa158dafcfd6c273133142bbd8",
+  "issued": 10,
+  "independent": true
+}

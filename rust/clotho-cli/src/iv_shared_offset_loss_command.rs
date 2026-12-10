@@ -1,9 +1,10 @@
-//! Score externally registered forecasts, not a post-hoc choice of a common
-//! offset. The two input byte digests and independent clocks are separate.
+//! Score externally registered forecasts, not post-hoc calibration. Both
+//! scalar and shared-plane routes use the same byte digests and clock gates.
 use super::{create_file, iv_three_point_curvature_command::read_bounded_bytes, required, Result};
 use clotho_core::{
     iv_affine_gain_target::{Band, Fraction},
     iv_shared_offset_loss::{compare, Row, Witness},
+    iv_shared_plane_loss as plane,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,11 +14,47 @@ use std::{
     path::Path,
 };
 
-const PLAN: &str = "clotho.iv-shared-offset-loss-plan.v1";
-const SEAL: &str = "clotho.iv-shared-offset-loss-seal.v1";
-const HELD: &str = "clotho.iv-shared-offset-loss-held.v1";
-const RECEIPT: &str = "clotho.iv-shared-offset-loss-receipt.v1";
-const RESULT: &str = "clotho.iv-shared-offset-loss-result.v1";
+// Mode is selected by the command, not by user-supplied outcome metadata.
+#[derive(Clone, Copy)]
+enum Mode {
+    Scalar,
+    Plane,
+}
+impl Mode {
+    fn schemas(self) -> [&'static str; 5] {
+        match self {
+            Self::Scalar => [
+                "clotho.iv-shared-offset-loss-plan.v1",
+                "clotho.iv-shared-offset-loss-seal.v1",
+                "clotho.iv-shared-offset-loss-held.v1",
+                "clotho.iv-shared-offset-loss-receipt.v1",
+                "clotho.iv-shared-offset-loss-result.v1",
+            ],
+            Self::Plane => [
+                "clotho.iv-shared-plane-loss-plan.v1",
+                "clotho.iv-shared-plane-loss-seal.v1",
+                "clotho.iv-shared-plane-loss-held.v1",
+                "clotho.iv-shared-plane-loss-receipt.v1",
+                "clotho.iv-shared-plane-loss-result.v1",
+            ],
+        }
+    }
+    fn max_rows(self) -> usize {
+        match self {
+            Self::Scalar => 64,
+            Self::Plane => plane::MAX_ROWS,
+        }
+    }
+}
+// Only an absent field is None. A present null or a duplicate dimensional field
+// is malformed. This preserves the original scalar wire contract exactly.
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
@@ -30,6 +67,8 @@ struct Plan {
     candidate_id: String,
     alpha: Fraction,
     offset: Band,
+    #[serde(default, deserialize_with = "present")]
+    gain: Option<Band>,
     law_registered: Option<i64>,
     shared_law_qualified: bool,
     same_inputs_qualified: bool,
@@ -44,7 +83,12 @@ struct Planned {
     shared_input_sha256: String,
     ready: Option<i64>,
     target: [i64; 2],
-    loading: Fraction,
+    #[serde(default, deserialize_with = "present")]
+    loading: Option<Fraction>,
+    #[serde(default, deserialize_with = "present")]
+    gain_loading: Option<Fraction>,
+    #[serde(default, deserialize_with = "present")]
+    offset_loading: Option<Fraction>,
     baseline: Band,
     candidate: Band,
 }
@@ -113,17 +157,19 @@ fn read(o: &HashMap<String, String>, k: &str) -> Result<Vec<u8>> {
 fn witness(w: &Witness) -> Value {
     json!({"offset_cf":w.offset_cf,"truths_cf":w.truths_cf,"advantage_cf":w.advantage_cf})
 }
-fn compute(o: &HashMap<String, String>) -> Result<Value> {
+fn compute(o: &HashMap<String, String>, mode: Mode) -> Result<Value> {
+    let [plan_schema, seal_schema, held_schema, receipt_schema, result_schema] = mode.schemas();
     let raw = read(o, "--plan")?;
     let s: Seal = serde_json::from_slice(&read(o, "--seal")?)?;
     let plan_hash = hash(&raw);
-    if s.schema != SEAL || s.plan_sha256 != plan_hash {
+    if s.schema != seal_schema || s.plan_sha256 != plan_hash {
         return Err("invalid plan seal schema or byte digest".into());
     }
     let p: Plan = serde_json::from_slice(&raw)?;
-    if p.schema != PLAN
+    if p.schema != plan_schema
         || p.rows.is_empty()
-        || p.rows.len() > 64
+        || p.rows.len() > mode.max_rows()
+        || p.gain.is_some() != matches!(mode, Mode::Plane)
         || !matches!(
             p.unit.as_str(),
             "A" | "mA" | "uA" | "nA" | "pA" | "V" | "mV" | "W" | "mW" | "uW" | "nW"
@@ -147,6 +193,17 @@ fn compute(o: &HashMap<String, String>) -> Result<Value> {
     let mut ids = BTreeSet::new();
     let mut owners = BTreeSet::new();
     for k in &p.rows {
+        let dims_ok = match mode {
+            Mode::Scalar => {
+                k.loading.is_some() && k.gain_loading.is_none() && k.offset_loading.is_none()
+            }
+            Mode::Plane => {
+                k.loading.is_none() && k.gain_loading.is_some() && k.offset_loading.is_some()
+            }
+        };
+        if !dims_ok {
+            return Err("wrong loading fields for registered law".into());
+        }
         if [&k.id, &k.device, &k.group].iter().any(|x| !id(x))
             || !ids.insert(&k.id)
             || !owners.insert(&k.device)
@@ -156,10 +213,30 @@ fn compute(o: &HashMap<String, String>) -> Result<Value> {
             return Err("require distinct slots and physical devices, valid shared-input digest and ordered acquisition windows".into());
         }
     }
+    if let Mode::Plane = mode {
+        plane::validate_registration(
+            p.gain.expect("validated plane prior"),
+            p.offset,
+            p.alpha,
+            p.rows.iter().map(|r| {
+                (
+                    r.baseline,
+                    r.candidate,
+                    r.gain_loading.expect("validated gain loading"),
+                    r.offset_loading.expect("validated offset loading"),
+                )
+            }),
+        )?;
+    }
     let n = p.rows.len();
     let hold = |reason: &str, hh: Option<&str>| {
-        json!({"schema":RESULT,"status":reason,"slot_id":p.slot_id,"plan_sha256":plan_hash,
-        "held_sha256":hh,"registered_rows":n,"scored_rows":0,"coupled_advantage_cf":null,"independent_advantage_cf":null,"decision":null,"witnesses":null})
+        let mut answer = json!({"schema":result_schema,"status":reason,"slot_id":p.slot_id,"plan_sha256":plan_hash,
+        "held_sha256":hh,"registered_rows":n,"scored_rows":0,"coupled_advantage_cf":null,"independent_advantage_cf":null,"decision":null,"witnesses":null});
+        if matches!(mode, Mode::Plane) {
+            answer["boundary_advantage_cf"] = Value::Null;
+            answer["corners_advantage_cf"] = Value::Null;
+        }
+        answer
     };
     if s.slot_id != p.slot_id || s.clock != p.clock {
         return Ok(hold("hold_identity", None));
@@ -189,11 +266,11 @@ fn compute(o: &HashMap<String, String>) -> Result<Value> {
     let bytes = read(o, "--held")?;
     let held_hash = hash(&bytes);
     let r: Receipt = serde_json::from_slice(&read(o, "--receipt")?)?;
-    if r.schema != RECEIPT || r.held_sha256 != held_hash {
+    if r.schema != receipt_schema || r.held_sha256 != held_hash {
         return Err("invalid held receipt schema or byte digest".into());
     }
     let h: Held = serde_json::from_slice(&bytes)?;
-    if h.schema != HELD
+    if h.schema != held_schema
         || [
             &h.slot_id,
             &h.route,
@@ -235,7 +312,7 @@ fn compute(o: &HashMap<String, String>) -> Result<Value> {
     if roster.len() != n || h.rows.len() != n {
         return Ok(stop("hold_roster"));
     }
-    let mut pairs = Vec::with_capacity(n);
+    let mut anchors = Vec::with_capacity(n);
     for k in &p.rows {
         let v = match roster.get(&k.id) {
             Some(x) if x.device == k.device && x.group == k.group => x,
@@ -252,32 +329,74 @@ fn compute(o: &HashMap<String, String>) -> Result<Value> {
             Some(a) => serde_json::from_value(a.clone())?,
             None => return Ok(stop("hold_missing_anchor")),
         };
-        pairs.push(Row {
-            group: k.group.clone(),
-            baseline: k.baseline,
-            candidate: k.candidate,
-            loading: k.loading,
-            anchor,
-        });
+        anchors.push(anchor);
     }
-    let z = compare(p.offset, p.alpha, &pairs)?;
-    Ok(
-        json!({"schema":RESULT,"status":"scored","slot_id":p.slot_id,"baseline_id":p.baseline_id,"candidate_id":p.candidate_id,
-        "plan_sha256":plan_hash,"held_sha256":held_hash,"alpha":p.alpha,"offset":p.offset,"groups":z.groups,"registered_rows":n,"scored_rows":n,
-        "row_ids":p.rows.iter().map(|r|&r.id).collect::<Vec<_>>(),"kink_count":z.kink_count,
-        "coupled_advantage_cf":z.coupled_advantage_cf,"independent_advantage_cf":z.independent_advantage_cf,"decision":z.decision,
-        "witnesses":[witness(&z.witnesses[0]),witness(&z.witnesses[1])]}),
-    )
+    let mut v = json!({"schema":result_schema,"status":"scored","slot_id":p.slot_id,"baseline_id":p.baseline_id,"candidate_id":p.candidate_id,
+        "plan_sha256":plan_hash,"held_sha256":held_hash,"alpha":p.alpha,"offset":p.offset,"registered_rows":n,"scored_rows":n,
+        "row_ids":p.rows.iter().map(|r|&r.id).collect::<Vec<_>>()});
+    let scored = match mode {
+        Mode::Scalar => {
+            let rows = p
+                .rows
+                .iter()
+                .zip(anchors)
+                .map(|(r, anchor)| Row {
+                    group: r.group.clone(),
+                    baseline: r.baseline,
+                    candidate: r.candidate,
+                    anchor,
+                    loading: r.loading.expect("validated scalar dimension"),
+                })
+                .collect::<Vec<_>>();
+            let z = compare(p.offset, p.alpha, &rows)?;
+            json!({"groups":z.groups,"kink_count":z.kink_count,
+                "coupled_advantage_cf":z.coupled_advantage_cf,"independent_advantage_cf":z.independent_advantage_cf,
+                "decision":z.decision,"witnesses":[witness(&z.witnesses[0]),witness(&z.witnesses[1])]})
+        }
+        Mode::Plane => {
+            let gain = p.gain.expect("validated plane prior");
+            let rows = p
+                .rows
+                .iter()
+                .zip(anchors)
+                .map(|(r, anchor)| plane::Row {
+                    group: r.group.clone(),
+                    baseline: r.baseline,
+                    candidate: r.candidate,
+                    anchor,
+                    gain_loading: r.gain_loading.expect("validated gain loading"),
+                    offset_loading: r.offset_loading.expect("validated offset loading"),
+                })
+                .collect::<Vec<_>>();
+            let z = plane::compare(gain, p.offset, p.alpha, &rows)?;
+            json!({"groups":z.groups,"gain":gain,"vertex_count":z.vertex_count,
+                "coupled_advantage_cf":z.coupled_advantage_cf,"independent_advantage_cf":z.independent_advantage_cf,
+                "corners_advantage_cf":z.corners_advantage_cf,"boundary_advantage_cf":z.boundary_advantage_cf,
+                "decision":z.decision,"witnesses":z.witnesses.iter().map(|w|json!({
+                    "gain_cf":w.gain_cf,"offset_cf":w.offset_cf,"truths_cf":w.truths_cf,"advantage_cf":w.advantage_cf
+                })).collect::<Vec<_>>()})
+        }
+    };
+    if let (Value::Object(out), Value::Object(extra)) = (&mut v, scored) {
+        out.extend(extra);
+    }
+    Ok(v)
 }
 pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
+    run_with(o, Mode::Scalar)
+}
+pub(super) fn run_plane(o: &HashMap<String, String>) -> Result<()> {
+    run_with(o, Mode::Plane)
+}
+fn run_with(o: &HashMap<String, String>, mode: Mode) -> Result<()> {
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
             "--plan" | "--seal" | "--held" | "--receipt" | "--out"
         )
     }) {
-        return Err("unknown shared-offset interval loss option".into());
+        return Err("unknown shared interval loss option".into());
     }
-    let v = compute(o)?;
+    let v = compute(o, mode)?;
     create_file(Path::new(required(o, "--out")?), &serde_json::to_vec(&v)?)
 }

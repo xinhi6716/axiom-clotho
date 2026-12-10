@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-shared-plane-loss-receipt.v1",
+  "slot_id": "demo",
+  "clock": "T",
+  "attestor": "receipt-clock",
+  "held_sha256": "47e5497815f71096e13eb20952e12031b8c61725fa087f89515d747c7024dda2",
+  "logged": 30,
+  "independent": true
+}

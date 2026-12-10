@@ -42,21 +42,30 @@ impl ArmPair {
         self.a.add(&self.w.mul(b))
     }
     fn advantage(&self, y: &Rat, penalty: &Rat) -> Rat {
-        let loss = |v: &[Rat; 2]| {
-            let dist = if y < &v[0] {
-                v[0].sub(y)
-            } else if y > &v[1] {
-                y.sub(&v[1])
-            } else {
-                Rat::from_i64(0)
-            };
-            v[1].sub(&v[0]).add(&penalty.mul(&dist))
-        };
-        loss(&self.baseline).sub(&loss(&self.candidate))
+        interval_advantage(&self.baseline, &self.candidate, y, penalty)
     }
 }
 
-fn rank(lo: &Rat, hi: &Rat) -> &'static str {
+pub(crate) fn interval_advantage(
+    baseline: &[Rat; 2],
+    candidate: &[Rat; 2],
+    y: &Rat,
+    penalty: &Rat,
+) -> Rat {
+    let loss = |v: &[Rat; 2]| {
+        let dist = if y < &v[0] {
+            v[0].sub(y)
+        } else if y > &v[1] {
+            y.sub(&v[1])
+        } else {
+            Rat::from_i64(0)
+        };
+        v[1].sub(&v[0]).add(&penalty.mul(&dist))
+    };
+    loss(baseline).sub(&loss(candidate))
+}
+
+pub(crate) fn rank(lo: &Rat, hi: &Rat) -> &'static str {
     let z = Rat::from_i64(0);
     if lo > &z {
         "candidate_strict"
