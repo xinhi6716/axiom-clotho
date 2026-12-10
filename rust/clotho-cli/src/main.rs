@@ -50,6 +50,7 @@ mod iv_curvature_span_plan_command;
 mod iv_pinned_adc_menu_command;
 mod iv_pinned_adc_reference_command;
 mod iv_paired_service_support_command;
+mod iv_history_fixture_contrast_command;
 mod iv_two_point_shared_drift_command;
 mod iv_curvature_aperture_bank_command;
 mod iv_curvature_aperture_command;
@@ -790,6 +791,7 @@ fn run() -> Result<()> {
         "plan-iv-pinned-adc-menu" => return iv_pinned_adc_menu_command::run(&opts),
         "plan-iv-pinned-adc-reference" => return iv_pinned_adc_reference_command::run(&opts),
         "freeze-iv-paired-service-arms" | "bound-iv-paired-service-success" => return iv_paired_service_support_command::run(&cmd, &opts),
+        "bound-iv-history-fixture-contrast" => return iv_history_fixture_contrast_command::run(&opts),
         "issue-iv-two-point-shared-drift" => return iv_two_point_shared_drift_command::run(&opts),
         "plan-iv-curvature-aperture-bank" => return iv_curvature_aperture_bank_command::run(&opts),
         "issue-iv-curvature-aperture" => return iv_curvature_aperture_command::run(&opts),
@@ -1103,6 +1105,7 @@ fn run() -> Result<()> {
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
+        println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");
         println!("issue-iv-three-point-shared-offset --input QUERY.json --out NEW.json (three received reports, latent or named raw target)");
         return Ok(());
     }

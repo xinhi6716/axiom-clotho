@@ -1,0 +1,89 @@
+{
+  "schema": "clotho.iv-history-fixture-contrast-query.v1",
+  "case_id": "synthetic-same-path",
+  "signal_unit": "A",
+  "cutoff_at_s": 40,
+  "matched_triggers_qualified": true,
+  "matched_point_probe_qualified": true,
+  "matched_preparation_qualified": true,
+  "additive_reference_qualified": true,
+  "joint_hard_bands_qualified": true,
+  "histories": [
+    {
+      "history_id": "H1",
+      "device_id": "synthetic-device",
+      "plane_id": "terminal",
+      "path_id": "route-A",
+      "reference_id": "blank-A",
+      "probe_protocol_id": "point-read-v1",
+      "trigger_at_s": 10,
+      "points": [
+        {
+          "acquired_at_s": 11,
+          "available_at_s": 12,
+          "band": [
+            0,
+            0
+          ]
+        },
+        {
+          "acquired_at_s": 13,
+          "available_at_s": 14,
+          "band": [
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "history_id": "H2",
+      "device_id": "synthetic-device",
+      "plane_id": "terminal",
+      "path_id": "route-A",
+      "reference_id": "blank-A",
+      "probe_protocol_id": "point-read-v1",
+      "trigger_at_s": 20,
+      "points": [
+        {
+          "acquired_at_s": 21,
+          "available_at_s": 22,
+          "band": [
+            0,
+            0
+          ]
+        },
+        {
+          "acquired_at_s": 23,
+          "available_at_s": 24,
+          "band": [
+            1,
+            1
+          ]
+        }
+      ]
+    }
+  ],
+  "fixture": {
+    "independent_qualified": true,
+    "available_at_s": 5,
+    "differential_change": [
+      0,
+      0
+    ]
+  },
+  "unlinked_control": {
+    "independent_qualified": true,
+    "available_at_s": 5,
+    "history_changes": [
+      [
+        -1,
+        1
+      ],
+      [
+        -1,
+        1
+      ]
+    ]
+  }
+}
