@@ -627,3 +627,7 @@ mod path_tests {
         assert!(zero.witness_for_bands_cf(&[[-1.,1.],[0.,f64::NAN]]).is_err());
     }
 }
+
+#[path = "iv_causal_delayed_contrast.rs"]
+mod conditioned_contrast;
+pub use conditioned_contrast::ConditionedCausalContrast;
