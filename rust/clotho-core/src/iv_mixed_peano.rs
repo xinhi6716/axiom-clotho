@@ -60,7 +60,7 @@ impl MixedPart {
     }
 }
 impl MixedWindow {
-    fn extent(&self) -> Result<[f64; 2], String> {
+    pub(crate) fn extent(&self) -> Result<[f64; 2], String> {
         if self.parts.is_empty() || self.parts.len() > 32 {
             return Err("expected 1..32 point or boxcar components per window".into());
         }
@@ -83,7 +83,7 @@ impl MixedWindow {
         }
         Ok([lo, hi])
     }
-    fn mass_center(&self) -> (Rat, Rat) {
+    pub(crate) fn mass_center(&self) -> (Rat, Rat) {
         let (mut mass, mut integral) = (n(0), n(0));
         for p in &self.parts {
             let (l, h, w) = p.params();
@@ -139,13 +139,13 @@ impl Poly {
             .mul(x)
     }
 }
-struct Areas {
-    signed: Rat,
-    lower: Rat,
-    upper: Rat,
-    constant: Rat,
-    terms: BTreeMap<Rat, Rat>, // radicand -> summed coefficient
-    attainable: bool,
+pub(crate) struct Areas {
+    pub(crate) signed: Rat,
+    pub(crate) lower: Rat,
+    pub(crate) upper: Rat,
+    pub(crate) constant: Rat,
+    pub(crate) terms: BTreeMap<Rat, Rat>, // radicand -> summed coefficient
+    pub(crate) attainable: bool,
     previous: Ordering,
     irrational_crossings: usize,
 }
@@ -262,7 +262,12 @@ impl Areas {
 }
 /// E[(T-s)+] has a derivative jump at an atom and a constant second
 /// derivative on a boxcar. Both K and K' start at zero by affine annihilation.
-fn integrate(ws: &[MixedWindow; 3], masses: &[Rat; 3], mult: [Rat; 3], steps: u8) -> Areas {
+pub(crate) fn integrate<const N: usize>(
+    ws: &[&MixedWindow; N],
+    masses: &[&Rat; N],
+    mult: [Rat; N],
+    steps: u8,
+) -> Areas {
     let mut ev: BTreeMap<Rat, (Rat, Rat)> = BTreeMap::new(); // atom, density jump
     for (i, w) in ws.iter().enumerate() {
         let scale = mult[i].div(&masses[i]);
@@ -375,7 +380,12 @@ pub fn issue_mixed_peano(
     let [(m0, c0), (m1, c1), (m2, c2)] = [&ws[0], &ws[1], &ws[2]].map(MixedWindow::mass_center);
     let a = c2.sub(&c1).div(&c1.sub(&c0));
     let b = n(1).add(&a);
-    let area = integrate(ws, &[m0, m1, m2], [a.clone(), n(0).sub(&b), n(1)], steps);
+    let area = integrate(
+        &[&ws[0], &ws[1], &ws[2]],
+        &[&m0, &m1, &m2],
+        [a.clone(), n(0).sub(&b), n(1)],
+        steps,
+    );
     let (e, y, m) = (err.map(|p| p.map(r)), y.map(r), r(cap));
     let base = |p, q| b.mul(&y[1].sub(p)).sub(&a.mul(&y[0].sub(q)));
     let lo = base(&e[1][1], &e[0][0]);
@@ -451,7 +461,12 @@ mod tests {
     fn run(ws: &[MixedWindow; 3], steps: u8) -> Areas {
         let [(m0, c0), (m1, c1), (m2, c2)] = [&ws[0], &ws[1], &ws[2]].map(MixedWindow::mass_center);
         let a = c2.sub(&c1).div(&c1.sub(&c0));
-        integrate(ws, &[m0, m1, m2], [a.clone(), n(-1).sub(&a), n(1)], steps)
+        integrate(
+            &[&ws[0], &ws[1], &ws[2]],
+            &[&m0, &m1, &m2],
+            [a.clone(), n(-1).sub(&a), n(1)],
+            steps,
+        )
     }
     #[test]
     fn hidden_pair_of_irrational_roots_exact_and_certified() {

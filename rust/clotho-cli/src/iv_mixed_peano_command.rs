@@ -47,11 +47,11 @@ enum Component {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Window {
+pub(super) struct Window {
     parts: Vec<Component>,
 }
 impl Window {
-    fn core(self) -> MixedWindow {
+    pub(super) fn core(self) -> MixedWindow {
         MixedWindow {
             parts: self
                 .parts

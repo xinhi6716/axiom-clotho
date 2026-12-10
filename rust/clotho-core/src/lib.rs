@@ -351,6 +351,7 @@ pub mod iv_discrete_peano;
 pub mod iv_discrete_peano_score;
 pub mod iv_discrete_peano_contrast;
 pub mod iv_mixed_peano;
+pub mod iv_mixed_peano_contrast;
 pub mod iv_discrete_peano_bank;
 pub mod iv_two_point_curvature;
 pub mod iv_two_point_rate_box;
