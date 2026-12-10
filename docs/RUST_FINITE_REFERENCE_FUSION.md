@@ -1,5 +1,7 @@
 # Joint reference calibration in the native CLI
 
+See [future points, buffered decisions, and ADC codes](RUST_FUTURE_POINT_AND_CODES.md) for three distinct timing and observation contracts.
+
 A reference constrains the same unknown drift trajectory as the target, rather
 than supplying an independent prediction. These workflows use hard bounds,
 not a confidence level. They do not qualify an instrument, establish a
