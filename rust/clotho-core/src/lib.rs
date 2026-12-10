@@ -338,3 +338,4 @@ pub mod iv_adaptive_buffered_fusion;
 pub mod iv_joint_forecast_calibration;
 pub mod iv_calibrated_forecast;
 pub mod iv_forecast_adc_threshold;
+pub mod iv_shared_nuisance_adc;

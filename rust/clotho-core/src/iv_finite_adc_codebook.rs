@@ -103,7 +103,7 @@ fn r(x: f64) -> Rat {
 
 // Decode only canonical continued fractions produced by the exact section
 // solver. No least-significant bits are dropped on the way to ranking.
-fn from_section_cf(v: &Exact) -> Result<Rat, String> {
+pub(crate) fn from_section_cf(v: &Exact) -> Result<Rat, String> {
     let one = Rat::from_i64(1);
     let mut suffix: Option<Rat> = None;
     for term in v.1.iter().rev() {
@@ -134,7 +134,7 @@ fn from_section_cf(v: &Exact) -> Result<Rat, String> {
 // With x=d+c, 0<=x_i<=2c_i and sum x_i=sum c_i+delta. Filling x by
 // ascending or descending coefficient attains exact linear extrema; this is
 // a continuous fractional knapsack, not sampling or an interval-box bound.
-fn analog_extrema(c: &[Rat], fill: &Rat, row: &FiniteReferenceRow) -> [Rat; 2] {
+pub(crate) fn analog_extrema(c: &[Rat], fill: &Rat, row: &FiniteReferenceRow) -> [Rat; 2] {
     let a: Vec<_> = row.coefficients.iter().map(|&x| r(x)).collect();
     let start = a
         .iter()
@@ -160,7 +160,7 @@ fn analog_extrema(c: &[Rat], fill: &Rat, row: &FiniteReferenceRow) -> [Rat; 2] {
 
 // Matching rows all share their own fixed error window, so left endpoints
 // of their code preimages are sorted in the same order as the numeric code.
-fn missing(raw: &[Rat; 2], error: [f64; 2], sorted_codes: &[f64]) -> Option<Rat> {
+pub(crate) fn missing(raw: &[Rat; 2], error: [f64; 2], sorted_codes: &[f64]) -> Option<Rat> {
     let mut right = raw[0].clone();
     let mut started = false;
     let lo = r(error[0]);
