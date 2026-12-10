@@ -19,7 +19,7 @@ struct Summary {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
+pub(super) struct State {
     feature_scalers: Vec<Feature>,
     coefficients: Vec<f64>,
     intercept: f64,
@@ -44,7 +44,7 @@ struct Target {
 }
 
 impl State {
-    fn from_core(summary: RidgeInferenceSummary) -> Self {
+    pub(super) fn from_core(summary: RidgeInferenceSummary) -> Self {
         Self {
             feature_scalers: summary
                 .feature_scalers
@@ -66,7 +66,7 @@ impl State {
         }
     }
 
-    fn into_core(self) -> RidgeInferenceSummary {
+    pub(super) fn into_core(self) -> RidgeInferenceSummary {
         RidgeInferenceSummary {
             feature_scalers: self
                 .feature_scalers
@@ -172,7 +172,7 @@ pub(super) fn predict(
 
 // Stage and sync the complete result beside its destination, then link without
 // overwriting a concurrent writer. The existing create_file handles old modes.
-fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     struct Cleanup(std::path::PathBuf);

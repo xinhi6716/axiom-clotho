@@ -215,6 +215,21 @@ impl RidgeRegressor {
     }
 
     pub fn fit(x: &[Vec<f64>], y: &[f64], alpha: f64) -> Result<Self, RegressionError> {
+        Self::fit_internal(x, y, alpha, false)
+    }
+
+    // The usual numerical scaler centers differences on the first record.
+    // For the paired-history artifact use aggregate origins instead, so the
+    // five stored feature origins are not a copy of one owner's raw reports.
+    pub(crate) fn fit_with_mean_origins(
+        x: &[Vec<f64>], y: &[f64], alpha: f64,
+    ) -> Result<Self, RegressionError> {
+        Self::fit_internal(x, y, alpha, true)
+    }
+
+    fn fit_internal(
+        x: &[Vec<f64>], y: &[f64], alpha: f64, mean_origins: bool,
+    ) -> Result<Self, RegressionError> {
         let width = validate_training(x, y, true)?;
         if !alpha.is_finite() || alpha < 0.0 {
             return Err(RegressionError::InvalidAlpha);
@@ -232,7 +247,13 @@ impl RidgeRegressor {
         let mut scalers = Vec::with_capacity(width);
         for j in 0..width {
             let column = &mut columns[j + 1];
-            let scaler = FeatureScaler::fit_into(x, j, &mut column[..x.len()])?;
+            let scaler = if mean_origins {
+                let values: Vec<_> = x.iter().map(|row| row[j]).collect();
+                let (origin, _) = checked_target_location(&values, true)?;
+                FeatureScaler::fit_at(x, j, &mut column[..x.len()], origin)?
+            } else {
+                FeatureScaler::fit_into(x, j, &mut column[..x.len()])?
+            };
             if alpha > 0.0 {
                 column[x.len() + j] = penalty;
             }
@@ -339,7 +360,15 @@ impl FeatureScaler {
         column: usize,
         deltas: &mut [f64],
     ) -> Result<Self, RegressionError> {
-        let origin = x[0][column];
+        Self::fit_at(x, column, deltas, x[0][column])
+    }
+
+    fn fit_at(
+        x: &[Vec<f64>],
+        column: usize,
+        deltas: &mut [f64],
+        origin: f64,
+    ) -> Result<Self, RegressionError> {
         // Wide encoded tables can contain many repeated constant columns.
         // Probe cheap positions first; exact equality over the whole column
         // proves there is no nonzero normalized delta to guard.

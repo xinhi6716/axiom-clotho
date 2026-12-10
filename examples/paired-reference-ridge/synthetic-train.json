@@ -1,0 +1,203 @@
+{
+  "schema": "clotho.iv-paired-reference-ridge-fit.v1",
+  "spec": {
+    "protocol_id": "synthetic-matched-histories",
+    "fixture_id": "fixture-alpha",
+    "plane_id": "terminal",
+    "group_unit": "device",
+    "signal_unit": "A",
+    "delay_ticks": [
+      1,
+      3,
+      9
+    ],
+    "fixture_h2_minus_h1_a": [
+      2,
+      -1,
+      5
+    ]
+  },
+  "alpha": 4,
+  "held_owners": [
+    "synth-held-A",
+    "synth-held-B"
+  ],
+  "rows": [
+    {
+      "visible": {
+        "owner": "synth-train-0",
+        "matched_pair_and_calibration_qualified": true,
+        "registered_tick": -1,
+        "h1_trigger": 0,
+        "h2_trigger": 20,
+        "issue_tick": 25,
+        "h1": [
+          {
+            "acquired": 1,
+            "received": 1,
+            "current_a": 1
+          },
+          {
+            "acquired": 3,
+            "received": 3,
+            "current_a": 3
+          },
+          {
+            "acquired": 9,
+            "received": 9,
+            "current_a": 7
+          }
+        ],
+        "h2_prefix": [
+          {
+            "acquired": 21,
+            "received": 21,
+            "current_a": 4
+          },
+          {
+            "acquired": 23,
+            "received": 23,
+            "current_a": 5
+          }
+        ]
+      },
+      "h2_later": {
+        "acquired": 29,
+        "received": 29,
+        "current_a": 14.5
+      }
+    },
+    {
+      "visible": {
+        "owner": "synth-train-1",
+        "matched_pair_and_calibration_qualified": true,
+        "registered_tick": -1,
+        "h1_trigger": 0,
+        "h2_trigger": 20,
+        "issue_tick": 25,
+        "h1": [
+          {
+            "acquired": 1,
+            "received": 1,
+            "current_a": -2
+          },
+          {
+            "acquired": 3,
+            "received": 3,
+            "current_a": 7
+          },
+          {
+            "acquired": 9,
+            "received": 9,
+            "current_a": 20
+          }
+        ],
+        "h2_prefix": [
+          {
+            "acquired": 21,
+            "received": 21,
+            "current_a": 0
+          },
+          {
+            "acquired": 23,
+            "received": 23,
+            "current_a": 10
+          }
+        ]
+      },
+      "h2_later": {
+        "acquired": 29,
+        "received": 29,
+        "current_a": 34.5
+      }
+    },
+    {
+      "visible": {
+        "owner": "synth-train-2",
+        "matched_pair_and_calibration_qualified": true,
+        "registered_tick": -1,
+        "h1_trigger": 0,
+        "h2_trigger": 20,
+        "issue_tick": 25,
+        "h1": [
+          {
+            "acquired": 1,
+            "received": 1,
+            "current_a": 6
+          },
+          {
+            "acquired": 3,
+            "received": 3,
+            "current_a": 1
+          },
+          {
+            "acquired": 9,
+            "received": 9,
+            "current_a": 5
+          }
+        ],
+        "h2_prefix": [
+          {
+            "acquired": 21,
+            "received": 21,
+            "current_a": 1
+          },
+          {
+            "acquired": 23,
+            "received": 23,
+            "current_a": -1
+          }
+        ]
+      },
+      "h2_later": {
+        "acquired": 29,
+        "received": 29,
+        "current_a": 20.5
+      }
+    },
+    {
+      "visible": {
+        "owner": "synth-train-3",
+        "matched_pair_and_calibration_qualified": true,
+        "registered_tick": -1,
+        "h1_trigger": 0,
+        "h2_trigger": 20,
+        "issue_tick": 25,
+        "h1": [
+          {
+            "acquired": 1,
+            "received": 1,
+            "current_a": 3
+          },
+          {
+            "acquired": 3,
+            "received": 3,
+            "current_a": -1
+          },
+          {
+            "acquired": 9,
+            "received": 9,
+            "current_a": 10
+          }
+        ],
+        "h2_prefix": [
+          {
+            "acquired": 21,
+            "received": 21,
+            "current_a": 8
+          },
+          {
+            "acquired": 23,
+            "received": 23,
+            "current_a": 20
+          }
+        ]
+      },
+      "h2_later": {
+        "acquired": 29,
+        "received": 29,
+        "current_a": 87.5
+      }
+    }
+  ]
+}

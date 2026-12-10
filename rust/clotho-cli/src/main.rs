@@ -28,6 +28,7 @@ mod pool_command;
 mod training_input;
 mod mean_inference;
 mod ridge_inference;
+mod iv_paired_reference_ridge_command;
 mod numeric_json;
 mod rram_command;
 mod repeat_endpoint_command;
@@ -811,6 +812,9 @@ fn run() -> Result<()> {
     if cmd == "group-max-intervals" {
         return group_max_command::run(&opts);
     }
+    if matches!(cmd.as_str(), "fit-iv-paired-reference-ridge" | "predict-iv-paired-reference-ridge") {
+        return iv_paired_reference_ridge_command::run(&cmd, &opts);
+    }
     if cmd == "fit-repeat-endpoint" || cmd == "predict-repeat-endpoint" {
         return repeat_endpoint_command::run(&opts, cmd == "fit-repeat-endpoint");
     }
@@ -1251,6 +1255,8 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
+        println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");
