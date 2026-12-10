@@ -75,7 +75,7 @@ fn range(a: &Rat, b: &Rat) -> AdcRange {
     [cf(a), cf(b)]
 }
 
-struct Bridge {
+pub(crate) struct Bridge {
     p: Rat,
     q: Rat,
     l: Rat,
@@ -85,6 +85,23 @@ struct Bridge {
     er: Rat,
 }
 impl Bridge {
+    /// Project one closed raw bin onto [probe low, probe high, target low, target high].
+    /// The two end bins may extend to infinity. An unreachable code contributes
+    /// no possible observation, hence zero to a worst-case width.
+    fn bounds(&self, left: Option<&Rat>, right: Option<&Rat>) -> Option<[Rat; 4]> {
+        let a = left.map_or_else(|| self.p.clone(), |y| self.p.clone().max(y.sub(&self.er)));
+        let b = right.map_or_else(|| self.q.clone(), |y| self.q.clone().min(y.sub(&self.el)));
+        if a > b {
+            return None;
+        }
+        let lo = self.l.clone().max(a.sub(&self.h));
+        let hi = self.r.clone().min(b.add(&self.h));
+        Some([a, b, lo, hi])
+    }
+    pub(crate) fn width(&self, left: Option<&Rat>, right: Option<&Rat>) -> Rat {
+        self.bounds(left, right)
+            .map_or_else(|| i(0), |[_, _, lo, hi]| hi.sub(&lo))
+    }
     /// Input raw bounds may be unbounded; output width is exact, before encoding.
     fn section(
         &self,
@@ -92,9 +109,7 @@ impl Bridge {
         left: Option<&Rat>,
         right: Option<&Rat>,
     ) -> (PinnedAdcSection, Rat) {
-        let a = left.map_or_else(|| self.p.clone(), |y| self.p.clone().max(y.sub(&self.er)));
-        let b = right.map_or_else(|| self.q.clone(), |y| self.q.clone().min(y.sub(&self.el)));
-        if a > b {
+        let Some([a,b,lo,hi])=self.bounds(left,right) else {
             return (
                 PinnedAdcSection {
                     code,
@@ -104,9 +119,7 @@ impl Bridge {
                 },
                 i(0),
             );
-        }
-        let lo = self.l.clone().max(a.sub(&self.h));
-        let hi = self.r.clone().min(b.add(&self.h));
+        };
         let world = |x: &Rat, t: &Rat| {
             let mut raw = x.add(&self.el);
             if let Some(y) = left {
@@ -130,11 +143,15 @@ impl Bridge {
         stop: &Rat,
         bins: usize,
         basis: &'static str,
-    ) -> PinnedAdcPartition {
+    ) -> (PinnedAdcPartition, Vec<Rat>) {
         let step = stop.sub(start).div(&i(bins as i64));
         let cuts: Vec<_> = (1..bins)
             .map(|k| start.add(&step.mul(&i(k as i64))))
             .collect();
+        (self.partition_cuts(&cuts, basis), cuts)
+    }
+    pub(crate) fn partition_cuts(&self, cuts: &[Rat], basis: &'static str) -> PinnedAdcPartition {
+        let bins = cuts.len() + 1;
         let mut worst = i(0);
         let mut sections = Vec::with_capacity(bins);
         for code in 0..bins {
@@ -202,6 +219,34 @@ pub fn plan_pinned_forecast_adc(
     qualified: bool,
     guaranteed_timely: bool,
 ) -> Result<PinnedAdcPlan, String> {
+    Ok(plan_with_bridge(
+        times,
+        pins,
+        rate,
+        error,
+        bins,
+        design_time,
+        issue_time,
+        qualified,
+        guaranteed_timely,
+    )?
+    .0)
+}
+
+// Keep physical qualification, ideal-cut construction and witness semantics in
+// one place. The discrete-menu planner also needs the exact unencoded cuts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_with_bridge(
+    times: [f64; 4],
+    pins: [f64; 2],
+    rate: f64,
+    error: [f64; 2],
+    bins: usize,
+    design_time: f64,
+    issue_time: f64,
+    qualified: bool,
+    guaranteed_timely: bool,
+) -> Result<(PinnedAdcPlan, Option<(Bridge, Vec<Rat>)>), String> {
     if !times
         .iter()
         .chain(pins.iter())
@@ -222,7 +267,7 @@ pub fn plan_pinned_forecast_adc(
         return Err("Require finite inputs, left<=probe<=issue<target<right, design<=probe, nonnegative rate, ordered raw errors and 1..=64 bins".into());
     }
     if !qualified {
-        return Ok(PinnedAdcPlan::hold("HOLD_UNQUALIFIED"));
+        return Ok((PinnedAdcPlan::hold("HOLD_UNQUALIFIED"), None));
     }
     // Convert before subtracting, including clocks on opposite sides of zero.
     let [tl, tp, tt, tr] = times.map(Rat::from_f64);
@@ -238,7 +283,7 @@ pub fn plan_pinned_forecast_adc(
     let l = zl.sub(&ah).max(zr.sub(&c));
     let r = zl.add(&ah).min(zr.add(&c));
     if p > q || l > r {
-        return Ok(PinnedAdcPlan::hold("HOLD_INFEASIBLE_PINS"));
+        return Ok((PinnedAdcPlan::hold("HOLD_INFEASIBLE_PINS"), None));
     }
     let [el, er] = error.map(Rat::from_f64);
     let b = Bridge {
@@ -251,7 +296,7 @@ pub fn plan_pinned_forecast_adc(
         er,
     };
     let center = b.el.add(&b.er).div(&i(2));
-    let uniform = if b.p < b.q {
+    let (uniform, uniform_cuts) = if b.p < b.q {
         b.partition(
             &b.p.add(&center),
             &b.q.add(&center),
@@ -281,7 +326,7 @@ pub fn plan_pinned_forecast_adc(
     };
     let start = b.l.add(&b.h).add(&b.er);
     let stop = b.r.sub(&b.h).add(&b.el);
-    let (optimal, pigeonhole_interval_cf, y) = if start < stop {
+    let ((optimal, ideal_cuts), pigeonhole_interval_cf, y) = if start < stop {
         (
             b.partition(&start, &stop, bins, "MINIMAX_ACTIVE_TARGET_RANGE"),
             Some(range(&start, &stop)),
@@ -291,7 +336,7 @@ pub fn plan_pinned_forecast_adc(
         // Smallest raw report that can occur at the upper cold target. It
         // also occurs at the lower target since w<=2h+d and both are feasible.
         (
-            uniform.clone(),
+            (uniform.clone(), uniform_cuts),
             None,
             b.p.clone().max(b.r.sub(&b.h)).add(&b.el),
         )
@@ -302,17 +347,20 @@ pub fn plan_pinned_forecast_adc(
     } else {
         cf(&b.r.sub(&b.l))
     };
-    Ok(PinnedAdcPlan {
-        status: "QUALIFIED_PLAN",
-        cold_target_cf: Some(range(&b.l, &b.r)),
-        cold_probe_cf: Some(range(&b.p, &b.q)),
-        analog_worst_width_cf: Some(cf(&aw)),
-        analog_witnesses_cf: analog.witnesses_cf,
-        pigeonhole_interval_cf,
-        optimal: Some(optimal),
-        uniform: Some(uniform),
-        deadline_worst_width_cf: Some(deadline),
-    })
+    Ok((
+        PinnedAdcPlan {
+            status: "QUALIFIED_PLAN",
+            cold_target_cf: Some(range(&b.l, &b.r)),
+            cold_probe_cf: Some(range(&b.p, &b.q)),
+            analog_worst_width_cf: Some(cf(&aw)),
+            analog_witnesses_cf: analog.witnesses_cf,
+            pigeonhole_interval_cf,
+            optimal: Some(optimal),
+            uniform: Some(uniform),
+            deadline_worst_width_cf: Some(deadline),
+        },
+        Some((b, ideal_cuts)),
+    ))
 }
 
 #[cfg(test)]
