@@ -11,6 +11,10 @@ through the target. Neither cap is fitted from the two points. Do not
 replace a true past point by an average, a noisy report with omitted error,
 or an observation whose availability is unknown.
 
+For point reports with qualified signed-error intervals, use
+[the two-point rate-box command](iv_two_point_rate_box.md); do not feed
+reported centers into this exact-point interface.
+
 ## Query example
 
 ```json

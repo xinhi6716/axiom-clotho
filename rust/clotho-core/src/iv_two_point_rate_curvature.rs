@@ -120,6 +120,19 @@ fn upper(h: &Rat, tau: &Rat, delta: &Rat, rate: &Rat, curvature: &Rat) -> Option
     })
 }
 
+/// Sharp upper displacement for an independently checked feasible latent
+/// contrast (including the C² endpoint topology). Keep the irrational branch
+/// explicit; callers projecting report boxes must not round the fixed prefix.
+pub(crate) fn upper_displacement(
+    h: &Rat,
+    tau: &Rat,
+    delta: &Rat,
+    rate: &Rat,
+    curvature: &Rat,
+) -> Option<(Rat, bool)> {
+    upper(h, tau, delta, rate, curvature).map(|x| (x.future_displacement, x.attained))
+}
+
 fn encode(x: &[Rat; 2]) -> [Exact; 2] {
     [cf(&x[0]), cf(&x[1])]
 }
