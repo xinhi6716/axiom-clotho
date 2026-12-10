@@ -15,6 +15,7 @@ pub mod regression;
 pub mod iv_monotone_branch;
 pub mod iv_secant_branch;
 pub mod iv_common_error_pair;
+pub mod iv_regime_union;
 pub mod iv_read_ratio;
 pub mod classification_metrics;
 pub mod preprocessing;

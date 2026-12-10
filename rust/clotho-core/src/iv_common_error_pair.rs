@@ -59,7 +59,7 @@ fn shifted(l: &Line, delta: &Rat) -> Line {
         m: l.m.clone(),
     }
 }
-fn bound(g: I, lo: &[Line], hi: &[Line], r: &Rat, l: &Rat) -> Option<[World; 2]> {
+pub(crate) fn bound(g: I, lo: &[Line], hi: &[Line], r: &Rat, l: &Rat) -> Option<[World; 2]> {
     let g = gain_support(g, lo, hi)?;
     let extremes = |lines: &[Line], minimize: bool| {
         let mut xs = BTreeSet::from(g.clone());
