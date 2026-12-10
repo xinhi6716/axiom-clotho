@@ -22,6 +22,7 @@ pub mod selection;
 pub mod fet;
 
 pub mod measurement;
+pub mod availability_contract;
 
 pub mod rram;
 
