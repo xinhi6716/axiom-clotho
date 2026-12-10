@@ -85,6 +85,11 @@ pub(crate) struct Bridge {
     er: Rat,
 }
 impl Bridge {
+    /// Exact physical bridge limits reused by the shared-reference one-bit planner.
+    pub(crate) fn latent_geometry(&self) -> [&Rat; 5] {
+        [&self.p, &self.q, &self.l, &self.r, &self.h]
+    }
+
     /// Project one closed raw bin onto [probe low, probe high, target low, target high].
     /// The two end bins may extend to infinity. An unreachable code contributes
     /// no possible observation, hence zero to a worst-case width.

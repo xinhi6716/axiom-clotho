@@ -340,6 +340,7 @@ pub mod iv_forecast_opportunity_score;
 pub mod iv_pinned_forecast_adc;
 pub mod iv_curvature_span_plan;
 pub mod iv_pinned_adc_menu;
+pub mod iv_pinned_adc_reference;
 pub mod iv_paired_service_support;
 pub mod iv_two_point_shared_drift;
 pub mod iv_curvature_aperture_bank;
