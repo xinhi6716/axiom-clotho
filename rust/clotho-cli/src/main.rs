@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod device_csv;
 mod iv_two_point_rate_linked_command;
+mod iv_two_point_rate_linked_residual_command;
 mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
@@ -1088,6 +1089,9 @@ fn run() -> Result<()> {
     if cmd == "extract-rram" {
         return rram_command::run(&opts);
     }
+    if cmd == "issue-iv-two-point-rate-linked-residual" {
+        return iv_two_point_rate_linked_residual_command::run(&opts);
+    }
     if cmd == "issue-iv-two-point-rate-linked" {
         return iv_two_point_rate_linked_command::run(&opts);
     }
@@ -1102,6 +1106,7 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("issue-iv-two-point-rate-linked-residual --input QUERY.json --out NEW.json (shared affine calibration plus signed point residuals)");
         println!("issue-iv-two-point-rate-linked --input QUERY.json --out NEW.json (one affine calibration variable, joint rate and curvature)");
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("issue-iv-three-point-curvature-algebraic --input QUERY.json --out NEW.json");

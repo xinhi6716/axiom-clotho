@@ -6,6 +6,9 @@ use crate::{
     iv_two_point_curvature::TwoPointClock, iv_two_point_rate_curvature::upper_displacement,
 };
 
+#[path = "iv_two_point_rate_linked_residual.rs"]
+pub mod residual;
+
 type Band = [Rat; 2];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,20 +208,29 @@ struct Opt {
     g_band: Band,
     attained: bool,
 }
-fn optimize(model: &Model, y: &Linear, d: &Linear, feas: &Band) -> Option<Opt> {
-    let (g, g_band) = if model.l == zero() || model.m == zero() {
-        let opt = y.add_scaled(d, &model.tau.div(&model.h)).argmax(feas);
-        (opt[0].clone(), opt)
+/// No square root or numerical endpoint evaluation here. The extended
+/// residual model uses this geometry even on nonwinning irrational faces.
+fn optimizer_band(model: &Model, y: &Linear, d: &Linear, feas: &Band) -> Band {
+    if model.l == zero() || model.m == zero() {
+        y.add_scaled(d, &model.tau.div(&model.h)).argmax(feas)
     } else if d.b == zero() {
-        let opt = y.argmax(feas);
-        (opt[0].clone(), opt)
+        y.argmax(feas)
     } else {
         let arg = model.global_arg(&y.b.div(&d.b));
         let db = d.mapped_band(feas);
-        let opt = [clamp(&arg[0], &db), clamp(&arg[1], &db)];
-        let g = d.inverse(&model.witness_contrast(&opt));
-        (g, d.inverse_band(&opt))
-    };
+        d.inverse_band(&[clamp(&arg[0], &db), clamp(&arg[1], &db)])
+    }
+}
+fn witness_g(model: &Model, d: &Linear, band: &Band) -> Rat {
+    if model.l == zero() || model.m == zero() || d.b == zero() {
+        band[0].clone()
+    } else {
+        d.inverse(&model.witness_contrast(&d.mapped_band(band)))
+    }
+}
+fn optimize(model: &Model, y: &Linear, d: &Linear, feas: &Band) -> Option<Opt> {
+    let g_band = optimizer_band(model, y, d, feas);
+    let g = witness_g(model, d, &g_band);
     let (disp, attained) = upper_displacement(&model.h, &model.tau, &d.at(&g), &model.l, &model.m)?;
     Some(Opt {
         x: y.at(&g).add(&disp),
