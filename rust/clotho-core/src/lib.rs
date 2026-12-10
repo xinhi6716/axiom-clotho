@@ -336,6 +336,7 @@ pub mod iv_finite_adc_codebook;
 pub mod iv_adaptive_buffered_fusion;
 
 pub mod iv_joint_forecast_calibration;
+pub mod iv_two_point_curvature;
 pub mod iv_calibration_bonferroni;
 pub mod iv_calibrated_forecast;
 pub mod iv_forecast_adc_threshold;
