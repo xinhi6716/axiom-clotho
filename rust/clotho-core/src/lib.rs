@@ -339,6 +339,7 @@ pub mod iv_joint_forecast_calibration;
 pub mod iv_forecast_opportunity_score;
 pub mod iv_pinned_forecast_adc;
 pub mod iv_curvature_span_plan;
+pub mod iv_curvature_aperture_bank;
 pub mod iv_curvature_aperture;
 pub mod iv_two_point_curvature;
 pub mod iv_calibration_bonferroni;
