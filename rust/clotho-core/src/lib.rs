@@ -325,3 +325,4 @@ pub mod iv_opposite_peak_orders;
 pub mod iv_multiplicity_robust_design;
 
 pub mod iv_finite_reference_fusion;
+pub mod iv_finite_reference_section;
