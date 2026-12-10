@@ -1,0 +1,17 @@
+{
+  "schema":"clotho.iv-sealed-affine-fifth-query.v1",
+  "slot_id":"trial-001",
+  "identity":{"device":"synthetic","route":"R","plane":"terminal","preparation":"A","point_operator":"instantaneous","grid_clock":"grid","receipt_clock":"ledger","unit":"V"},
+  "prefix_qualified":true,
+  "calibration":{"id":"prior","available":[2,3],"independent_qualified":true},
+  "prefix":[
+    {"id":"p0","grid_tick":0,"acquisition":[10,11],"available":[12,13]},
+    {"id":"p1","grid_tick":1,"acquisition":[20,21],"available":[22,23]},
+    {"id":"p2","grid_tick":2,"acquisition":[30,31],"available":[32,33]},
+    {"id":"p3","grid_tick":3,"acquisition":[40,41],"available":[42,43]}
+  ],
+  "target":{"id":"p4","grid_tick":4},
+  "readings":[[1,1],[1,2],[1,4],[1,8]],
+  "rate_band":[[1,4],[3,4]],
+  "fourth_error":[[-1,16],[1,16]],"fifth_error":[[0,1],[0,1]]
+}
