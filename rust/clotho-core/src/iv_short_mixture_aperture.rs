@@ -234,7 +234,15 @@ impl MixturePlan {
     /// arbitrary finite closed signed bands; no statistical coverage is claimed.
     pub fn profile(&self,refs:&[RawBand],mixed:&RawBand,second:Option<&SecondBands>,still_qualified:bool)
         ->Result<MixtureProfile,String> {
-        if refs.len()!=self.ref_ids.len() || mixed.id!=self.mixed_id || !valid_band(mixed.volts) ||
+        if !valid_band(mixed.volts) { return Err("finite ordered mixed SHORT band required".into()); }
+        self.profile_exact_mixed_band(refs, &mixed.id, mixed.volts.map(f), second, still_qualified)
+    }
+
+    // A prequalified signed acquisition-error offset plus a reported binary64
+    // value need not itself be binary64. Preserve this closed interval exactly.
+    fn profile_exact_mixed_band(&self, refs:&[RawBand], mixed_id:&str, band:Span,
+        second:Option<&SecondBands>, still_qualified:bool) -> Result<MixtureProfile,String> {
+        if refs.len()!=self.ref_ids.len() || mixed_id!=self.mixed_id || !live(&band) ||
             second.is_some_and(|s|s.id!=self.second_id || !s.volts.iter().copied().all(valid_band)) {
             return Err("one registered mixed band, all fixed reference IDs and optional registered second-size pair required".into());
         }
@@ -256,7 +264,7 @@ impl MixturePlan {
         };
         let laws=[row_law(&z.ops[0]),row_law(&z.ops[1])];
         let pends=[laws[0].mix(&laws[1],&z.p[0]),laws[0].mix(&laws[1],&z.p[1])];
-        let band=mixed.volts.map(f); let second=second.map(|s|s.volts.map(|b|b.map(f)));
+        let second=second.map(|s|s.volts.map(|b|b.map(f)));
         let mut s=z.active_k.clone(); let mut ok=true;
         if z.passive_metal {ok=cap(&mut s,&z.r.sub(&coeff[z.linear_slot]),&n(0));}
         if let Some([v1,vm])=&second {

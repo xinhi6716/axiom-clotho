@@ -1,5 +1,6 @@
 //! Two independently registered SHORT reads governed by the *same* unknown
-//! mixing fraction. Fixed reference and mixed voltages must be exact points.
+//! mixing fraction. Fixed reference voltages must be exact points. Mixed reads
+//! may instead be independently bounded via `profile_hard_bands`.
 //! Registers the raw operators before either held read; retains the single-read
 //! design's active-line, physical-window, metal and second-size constraints.
 //!
@@ -19,6 +20,9 @@ use super::{
 };
 use crate::iv_forest_quadratic::{Quad, QuadField};
 use std::cmp::Ordering;
+
+#[path = "iv_short_shared_hardbands.rs"]
+mod hardbands;
 
 /// The second mixed read: A,B are normalized separately, just as for the first.
 #[derive(Clone, Debug)]
@@ -81,8 +85,8 @@ pub enum SharedStatus {
     Incompatible,
     PlanNotIssued,
     AcquisitionUnqualified,
-    /// Reference and mixed SHORT observations must be points. The second-size
-    /// active singleton/array, when supplied, can still have hard raw bands.
+    /// Fixed references must be points. The point-only entry point also uses
+    /// this status for non-point mixed reads. Neither case means incompatible.
     NonPointShortOutsideScope,
 }
 
@@ -251,12 +255,17 @@ fn common_fraction(eq: &[Equation;2], p: &Span, k: &AlgebraicValue) -> Option<Pi
 }
 
 #[derive(Clone, Debug)]
+enum MixedReads {
+    Points { eq: [Equation; 2], polynomial: [Rat; 3] },
+    Bands,
+}
+
+#[derive(Clone, Debug)]
 struct Joint {
     first: Conditional,
     extra_laws: [Aff;2],
-    signals: [Rat;2],
-    eq: [Equation;2],
-    polynomial: [Rat;3],
+    bands: [Span; 2],
+    reads: MixedReads,
     support: Vec<Piece>,
 }
 #[derive(Clone, Debug)]
@@ -276,13 +285,38 @@ impl SharedMixturePlan {
         &self, refs: &[RawBand], mixed: [&RawBand; 2], second: Option<&SecondBands>,
         still_qualified: bool,
     ) -> Result<SharedProfile,String> {
-        let [m1,m2] = if mixed[0].id == self.first.mixed_id && mixed[1].id == self.extra_id {
-            mixed
-        } else if mixed[1].id == self.first.mixed_id && mixed[0].id == self.extra_id {
-            [mixed[1],mixed[0]]
-        } else { return Err("exactly one of each issued mixed SHORT ID required".into()); };
-        if !valid_band(m2.volts) { return Err("finite ordered second mixed SHORT band required".into()); }
-        let prior = self.first.profile(refs,m1,second,still_qualified)?;
+        self.profile_impl(refs, mixed, second, still_qualified, false)
+    }
+
+    /// As `profile`, but each registered mixed SHORT may have a finite closed
+    /// hard voltage band. The two bounds admit independently varying raw
+    /// errors, NOT separate mixing fractions. Each reported support point
+    /// has one common (kappa, p) for both reads and all active constraints.
+    /// A non-point fixed reference remains outside scope.
+    pub fn profile_hard_bands(
+        &self, refs: &[RawBand], mixed: [&RawBand; 2], second: Option<&SecondBands>,
+        still_qualified: bool,
+    ) -> Result<SharedProfile,String> {
+        self.profile_impl(refs, mixed, second, still_qualified, true)
+    }
+
+    fn profile_impl(
+        &self, refs: &[RawBand], mixed: [&RawBand; 2], second: Option<&SecondBands>,
+        still_qualified: bool, allow_bands: bool,
+    ) -> Result<SharedProfile,String> {
+        let ordered = registered(mixed, [&self.first.mixed_id,&self.extra_id], |x| &x.id)?;
+        if !ordered.iter().all(|r| valid_band(r.volts)) {
+            return Err("two finite ordered mixed SHORT bands required".into());
+        }
+        self.score_registered(refs, ordered.map(|r| r.volts.map(f)), second, still_qualified, allow_bands)
+    }
+
+    fn score_registered(
+        &self, refs: &[RawBand], bands: [Span;2], second: Option<&SecondBands>,
+        still_qualified: bool, allow_bands: bool,
+    ) -> Result<SharedProfile,String> {
+        let prior = self.first.profile_exact_mixed_band(refs, &self.first.mixed_id, bands[0].clone(),
+                                                        second, still_qualified)?;
         let hold = |status| Ok(SharedProfile { status, joint: None });
         let Some(cond) = prior.data else {
             return hold(match prior.status {
@@ -292,25 +326,90 @@ impl SharedMixturePlan {
                 _ => unreachable!("scored single row carries its support, even if empty"),
             });
         };
-        if m1.volts[0] != m1.volts[1] || m2.volts[0] != m2.volts[1] {
-            return hold(SharedStatus::NonPointShortOutsideScope);
-        }
-        let signals = [f(m1.volts[0]),f(m2.volts[0])];
+        let points = bands.iter().all(|s| s[0] == s[1]);
+        if !points && !allow_bands { return hold(SharedStatus::NonPointShortOutsideScope); }
         let laws = std::array::from_fn(|j| row_law(&self.extra_ops[j],&cond.coeff));
-        let eq = [equation(&cond.law,&signals[0]),equation(&laws,&signals[1])];
-        let polynomial = determinant(&eq);
-        let marginal = clip_extra(&cond.support,&laws,&signals[1],&cond.f.p);
-        let support = coupled_support(&marginal,&polynomial);
+        let (reads, support) = if points {
+            let eq = [equation(&cond.law,&bands[0][0]),equation(&laws,&bands[1][0])];
+            let polynomial = determinant(&eq);
+            let marginal = clip_extra(&cond.support,&laws,&bands[1][0],&cond.f.p);
+            let support = coupled_support(&marginal,&polynomial);
+            (MixedReads::Points { eq, polynomial }, support)
+        } else {
+            let support = hardbands::support(&cond.support, [&cond.law, &laws], &bands, &cond.f.p);
+            (MixedReads::Bands, support)
+        };
         let status = if support.is_empty() { SharedStatus::Incompatible } else { SharedStatus::Compatible };
         Ok(SharedProfile { status, joint: Some(Joint {
-            first: cond, extra_laws: laws, signals, eq, polynomial, support,
+            first: cond, extra_laws: laws, bands, reads, support,
         }) })
     }
 }
 
+fn registered<'a,T>(
+    items: [&'a T;2], ids: [&str;2], id: impl Fn(&T)->&str,
+) -> Result<[&'a T;2],String> {
+    let [a,b]=items;
+    if id(a)==ids[0] && id(b)==ids[1] { Ok([a,b]) }
+    else if id(b)==ids[0] && id(a)==ids[1] { Ok([b,a]) }
+    else { Err("exactly one of each issued mixed SHORT ID required".into()) }
+}
+
+/// Independently established, finite signed bounds on (actual - reported)
+/// voltage for this window. They may be asymmetric and need not contain zero.
+#[derive(Clone, Debug)]
+pub struct MixedErrorOffsets { pub id: String, pub true_minus_reported_v: [f64;2] }
+#[derive(Clone, Debug)]
+pub struct ReportedMixedShort { pub id: String, pub reported_v: f64 }
+
+/// Owns two separately frozen error intervals. Scoring accepts measured
+/// values, not replacement error widths chosen after seeing either result.
+#[derive(Clone, Debug)]
+pub struct SharedHardBandPlan { plan: SharedMixturePlan, errors: [Span;2] }
+
+impl SharedMixturePlan {
+    /// Freeze BEFORE reading any SHORT or second-size voltage. Each error
+    /// model must be independently qualified over this window and range.
+    pub fn freeze_mixed_errors(
+        mut self, errors: [MixedErrorOffsets;2], errors_prequalified: bool,
+    ) -> Result<SharedHardBandPlan,String> {
+        let ordered=registered([&errors[0],&errors[1]], [&self.first.mixed_id,&self.extra_id], |x| &x.id)?;
+        if !ordered.iter().all(|e| valid_band(e.true_minus_reported_v)) {
+            return Err("two finite ordered signed error bounds required".into());
+        }
+        if !errors_prequalified && self.first.frozen.is_some() {
+            self.first.status = MixturePlanStatus::Unqualified;
+            self.first.frozen = None;
+        }
+        Ok(SharedHardBandPlan { plan: self, errors: ordered.map(|e| e.true_minus_reported_v.map(f)) })
+    }
+}
+impl SharedHardBandPlan {
+    pub fn status(&self) -> MixturePlanStatus { self.plan.status() }
+    /// Signed raw offsets in issued mixed-window order.
+    pub fn error_offsets_cf(&self) -> [[Exact;2];2] {
+        std::array::from_fn(|i| std::array::from_fn(|j| cf(&self.errors[i][j])))
+    }
+    /// Each input is the reported raw voltage for its registered window.
+    /// Add the frozen offsets in Q, never by rounding two derived endpoints
+    /// back to binary64. Reattest the actual common p and both error contracts.
+    pub fn profile_reported(
+        &self, refs: &[RawBand], mixed: [&ReportedMixedShort;2], second: Option<&SecondBands>,
+        still_qualified: bool,
+    ) -> Result<SharedProfile,String> {
+        let reports=registered(mixed, [&self.plan.first.mixed_id,&self.plan.extra_id], |x| &x.id)?;
+        if !reports.iter().all(|r| r.reported_v.is_finite()) { return Err("finite reported volts required".into()); }
+        let bands=std::array::from_fn(|i| {
+            let y=f(reports[i].reported_v);
+            std::array::from_fn(|j| y.add(&self.errors[i][j]))
+        });
+        self.plan.score_registered(refs,bands,second,still_qualified,true)
+    }
+}
+
 /// One full clock/fixture witness. Arrays use issue order, NOT input order.
-/// If both rows are blind at k, fraction_range is the entire allowed p range;
-/// fraction_b chooses its lower end to reconstruct both raw observations.
+/// fraction_range is the entire attainable p interval at this k. fraction_b
+/// chooses its lower end to reconstruct both raw observations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedWitness {
     pub kappa: AlgebraicValue,
@@ -333,14 +432,17 @@ impl Joint {
         if !self.support.iter().any(|s| within(k,s)) { return None; }
         let c = &self.first;
         let z = &c.f;
-        let fraction_range = common_fraction(&self.eq,&z.p,k)?;
+        let fraction_range = match &self.reads {
+            MixedReads::Points { eq, .. } => common_fraction(eq, &z.p, k),
+            MixedReads::Bands => hardbands::fraction_at([&c.law, &self.extra_laws], &self.bands, &z.p, k),
+        }?;
         let p = &fraction_range[0];
         let eval = |v: &Aff| AlgebraicValue::from_line(v,k);
         let theta = c.coeff.iter().map(eval).collect();
         let refs = z.clock_rows.iter().map(|r| eval(&row_law(r,&c.coeff))).collect();
         let ends: [[AlgebraicValue;2];2] = [&c.law,&self.extra_laws].map(|law| std::array::from_fn(|j| eval(&law[j])));
         let raw: [AlgebraicValue;2] = std::array::from_fn(|i| ends[i][0].add(&p.mul(&ends[i][1].sub(&ends[i][0]))));
-        debug_assert!(raw.iter().zip(&self.signals).all(|(v,y)| v.x == v.x.rational_like(y.clone())));
+        debug_assert!(raw.iter().zip(&self.bands).all(|(v, y)| within(v, &rational_piece(y))));
         let value = eval(&z.d);
         let one = if let Some([a,b]) = &c.second {
             AlgebraicValue::embedding(a[0].clone()).max(AlgebraicValue::embedding(b[0].clone()).sub(&value))
@@ -378,10 +480,23 @@ impl SharedProfile {
         Some(ds)
     }
     /// Polynomial c + b*k + a*k², in increasing-power order. Zero polynomial
-    /// means the equations are dependent, NOT that every k or p is feasible.
+    /// means the point equations are dependent, NOT that every k is feasible.
+    /// None when unscored or when a mixed read has width (inequalities, not one equality).
     pub fn determinant_cf(&self) -> Option<[Exact;3]> {
+        match &self.joint.as_ref()?.reads {
+            MixedReads::Points { polynomial, .. } => Some(std::array::from_fn(|i| cf(&polynomial[i]))),
+            MixedReads::Bands => None,
+        }
+    }
+    /// One realization strictly inside each non-singleton k component, or
+    /// exactly at its point when isolated. Even a component with no binary64
+    /// interior has an exact rational interior representative.
+    pub fn component_witnesses(&self) -> Option<Vec<SharedWitness>> {
         let j = self.joint.as_ref()?;
-        Some(std::array::from_fn(|i| cf(&j.polynomial[i])))
+        Some(j.support.iter().map(|s| {
+            let k = hardbands::representative(s, &j.first.f.active_k);
+            j.witness(&k).expect("attained closed component")
+        }).collect())
     }
     pub fn witness_at(&self,k: &AlgebraicValue) -> Option<SharedWitness> {
         self.joint.as_ref()?.witness(k)
@@ -670,5 +785,171 @@ mod tests {
         refs[0].id=refs[1].id.clone(); assert!(plan.profile(&refs,[&m[0],&m[1]],None,true).is_err());
         assert_eq!(plan.first_only_k_cf(),old);
         assert!(r(1,3).cmp_f64(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn hard_raw_bands_have_four_distinct_algebraic_edges_and_full_common_witnesses() {
+        let (d,e,first,refs,mut mixed) = setup();
+        let plan = issue_shared(&d,&e,qual(),true,&first).unwrap();
+        let exact = plan.profile(&refs,[&mixed[0],&mixed[1]],None,true).unwrap();
+        let centers = exact.k_components().unwrap();
+        for m in &mut mixed { let y = m.volts[0]; m.volts = [y-1./1024., y+1./1024.]; }
+        let profile = plan.profile_hard_bands(&refs,[&mixed[1],&mixed[0]],None,true).unwrap();
+        assert_eq!(profile.status,SharedStatus::Compatible);
+        assert_eq!(profile.determinant_cf(),None);
+        let support = profile.k_components().unwrap();
+        let contrasts = profile.contrast_components().unwrap();
+        let edges = profile.endpoint_witnesses().unwrap();
+        let inside = profile.component_witnesses().unwrap();
+        assert_eq!(support.len(),2); assert_eq!(contrasts.len(),2);
+        let polynomials = [[(-108672,2945),(-113264,3325)],[(-110224,3135),(-111712,3135)]];
+        let mut observed_corners = vec![];
+        for i in 0..2 {
+            assert!(support[i][0] < centers[i][0] && centers[i][0] < support[i][1]);
+            let w = &inside[i];
+            assert!(support[i][0] < w.kappa && w.kappa < support[i][1]);
+            assert!(matches!(w.kappa.exact(), ExactAlgebraic::Rational(_)));
+            for j in 0..2 {
+                let w = &edges[i][j];
+                let (b,c) = polynomials[i][j];
+                cert(&w.kappa,q(b,782464),q(c,782464),i==1);
+                assert_eq!(support[i][j],w.kappa);
+                assert_eq!(contrasts[1-i][1-j],w.second_contrast_v);
+                assert_eq!(w.fraction_range[0],w.fraction_range[1]);
+                let k=&w.kappa; let t=physical_theta(k); assert_eq!(w.clock_coefficients,t);
+                let mut corner=[false;2];
+                for (row,ops) in [&d.operators,&e.operators].into_iter().enumerate() {
+                    let y0=physical_raw(&t,&ops[0]); let y1=physical_raw(&t,&ops[1]);
+                    let y=y0.add(&w.fraction_b.mul(&y1.sub(&y0)));
+                    assert_eq!(w.mixed_short_volts[row],y);
+                    let [a,b]=mixed[row].volts.map(|v|AlgebraicValue::embedding(f(v)));
+                    assert!(y==a || y==b); corner[row]=y==b;
+                }
+                observed_corners.push(corner);
+                let [l,h]=k.bracket().map(Option::unwrap);
+                assert_eq!(profile.k_witness(l).unwrap().is_some(), j==1);
+                assert_eq!(profile.k_witness(h).unwrap().is_some(), j==0);
+            }
+        }
+        observed_corners.sort(); observed_corners.dedup(); assert_eq!(observed_corners.len(),4);
+        // Passing the first raw alone or filling the hull would admit this gap.
+        assert!(profile.k_witness(1./16.).unwrap().is_none());
+        let second=SecondBands{id:"large".into(),volts:[[-1.;2],[-1.,-0.75]]};
+        let active=plan.profile_hard_bands(&refs,[&mixed[0],&mixed[1]],Some(&second),true).unwrap();
+        assert_eq!(active.k_components(),Some(vec![support[1].clone()]));
+        let w=active.component_witnesses().unwrap().remove(0);
+        assert_eq!(w.second_pair_v[0],r(-1,1));
+        assert!(w.second_pair_v[1]>=r(-1,1) && w.second_pair_v[1]<=r(-3,4));
+        assert!(w.fraction_range[0]<w.fraction_range[1]);
+    }
+
+    #[test]
+    fn band_sign_sectors_match_direct_rational_interval_oracle_including_zero_directions() {
+        let mut seed=80791u64;
+        let mut draw=||{seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1); ((seed>>32)%7) as i64 -3};
+        let mut yes=0; let mut no=0; let mut blind=0;
+        for i in 0..96 {
+            let a=[line(draw(),draw()),line(draw(),draw())];
+            let mut b=[line(draw(),draw()),line(draw(),draw())];
+            if i%8==0 { b=a.clone(); }
+            if i%8==1 { b[1]=b[0].clone(); }
+            let laws=[a,b];
+            let z1=draw(); let z2=draw();
+            let y=[[q(z1,2),q(z1+draw().abs(),2)],[q(z2,2),q(z2+draw().abs(),2)]];
+            let p=if i%4==0 {[q(1,2),q(1,2)]} else {[q(1,4),q(3,4)]};
+            let prior=[n(-1),n(1)]; let pairs=[&laws[0],&laws[1]];
+            let support=hardbands::support(&[prior.clone()],pairs,&y,&p);
+            assert!(support.windows(2).all(|s|s[0][1]<s[1][0]));
+            for k in (-16..=16).map(|j|q(j,16)) {
+                let ak=AlgebraicValue::embedding(k.clone());
+                // Enumerate p at the physical box and each raw edge. If an
+                // intersection exists, both extrema occur in this candidate set.
+                let mut candidates=Vec::from(p.clone());
+                let orig: [[Rat;2];2]=std::array::from_fn(|j|[laws[j][0].at(&k),laws[j][1].at(&k)]);
+                for (u,span) in orig.iter().zip(&y) {
+                    let g=u[1].sub(&u[0]);
+                    if zero(&g) {blind+=1;} else {
+                        candidates.extend(span.iter().map(|v|v.sub(&u[0]).div(&g)));
+                    }
+                }
+                candidates.retain(|v|in_span(v,&p) && orig.iter().zip(&y).all(|(u,span)|
+                    in_span(&u[0].add(&v.mul(&u[1].sub(&u[0]))),span)));
+                candidates.sort();
+                let wanted=candidates.first().map(|l|rational_piece(&[l.clone(),candidates.last().unwrap().clone()]));
+                assert_eq!(support.iter().any(|s|within(&ak,s)),wanted.is_some(),"design {i} k={:?}",k);
+                assert_eq!(hardbands::fraction_at(pairs,&y,&p,&ak),wanted);
+                if wanted.is_some() {yes+=1;} else {no+=1;}
+            }
+            for s in &support {
+                for k in [&s[0],&s[1],&hardbands::representative(s,&prior)] {
+                    assert!(hardbands::fraction_at(pairs,&y,&p,k).is_some());
+                }
+            }
+        }
+        assert_eq!(yes+no,3168); assert!(yes>20 && no>1000 && blind>100);
+    }
+
+    #[test]
+    fn band_api_matches_point_mode_and_does_not_turn_qualification_into_incompatibility() {
+        let (d,e,first,mut refs,mut m)=setup();
+        let plan=issue_shared(&d,&e,qual(),true,&first).unwrap();
+        let pt=plan.profile(&refs,[&m[0],&m[1]],None,true).unwrap();
+        let z=plan.profile_hard_bands(&refs,[&m[0],&m[1]],None,true).unwrap();
+        assert_eq!(pt.k_components(),z.k_components());
+        assert_eq!(pt.determinant_cf(),z.determinant_cf());
+        assert_eq!(pt.endpoint_witnesses(),z.endpoint_witnesses());
+        assert_eq!(pt.component_witnesses(),Some(pt.endpoint_witnesses().unwrap().into_iter().map(|w|w[0].clone()).collect()));
+        m[1].volts[1]+=0.125;
+        assert_eq!(plan.profile(&refs,[&m[0],&m[1]],None,true).unwrap().status,SharedStatus::NonPointShortOutsideScope);
+        assert_eq!(plan.profile_hard_bands(&refs,[&m[0],&m[1]],None,false).unwrap().status,SharedStatus::AcquisitionUnqualified);
+        refs[0].volts[1]+=1./16.;
+        assert_eq!(plan.profile_hard_bands(&refs,[&m[0],&m[1]],None,true).unwrap().status,SharedStatus::NonPointShortOutsideScope);
+        assert!(plan.profile_hard_bands(&refs,[&m[0],&m[0]],None,true).is_err());
+        m[1].volts[0]=f64::NAN;
+        assert!(plan.profile_hard_bands(&refs,[&m[0],&m[1]],None,true).is_err());
+    }
+
+    #[test]
+    fn hard_band_representative_between_unrelated_radicals_with_same_display_bracket() {
+        let lo=roots(&[n(-2),n(0),n(1)]).unwrap().pop().unwrap();
+        let eps=f(2.0_f64.powi(-144));
+        let hi=roots(&[n(-2).sub(&eps),n(0),n(1)]).unwrap().pop().unwrap();
+        assert!(lo<hi); assert_eq!(lo.bracket(),hi.bracket());
+        let k=hardbands::representative(&[lo.clone(),hi.clone()],&[n(1),n(2)]);
+        assert!(lo<k && k<hi); assert!(matches!(k.exact(),ExactAlgebraic::Rational(_)));
+    }
+
+    #[test]
+    fn separately_registered_signed_error_budgets_bind_ids_and_do_not_round_raw_endpoints() {
+        let (d,e,first,refs,mut m)=setup();
+        let plan=issue_shared(&d,&e,qual(),true,&first).unwrap();
+        let err=|id:&str,b| MixedErrorOffsets{id:id.into(),true_minus_reported_v:b};
+        let obs=|id:&str,v| ReportedMixedShort{id:id.into(),reported_v:v};
+        let v0=m[0].volts[0]; let v1=m[1].volts[0];
+        let tiny=2.0_f64.powi(-68);
+        assert_eq!(v0+tiny,v0);
+        let precise=plan.clone().freeze_mixed_errors([err("m2",[0.;2]),err("m1",[v0;2])],true).unwrap();
+        assert_eq!(precise.error_offsets_cf(),[[cf(&f(v0)),cf(&f(v0))],[cf(&n(0)),cf(&n(0))]]);
+        let z=precise.profile_reported(&refs,[&obs("m2",v1),&obs("m1",tiny)],None,true).unwrap();
+        let rounded=plan.profile(&refs,[&m[0],&m[1]],None,true).unwrap();
+        let exact_y=ExactAlgebraic::Rational(cf(&f(v0).add(&f(tiny))));
+        assert_ne!(z.k_components(),rounded.k_components());
+        let ws=z.endpoint_witnesses().unwrap(); assert_eq!(ws.len(),2);
+        for w in ws.into_iter().flatten() { assert_eq!(w.mixed_short_volts[0].exact(),exact_y); }
+        let specs=[err("m1",[-1./1024.,1./512.]),err("m2",[-1./2048.,1./1024.])];
+        let frozen=plan.clone().freeze_mixed_errors(specs.clone(),true).unwrap();
+        m[0].volts=[v0-1./1024.,v0+1./512.]; m[1].volts=[v1-1./2048.,v1+1./1024.];
+        let direct=plan.profile_hard_bands(&refs,[&m[1],&m[0]],None,true).unwrap();
+        let leased=frozen.profile_reported(&refs,[&obs("m1",v0),&obs("m2",v1)],None,true).unwrap();
+        assert_eq!(direct.k_components(),leased.k_components());
+        assert_eq!(direct.endpoint_witnesses(),leased.endpoint_witnesses());
+        let unqualified=plan.clone().freeze_mixed_errors(specs,false).unwrap();
+        assert_eq!(unqualified.status(),MixturePlanStatus::Unqualified);
+        assert_eq!(unqualified.profile_reported(&refs,[&obs("m1",v0),&obs("m2",v1)],None,true).unwrap().status,SharedStatus::PlanNotIssued);
+        assert_eq!(frozen.profile_reported(&refs,[&obs("m1",v0),&obs("m2",v1)],None,false).unwrap().status,SharedStatus::AcquisitionUnqualified);
+        assert!(frozen.profile_reported(&refs,[&obs("m1",v0),&obs("m1",v1)],None,true).is_err());
+        assert!(frozen.profile_reported(&refs,[&obs("m1",f64::INFINITY),&obs("m2",v1)],None,true).is_err());
+        assert!(plan.clone().freeze_mixed_errors([err("m2",[0.;2]),err("m2",[0.;2])],true).is_err());
+        assert!(plan.freeze_mixed_errors([err("m1",[1.,0.]),err("m2",[0.;2])],true).is_err());
     }
 }
