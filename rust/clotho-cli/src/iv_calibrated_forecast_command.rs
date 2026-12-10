@@ -94,7 +94,7 @@ impl Query {
         Ok((serde_json::to_vec(&out)?, widened, nominal))
     }
 }
-fn issue(artifact: &[u8], plan: &[u8], packet: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn issue(artifact: &[u8], plan: &[u8], packet: &[u8]) -> Result<Vec<u8>> {
     let f: Frozen = serde_json::from_slice(plan)?;
     let (expected, widened, nominal) = f.query.build(artifact)?;
     if expected != plan {

@@ -234,7 +234,7 @@ pub fn calibrate_joint_forecast(
     Ok(JointForecastCalibration { record, cutoffs })
 }
 
-fn decode_cf(terms: &[String]) -> Result<Rat, Error> {
+pub(crate) fn decode_cf(terms: &[String]) -> Result<Rat, Error> {
     if terms.is_empty() || terms.len() > MAX_CF_TERMS
         || terms.iter().map(String::len).fold(0usize, usize::saturating_add) > MAX_CF_BITS
     {
