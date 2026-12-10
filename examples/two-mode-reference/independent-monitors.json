@@ -1,0 +1,23 @@
+{
+  "schema": "clotho.iv-two-mode-reference-query.v1",
+  "case_id": "synthetic-blank-only",
+  "signal_unit": "V",
+  "read_ids": ["monitor-0", "monitor-2"],
+  "qualifications": {
+    "independently_calibrated_modes_and_loadings": true,
+    "common_amplitudes_and_offset_correction": true,
+    "achieved_point_grid_and_same_plane": true,
+    "known_timing_and_provenance": true,
+    "joint_reference_bounds": true
+  },
+  "clock": {
+    "origin_s": [0,1], "spacing_s": [1,1], "calibration_frozen_s": [-1,1], "as_of_s": [7,2],
+    "reference_ticks": [0,2], "attained_reference_s": [[0,1],[2,1]], "received_reference_s": [[1,2],[5,2]]
+  },
+  "transfer": {
+    "rates_per_tick": [[1,4],[3,4]],
+    "monitor_loadings": [[[1,1],[1,1]],[[1,1],[1,1]]],
+    "fifth_loading": [[1,1],[1,1]]
+  },
+  "reference_truth_bands": [[[2,1],[2,1]],[[5,8],[5,8]]]
+}

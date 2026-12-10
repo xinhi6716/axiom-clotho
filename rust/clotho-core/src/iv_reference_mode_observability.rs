@@ -1,0 +1,172 @@
+//! Fifth-point *fixture* forecast from two earlier reference monitors.
+//! Known per-tick modes, signed loadings, an offset-corrected reference and
+//! common modal amplitudes are input requirements, not inferred physics.
+use crate::{
+    iv_forest_rational::Rat, iv_short_clock_moments::Exact, iv_square_joint_exact_triplet::cf,
+};
+use std::cmp::Ordering;
+
+pub type Fraction = [i64; 2];
+type Row = [Rat; 2];
+const FIFTH: u8 = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// Exact image of the joint Cartesian reference hard bands.
+    Bounded { rank: u8, fixture_cf: [Exact; 2] },
+    /// This amplitude direction changes the target while leaving both monitors invariant.
+    Unbounded {
+        rank: u8,
+        null_direction_cf: [Exact; 2],
+    },
+    /// No amplitude pair can generate the two reference bands.
+    Empty { rank: u8 },
+}
+
+fn n(x: i64) -> Rat {
+    Rat::from_i64(x)
+}
+fn rat(x: Fraction) -> Result<Rat, &'static str> {
+    if x[1] <= 0 {
+        return Err("fraction denominator must be positive");
+    }
+    Ok(n(x[0]).div(&n(x[1])))
+}
+fn pair(x: [Fraction; 2]) -> Result<Row, &'static str> {
+    Ok([rat(x[0])?, rat(x[1])?])
+}
+fn dot(a: &Row, b: &Row) -> Rat {
+    a[0].mul(&b[0]).add(&a[1].mul(&b[1]))
+}
+fn det(a: &Row, b: &Row) -> Rat {
+    a[0].mul(&b[1]).sub(&a[1].mul(&b[0]))
+}
+fn pow(x: &Rat, k: u8) -> Rat {
+    (0..k).fold(n(1), |z, _| z.mul(x))
+}
+fn mul_band(b: &Row, k: &Rat) -> Row {
+    let [a, z] = [k.mul(&b[0]), k.mul(&b[1])];
+    if a <= z {
+        [a, z]
+    } else {
+        [z, a]
+    }
+}
+fn bounded(rank: u8, b: Row) -> Support {
+    Support::Bounded {
+        rank,
+        fixture_cf: [cf(&b[0]), cf(&b[1])],
+    }
+}
+fn unbounded(rank: u8, v: Row) -> Support {
+    Support::Unbounded {
+        rank,
+        null_direction_cf: [cf(&v[0]), cf(&v[1])],
+    }
+}
+fn zero_ok(b: &Row) -> bool {
+    b[0] <= n(0) && n(0) <= b[1]
+}
+
+/// Contract: all acquisition and receipt times are on one externally qualified
+/// clock; t0, h and the two modal ratios per h were fixed in advance. Even
+/// concurrent earlier monitor readings can have different calibrated loadings.
+pub fn timing_eligible(
+    t0: Fraction,
+    h: Fraction,
+    ticks: [u8; 2],
+    acquisition: [Fraction; 2],
+    receipt: [Fraction; 2],
+    frozen: Fraction,
+    issue: Fraction,
+) -> Result<bool, &'static str> {
+    let (t0, h, frozen, issue) = (rat(t0)?, rat(h)?, rat(frozen)?, rat(issue)?);
+    if h <= n(0) {
+        return Err("tick spacing must be positive");
+    }
+    if ticks.iter().any(|&k| k >= FIFTH) {
+        return Ok(false);
+    }
+    let (acq, recv) = (pair(acquisition)?, pair(receipt)?);
+    let target = t0.add(&h.mul(&n(i64::from(FIFTH))));
+    Ok(issue < target
+        && (0..2).all(|i| {
+            acq[i] == t0.add(&h.mul(&n(i64::from(ticks[i]))))
+                && frozen < acq[i]
+                && acq[i] <= recv[i]
+                && recv[i] < issue
+        }))
+}
+
+/// Compute only the fifth-point nuisance; no DUT read, device response, or
+/// held label is an argument. Bands enclose the two TRUE reference-monitored
+/// quantities; shared systematics are not two freely variable errors.
+pub fn fifth_fixture_support(
+    rates: [Fraction; 2],
+    ticks: [u8; 2],
+    monitor_gains: [[Fraction; 2]; 2],
+    target_gain: [Fraction; 2],
+    monitor_bands: [[Fraction; 2]; 2],
+) -> Result<Support, &'static str> {
+    let rates = pair(rates)?;
+    if rates[0] == rates[1] || rates.iter().any(|r| r <= &n(0) || r >= &n(1)) {
+        return Err("need two distinct fixed ratios strictly between zero and one");
+    }
+    if ticks.iter().any(|k| *k >= FIFTH) {
+        return Err("reference tick must lie in 0..=3");
+    }
+    let row = |gain: [Fraction; 2], k| -> Result<Row, &'static str> {
+        let g = pair(gain)?;
+        Ok(std::array::from_fn(|i| g[i].mul(&pow(&rates[i], k))))
+    };
+    let rows = [
+        row(monitor_gains[0], ticks[0])?,
+        row(monitor_gains[1], ticks[1])?,
+    ];
+    let t = row(target_gain, FIFTH)?;
+    let b = [pair(monitor_bands[0])?, pair(monitor_bands[1])?];
+    if b.iter().any(|p| p[0] > p[1]) {
+        return Err("reference band must be ascending");
+    }
+    let d = det(&rows[0], &rows[1]);
+    if d.sign() != Ordering::Equal {
+        let p = mul_band(&b[0], &det(&t, &rows[1]).div(&d));
+        let q = mul_band(&b[1], &det(&rows[0], &t).div(&d));
+        return Ok(bounded(2, [p[0].add(&q[0]), p[1].add(&q[1])]));
+    }
+    let nonzero = |v: &Row| v.iter().position(|x| x.sign() != Ordering::Equal);
+    let Some(i) = rows.iter().position(|r| nonzero(r).is_some()) else {
+        if b.iter().any(|band| !zero_ok(band)) { return Ok(Support::Empty { rank:0 }); }
+        return Ok(match nonzero(&t) {
+            Some(j)=>unbounded(0,std::array::from_fn(|k| n(i64::from(k==j)))),
+            None=>bounded(0,[n(0),n(0)])
+        });
+    };
+    let j = 1 - i;
+    // All attainable reports are generated by one scalar p = row_i * a.
+    let component = nonzero(&rows[i]).expect("nonzero row");
+    let alpha = rows[j][component].div(&rows[i][component]);
+    let mut p = b[i].clone();
+    if alpha.sign() == Ordering::Equal {
+        if !zero_ok(&b[j]) {
+            return Ok(Support::Empty { rank: 1 });
+        }
+    } else {
+        let allowed = mul_band(&b[j], &n(1).div(&alpha));
+        p = [
+            p[0].clone().max(allowed[0].clone()),
+            p[1].clone().min(allowed[1].clone()),
+        ];
+        if p[0] > p[1] {
+            return Ok(Support::Empty { rank: 1 });
+        }
+    }
+    let v = [rows[i][1].clone(), n(0).sub(&rows[i][0])];
+    if dot(&t, &v).sign() != Ordering::Equal {
+        return Ok(unbounded(1, v));
+    }
+    Ok(bounded(
+        1,
+        mul_band(&p, &t[component].div(&rows[i][component])),
+    ))
+}
