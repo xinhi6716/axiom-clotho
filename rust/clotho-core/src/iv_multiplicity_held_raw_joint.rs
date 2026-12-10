@@ -434,3 +434,6 @@ mod tests {
         assert_eq!(pos+zero,144); assert!(pos>0 && zero>0 && axis>0);
     }
 }
+
+#[path = "iv_multiplicity_held_weighted.rs"]
+pub mod weighted;
