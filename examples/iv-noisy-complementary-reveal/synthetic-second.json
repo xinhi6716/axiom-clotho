@@ -1,0 +1,16 @@
+{
+  "schema": "clotho.iv-noisy-complementary-second.v1",
+  "case_id": "synthetic-normalized",
+  "query_sha256": "51d1f189e11f3f018042320559b10432715b42eb30f8d0f565f5de6efe113ae2",
+  "choice_sha256": "a9fc937e8b115c15db9b928a149af165c1c242e1c7c3fc7b2a5c6aae0db68793",
+  "key": "A",
+  "qualified": true,
+  "selection_tick": 3,
+  "reveal_tick": 4,
+  "received_tick": 4,
+  "forecast_tick": 5,
+  "reported": [
+    2,
+    1
+  ]
+}

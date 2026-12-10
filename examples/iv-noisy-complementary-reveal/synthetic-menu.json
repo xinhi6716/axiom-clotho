@@ -1,0 +1,32 @@
+{
+  "schema": "clotho.iv-noisy-complementary-reveal-query.v1",
+  "case_id": "synthetic-normalized",
+  "drift": [
+    2,
+    1
+  ],
+  "protocol": {
+    "kind": "adaptive"
+  },
+  "joint_family_qualified": true,
+  "full_equal_cost_menu_qualified": true,
+  "target_withheld_until_release": true,
+  "clock": {
+    "registered_tick": 0,
+    "issue_tick": 1,
+    "first_reveal_tick": 2,
+    "first_received_tick": 2,
+    "selection_tick": 3,
+    "second_reveal_tick": 4,
+    "second_received_tick": 4,
+    "forecast_tick": 5,
+    "target_release_tick": 6
+  },
+  "same_trace_registered_reveals_qualified": true,
+  "error_halfwidth": [
+    1,
+    8
+  ],
+  "error_model_qualified": true,
+  "error_mode": "common"
+}

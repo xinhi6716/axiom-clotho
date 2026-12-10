@@ -12,6 +12,7 @@ mod iv_affine_gain_target_command;
 mod iv_calibrated_summary_region_command;
 mod iv_minimax_next_read_command;
 mod iv_adaptive_read_command;
+mod iv_noisy_complementary_reveal_command;
 mod iv_complementary_reveal_command;
 mod iv_minimax_pair_command;
 mod iv_shared_offset_loss_command;
@@ -770,6 +771,9 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-minimax-mixed-pair" {
         return iv_minimax_pair_command::mixed::run(&opts);
     }
+    if matches!(cmd.as_str(), "plan-iv-noisy-complementary-reveal" | "choose-iv-noisy-complementary-reveal" | "apply-iv-noisy-complementary-reveal") {
+        return iv_noisy_complementary_reveal_command::run(&cmd, &opts);
+    }
     if matches!(cmd.as_str(), "plan-iv-complementary-reveal" | "choose-iv-complementary-reveal" | "apply-iv-complementary-reveal") {
         return iv_complementary_reveal_command::run(&cmd, &opts);
     }
@@ -1283,6 +1287,9 @@ fn run() -> Result<()> {
         println!("condition-iv-attained-read --plan PLAN.json --seal SEAL.json [--input READ.json --receipt RECEIPT.json] --out NEW.json");
         println!("predict-iv-affine-gain-target --input PRIOR_AND_TARGET_BOUNDS.json --out NEW.json");
         println!("plan-iv-minimax-mixed-pair --input REGISTERED_MIXED_PAIRS.json --out NEW.json");
+        println!("plan-iv-noisy-complementary-reveal --input MENU.json --out NEW.json");
+        println!("choose-iv-noisy-complementary-reveal --input MENU.json --first FIRST.json --out NEW.json");
+        println!("apply-iv-noisy-complementary-reveal --input MENU.json --first FIRST.json --choice CHOICE.json --second SECOND.json --out NEW.json");
         println!("plan-iv-complementary-reveal --input MENU.json --out NEW.json");
         println!("choose-iv-complementary-reveal --input MENU.json --first FIRST.json --out NEW.json");
         println!("apply-iv-complementary-reveal --input MENU.json --first FIRST.json --choice CHOICE.json --second SECOND.json --out NEW.json");
