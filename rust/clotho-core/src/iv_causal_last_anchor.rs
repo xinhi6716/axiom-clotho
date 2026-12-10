@@ -229,7 +229,7 @@ mod tests {
             pre_zero_v: sym(1.), post_zero_v: sym(1.), qualified: true }
     }
     fn a(time: f64, lo: f64, hi: f64) -> TimeAnchor { TimeAnchor {time, zero_v:[lo,hi]} }
-    fn read_cf(x: &Exact) -> Rat {
+    pub(super) fn read_cf(x: &Exact) -> Rat {
         let (z, o) = (f(0.), f(1.));
         let value = x.1.iter().rev().map(|term| term.bytes().fold(z.clone(), |n,b| {
             assert!(b == b'0' || b == b'1');
@@ -347,5 +347,283 @@ mod tests {
         let w=out.witness_exact(&pair).unwrap();
         assert_eq!(w.path_cf().last().unwrap(), &exact_pair(&[f(dx+dx),pair[0].clone()]));
         assert!(out.witness_cf(dx,0.).unwrap().is_none());
+    }
+}
+
+/// Signed coefficient of a future point in a preregistered linear observable
+/// sum_i weight_i*z(time_i). A zero weight retains the slot for later scoring.
+#[derive(Clone, Copy, Debug)]
+pub struct CausalContrastTerm {
+    pub time: f64,
+    pub weight: f64,
+}
+
+#[derive(Clone, Debug)]
+struct PathNode {
+    time: Rat,
+    roles: Vec<usize>,
+    reach: Rat, // radius from the preceding distinct time, or the prefix
+    tail_weight: Rat,
+}
+
+#[derive(Clone, Debug)]
+struct PathPlan {
+    prefix: Arc<Prefix>,
+    nodes: Vec<PathNode>,
+    total: Rat,
+    band: Pair,
+}
+
+/// Frozen whole-path support, not independent per-time error bars. The path
+/// may be in any role order and repeated point times must share one offset.
+#[derive(Clone, Debug)]
+pub struct CausalPathForecast {
+    status: &'static str,
+    count: usize,
+    plan: Option<PathPlan>,
+}
+
+impl CausalLastAnchor {
+    /// Issue a sharp range for a linear observable of up to 256 future point
+    /// offsets. The registered slots and coefficients are never chosen from
+    /// the held bands. Not an integral unless this is the actual operator.
+    pub fn forecast_path(&self, terms: &[CausalContrastTerm]) -> Result<CausalPathForecast, String> {
+        if terms.is_empty() || terms.len() > 256
+            || terms.iter().any(|x| !x.time.is_finite() || !x.weight.is_finite()) {
+            return Err("expected 1..=256 finite point times and signed weights".into());
+        }
+        let count = terms.len();
+        let stop = |status| Ok(CausalPathForecast { status, count, plan: None });
+        let Some(prefix) = &self.prefix else { return stop(self.status); };
+        if terms.iter().any(|x| x.time < prefix.last) {
+            return stop("target_precedes_conditioned_prefix");
+        }
+        let mut roles: Vec<_> = terms.iter().enumerate().map(|(i,x)| (f(x.time), i)).collect();
+        roles.sort_by(|a,b| a.0.cmp(&b.0));
+        let mut nodes = Vec::<PathNode>::new();
+        for (time, i) in roles {
+            if let Some(last) = nodes.last_mut() {
+                if last.time == time {
+                    last.roles.push(i);
+                    last.tail_weight = last.tail_weight.add(&f(terms[i].weight));
+                    continue;
+                }
+            }
+            let prev = nodes.last().map_or(&prefix.time, |p| &p.time);
+            let reach = time.sub(prev).mul(&prefix.rate);
+            nodes.push(PathNode { time, roles: vec![i], reach, tail_weight: f(terms[i].weight) });
+        }
+        // z(t_i) = z(t*) + sum_{j<=i} increment_j. The ordered increments
+        // are independent closed intervals [-reach_j,reach_j]. Thus the
+        // coefficient of increment_j is the cumulative weight from j onward.
+        let mut total = f(0.);
+        let mut radius = f(0.);
+        for node in nodes.iter_mut().rev() {
+            total = node.tail_weight.add(&total);
+            node.tail_weight = total.clone();
+            let term = total.mul(&node.reach);
+            radius = radius.add(&term.clone().max(f(0.).sub(&term)));
+        }
+        let x = total.mul(&prefix.band[0]);
+        let y = total.mul(&prefix.band[1]);
+        let band = [x.clone().min(y.clone()).sub(&radius), x.max(y).add(&radius)];
+        Ok(CausalPathForecast { status: "issued", count, plan: Some(PathPlan {
+            prefix: Arc::clone(prefix), nodes, total, band,
+        }) })
+    }
+}
+
+impl CausalPathForecast {
+    pub fn status(&self) -> &'static str { self.status }
+    pub fn contrast_band_cf(&self) -> Option<[Exact; 2]> {
+        Some(exact_pair(&self.plan.as_ref()?.band))
+    }
+
+    /// Attaining [minimum,maximum] whole trajectories, including the raw
+    /// prefix that realizes each endpoint. Zero-weight innovations can be 0.
+    pub fn extreme_witnesses(&self) -> Option<[CausalPathWitness; 2]> {
+        let plan = self.plan.as_ref()?;
+        Some(std::array::from_fn(|i| {
+            let zero = f(0.);
+            let use_high = |c:&Rat| if i == 0 { c < &zero } else { c > &zero };
+            let b = &plan.prefix.band[usize::from(use_high(&plan.total))];
+            let original = plan.prefix.history.witness_exact(b,b).expect("attained boundary value");
+            let mut suffix = Vec::new();
+            let mut z = b.clone();
+            for n in &plan.nodes {
+                if n.tail_weight != zero {
+                    z = if use_high(&n.tail_weight) { z.add(&n.reach) } else { z.sub(&n.reach) };
+                }
+                if n.time > plan.prefix.time { suffix.push([n.time.clone(), z.clone()]); }
+            }
+            CausalPathWitness { original, suffix }
+        }))
+    }
+
+    /// Delayed read bands in original registration order. Returns one path
+    /// within *every* band (and the original raw equations), or None. Actual
+    /// values cannot redefine the weights, times, clock or prior. Supplied
+    /// bands must be Cartesian hard bounds, not marginal confidence levels.
+    pub fn witness_for_bands_cf(&self, bands: &[[f64; 2]])
+        -> Result<Option<CausalPathWitness>, String> {
+        if bands.len() != self.count || bands.iter().any(|b|
+            !b[0].is_finite() || !b[1].is_finite() || b[0] > b[1]) {
+            return Err("one ordered finite band required for each registered slot".into());
+        }
+        let Some(plan) = &self.plan else { return Ok(None); };
+        let mut feasible = Vec::<Pair>::with_capacity(plan.nodes.len()+1);
+        feasible.push(plan.prefix.band.clone());
+        for n in &plan.nodes {
+            let prev = feasible.last().expect("prefix band");
+            let mut b = [prev[0].sub(&n.reach), prev[1].add(&n.reach)];
+            for &i in &n.roles {
+                let [lo,hi] = bands[i].map(f);
+                if lo > b[0] { b[0] = lo; }
+                if hi < b[1] { b[1] = hi; }
+            }
+            if b[0] > b[1] { return Ok(None); }
+            feasible.push(b);
+        }
+        // A greedy choice when going FORWARD could reject a feasible suffix.
+        // Backtrack the attained end through the actual forward intervals.
+        let mut next = feasible.last().expect("nonempty plan")[0].clone();
+        let mut suffix = Vec::new();
+        for (i,n) in plan.nodes.iter().enumerate().rev() {
+            if n.time > plan.prefix.time { suffix.push([n.time.clone(),next.clone()]); }
+            next = feasible[i][0].clone().max(next.sub(&n.reach));
+            debug_assert!(next <= feasible[i][1]);
+        }
+        suffix.reverse();
+        let original = plan.prefix.history.witness_exact(&next,&next)
+            .expect("backward reconstruction reaches conditioned prefix");
+        Ok(Some(CausalPathWitness { original, suffix }))
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use crate::iv_swapped_reference::{calibrate_swapped_reference, SwappedReference};
+
+    fn term(time:f64, weight:f64) -> CausalContrastTerm { CausalContrastTerm { time, weight } }
+    fn origin(radius:f64, rate:f64) -> CausalLastAnchor {
+        // Offsets need not be opposites here: high raw bands span the input
+        // range and the two raw roles occur at the same known time.
+        let z=Some([0.,0.]);
+        let b=Some([-radius,radius]);
+        let q=SwappedReference { raw_v:[[0.,0.],b.unwrap(),[0.,0.],b.unwrap()],
+            pre_shape_v:z,baseline_drift_v:z,shape_drift_v:z,pre_zero_v:b,post_zero_v:b,qualified:true };
+        condition_last_anchor(&calibrate_swapped_reference(&q).unwrap(),[0.;2],&[],Some(rate),true).unwrap()
+    }
+    fn predicted_sum(w:&CausalPathWitness, terms:&[CausalContrastTerm])->Rat {
+        let knots=w.path_cf();
+        terms.iter().fold(f(0.),|sum, t| {
+            let point=knots.iter().find(|x|x[0]==cf(&f(t.time))).unwrap();
+            sum.add(&f(t.weight).mul(&super::tests::read_cf(&point[1])))
+        })
+    }
+
+    #[test]
+    fn nonsynchronous_second_difference_is_not_a_sum_of_marginal_widths() {
+        let prefix=origin(0.5,0.25);
+        let terms=[term(4.,1.),term(1.,1.),term(2.,-2.),term(2.,3.),term(2.,-3.)];
+        let plan=prefix.forecast_path(&terms).unwrap();
+        // source and the common first increment cancel. The other two
+        // coefficients are -1 and +1 on time gaps 1 and 2 respectively.
+        assert_eq!(plan.contrast_band_cf(),Some(exact_pair(&[-0.75,0.75].map(f))));
+        for (w,target) in plan.extreme_witnesses().unwrap().iter().zip([-0.75,0.75]) {
+            assert_eq!(predicted_sum(w,&terms),f(target));
+            assert_eq!(w.raw_cf().len(),10);
+            assert_eq!(w.path_cf().len(),4);
+        }
+    }
+
+    #[test]
+    fn signed_contrasts_match_independent_enumeration_of_prior_endpoints_and_all_future_steps() {
+        let prefix=origin(0.5,1.);
+        let times=[0.,0.25,1.,1.,2.5];
+        for a in -2..=2 {
+            for b in -2..=2 {
+                let weights=[a as f64,1.,b as f64,-0.5,2.*(b-a) as f64];
+                let terms=std::array::from_fn::<_,5,_>(|i|term(times[i],weights[i]));
+                let out=prefix.forecast_path(&terms).unwrap();
+                let mut oracle=Vec::new();
+                for start in [-0.5,0.5] {
+                    for dx in [-0.25,0.25] { for dy in [-0.75,0.75] { for dz in [-1.5,1.5] {
+                        let z=start+dx;
+                        let y=z+dy;
+                        let values=[start,z,y,y,y+dz];
+                        oracle.push(weights.iter().zip(values).fold(f(0.),|s,(w,x)|s.add(&f(*w).mul(&f(x)))));
+                    }}}
+                }
+                let want=[oracle.iter().min().unwrap().clone(),oracle.iter().max().unwrap().clone()];
+                assert_eq!(out.contrast_band_cf(),Some(exact_pair(&want)));
+                for (w,x) in out.extreme_witnesses().unwrap().iter().zip(&want) {
+                    assert_eq!(&predicted_sum(w,&terms),x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn score_in_original_order_links_all_bands_to_one_path() {
+        let prefix=origin(0.,1.);
+        let terms=[term(3.,1.),term(1.,0.),term(2.,2.),term(2.,-2.)];
+        let out=prefix.forecast_path(&terms).unwrap();
+        // Each role is separately reachable. Even each adjacent pair of
+        // observed bands intersects the allowed step, but the middle value
+        // would have to be both <=0 and >=2 in the same run.
+        assert!(out.witness_for_bands_cf(&[[3.,3.],[-1.,-1.],[-2.,2.],[-2.,2.]])
+            .unwrap().is_none());
+        let w=out.witness_for_bands_cf(&[[1.,1.],[-1.,-1.],[-2.,2.],[0.,1.]]).unwrap().unwrap();
+        let expected=[[0.,0.],[1.,-1.],[2.,0.],[3.,1.]].map(|p|exact_pair(&p.map(f)));
+        assert_eq!(w.path_cf(),expected);
+        // A same-time duplicate is NOT an independent increment.
+        assert!(out.witness_for_bands_cf(&[[1.,1.],[-1.,1.],[-1.,-1.],[1.,1.]]).unwrap().is_none());
+    }
+
+    #[test]
+    fn score_equals_independent_integer_grid_with_boundary_slot() {
+        let prefix=origin(1.,1.);
+        let terms=[term(2.,1.),term(0.,-1.),term(1.,2.),term(1.,-2.)];
+        let plan=prefix.forecast_path(&terms).unwrap();
+        let options=[[-2.,-2.],[-1.,0.],[0.,1.],[2.,2.]];
+        for a in options {for b in options {for c in options {for d in options {
+            let bands=[a,b,c,d];
+            let inside=|x:i32, k:usize| bands[k][0]<=f64::from(x) && f64::from(x)<=bands[k][1];
+            let oracle=(-1i32..=1).any(|x| inside(x,1) && (-2i32..=2).any(|y| inside(y,2)&&inside(y,3)
+                && (x-y).abs()<=1 && (-3i32..=3).any(|z| inside(z,0)&&(z-y).abs()<=1)));
+            // Integer endpoints and unit reach make real-line feasibility
+            // equivalent to this complete integer-grid witness test.
+            let w=plan.witness_for_bands_cf(&bands).unwrap();
+            assert_eq!(w.is_some(),oracle);
+            if let Some(w)=w {
+                for (i,p) in terms.iter().enumerate() {
+                    let path=w.path_cf();
+                    let knot=path.iter().find(|k|k[0]==cf(&f(p.time))).unwrap();
+                    let z=super::tests::read_cf(&knot[1]);
+                    assert!(f(bands[i][0])<=z && z<=f(bands[i][1]));
+                }
+            }
+        }}}}
+    }
+
+    #[test]
+    fn cannot_evaluate_missing_out_of_order_or_unregistered_fields_as_forecasts() {
+        let prefix=origin(1.,1.);
+        assert!(prefix.forecast_path(&[]).is_err());
+        assert!(prefix.forecast_path(&[term(1.,0.);257]).is_err());
+        assert!(prefix.forecast_path(&[term(f64::INFINITY,1.)]).is_err());
+        assert!(prefix.forecast_path(&[term(0.,f64::NAN)]).is_err());
+        let held=prefix.forecast_path(&[term(-0.125,1.)]).unwrap();
+        assert_eq!(held.status(),"target_precedes_conditioned_prefix");
+        assert!(held.extreme_witnesses().is_none());
+        assert!(held.witness_for_bands_cf(&[]).is_err());
+        assert!(held.witness_for_bands_cf(&[[1.,0.]]).is_err());
+        assert!(held.witness_for_bands_cf(&[[0.,1.]]).unwrap().is_none());
+        let zero=prefix.forecast_path(&[term(-0.,-1.),term(0.,1.)]).unwrap();
+        assert_eq!(zero.contrast_band_cf(),Some(exact_pair(&[f(0.),f(0.)])));
+        for w in zero.extreme_witnesses().unwrap() {assert_eq!(w.path_cf().len(),1);}
+        assert!(zero.witness_for_bands_cf(&[[-1.,1.],[0.,f64::NAN]]).is_err());
     }
 }
