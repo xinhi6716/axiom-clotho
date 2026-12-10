@@ -23,7 +23,7 @@
 use super::seventh_joint::size_coefficients;
 pub use super::seventh_joint::{SeventhRawPair, SizeLaw};
 use super::{cf, dot, f, inverse, moments, n, zero, Bracket, ClockModel, ClockWindow, Exact, Mat, Rat, Row};
-use crate::iv_square_lead_coupon::clip_closed;
+use crate::{iv_bridge_time_transfer::TimeTransfer, iv_square_lead_coupon::clip_closed};
 use std::collections::BTreeSet;
 
 type Point = [Rat; 2];
@@ -136,7 +136,7 @@ fn image_hull(domain: &[Point], axes: &[Form; 2]) -> Vec<Point> {
 struct Frozen {
     domain: Vec<Point>, axes: [Form; 2], theta: Vec<Form>, r: Form,
     rows: Mat, ranges: Row, train_single: Rat, train_t: Rat, train_u: Rat,
-    train_zdiff: Rat, seventh_budget: Rat,
+    train_zdiff: Rat, seventh_budget: Rat, time_transfer: Option<TimeTransfer>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +154,16 @@ fn hold(status: &'static str) -> RangeForecast {
 pub fn issue_range_bridge(training: &RangePair, refs: &[RangeRead], held_size: &RangeSize,
     held_short: &RangeWindow, model: ClockModel, bridge: RangeBridge)
     -> Result<RangeForecast, String> {
+    issue_with_time_transfer(training, refs, held_size, held_short, model, bridge, None)
+}
+
+/// Intersect the original calibration with an independent exact projection of
+/// the *same* time trajectory. This is additional evidence, not a replacement
+/// calibration and not an estimate of within-aperture drift. Both epochs must
+/// still have been independently qualified for the common-zero model.
+pub fn issue_with_time_transfer(training: &RangePair, refs: &[RangeRead], held_size: &RangeSize,
+    held_short: &RangeWindow, model: ClockModel, bridge: RangeBridge,
+    time_transfer: Option<TimeTransfer>) -> Result<RangeForecast, String> {
     let (t, u) = size_coefficients(&training.pair.registration)?;
     let (th, uh) = size_coefficients(&held_size.registration)?;
     let tr_one = band(training.pair.single_terminal_v)?;
@@ -195,6 +205,15 @@ pub fn issue_range_bridge(training: &RangePair, refs: &[RangeRead], held_size: &
     let jump = Form {c:n(0),a:n(-1),b:n(1)};
     let mut domain=jump.within(&rectangle(&pre,&post),&bridge_band);
     if domain.is_empty() {return Ok(hold("incompatible_range_bridge"));}
+    if let Some(transport) = &time_transfer {
+        let Some(bands) = transport.bounds_exact() else {return Ok(hold(transport.status()));};
+        let pre_zero = Form {c:n(0),a:n(1),b:n(0)};
+        let post_zero = Form {c:n(0),a:n(0),b:n(1)};
+        domain = pre_zero.within(&domain, &bands[0]);
+        domain = post_zero.within(&domain, &bands[1]);
+        domain = jump.within(&domain, &bands[2]);
+        if domain.is_empty() {return Ok(hold("incompatible_time_bridge"));}
+    }
 
     // Stored theta order [o,b,q,L,k,J]. Correct by subtracting the same u
     // from every training input according to its signed preregistered z.
@@ -222,13 +241,14 @@ pub fn issue_range_bridge(training: &RangePair, refs: &[RangeRead], held_size: &
     ]);
     Ok(RangeForecast {status:"issued",hull,marg:Some(marginals),frozen:Some(Frozen {
         domain,axes,theta,r,rows,ranges,train_single:tr_one[0].clone(),train_t:t,train_u:u,
-        train_zdiff:dz,seventh_budget:f(held_short.window.voltage_halfwidth_v),
+        train_zdiff:dz,seventh_budget:f(held_short.window.voltage_halfwidth_v),time_transfer,
     })})
 }
 
 #[derive(Clone, Debug)]
 pub struct RangeScore {
     status: &'static str, hits: Option<[bool; 2]>, witness: Option<Row>,
+    time_witness: Option<Vec<Point>>,
 }
 
 impl RangeScore {
@@ -240,6 +260,11 @@ impl RangeScore {
     /// registered range offsets, not only the corrected physical contrasts.
     pub fn witness_cf(&self) -> Option<Vec<Exact>> {
         self.witness.as_ref().map(|v|v.iter().map(cf).collect())
+    }
+    /// Sorted, unique [time,zero] knots including both selected offsets and
+    /// all independent anchors. Linear interpolation is an attaining path.
+    pub fn time_witness_cf(&self) -> Option<Vec<[Exact; 2]>> {
+        self.time_witness.as_ref().map(|path|path.iter().map(|k|[cf(&k[0]),cf(&k[1])]).collect())
     }
 }
 
@@ -261,7 +286,7 @@ impl RangeForecast {
     pub fn score(&self, short_v:[f64;2], single_v:[f64;2], array_v:[f64;2],
                  still_qualified:bool)->Result<RangeScore,String>{
         let s=band(short_v)?; let one=band(single_v)?; let many=band(array_v)?;
-        let empty=|status| RangeScore{status,hits:None,witness:None};
+        let empty=|status| RangeScore{status,hits:None,witness:None,time_witness:None};
         let Some(core)=&self.frozen else {return Ok(empty("no_prediction"));};
         if !still_qualified {return Ok(empty("acquisition_unqualified"));}
         if s[1].sub(&s[0])>core.seventh_budget.add(&core.seventh_budget) {
@@ -270,7 +295,7 @@ impl RangeForecast {
         let d=[many[0].sub(&one[1]),many[1].sub(&one[0])];
         let m=self.marg.as_ref().expect("issued");
         let hits=[m[0][0]<=s[1] && s[0]<=m[0][1],m[1][0]<=d[1] && d[0]<=m[1][1]];
-        let miss=||RangeScore{status:"incompatible_joint",hits:Some(hits),witness:None};
+        let miss=||RangeScore{status:"incompatible_joint",hits:Some(hits),witness:None,time_witness:None};
         if hits.contains(&false) {return Ok(miss());}
         let p=core.axes[0].within(&core.domain,&s);
         let p=core.axes[1].within(&p,&d);
@@ -285,7 +310,10 @@ impl RangeForecast {
         let mut w=vec![uv[0].clone(),uv[1].clone(),r,k,core.train_single.clone(),tr_array,one_raw,many_raw,core.axes[0].at(uv)];
         w.extend(core.rows.iter().zip(&core.ranges).map(|(row,z)|dot(row,&theta).add(&z.mul(&uv[0]))));
         for i in [0,1,2,3,5] {w.push(theta[i].clone());}
-        Ok(RangeScore{status:"compatible",hits:Some(hits),witness:Some(w)})
+        let time_witness = core.time_transfer.as_ref().map(|t| t.witness_exact(&uv[0], &uv[1])
+            .ok_or("time-bridge projection could not reconstruct the selected exact witness"))
+            .transpose()?;
+        Ok(RangeScore{status:"compatible",hits:Some(hits),witness:Some(w),time_witness})
     }
 }
 
@@ -521,6 +549,50 @@ mod tests {
                 assert_eq!(ss[0]-ss[1],0.1875);
             }
         }
+    }
+
+    #[test]
+    fn time_bridge_retains_attainable_transient_between_identical_anchors() {
+        use crate::iv_bridge_time_transfer::{issue_time_transfer,TimeAnchor};
+        let mut c=fixture(0.);
+        c.bridge.post_minus_pre_v=[-0.25,0.25];
+        let anchors=[TimeAnchor{time:0.,zero_v:[0.;2]},TimeAnchor{time:2.,zero_v:[0.;2]}];
+        let issued=|rate:Option<f64>, qualified| issue_with_time_transfer(
+            &c.a,&c.refs,&c.b,&c.s,c.m,c.bridge,
+            Some(issue_time_transfer(&anchors,[0.,1.],rate,qualified).unwrap())
+        ).unwrap();
+        let p=issued(Some(1./16.),true);
+        let d=q(783,512);
+        assert_eq!(p.hull,vec![[q(68,16),d.clone()],[q(70,16),d]]);
+        let s=[70./16.;2];let one=[8.;2];let many=[8.+783./512.;2];
+        let hit=p.score(s,one,many,true).unwrap();
+        verify_raw(&c,&hit,s,one,many);
+        assert_eq!(hit.time_witness.unwrap(),vec![
+            [n(0),n(0)],[n(1),q(1,16)],[n(2),n(0)]]);
+        assert_eq!(p.score([71./16.;2],one,many,true).unwrap().status(),"incompatible_joint");
+        assert_eq!(issued(Some(0.),true).score(s,one,many,true).unwrap().status(),"incompatible_joint");
+        assert_eq!(issued(None,true).status(),"missing_drift_rate");
+        assert_eq!(issued(Some(1./16.),false).status(),"unqualified_time_transfer");
+        c.bridge.post_minus_pre_v=[0.1,0.125];
+        let t=issue_time_transfer(&anchors,[0.,1.],Some(1./16.),true).unwrap();
+        assert_eq!(issue_with_time_transfer(&c.a,&c.refs,&c.b,&c.s,c.m,c.bridge,Some(t))
+            .unwrap().status(),"incompatible_time_bridge");
+    }
+
+    #[test]
+    fn time_bridge_scores_selected_joint_epochs_not_two_marginals() {
+        use crate::iv_bridge_time_transfer::{issue_time_transfer,TimeAnchor};
+        let mut c=fixture(0.);
+        c.bridge.post_minus_pre_v=[-0.25,0.25];
+        let anchors=[TimeAnchor{time:-1.,zero_v:[-1.,1.]},TimeAnchor{time:2.,zero_v:[-1.,1.]}];
+        let t=issue_time_transfer(&anchors,[0.,1.],Some(1./32.),true).unwrap();
+        let p=issue_with_time_transfer(&c.a,&c.refs,&c.b,&c.s,c.m,c.bridge,Some(t)).unwrap();
+        assert_eq!(p.hull.len(),6);
+        let s=[69./16.+1./8.;2];let one=[8.;2];let many=[8.+783./512.+11./512.;2];
+        let score=p.score(s,one,many,true).unwrap();
+        assert_eq!(score.marginal_hits(),Some([true,true]));
+        assert_eq!(score.status(),"incompatible_joint");
+        assert!(score.time_witness_cf().is_none());
     }
 
     #[test]
