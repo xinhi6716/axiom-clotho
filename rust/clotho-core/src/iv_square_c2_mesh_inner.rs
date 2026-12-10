@@ -208,7 +208,12 @@ impl FrozenC2Mesh {
     /// an empty full-family prediction. Inputs are in increasing achieved
     /// current order with the registered future index omitted.
     pub fn issue(&self, known_raw_v: [[f64; 2]; 2]) -> Result<IssuedC2Mesh, String> {
-        let outer = self.outer.issue(known_raw_v)?;
+        self.issue_on_outer(known_raw_v, self.outer.issue(known_raw_v)?)
+    }
+
+    // A nested forecast uses the very same outer and two raw prefix bands.
+    fn issue_on_outer(&self, known_raw_v: [[f64; 2]; 2], outer: IssuedJointPrefix)
+        -> Result<IssuedC2Mesh, String> {
         let ext = if outer.status() == BankStatus::ConditionalOuter {
             match self.basis.as_ref() {
                 Some(b) => section::optimize(b, &known_raw_v.map(|v| v.map(f)))?, None => None,
@@ -447,6 +452,64 @@ mod tests {
     }
 
     #[test]
+    fn nested_forecasts_lift_the_same_continuous_curve_and_separate_genuinely_new_matches() {
+        use super::nested::{freeze_nested_meshes,NestedVerdict::*};
+        let mesh:Vec<_>=(1..16).map(|j|f64::from(j)/8.).collect();
+        let bands=[[459./256.-1./2048.,459./256.+1./2048.],
+                   [27./256.-1./512.,27./256.+1./512.]];
+        let knobs=nine(); let m=model();
+        let p=freeze_nested_meshes(&m,READS,1,&knobs,&READS,&mesh).unwrap().issue(bands).unwrap();
+        let old=p.coarse().endpoint_curves().unwrap();
+        for (x,y) in old.iter().zip(p.lifted_coarse_endpoints().unwrap()) {
+            assert_eq!(x.fixture_cf(),y.fixture_cf());
+            assert_eq!(x.initial_conditions_cf(),y.initial_conditions_cf());
+            assert_eq!(y.curvature_knots_cf().len(),17);
+            // Forward double integration at 65 dyadic probes including off-grid.
+            for j in 0..=64 { let i=f64::from(j)/32.;
+                assert_eq!(x.raw_voltage_cf(i).unwrap(),y.raw_voltage_cf(i).unwrap()); }
+        }
+        let x=p.coarse().witness_in_band([49./64.;2]).unwrap().unwrap();
+        let CoarseLift(y)=p.score_closed([49./64.;2]).unwrap() else {panic!("overlap must lift old curve")};
+        assert_eq!(x.fixture_cf(),y.fixture_cf()); assert_eq!(x.initial_conditions_cf(),y.initial_conditions_cf());
+        near(&y,1.,&q(49,64));
+        let FineOnly(y)=p.score_closed([0.747;2]).unwrap() else {panic!("four-cell family cannot reach this voltage")};
+        near(&y,1.,&f(0.747));
+        assert!(matches!(p.score_closed([0.74,0.79]).unwrap(),CoarseLift(_)));
+        assert!(matches!(p.score_closed([0.70;2]).unwrap(),Excluded));
+        assert!(p.score_closed([f64::INFINITY;2]).is_err());
+        let two=freeze_nested_meshes(&m,READS,1,&knobs,&[],&[1.]).unwrap().issue(KNOWN).unwrap();
+        assert!(matches!(two.score_closed([0.747;2]).unwrap(),Unresolved));
+    }
+
+    #[test]
+    fn nested_registration_holds_before_issue_even_for_restricted_and_empty_cases() {
+        use super::nested::{freeze_nested_meshes,NestedVerdict::*};
+        let m=model(); let w=simple(1);
+        let adjacent=f64::from_bits(0.5f64.to_bits()+1);
+        for (small,large) in [(vec![],vec![]),(vec![0.5],vec![0.5]),
+            (vec![0.5],vec![adjacent,1.5]),(vec![0.5],vec![0.5,0.5])] {
+            assert!(freeze_nested_meshes(&m,READS,1,&w,&small,&large).is_err());
+        }
+        let mut m=m; m.full_independent_family=false;
+        let p=freeze_nested_meshes(&m,READS,1,&w,&[],&READS).unwrap().issue(KNOWN).unwrap();
+        assert!(p.lifted_coarse_endpoints().is_none());
+        assert!(matches!(p.score_closed([49./64.;2]).unwrap(),Unresolved));
+        m.training_controls[0].qualified=false;
+        let p=freeze_nested_meshes(&m,READS,1,&w,&[],&READS).unwrap().issue(KNOWN).unwrap();
+        assert!(matches!(p.score_closed([100.;2]).unwrap(),QualificationHold));
+        let mut m=model(); m.anchors_iv=[[0.,0.],[2.,0.]]; m.curvature_v_per_a2=[-3.,3.];
+        m.k_prior_v_per_a3=[0.;2];
+        let p=freeze_nested_meshes(&m,READS,1,&w,&[],&READS).unwrap().issue([[17./16.;2],[15./16.;2]]).unwrap();
+        assert_eq!(p.coarse().status(),MeshStatus::NoFiniteMeshWitness);
+        assert!(p.lifted_coarse_endpoints().is_none());
+        let FineOnly(y)=p.score_closed([11./8.;2]).unwrap() else {panic!("coarse empty, fine attained")};
+        near(&y,1.,&q(11,8));
+        m.curvature_v_per_a2=[0.;2];
+        let p=freeze_nested_meshes(&m,READS,1,&w,&[],&READS).unwrap().issue([[1.;2],[0.;2]]).unwrap();
+        assert!(matches!(p.score_closed([0.;2]).unwrap(),PrefixExcluded));
+    }
+
+    #[test]
     fn off_mesh_signed_reads_and_asymmetric_curvature_match_cubic_forward_truth() {
         let mut m=model();
         // An independent cubic raw source F=1-5i/8+i²/8+i³/8; after removing
@@ -557,3 +620,6 @@ mod section_crosschecks {
         }
     }
 }
+
+#[path = "iv_square_c2_mesh_nested.rs"]
+pub mod nested;
