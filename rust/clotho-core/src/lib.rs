@@ -354,6 +354,7 @@ pub mod iv_mixed_peano;
 pub mod iv_discrete_peano_bank;
 pub mod iv_two_point_curvature;
 pub mod iv_two_point_rate_box;
+pub mod iv_two_point_rate_linked;
 pub mod iv_two_point_rate_curvature;
 pub mod iv_three_point_curvature;
 pub mod iv_three_point_error_box;

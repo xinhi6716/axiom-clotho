@@ -1,6 +1,7 @@
 //! Native numeric and explicitly mixed modelling. No Python runtime is used.
 #![forbid(unsafe_code)]
 mod device_csv;
+mod iv_two_point_rate_linked_command;
 mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
@@ -1066,6 +1067,9 @@ fn run() -> Result<()> {
     if cmd == "extract-rram" {
         return rram_command::run(&opts);
     }
+    if cmd == "issue-iv-two-point-rate-linked" {
+        return iv_two_point_rate_linked_command::run(&opts);
+    }
     if cmd == "prepare-measurements" {
         return prepare_command::run(&opts);
     }
@@ -1074,6 +1078,7 @@ fn run() -> Result<()> {
     }
     if cmd == "--help" || cmd == "help" {
         print!("{HELP}");
+        println!("issue-iv-two-point-rate-linked --input QUERY.json --out NEW.json (one affine calibration variable, joint rate and curvature)");
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
