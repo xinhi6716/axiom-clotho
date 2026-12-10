@@ -888,7 +888,7 @@ fn run() -> Result<()> {
         "predict-iv-curvature-history-target" => return iv_paired_affine_history_command::curved::run(&opts),
         "predict-iv-common-decay-contrast" => return iv_common_decay_contrast_command::run(&opts),
         "predict-iv-shared-zero-decay" => return iv_shared_zero_decay_command::run(&opts),
-        "fit-iv-owner-robust-blend" | "predict-iv-owner-robust-blend" => return iv_owner_robust_blend_command::run(&cmd, &opts),
+        "fit-iv-owner-robust-blend" | "fit-iv-owner-banded-blend" | "predict-iv-owner-robust-blend" => return iv_owner_robust_blend_command::run(&cmd, &opts),
         "predict-iv-paired-history-target" => return iv_paired_affine_history_command::transfer::run(&opts),
         "bound-iv-history-fixture-contrast" => return iv_history_fixture_contrast_command::run(&opts),
         "issue-iv-two-point-shared-drift" => return iv_two_point_shared_drift_command::run(&opts),
@@ -1327,6 +1327,7 @@ fn run() -> Result<()> {
         println!("predict-iv-common-decay-contrast --input QUERY.json --out NEW.json");
         println!("predict-iv-shared-zero-decay --input QUERY.json --out NEW.json");
         println!("fit-iv-owner-robust-blend --input TRAIN.json --out FIT.json");
+        println!("fit-iv-owner-banded-blend --input TRAIN_BANDS.json --out FIT.json");
         println!("predict-iv-owner-robust-blend --artifact FIT.json --input QUERY.json --out NEW.json");
         println!("predict-iv-paired-history-target --input QUERY.json --out NEW.json");
         println!("bound-iv-history-fixture-contrast --input QUERY.json --out NEW.json (two histories, two attained reads each)");

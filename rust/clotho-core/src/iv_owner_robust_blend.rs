@@ -16,15 +16,17 @@ fn finite<const N: usize>(x: [f64; N]) -> Result<[Rat; N], &'static str> {
 fn at((a, b): &Line, w: &Rat) -> Rat {
     a.add(&b.mul(w))
 }
-fn loss(xs: &[Vec<Line>], w: &Rat) -> Rat {
+fn loss(xs: &[Vec<Line>], offsets: &[Rat], w: &Rat) -> Rat {
     xs.iter()
-        .map(|g| {
+        .zip(offsets)
+        .map(|(g, offset)| {
             g.iter()
                 .fold(n(0), |s, l| {
                     let e = at(l, w);
                     s.add(&e.clone().max(n(0).sub(&e)))
                 })
                 .div(&n(g.len() as i64))
+                .add(offset)
         })
         .max()
         .unwrap()
@@ -37,8 +39,24 @@ pub struct RobustBlend {
     pub endpoints_worst_train_mae: [Exact; 2],
 }
 /// Rows are [arm_a, arm_b, observed], grouped by distinct whole owners.
-/// Upper envelope of the affine mean losses on every residual sign region.
 pub fn fit(groups: &[Vec<[f64; 3]>]) -> Result<RobustBlend, &'static str> {
+    roster(groups)?;
+    let xs: Vec<Vec<Line>> = groups
+        .iter()
+        .map(|g| {
+            g.iter()
+                .map(|v| {
+                    let [a, b, y] = finite(*v)?;
+                    Ok((b.sub(&y), a.sub(&b)))
+                })
+                .collect::<Result<_, &'static str>>()
+        })
+        .collect::<Result<_, _>>()?;
+    let offsets = vec![n(0); xs.len()];
+    let (best, span) = optimize(&xs, &offsets);
+    Ok(report(&xs, &offsets, best, span))
+}
+fn roster<T>(groups: &[Vec<T>]) -> Result<(), &'static str> {
     if groups.len() < 2
         || groups.len() > 12
         || groups.iter().any(|g| g.is_empty())
@@ -46,30 +64,61 @@ pub fn fit(groups: &[Vec<[f64; 3]>]) -> Result<RobustBlend, &'static str> {
     {
         return Err("require 2–12 whole owners, each with rows, max 192 rows");
     }
+    Ok(())
+}
+#[derive(Debug)]
+pub struct BandedBlend {
+    pub hard: RobustBlend,
+    pub midpoint_weight: Exact,
+    pub midpoint_weight_worst_true_mae: Exact,
+}
+/// Rows are [arm_a, arm_b, truth_lo, truth_hi]. Hard truth coordinates vary
+/// independently inside their closed bands. At fixed w the extreme absolute
+/// error is abs(pred-midpoint)+radius, so the optimization remains exact.
+pub fn fit_bands(groups: &[Vec<[f64; 4]>]) -> Result<BandedBlend, &'static str> {
+    roster(groups)?;
+    let mut xs = Vec::new();
+    let mut offsets = Vec::new();
+    for g in groups {
+        let mut lines = Vec::new();
+        let mut radius = n(0);
+        for v in g {
+            let [a, b, lo, hi] = finite(*v)?;
+            if lo > hi {
+                return Err("descending closed truth band");
+            }
+            let mid = lo.add(&hi).div(&n(2));
+            radius = radius.add(&hi.sub(&lo).div(&n(2)));
+            lines.push((b.sub(&mid), a.sub(&b)));
+        }
+        offsets.push(radius.div(&n(g.len() as i64)));
+        xs.push(lines);
+    }
+    let (best, span) = optimize(&xs, &offsets);
+    let zeros = vec![n(0); xs.len()];
+    let (_, m) = optimize(&xs, &zeros);
+    let midpoint = m[0].add(&m[1]).div(&n(2));
+    Ok(BandedBlend {
+        hard: report(&xs, &offsets, best, span),
+        midpoint_weight: cf(&midpoint),
+        midpoint_weight_worst_true_mae: cf(&loss(&xs, &offsets, &midpoint)),
+    })
+}
+fn optimize(xs: &[Vec<Line>], offsets: &[Rat]) -> (Rat, [Rat; 2]) {
     let (zero, one) = (n(0), n(1));
     let mut knots = vec![zero.clone(), one.clone()];
-    let xs: Vec<Vec<Line>> = groups
-        .iter()
-        .map(|g| {
-            g.iter()
-                .map(|v| {
-                    let [a, b, y] = finite(*v)?;
-                    let (a, b) = (b.sub(&y), a.sub(&b));
-                    if b != zero {
-                        let root = zero.sub(&a).div(&b);
-                        if root > zero && root < one {
-                            knots.push(root);
-                        }
-                    }
-                    Ok((a, b))
-                })
-                .collect::<Result<_, &'static str>>()
-        })
-        .collect::<Result<_, _>>()?;
+    for (a, b) in xs.iter().flatten() {
+        if b != &zero {
+            let root = zero.sub(a).div(b);
+            if root > zero && root < one {
+                knots.push(root);
+            }
+        }
+    }
     knots.sort();
     knots.dedup();
     let (mut left, mut right) = (zero.clone(), zero.clone());
-    let mut best = loss(&xs, &zero);
+    let mut best = loss(xs, offsets, &zero);
     let mut update = |w: &Rat, v: Rat| {
         if v < best {
             best = v;
@@ -85,7 +134,8 @@ pub fn fit(groups: &[Vec<[f64; 3]>]) -> Result<RobustBlend, &'static str> {
         let m = l.add(h).div(&n(2));
         let lines: Vec<Line> = xs
             .iter()
-            .map(|g| {
+            .zip(offsets)
+            .map(|(g, offset)| {
                 let (a, b) = g.iter().fold((n(0), n(0)), |(s, t), k| {
                     if at(k, &m) < zero {
                         (s.sub(&k.0), t.sub(&k.1))
@@ -94,7 +144,7 @@ pub fn fit(groups: &[Vec<[f64; 3]>]) -> Result<RobustBlend, &'static str> {
                     }
                 });
                 let size = n(g.len() as i64);
-                (a.div(&size), b.div(&size))
+                (a.div(&size).add(offset), b.div(&size))
             })
             .collect();
         let upper = |w: &Rat| lines.iter().map(|g| at(g, w)).max().unwrap();
@@ -110,12 +160,15 @@ pub fn fit(groups: &[Vec<[f64; 3]>]) -> Result<RobustBlend, &'static str> {
             }
         }
     }
-    Ok(RobustBlend {
+    (best, [left, right])
+}
+fn report(xs: &[Vec<Line>], offsets: &[Rat], best: Rat, [left, right]: [Rat; 2]) -> RobustBlend {
+    RobustBlend {
         weight: cf(&left.add(&right).div(&n(2))),
         full_optimal: [cf(&left), cf(&right)],
         worst_train_mae: cf(&best),
-        endpoints_worst_train_mae: [cf(&loss(&xs, &one)), cf(&loss(&xs, &zero))],
-    })
+        endpoints_worst_train_mae: [cf(&loss(xs, offsets, &n(1))), cf(&loss(xs, offsets, &n(0)))],
+    }
 }
 
 /// Inference consumes the canonical fraction for a weight, never labels/groups.
@@ -181,5 +234,28 @@ mod tests {
         assert!(predict(&(false, vec!["0".into(), "0".into()]), [0., 0.]).is_err());
         assert!(predict(&(false, vec!["10".into()]), [0., 0.]).is_err());
         assert!(predict(&(false, vec!["1".into()]), [f64::INFINITY, 0.]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+    #[test]
+    fn distinct_midpoint_and_hard_minimax_with_same_truth_bands() {
+        let p = fit_bands(&[vec![[0., 1., -0.5, 0.5]; 9], vec![[3., 0., 0., 0.]]]).unwrap();
+        let f = |a, b| cf(&n(a).div(&n(b)));
+        assert_eq!(p.hard.weight, f(3, 8));
+        assert_eq!(p.hard.worst_train_mae, f(9, 8));
+        assert_eq!(p.midpoint_weight, f(1, 4));
+        assert_eq!(p.midpoint_weight_worst_true_mae, f(5, 4));
+    }
+    #[test]
+    fn point_collapse_and_invalid_restore() {
+        let bands = fit_bands(&[vec![[0., 1., 0., 0.]; 9], vec![[3., 0., 0., 0.]]]).unwrap();
+        let point = fit(&[vec![[0., 1., 0.]; 9], vec![[3., 0., 0.]]]).unwrap();
+        assert_eq!(point.weight, bands.hard.weight);
+        assert_eq!(point.full_optimal, bands.hard.full_optimal);
+        assert_eq!(point.worst_train_mae, bands.midpoint_weight_worst_true_mae);
+        assert!(fit_bands(&[vec![[0., 1., 1., 0.]], vec![[3., 0., 0., 0.]]]).is_err());
     }
 }

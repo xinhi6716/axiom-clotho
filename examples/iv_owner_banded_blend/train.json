@@ -1,0 +1,1 @@
+{"schema":"clotho.iv-owner-banded-blend-training.v1","contract":{"arm_ids":["physics-a","data-b"],"issue_contract_id":"synthetic-frozen-protocol"},"frozen_complete_training_owners_only":true,"owner_disjoint_nested_arm_predictions":true,"cartesian_bounded_training_truth":true,"owners":[{"owner_id":"x","rows":[[0,1,-0.5,0.5],[0,1,-0.5,0.5]]},{"owner_id":"y","rows":[[3,0,0,0]]}]}

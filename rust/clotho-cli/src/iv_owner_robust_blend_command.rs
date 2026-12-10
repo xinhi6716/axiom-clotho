@@ -4,7 +4,7 @@ use super::{
     required, Result,
 };
 use clotho_core::{
-    iv_owner_robust_blend::{fit, predict},
+    iv_owner_robust_blend::{fit, fit_bands, predict},
     iv_short_clock_moments::Exact,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -60,6 +60,33 @@ struct Model {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BandedOwner {
+    owner_id: String,
+    rows: Vec<[f64; 4]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BandedTrain {
+    schema: String,
+    contract: Contract,
+    frozen_complete_training_owners_only: bool,
+    owner_disjoint_nested_arm_predictions: bool,
+    cartesian_bounded_training_truth: bool,
+    owners: Vec<BandedOwner>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BandedModel {
+    schema: String,
+    artifact: Artifact,
+    optimal_weight_interval_cf: [Exact; 2],
+    worst_train_owner_mae_cf: Exact,
+    fixed_a_b_worst_train_owner_mae_cf: [Exact; 2],
+    midpoint_control_weight_cf: Exact,
+    midpoint_control_worst_train_owner_mae_cf: Exact,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct QueryRow {
     row_id: String,
     arms: [f64; 2],
@@ -93,6 +120,60 @@ fn learn(q: Train) -> Result<Value> {
         "artifact":Artifact{schema:"clotho.iv-owner-robust-blend-artifact.v1".into(),contract:q.contract,weight_cf:f.weight},
         "optimal_weight_interval_cf":f.full_optimal,"worst_train_owner_mae_cf":f.worst_train_mae,
         "fixed_a_b_worst_train_owner_mae_cf":f.endpoints_worst_train_mae}))
+}
+fn learn_banded(q: BandedTrain) -> Result<Value> {
+    let mut seen = HashSet::new();
+    if q.schema != "clotho.iv-owner-banded-blend-training.v1"
+        || !q.contract.valid()
+        || !q.cartesian_bounded_training_truth
+        || !q.frozen_complete_training_owners_only
+        || !q.owner_disjoint_nested_arm_predictions
+        || !q
+            .owners
+            .iter()
+            .all(|o| valid_id(&o.owner_id) && seen.insert(&o.owner_id))
+    {
+        return Err(
+            "require qualified Cartesian truth and distinct complete training owners".into(),
+        );
+    }
+    let g: Vec<_> = q.owners.into_iter().map(|o| o.rows).collect();
+    let f = fit_bands(&g)?;
+    Ok(json!({"schema":"clotho.iv-owner-banded-blend-fit.v1",
+        "artifact":Artifact{schema:"clotho.iv-owner-robust-blend-artifact.v1".into(),contract:q.contract,weight_cf:f.hard.weight},
+        "optimal_weight_interval_cf":f.hard.full_optimal,"worst_train_owner_mae_cf":f.hard.worst_train_mae,
+        "fixed_a_b_worst_train_owner_mae_cf":f.hard.endpoints_worst_train_mae,
+        "midpoint_control_weight_cf":f.midpoint_weight,
+        "midpoint_control_worst_train_owner_mae_cf":f.midpoint_weight_worst_true_mae}))
+}
+fn infer_file(path: &str, q: Query) -> Result<Value> {
+    #[derive(Deserialize)]
+    struct Schema {
+        schema: String,
+    }
+    let bytes = read_frozen(Path::new(path))?;
+    let schema: Schema = serde_json::from_slice(&bytes)?;
+    if schema.schema == "clotho.iv-owner-banded-blend-fit.v1" {
+        let m: BandedModel = serde_json::from_slice(&bytes)?;
+        if m.schema != "clotho.iv-owner-banded-blend-fit.v1" {
+            return Err("wrong banded fit schema".into());
+        }
+        drop((
+            m.midpoint_control_weight_cf,
+            m.midpoint_control_worst_train_owner_mae_cf,
+        ));
+        return infer(
+            Model {
+                schema: "clotho.iv-owner-robust-blend-fit.v1".into(),
+                artifact: m.artifact,
+                optimal_weight_interval_cf: m.optimal_weight_interval_cf,
+                worst_train_owner_mae_cf: m.worst_train_owner_mae_cf,
+                fixed_a_b_worst_train_owner_mae_cf: m.fixed_a_b_worst_train_owner_mae_cf,
+            },
+            q,
+        );
+    }
+    infer(serde_json::from_slice(&bytes)?, q)
 }
 fn infer(m: Model, q: Query) -> Result<Value> {
     let mut seen = HashSet::new();
@@ -138,7 +219,9 @@ pub(super) fn run(cmd: &str, o: &HashMap<String, String>) -> Result<()> {
     }
     let p = required(o, "--input")?;
     let v = if apply {
-        infer(read(required(o, "--artifact")?)?, read(p)?)?
+        infer_file(required(o, "--artifact")?, read(p)?)?
+    } else if cmd == "fit-iv-owner-banded-blend" {
+        learn_banded(read(p)?)?
     } else {
         learn(read(p)?)?
     };
