@@ -555,3 +555,6 @@ mod tests {
         d.prior_k=None;d.first.per_cell[0].current_a=0.;assert_eq!(issue_mixture(&d,qual(),&first).unwrap().status,MixturePlanStatus::NoKParameterizedActiveLine);
     }
 }
+
+#[path = "iv_short_shared_mixture.rs"]
+pub mod shared_mixture;
