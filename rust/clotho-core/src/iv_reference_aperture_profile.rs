@@ -344,3 +344,14 @@ mod tests {
         assert_eq!(at.reference_and_error_cf().unwrap()[0], [cf(&Rat::from_i64(3)), cf(&zero())]);
     }
 }
+
+#[cfg(test)]
+impl ReferenceReadProfile {
+    pub(super) fn max_width_on_recorded_hulls_for_tests(&self) -> Rat {
+        let body=self.body.as_ref().unwrap();
+        body.hulls.iter().flatten().map(|v|{
+            let out=self.section_exact(&v.report).records.unwrap();
+            out[1][0].sub(&out[0][0])
+        }).max().unwrap()
+    }
+}

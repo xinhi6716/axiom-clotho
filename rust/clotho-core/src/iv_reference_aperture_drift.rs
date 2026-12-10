@@ -342,3 +342,6 @@ mod tests {
 
 #[path = "iv_reference_aperture_profile.rs"]
 pub mod profile;
+
+#[path = "iv_reference_aperture_design.rs"]
+pub mod design;
