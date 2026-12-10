@@ -50,13 +50,7 @@ impl DelayedClock {
             return Ok(Some("unqualified_hard_band"));
         }
         let Some(actual) = actual else { return Ok(Some("missing_target_operator")); };
-        let [start, end] = registered.support_s()?;
-        actual.support_s()?;
-        let Some(r) = atoms(registered) else { return Err("registered target must be a finite positive atom operator".into()); };
-        let Some(a) = atoms(actual) else { return Err("held target must be a finite positive atom operator".into()); };
-        if r != a {
-            return Err("held target is not the registered normalized atom operator".into());
-        }
+        let [start, end] = match_registered_window(registered, actual)?;
         if issue_at_s >= start {
             return Ok(Some("target_window_not_strictly_future"));
         }
@@ -70,6 +64,21 @@ impl DelayedClock {
         }
         Ok(None)
     }
+}
+
+/// Validate both atom operators before testing their normalized identities.
+pub(crate) fn match_registered_window(
+    registered: &AcquisitionWindow,
+    actual: &AcquisitionWindow,
+) -> Result<[f64; 2], String> {
+    let bounds = registered.support_s()?;
+    actual.support_s()?;
+    let Some(r) = atoms(registered) else { return Err("registered target must be a finite positive atom operator".into()); };
+    let Some(a) = atoms(actual) else { return Err("held target must be a finite positive atom operator".into()); };
+    if r != a {
+        return Err("held target is not the registered normalized atom operator".into());
+    }
+    Ok(bounds)
 }
 
 /// Encodings are the issuer's signed canonical simple continued fractions.
@@ -141,16 +150,13 @@ pub fn score_released_band(
     if forecast.status != "issued" {
         return Err("no issued forecast to score");
     }
-    let [l, h] = forecast
+    let support = forecast
         .support_cf
         .as_ref()
         .ok_or("absent issued support")?;
-    let [lc, hc] = forecast
+    let flags = forecast
         .endpoints_included
         .ok_or("absent attainment flags")?;
-    if !valid(l) || !valid(h) || cmp(l, h) == Greater || (l == h && !(lc && hc)) {
-        return Err("invalid, empty, or reversed issued support");
-    }
     let obs = match observed {
         HardBand::Binary64(y) => {
             if y.iter().any(|v| !v.is_finite()) {
@@ -160,12 +166,28 @@ pub fn score_released_band(
         }
         HardBand::Exact(y) => y,
     };
-    let [a, b] = &obs;
+    let relation = classify_closed_hard_band(support, flags, &obs)?;
+    Ok(BandScore {
+        relation,
+        observed_band_cf: obs,
+    })
+}
+
+/// Compare a closed observed band against forecast support with real endpoint
+/// topology, including the case where the only contact is an excluded limit.
+pub(crate) fn classify_closed_hard_band(
+    [l, h]: &[Exact; 2],
+    [lc, hc]: [bool; 2],
+    [a, b]: &[Exact; 2],
+) -> Result<&'static str, &'static str> {
+    if !valid(l) || !valid(h) || cmp(l, h) == Greater || (l == h && !(lc && hc)) {
+        return Err("invalid, empty, or reversed issued support");
+    }
     if !valid(a) || !valid(b) || cmp(a, b) == Greater {
         return Err("invalid or reversed closed observation band");
     }
     let (bl, ah, al, bh) = (cmp(b, l), cmp(a, h), cmp(a, l), cmp(b, h));
-    let relation = if bl == Less || (bl == Equal && !lc) {
+    Ok(if bl == Less || (bl == Equal && !lc) {
         "below_support"
     } else if ah == Greater || (ah == Equal && !hc) {
         "above_support"
@@ -173,10 +195,6 @@ pub fn score_released_band(
         "inside_support"
     } else {
         "overlaps_support"
-    };
-    Ok(BandScore {
-        relation,
-        observed_band_cf: obs,
     })
 }
 

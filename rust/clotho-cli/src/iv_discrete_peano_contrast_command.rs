@@ -4,17 +4,18 @@
 use super::iv_curvature_aperture_command::WireWindow;
 use super::{
     create_file,
+    iv_discrete_peano_command::sha,
     iv_square_transfer_command::valid_id,
-    iv_three_point_curvature_command::{number, read_query_bytes, RawValue},
+    iv_three_point_curvature_command::{canonical_query_bytes, number, RawValue},
     required, Result,
 };
 use clotho_core::{
-    iv_curvature_aperture::ApertureClock,
-    iv_discrete_peano_contrast::{contrast_hold, issue_discrete_contrast},
+    iv_curvature_aperture::{AcquisitionWindow, ApertureClock},
+    iv_discrete_peano_contrast::{contrast_hold, issue_discrete_contrast, DiscreteContrast},
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +43,7 @@ fn complete<T>(xs: Option<[Option<T>; 2]>) -> Option<[T; 2]> {
     let [a, b] = xs?;
     Some([a?, b?])
 }
-fn issue(q: Query) -> Result<Value> {
+fn compute(q: Query) -> Result<(Value, DiscreteContrast)> {
     if q.schema != "clotho.iv-discrete-peano-contrast-query.v1"
         || !valid_id(&q.case_id)
         || !matches!(q.signal_unit.as_str(), "A" | "V")
@@ -87,7 +88,7 @@ fn issue(q: Query) -> Result<Value> {
     } else {
         issue_discrete_contrast(&clk, ws.as_ref(), None, None, None)?
     };
-    Ok(
+    Ok((
         json!({"schema":"clotho.iv-discrete-peano-contrast-issued.v1","case_id":q.case_id,"signal_unit":q.signal_unit,
         "issue_at_s":clk.issue_at_s,"status":forecast.status,
         "kernel_area_cf":forecast.kernel_area_cf,"support_cf":forecast.support_cf,"endpoints_included":forecast.endpoints_included,
@@ -95,14 +96,90 @@ fn issue(q: Query) -> Result<Value> {
         "independent_endpoints_included":forecast.independent_endpoints_included,
         "strict_width_gain":forecast.strict_width_gain,
         "scope":"Sharp conditional support for the later minus earlier future finite-atom acquisition means on one qualified C2 trace. Kernel areas are [signed, absolute]. Error bands are past report minus latent means. The independent comparator subtracts two individually sharp marginals with the same inputs but independent witness paths. Exact coordinates use [negative,[binary continued-fraction terms]]. Endpoint bits indicate actual C2 attainment, not statistical coverage. No future observations accepted."}),
-    )
+        forecast,
+    ))
 }
+
+#[cfg(test)]
+fn issue(q: Query) -> Result<Value> {
+    Ok(compute(q)?.0)
+}
+
+pub(super) const BOUND: &str = "clotho.iv-discrete-peano-contrast-issued.v2";
+pub(super) const LEGACY: &str = "clotho.iv-discrete-peano-contrast-issued.v1";
+
+#[derive(Deserialize)]
+struct Registration {
+    windows: [WireWindow; 4],
+    ordered_ties: bool,
+}
+pub(super) struct Replay {
+    pub document: Value,
+    pub forecast: DiscreteContrast,
+    pub targets: Option<([AcquisitionWindow; 2], bool)>,
+}
+
+/// Read original bytes even when a deferred numerical field is out of range.
+/// The canonical guard/parser will decode only qualified evidence. Query
+/// commitments are over original bytes, never their sanitizer projection.
+pub(super) fn raw(path: &Path) -> Result<Vec<u8>> {
+    const MAX: u64 = 1024 * 1024;
+    if !path.metadata()?.is_file() {
+        return Err("contrast packet must be a regular file".into());
+    }
+    let f = File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err("contrast packet must be a regular file".into());
+    }
+    let mut b = Vec::new();
+    f.take(MAX + 1).read_to_end(&mut b)?;
+    if b.len() as u64 > MAX {
+        return Err("contrast packet exceeds 1 MiB".into());
+    }
+    Ok(b)
+}
+
+pub(super) fn replay(bytes: &[u8], bind: bool) -> Result<Replay> {
+    let json = canonical_query_bytes(bytes)?;
+    let (mut document, forecast) = compute(serde_json::from_slice(&json)?)?;
+    let mut targets = None;
+    if bind {
+        document["schema"] = json!(BOUND);
+        document["query_sha256"] = if forecast.status == "issued" {
+            // Typed replay rejects duplicate nested window fields that
+            // values deferred by the issuer could otherwise collapse.
+            let registration: Registration = serde_json::from_slice(&json)?;
+            let [_, _, early, late] = registration.windows;
+            targets = Some((
+                [early.into_core(), late.into_core()],
+                registration.ordered_ties,
+            ));
+            json!(sha(bytes))
+        } else {
+            Value::Null
+        };
+    }
+    Ok(Replay {
+        document,
+        forecast,
+        targets,
+    })
+}
+
 pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
-    if opts.keys().any(|k| k != "--input" && k != "--out") {
+    if opts
+        .keys()
+        .any(|k| !matches!(k.as_str(), "--input" | "--out" | "--bind-query"))
+    {
         return Err("unexpected finite-aperture Peano option".into());
     }
-    let q = serde_json::from_slice(&read_query_bytes(Path::new(required(opts, "--input")?))?)?;
-    let bytes = serde_json::to_vec(&issue(q)?)?;
+    let bind = match opts.get("--bind-query").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err("--bind-query expects true or false".into()),
+    };
+    let q = raw(Path::new(required(opts, "--input")?))?;
+    let bytes = serde_json::to_vec(&replay(&q, bind)?.document)?;
     create_file(Path::new(required(opts, "--out")?), &bytes)
 }
 

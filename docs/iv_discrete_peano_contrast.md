@@ -33,3 +33,9 @@ and cap 1, this gives the closed interval [−4,4]. The joint contrast is
 exactly [−2,2]; both endpoints are attained by quadratics fitted to the
 same two past reports. This is set prediction, not a probabilistic
 guarantee or validation of a fixture, ADC behavior or physical sample.
+
+To score the one originally registered pair when **both** acquisitions
+arrive, issue before any target atom using `--bind-query true` and keep
+the original query and issue bytes. See the
+[delayed contrast scoring contract](iv_discrete_peano_contrast_score.md)
+for identity, pair timing, signed-error handling, and the open-limit rule.

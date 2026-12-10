@@ -55,6 +55,7 @@ mod iv_curvature_aperture_command;
 mod iv_discrete_peano_command;
 mod iv_discrete_peano_score_command;
 mod iv_discrete_peano_contrast_command;
+mod iv_discrete_peano_contrast_score_command;
 mod iv_mixed_peano_command;
 mod iv_mixed_peano_contrast_command;
 mod iv_discrete_peano_bank_command;
@@ -786,6 +787,7 @@ fn run() -> Result<()> {
         "issue-iv-curvature-aperture" => return iv_curvature_aperture_command::run(&opts),
         "issue-iv-discrete-peano" => return iv_discrete_peano_command::run(&opts),
         "score-iv-discrete-peano" => return iv_discrete_peano_score_command::run(&opts),
+        "score-iv-discrete-peano-contrast" => return iv_discrete_peano_contrast_score_command::run(&opts),
         "issue-iv-discrete-peano-contrast" => return iv_discrete_peano_contrast_command::run(&opts),
         "issue-iv-mixed-peano-contrast" => return iv_mixed_peano_contrast_command::run(&opts),
         "issue-iv-mixed-peano" => return iv_mixed_peano_command::run(&opts),
@@ -1086,6 +1088,7 @@ fn run() -> Result<()> {
         println!("issue-iv-two-point-report-plane --input QUERY.json --out NEW.json (explicit latent, shared or reset raw target)");
         println!("plan-iv-held-lot-power --input DESIGN.json --out NEW.json (exact complete-roster material-margin power)");
         println!("score-iv-held-lot-transfer --manifest FROZEN_ROSTER.json --input OWNER_LOSSES.json --out NEW.json");
+        println!("issue-iv-discrete-peano-contrast --bind-query true --input QUERY.json --out ISSUED.json\nscore-iv-discrete-peano-contrast --query QUERY.json --prediction ISSUED.json --input HELD.json --out NEW.json (signed hard difference of two registered, delivered acquisitions)");
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
