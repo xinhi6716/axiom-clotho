@@ -269,7 +269,14 @@ fn all_distances_safe_in_fitted_box(row: &[f64], scales: &[f64]) -> bool {
         // is the minimum subnormal. Adjacent subtraction is exact, and
         // correctly rounded division is monotone. Preserve the standard
         // distance scan if a distinct point might cancel down to zero.
-        scale <= 1.0 || (magnitude - magnitude.next_down()) / scale != 0.0
+        if scale <= 1.0 { return true; }
+        let spacing = if magnitude == 0.0 {
+            f64::from_bits(1)
+        } else {
+            // Positive finite binary64 encodings increase in numeric order.
+            magnitude - f64::from_bits(magnitude.to_bits() - 1)
+        };
+        spacing / scale != 0.0
     })
 }
 

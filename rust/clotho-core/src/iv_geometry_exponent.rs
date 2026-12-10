@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn extreme_and_adjacent_diameter_inputs_stay_distinct() {
         let tiny = f64::from_bits(1);
-        let close = f64::MAX.next_down();
+        let close = f64::from_bits(f64::MAX.to_bits() - 1);
         for (lo, hi) in [(tiny, f64::MAX), (close, f64::MAX)] {
             let p = fit_anchor_exponents(&[a(lo, &[lo]), a(hi, &[hi])], tiny).unwrap();
             assert_eq!(p, vec![Some(1.)]);

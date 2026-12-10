@@ -130,7 +130,8 @@ fn predict(m: Artifact, req: Query) -> Result<serde_json::Value> {
     let coords = m.design.validate()?;
     budget(req.rows.len(),m.design.grid.len())?;
     let [a,b] = m.design.alpha.map(u128::from);
-    let expected_rank = ((m.group_count as u128+1)*(b-a)).div_ceil(b);
+    let numerator = (m.group_count as u128 + 1) * (b - a);
+    let expected_rank = numerator / b + u128::from(numerator % b != 0);
     if !(1..=4096).contains(&m.group_count) || expected_rank != m.rank as u128 ||
         [m.paired,m.physical,m.matched,m.full].into_iter().any(|q| q.is_some() != (m.rank <= m.group_count)
              || q.is_some_and(|x| !x.is_finite() || x < 0.0)) ||

@@ -177,7 +177,7 @@ mod tests {
             (2.0, -0.0, -2.0),
             (2.0, 1e-7, 2.0),
             (2.0, 1.0, -1.0),
-            (1.0_f64.next_up(), 1.0, 2.0),
+            (f64::from_bits(1.0_f64.to_bits() + 1), 1.0, 2.0),
             (1.0 + MIN_GEOMETRY_LOG_DIAMETER_SPAN/2.0, 1.0, 2.0),
         ] {
             assert!(fit_two_anchor_residual(1.0, i0, d1, i1, 1e-7).unwrap().is_none());

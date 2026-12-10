@@ -143,9 +143,13 @@ pub fn binary_average_precision(
 
     let (mut seen, mut hits) = (0, 0);
     let mut weighted = CompensatedSum::default();
-    for block in ranked.chunk_by(|a, b| a >> 1 == b >> 1) {
-        let delta = block.iter().filter(|&&row| row & 1 == 1).count();
-        seen += block.len();
+    while seen < ranked.len() {
+        let key = ranked[seen] >> 1;
+        let mut delta = 0usize;
+        while seen < ranked.len() && ranked[seen] >> 1 == key {
+            delta += (ranked[seen] & 1) as usize;
+            seen += 1;
+        }
         hits += delta;
         if delta != 0 {
             weighted.add(delta as f64 * (hits as f64 / seen as f64));

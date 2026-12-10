@@ -11,6 +11,9 @@ pub fn read_coordinate_medians(rows: &[(String, Vec<f64>)]) -> Result<Vec<f64>, 
     let mut counts = BTreeMap::<&str,usize>::new();
     for (g,_) in rows { *counts.entry(g).or_default() += 1; }
     let half = counts.len() as f64 * 0.5;
+    // At least one group: half >= 0.5, so subtracting two positive
+    // binary64 encodings is exactly two representable steps downward.
+    let cutoff = f64::from_bits(half.to_bits() - 2);
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let mut pairs: Vec<_> = rows.iter().map(|(g,y)| (y[i],1.0/counts[g.as_str()] as f64)).collect();
@@ -24,7 +27,7 @@ pub fn read_coordinate_medians(rows: &[(String, Vec<f64>)]) -> Result<Vec<f64>, 
             let t = sum+a;
             error = (t-sum)-a;
             sum = t;
-            if sum >= half.next_down().next_down() { out.push(v); break; }
+            if sum >= cutoff { out.push(v); break; }
         }
     }
     if out.len()!=n { return Err("Median mass could not be accumulated".into()); }

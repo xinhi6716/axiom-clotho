@@ -478,9 +478,9 @@ fn median(values: &mut [f64]) -> f64 {
     let (lo, hi) = if values.len() < 64 {
         values.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
         (values[mid - usize::from(even)], values[mid])
-    } else if values[0] <= values[values.len() - 1] && values.is_sorted() {
+    } else if values[0] <= values[values.len() - 1] && values.windows(2).all(|p| p[0] <= p[1]) {
         (values[mid - usize::from(even)], values[mid])
-    } else if values[0] > values[values.len() - 1] && values.is_sorted_by(|a, b| a >= b) {
+    } else if values[0] > values[values.len() - 1] && values.windows(2).all(|p| p[0] >= p[1]) {
         let upper_index = values.len() - 1 - mid;
         (values[upper_index + usize::from(even)], values[upper_index])
     } else {

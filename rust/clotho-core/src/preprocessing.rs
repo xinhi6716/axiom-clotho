@@ -499,7 +499,7 @@ fn unordered_median(values: &mut [f64]) -> f64 {
     }
 }
 
-fn midpoint(lower: f64, upper: f64) -> f64 {
+pub(crate) fn midpoint(lower: f64, upper: f64) -> f64 {
     let sum = lower + upper;
     // Use the sum when finite to preserve subnormals. Only divide operands
     // first when their same-sign sum overflows; neither can underflow then.
@@ -507,6 +507,21 @@ fn midpoint(lower: f64, upper: f64) -> f64 {
         sum * 0.5
     } else {
         lower * 0.5 + upper * 0.5
+    }
+}
+
+#[test]
+fn midpoint_keeps_subnormal_ties_signed_zero_and_extreme_values() {
+    let (u, v, w) = (f64::from_bits(1), f64::from_bits(2), f64::from_bits(3));
+    for (a, b, expected) in [
+        (-0.0, -0.0, -0.0), (-0.0, 0.0, 0.0),
+        (u, 0.0, 0.0), (-u, -0.0, -0.0), (u, u, u),
+        (u, v, v), (v, w, v),
+        (f64::MAX, -f64::MAX, 0.0), (f64::MAX, f64::MAX, f64::MAX),
+        (f64::MAX, u, f64::MAX / 2.0), (-f64::MAX, -u, -f64::MAX / 2.0),
+    ] {
+        assert_eq!(midpoint(a, b).to_bits(), expected.to_bits());
+        assert_eq!(midpoint(b, a).to_bits(), expected.to_bits());
     }
 }
 

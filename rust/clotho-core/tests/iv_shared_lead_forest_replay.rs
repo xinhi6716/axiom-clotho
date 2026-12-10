@@ -135,8 +135,8 @@ fn all_six_adjacent_binary_boxes_repair_fixed_single_substitution_on_whole_circu
             let collapsed=forecast_fixed_trunk(mid.map(|v|[v;2]),pair.map(Some),trunk as f64).unwrap();
             same_trunk_midpoint_reject+=usize::from(collapsed.orientations.iter().all(Option::is_none));
             if let Some(s)=&collapsed.orientations[sub] {
-                if s.lower_s[0].is_none_or(|l|truth.cmp_float(l)!=Less)
-                    && s.upper_s[1].is_none_or(|h|truth.cmp_float(h)!=Greater) {
+                if s.lower_s[0].map_or(true, |l|truth.cmp_float(l)!=Less)
+                    && s.upper_s[1].map_or(true, |h|truth.cmp_float(h)!=Greater) {
                     same_trunk_midpoint_outer_covered+=1;
                 }
             }

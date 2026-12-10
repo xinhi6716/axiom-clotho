@@ -29,11 +29,13 @@ fn step(value: f64, up: bool) -> f64 {
 fn coordinate(value: f64, scale: f64) -> f64 {
     let ratio = value / scale;
     if ratio.is_finite() {
-        return ratio.asinh();
+        let z = ratio.asinh();
+        if z.is_finite() { return z; }
     }
-    // Compute the mantissa ratio and exponent difference separately. A
-    // numerator times an extremely small scale could itself underflow;
-    // a directly divided full-magnitude ratio is already infinite here.
+    // The ratio overflowed, or Rust 1.70's asinh overflowed internally
+    // while doubling a finite magnitude >= 2^1023. In both cases
+    // asinh(|ratio|) agrees with log(2*|ratio|) to working precision.
+    // Decompose the original nonzero operands without overflowing either.
     let (mantissa, exponent) = positive_parts(value.abs());
     let (scale_mantissa, scale_exponent) = positive_parts(scale);
     ((mantissa / scale_mantissa).ln()
@@ -249,6 +251,19 @@ mod tests {
         assert!((score_current(0., near_overflow, scale).unwrap() - expected).abs() < 3e-13);
         assert!(enclose_current(f64::MAX, scale, 1.).is_err());
         assert!(enclose_current(0., 1., f64::MAX).is_err());
+    }
+
+    #[test]
+    fn finite_asinh_ratio_at_the_doubling_limit_stays_ordered() {
+        let boundary = f64::from_bits(2046_u64 << 52); // 2^1023
+        let mut previous = 0.0;
+        for x in [step(boundary, false), boundary, step(boundary, true), f64::MAX] {
+            let z = signed_residual(0.0, x, 1.0).unwrap();
+            assert!(z >= previous && (z - (x.ln() + std::f64::consts::LN_2)).abs() < 3e-13);
+            assert_eq!(signed_residual(0.0, -x, 1.0).unwrap(), -z);
+            previous = z;
+        }
+        assert_eq!(score_current(2.0, 2.0, f64::MIN_POSITIVE), Ok(0.0));
     }
 
     #[test]

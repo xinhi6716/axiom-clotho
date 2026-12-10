@@ -124,7 +124,8 @@ fn apply(model:Tube,req:Apply)->Result<Report> {
     if model.local_spread.as_ref().is_some_and(|s|s.len()!=model.design.grid.len()||
         s.iter().flatten().any(|x|!x.is_finite()||*x<=0.0)) {return Err("Malformed local curve spreads".into());}
     let [num,den]=model.design.alpha.map(u128::from);
-    let rank=((model.total_groups as u128+1)*(den-num)).div_ceil(den);
+    let numerator = (model.total_groups as u128 + 1) * (den - num);
+    let rank = numerator / den + u128::from(numerator % den != 0);
     if !(1..=4096).contains(&model.total_groups)||model.complete_groups>model.total_groups||rank!=model.rank as u128||
         (model.rank<=model.complete_groups)!=model.radius.is_some()||
         model.radius.is_some_and(|x|!x.is_finite()||x<0.0) {return Err("Malformed calibrated tube radius".into());}

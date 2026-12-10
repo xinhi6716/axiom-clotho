@@ -303,7 +303,7 @@ fn facets(poly:&[XY])->Vec<Plane> {
     let mut p=Vec::new();
     if poly.len()<=2 {
         let (a,b)=(&poly[0],&poly[poly.len()-1]);
-        if a!=b {let line=edge(a,b);p.push(line.clone());p.push(line.each_ref().map(neg));}
+        if a!=b {let line=edge(a,b);let opposite=std::array::from_fn(|i|neg(&line[i]));p.push(line);p.push(opposite);}
         for k in 0..2 {
             let (l,h)=if a[k]<b[k] {(&a[k],&b[k])} else {(&b[k],&a[k])};
             let mut low=[neg(l),z(),z()];low[k+1]=one();p.push(low);

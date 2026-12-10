@@ -62,7 +62,7 @@ pub fn encode_pair(
     }
     let [a, b] = match mode {
         ReadCoordinates::Branches => [up_ua, down_ua],
-        ReadCoordinates::MidGap => [up_ua.midpoint(down_ua), down_ua - up_ua],
+        ReadCoordinates::MidGap => [crate::preprocessing::midpoint(up_ua, down_ua), down_ua - up_ua],
     };
     Ok([encode(a, scale_ua)?, encode(b, scale_ua)?])
 }

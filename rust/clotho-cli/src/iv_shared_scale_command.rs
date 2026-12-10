@@ -45,7 +45,7 @@ fn compare(q:Query)->Result<serde_json::Value>{
     for r in q.rows {
         if !ids.insert(r.device_id.clone()){return Err("Duplicate shared scale device".into());}
         let a=checked(&r)?;
-        let cells=a.cells.each_ref().map(|v|v.iter().map(Cell::from).collect::<Vec<_>>());
+        let cells:[_;2]=std::array::from_fn(|i|a.cells[i].iter().map(Cell::from).collect::<Vec<_>>());
         rows.push(serde_json::json!({"device_id":r.device_id,"joint":a.joint,"marginal":a.marginal,
             "independent":a.independent,"cells":cells,"pair_counts":a.sizes()}));
     }

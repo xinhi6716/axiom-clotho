@@ -539,7 +539,7 @@ fn long_current_plateaus_keep_each_point_in_semilog_regression() {
 fn subnormal_current_fraction_keeps_gate_interpolation_precision() {
     let far = 1e150_f64;
     let lo = 1e-150_f64;
-    let criterion = lo.next_up();
+    let criterion = f64::from_bits(lo.to_bits() + 1);
     let offset = criterion - lo;
     assert!((offset / far).is_subnormal());
     for sign in [1.0, -1.0] {

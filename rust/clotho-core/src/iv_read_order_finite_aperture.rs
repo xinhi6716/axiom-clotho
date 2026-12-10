@@ -35,7 +35,7 @@
 //!     matched_state_and_sense_plane: true, exposures_valid: true,
 //!     additive_drift_bound_valid: true,
 //! };
-//! let audit = atomic_drift(exposures.each_ref().map(|xs| &xs[..]),
+//! let audit = atomic_drift(std::array::from_fn(|i| &exposures[i][..]),
 //!     [1., -1., -1., 1.], Drift { initial_slope: None, curvature: [-1., 1.] },
 //!     qualified).unwrap();
 //! // At t=6, the third exposure has finished. The ideal contrast here is
@@ -458,7 +458,7 @@ mod tests {
                         let vals = [[(0,1),(3,m)],[(2,n),(1,2)],[(4,3),(0,m)],[(6,n),(2,1)]];
                         let atoms=vals.map(|pairs|pairs.map(|(x,w)|a(shift+k*f64::from(x),f64::from(w))));
                         let ws=[2.,-1.,2.,-3.];
-                        let s=fine(atomic_drift(atoms.each_ref().map(|x|&x[..]),ws,
+                        let s=fine(atomic_drift(std::array::from_fn(|i|&atoms[i][..]),ws,
                             Drift{initial_slope:Some([1.5;2]),curvature:[-3.;2]},ok()).unwrap());
                         let mut expected=z();
                         for (pairs,weight) in vals.iter().zip(ws) {
@@ -510,7 +510,7 @@ mod tests {
             let ws=if case%2==0 { [1.,-1.,-1.,1.] } else { [4.,-3.,1.,-2.] };
             let xs:[[Atom;3];4]=std::array::from_fn(|_| std::array::from_fn(|_|a(rnd(13) as f64-5.,1.+rnd(5) as f64)));
             let db=Drift{initial_slope:Some([-2.,3.]),curvature:[-1.,4.]};
-            let v=fine(atomic_drift(xs.each_ref().map(|ar|&ar[..]),ws,db,ok()).unwrap());
+            let v=fine(atomic_drift(std::array::from_fn(|i|&xs[i][..]),ws,db,ok()).unwrap());
             let average=|eval:&dyn Fn(&Rat)->Rat| {
                 xs.iter().zip(ws).fold(z(),|s,(atoms,w)| {
                     let num=atoms.iter().fold(z(),|n,a|n.add(&f(a.mass).mul(&eval(&f(a.time)))));
