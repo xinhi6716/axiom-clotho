@@ -289,6 +289,7 @@ pub mod iv_ragged_one_pole;
 pub mod iv_equal_step_two_pole;
 pub mod iv_reference_mode_observability;
 pub mod iv_reference_pair_plan;
+pub mod iv_banded_two_mode_reference;
 pub mod iv_fifth_c2;
 
 pub mod iv_square_affine_terminal_envelope;

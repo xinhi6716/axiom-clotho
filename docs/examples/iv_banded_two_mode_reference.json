@@ -1,0 +1,24 @@
+{
+  "schema": "clotho.iv-banded-two-mode-reference-query.v1",
+  "case_id": "synthetic-same-load",
+  "signal_unit": "A",
+  "read_ids": ["synthetic-reference-0", "synthetic-reference-2"],
+  "qualifications": {
+    "independently_calibrated_disjoint_rate_bands": true,
+    "common_same_loading_and_offset_corrected": true,
+    "known_achieved_points_same_plane": true,
+    "known_timing_and_provenance": true,
+    "joint_cartesian_rate_and_reference_bounds": true
+  },
+  "clock": {
+    "origin_s": [1, 1],
+    "spacing_s": [1, 1],
+    "calibration_frozen_s": [0, 1],
+    "as_of_s": [4, 1],
+    "reference_ticks": [0, 2],
+    "attained_reference_s": [[1, 1], [3, 1]],
+    "received_reference_s": [[1, 1], [3, 1]]
+  },
+  "rate_bands": [[[1, 4], [1, 2]], [[5, 8], [3, 4]]],
+  "reference_truth_bands": [[[1, 1], [1, 1]], [[1, 4], [1, 4]]]
+}
