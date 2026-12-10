@@ -176,6 +176,37 @@ impl ConditionedCausalContrast {
         let body = self.body.as_ref()?;
         Some(std::array::from_fn(|i| raw_witness(body, &body.ends[i].values)))
     }
+    /// Jointly score an additional, separately acquired hard band for the
+    /// same signed contrast. A hit returns a single *attained* contrast and
+    /// a complete raw-prefix / delayed-point path, not marginal overlap.
+    /// The closed feasible path set is convex. Between two attained extremes
+    /// every intermediate contrast has a path obtained by interpolating their
+    /// suffixes and the common boundary. Reconstruct the original raw prefix
+    /// for that interpolated boundary rather than borrowing a raw endpoint
+    /// witness. This never changes the cold issue or the point-conditioned set.
+    pub fn witness_for_contrast_cf(&self, band: [f64; 2])
+        -> Result<Option<(Exact, CausalPathWitness)>, String> {
+        if !band[0].is_finite() || !band[1].is_finite() || band[0] > band[1] {
+            return Err("an ordered finite delayed signed-contrast band is required".into());
+        }
+        let Some(body) = &self.body else { return Ok(None); };
+        let [lo, hi] = &body.ends;
+        let value = f(band[0]).max(lo.contrast.clone());
+        if value > f(band[1]).min(hi.contrast.clone()) { return Ok(None); }
+        let path = if value == lo.contrast {
+            raw_witness(body, &lo.values)
+        } else if value == hi.contrast {
+            raw_witness(body, &hi.values)
+        } else {
+            // The two distinct endpoints bracket the requested value strictly.
+            let fraction = value.sub(&lo.contrast).div(&hi.contrast.sub(&lo.contrast));
+            let values = lo.values.iter().zip(&hi.values).map(|(l, h)|
+                l.add(&fraction.mul(&h.sub(l)))).collect::<Vec<_>>();
+            raw_witness(body, &values)
+        };
+        Ok(Some((super::cf(&value), path)))
+    }
+
 }
 
 #[cfg(test)]
@@ -279,4 +310,53 @@ mod tests {
         assert_eq!(frozen.condition_on_bands(&[Some([-1.,1.]),Some([0.5,1.])]).unwrap()
             .contrast_band_cf(),None); // incompatible across distinct times at zero rate
     }
+    #[test]
+    fn same_delayed_contrast_cannot_be_scored_against_an_incompatible_point_history() {
+        let cold=origin(0.,1.).forecast_path(&[term(1.,1.),term(2.,-2.),term(3.,1.)]).unwrap();
+        let caps=[None,Some([2.,2.]),None];
+        let after=cold.condition_on_bands(&caps).unwrap();
+        assert!(cold.condition_on_bands(&[None;3]).unwrap().witness_for_contrast_cf([2.,2.]).unwrap().is_some());
+        assert!(after.witness_for_contrast_cf([2.,2.]).unwrap().is_none());
+        for x in [-2.,-1.375,0.] {
+            let (v,w)=after.witness_for_contrast_cf([x,x]).unwrap().unwrap();
+            assert_eq!(read_cf(&v),f(x));
+            assert_eq!(observed(&w,&[term(1.,1.),term(2.,-2.),term(3.,1.)],&caps,1.),f(x));
+        }
+        let (v,_)=after.witness_for_contrast_cf([-4.,-2.]).unwrap().unwrap();
+        assert_eq!(read_cf(&v),f(-2.));
+        assert!(after.witness_for_contrast_cf([1.,-1.]).is_err());
+        assert!(after.witness_for_contrast_cf([0.,f64::INFINITY]).is_err());
+    }
+
+    #[test]
+    fn nonbinary_interior_score_reconstructs_original_raw_at_interpolated_boundary() {
+        let p=origin(1.,0.);
+        let terms=[term(2.,4.),term(1.,-1.)];
+        let caps=[Some([-0.5,0.5]),None];
+        let end=p.forecast_path(&terms).unwrap().condition_on_bands(&caps).unwrap();
+        let (v,w)=end.witness_for_contrast_cf([1.,1.]).unwrap().unwrap();
+        let third=f(1.).div(&f(3.));
+        assert_eq!(read_cf(&v),f(1.));
+        assert_eq!(observed(&w,&terms,&caps,0.),f(1.));
+        assert!(w.path_cf().iter().all(|k|read_cf(&k[1])==third));
+        let raw=w.raw_cf().iter().map(read_cf).collect::<Vec<_>>();
+        assert_eq!(&raw[..2], &[third.clone(),third]);
+        assert_eq!(raw[6],raw[2]);
+        assert_eq!(raw[7],raw[2].add(&raw[3]).add(&raw[0]));
+        assert_eq!(raw[8],raw[2].add(&raw[3]).add(&raw[4]).add(&raw[5]));
+        assert_eq!(raw[9],raw[2].add(&raw[4]).add(&raw[1]));
+    }
+
+    #[test]
+    fn singleton_contrast_and_incompatible_prior_do_not_attempt_interpolation() {
+        let p=origin(1.,0.);
+        let cold=p.forecast_path(&[term(3.,1.),term(3.,-1.)]).unwrap();
+        let z=cold.condition_on_bands(&[None,None]).unwrap();
+        assert!(z.witness_for_contrast_cf([-0.,0.]).unwrap().is_some());
+        assert!(z.witness_for_contrast_cf([f64::from_bits(1),1.]).unwrap().is_none());
+        let invalid=cold.condition_on_bands(&[Some([-1.,-0.5]),Some([0.,1.])]).unwrap();
+        assert!(invalid.witness_for_contrast_cf([0.,0.]).unwrap().is_none());
+        assert!(invalid.witness_for_contrast_cf([f64::NAN,1.]).is_err());
+    }
+
 }
