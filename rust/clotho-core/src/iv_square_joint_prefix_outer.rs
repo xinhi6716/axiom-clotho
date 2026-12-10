@@ -379,3 +379,6 @@ mod tests {
         assert!(freeze_joint_prefix(&m,X,1,&[ints([1,1,1]);13]).is_err());
     }
 }
+
+#[path = "iv_square_c2_mesh_inner.rs"]
+pub mod c2_mesh;
