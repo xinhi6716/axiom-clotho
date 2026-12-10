@@ -330,3 +330,5 @@ pub mod iv_fusion_shared_nuisance;
 pub mod iv_continuous_boxcar;
 pub mod iv_fused_deadline;
 pub mod iv_shared_nuisance_section;
+
+pub mod iv_future_prefix_gate;
