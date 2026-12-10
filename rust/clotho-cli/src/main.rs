@@ -91,6 +91,7 @@ mod iv_shared_lead_tree_command;
 mod iv_shared_lead_tree_score;
 mod iv_ragged_one_pole_command;
 mod iv_equal_step_two_pole_command;
+mod iv_fifth_c2_command;
 mod iv_shared_lead_tree_box_command;
 mod iv_shared_lead_tree_box_score;
 mod iv_shared_lead_forest_command;
@@ -1107,6 +1108,9 @@ fn run() -> Result<()> {
     if cmd == "audit-iv-five-point-hankel" {
         return iv_five_point_hankel_command::run(&opts);
     }
+    if cmd == "predict-iv-fifth-c2" {
+        return iv_fifth_c2_command::run(&opts);
+    }
     if cmd == "audit-iv-equal-step-two-pole" {
         return iv_equal_step_two_pole_command::run(&opts);
     }
@@ -1131,6 +1135,7 @@ fn run() -> Result<()> {
         println!("issue-iv-mixed-peano-contrast --input QUERY.json --out NEW.json (mixed boxcar and atom future contrast)");
         println!("audit-iv-ragged-one-pole --input QUERY.json --out NEW.json (four achieved points, fixed rate, one shared curvature)");
         println!("audit-iv-equal-step-two-pole --input FIVE_POINTS.json --out NEW.json (two independently fixed fixture rates)");
+        println!("predict-iv-fifth-c2 --input PREFIX.json --out NEW.json (sharp conditional next point; registered half-pole)");
         println!("bound-iv-range-aperture-drift --input QUERY.json --out NEW.json");
         println!("audit-iv-five-point-hankel --input PACKET.json --out NEW.json (signed conditional rank-one diagnostic)");
         println!("condition-iv-range-aperture-drift --input INDEPENDENT_REFERENCE.json --out NEW.json");
