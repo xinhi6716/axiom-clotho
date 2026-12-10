@@ -15,6 +15,9 @@
 //! IDs, clocks, drop guarantees, trace semantics and atom supports are supplied
 //! evidence, not attested by this computation.
 
+#[path = "iv_reference_deadline_portfolio.rs"]
+pub mod portfolio;
+
 use super::{cf, rank_reference_apertures, ApertureTimeAtom, CandidateScore, Exact, Rat, ReferenceCandidate};
 
 #[derive(Clone, Copy, Debug)]
