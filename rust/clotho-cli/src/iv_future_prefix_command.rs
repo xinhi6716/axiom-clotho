@@ -16,7 +16,7 @@ const QUERY: &str = "clotho.iv-future-prefix-query.v1";
 const RECEIPT: &str = "clotho.iv-future-prefix-receipt.v1";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Query {
+pub(super) struct Query {
     schema: String,
     plan_at_s: f64,
     issue_at_s: f64,
@@ -66,7 +66,7 @@ struct ReceiptPacket {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
+pub(super) struct Receipt {
     id: String,
     event_at_s: f64,
     available_at_s: Option<f64>,
@@ -74,8 +74,30 @@ struct Receipt {
     report_v: f64,
 }
 
+impl Receipt {
+    pub(super) fn into_core(self) -> Result<FutureProbeReceipt> {
+        if !valid_id(&self.id) {
+            return Err("Expected valid probe receipt ID".into());
+        }
+        Ok(FutureProbeReceipt {
+            id: self.id,
+            event_at: self.event_at_s,
+            available_at: self.available_at_s,
+            same_clock: self.same_clock,
+            report: self.report_v,
+        })
+    }
+}
+
 impl Query {
-    fn plan(&self) -> Result<(Vec<u8>, FuturePrefixPlan)> {
+    pub(super) fn parts(
+        &self,
+    ) -> Result<(
+        FuturePrefixConfig,
+        Vec<PrefixPoint>,
+        FutureProbe,
+        Option<[f64; 2]>,
+    )> {
         if self.schema != QUERY || !valid_id(&self.probe.id) {
             return Err("Expected prospective prefix query and valid probe ID".into());
         }
@@ -115,7 +137,11 @@ impl Query {
             may_drop: self.probe.may_drop,
             same_clock: self.probe.same_clock,
         };
-        let p = match self.endpoint_band_v {
+        Ok((cfg, prefix, probe, self.endpoint_band_v))
+    }
+    fn plan(&self) -> Result<(Vec<u8>, FuturePrefixPlan)> {
+        let (cfg, prefix, probe, band) = self.parts()?;
+        let p = match band {
             Some(band) => plan_future_prefix_band(cfg, &prefix, probe, band),
             None => plan_future_prefix(cfg, &prefix, probe),
         }?;
@@ -143,13 +169,7 @@ fn issue(frozen: &[u8], payload: &[u8]) -> Result<Vec<u8>> {
     {
         return Err("Receipt packet must bind the frozen plan and carry valid identity".into());
     }
-    let receipt = p.receipt.map(|v| FutureProbeReceipt {
-        id: v.id,
-        event_at: v.event_at_s,
-        available_at: v.available_at_s,
-        same_clock: v.same_clock,
-        report: v.report_v,
-    });
+    let receipt = p.receipt.map(Receipt::into_core).transpose()?;
     let outcome = plan.issue(receipt)?;
     Ok(serde_json::to_vec(
         &json!({"schema":"clotho.iv-future-prefix-issued.v1","plan_sha256":sha,"status":outcome.status(),
