@@ -3,7 +3,9 @@
 //! read payloads are interpreted only after the complete clock/window gate.
 use super::iv_curvature_aperture_command::WireWindow;
 use super::{
-    create_file, iv_shared_lead_tree_score::read_frozen, iv_square_transfer_command::valid_id,
+    create_file,
+    iv_square_transfer_command::valid_id,
+    iv_three_point_curvature_command::{number, read_query_bytes, RawValue},
     required, Result,
 };
 use clotho_core::{
@@ -20,21 +22,21 @@ struct Query {
     schema: String,
     case_id: String,
     signal_unit: String,
-    issue_at_s: f64,
-    operators_available_at_s: Option<f64>,
-    bounds_available_at_s: Option<f64>,
-    received_at_s: [Option<f64>; 2],
+    issue_at_s: Box<RawValue>,
+    operators_available_at_s: Option<Box<RawValue>>,
+    bounds_available_at_s: Option<Box<RawValue>>,
+    received_at_s: [Option<Box<RawValue>>; 2],
     qualified_clock: bool,
     ordered_ties: bool,
     operators_qualified: bool,
     independent_bounds_qualified: bool,
-    windows: Option<Value>,
-    curvature_cap: Option<Value>,
-    readings: Option<Value>,
-    errors: Option<Value>,
+    windows: Option<Box<RawValue>>,
+    curvature_cap: Option<Box<RawValue>>,
+    readings: Option<Box<RawValue>>,
+    errors: Option<Box<RawValue>>,
 }
-fn parse<T: DeserializeOwned>(v: Option<Value>) -> Result<Option<T>> {
-    Ok(v.map(serde_json::from_value).transpose()?)
+fn parse<T: DeserializeOwned>(v: Option<Box<RawValue>>) -> Result<Option<T>> {
+    Ok(v.map(|raw| serde_json::from_value(*raw)).transpose()?)
 }
 fn complete<T>(xs: Option<[Option<T>; 2]>) -> Option<[T; 2]> {
     let [a, b] = xs?;
@@ -47,11 +49,19 @@ fn issue(q: Query) -> Result<Value> {
     {
         return Err("expected finite-aperture Peano query, case ID and signal unit A or V".into());
     }
+    let [early, recent] = q.received_at_s;
     let clk = ApertureClock {
-        issue_at_s: q.issue_at_s,
-        operators_available_at_s: q.operators_available_at_s,
-        bounds_available_at_s: q.bounds_available_at_s,
-        received_at_s: q.received_at_s,
+        issue_at_s: number(&q.issue_at_s)?,
+        operators_available_at_s: q
+            .operators_available_at_s
+            .as_deref()
+            .map(number)
+            .transpose()?,
+        bounds_available_at_s: q.bounds_available_at_s.as_deref().map(number).transpose()?,
+        received_at_s: [
+            early.as_deref().map(number).transpose()?,
+            recent.as_deref().map(number).transpose()?,
+        ],
         qualified_clock: q.qualified_clock,
         ordered_ties: q.ordered_ties,
         operators_qualified: q.operators_qualified,
@@ -79,7 +89,7 @@ fn issue(q: Query) -> Result<Value> {
     };
     Ok(
         json!({"schema":"clotho.iv-discrete-peano-contrast-issued.v1","case_id":q.case_id,"signal_unit":q.signal_unit,
-        "issue_at_s":q.issue_at_s,"status":forecast.status,
+        "issue_at_s":clk.issue_at_s,"status":forecast.status,
         "kernel_area_cf":forecast.kernel_area_cf,"support_cf":forecast.support_cf,"endpoints_included":forecast.endpoints_included,
         "independent_difference_cf":forecast.independent_difference_cf,
         "independent_endpoints_included":forecast.independent_endpoints_included,
@@ -91,7 +101,7 @@ pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
     if opts.keys().any(|k| k != "--input" && k != "--out") {
         return Err("unexpected finite-aperture Peano option".into());
     }
-    let q = serde_json::from_slice(&read_frozen(Path::new(required(opts, "--input")?))?)?;
+    let q = serde_json::from_slice(&read_query_bytes(Path::new(required(opts, "--input")?))?)?;
     let bytes = serde_json::to_vec(&issue(q)?)?;
     create_file(Path::new(required(opts, "--out")?), &bytes)
 }
@@ -100,7 +110,7 @@ pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
 mod tests {
     use super::*;
     fn go(x: Value) -> Result<Value> {
-        issue(serde_json::from_value(x)?)
+        issue(serde_json::from_slice(&serde_json::to_vec(&x)?)?)
     }
     #[test]
     fn all_readings_are_past_targets_registered_and_bad_clock_never_echoes_payload() {
@@ -120,5 +130,16 @@ mod tests {
         q["windows"] = json!("not available");
         q["readings"] = json!({"not available":123});
         assert_eq!(go(q).unwrap(), held);
+        let raw = r#"{"schema":"clotho.iv-discrete-peano-contrast-query.v1","case_id":"joint","signal_unit":"A",
+        "issue_at_s":0.5,"operators_available_at_s":-2,"bounds_available_at_s":-2,"received_at_s":[-0.75,0.75],
+        "qualified_clock":true,"ordered_ties":true,"operators_qualified":true,"independent_bounds_qualified":true,
+        "windows":1e999,"curvature_cap":1e999,"readings":[1e999,1e-999],"errors":1e999}"#;
+        let bytes =
+            super::super::iv_three_point_curvature_command::canonical_query_bytes(raw.as_bytes())
+                .unwrap();
+        assert_eq!(
+            issue(serde_json::from_slice(&bytes).unwrap()).unwrap(),
+            held
+        );
     }
 }
