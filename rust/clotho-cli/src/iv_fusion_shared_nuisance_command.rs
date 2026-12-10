@@ -5,27 +5,27 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, path::Path};
 
-const QUERY: &str = "clotho.iv-shared-nuisance-fusion-query.v1";
+pub(super) const QUERY: &str = "clotho.iv-shared-nuisance-fusion-query.v1";
 const DESIGNED: &str = "clotho.iv-shared-nuisance-fusion-designed.v1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Row {
-    id: String,
-    coefficients: Vec<f64>,
-    sensitivity: f64,
-    residual_v: [f64;2],
+pub(super) struct Row {
+    pub(super) id: String,
+    pub(super) coefficients: Vec<f64>,
+    pub(super) sensitivity: f64,
+    pub(super) residual_v: [f64;2],
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Query {
-    schema: String,
-    caps_v: Vec<f64>,
-    end_change_v: f64,
-    target: Vec<f64>,
-    nuisance_v: [f64;2],
-    rows: Vec<Row>,
-    assumptions_qualified: bool,
+pub(super) struct Query {
+    pub(super) schema: String,
+    pub(super) caps_v: Vec<f64>,
+    pub(super) end_change_v: f64,
+    pub(super) target: Vec<f64>,
+    pub(super) nuisance_v: [f64;2],
+    pub(super) rows: Vec<Row>,
+    pub(super) assumptions_qualified: bool,
 }
 
 fn design(q: Query) -> Result<Value> {
