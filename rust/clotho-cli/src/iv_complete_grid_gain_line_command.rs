@@ -4,6 +4,9 @@ pub(super) fn bridge_run(opts: &HashMap<String, String>, score: bool) -> Result<
     bridge::run(opts, score)
 }
 use super::*;
+pub(super) fn bridge_window_run(opts: &HashMap<String, String>) -> Result<()> {
+    bridge::window_run(opts)
+}
 use clotho_core::iv_complete_grid_gain_line::{lift, lift_plane};
 use sha2::{Digest, Sha256};
 #[derive(Deserialize)]

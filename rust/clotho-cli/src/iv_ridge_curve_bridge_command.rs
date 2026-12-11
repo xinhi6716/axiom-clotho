@@ -2,7 +2,7 @@
 //! Certificate fields are declarations about external calibration, not facts
 //! established by a digest or by fitting to training/held curves.
 use super::*;
-use crate::iv_shared_lead_tree_score::read_frozen;
+use crate::{iv_curve_plane_command::window_drop, iv_shared_lead_tree_score::read_frozen};
 use clotho_core::{
     iv_affine_gain_target::Fraction,
     iv_curve_plane::{Family, MAX_KNOTS as MAX_CURVE_KNOTS, MAX_VERTICES},
@@ -19,6 +19,7 @@ struct Plan {
     qualification_sha256: String,
     spec: Spec,
     owner: String,
+    window_drop_contract: Option<window_drop::Contract>,
     reference_feature: String,
     feature_units: Vec<String>,
     scales_a: Vec<Fraction>,
@@ -30,7 +31,16 @@ struct Plan {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HardResidualBox {
+    model_sha256: String,
+    scales_a: Vec<Fraction>,
+    radius: Fraction,
+    independently_qualified_hard_joint_box: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Qualification {
+    hard_residual_box: Option<HardResidualBox>,
     schema: String,
     qualification_id: String,
     protocol_id: String,
@@ -157,6 +167,19 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
     {
         return Err("invalid joint radius, per-knot scales or support size".into());
     }
+    // An ordered simultaneous residual set is a separate object from the
+    // upstream gain/zero polygon. Never promote coverage/marginals to a hard set.
+    let hard_box = match &c.hard_residual_box {
+        Some(b)
+            if b.model_sha256 != p.model_sha256
+                || b.scales_a != p.scales_a
+                || b.radius != p.radius =>
+        {
+            return Err("independent hard residual certificate disagrees with model or ordered scales/radius".into());
+        }
+        Some(b) => b.independently_qualified_hard_joint_box,
+        None => false,
+    };
     let registered = q.row.registered_tick;
     let gain = q.gain_band;
     let zero_band = q.zero_band;
@@ -189,6 +212,9 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
         "issued"
     };
     let mut out = common(status);
+    if p.window_drop_contract.is_some() {
+        out["hard_residual_box_qualified"] = json!(hard_box);
+    }
     if status != "issued" {
         if status == "hold_upstream_lift" {
             out["upstream_reason"] = replay["reason"].clone();
@@ -295,4 +321,56 @@ pub(super) fn run(o: &HashMap<String, String>, scoring: bool) -> Result<()> {
         issued
     };
     publish(dest, &serde_json::to_vec(&out)?)
+}
+
+/// Prospective action over the *same* CF-backed Family reconstructed by score.
+/// No second fit, interval transport, held observation, or float conversion.
+pub(super) fn window_run(o: &HashMap<String, String>) -> Result<()> {
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "--artifact"
+                | "--query"
+                | "--lift"
+                | "--qualification"
+                | "--plan"
+                | "--issue"
+                | "--input"
+                | "--out"
+        )
+    }) {
+        return Err("unknown Ridge window-drop option".into());
+    }
+    let dest = Path::new(required(o, "--out")?);
+    let (p, issued, f) = publication(o)?;
+    let before = frozen(o, "--issue")?;
+    if serde_json::to_vec(&issued)? != before {
+        return Err("issued bridge bytes differ from frozen replay".into());
+    }
+    let context = window_drop::Context {
+        plan_sha256: issued["plan_sha256"]
+            .as_str()
+            .ok_or("missing plan digest")?,
+        issue_sha256: &hash(&before),
+        owner: &p.owner,
+        fixture_id: &p.spec.fixture_id,
+        signal_unit: &p.spec.signal_unit,
+        grid: &p.spec.grid,
+        issue_tick: p.issue_tick,
+        design_frozen_tick: p.design_frozen_tick,
+        status: issued["status"].as_str().ok_or("missing issue status")?,
+        contract: p.window_drop_contract.as_ref(),
+        issuer_hard_box_qualified: issued["hard_residual_box_qualified"] == true,
+    };
+    let mut result = window_drop::evaluate(&context, f.as_ref(), &frozen(o, "--input")?)?;
+    result["schema"] = json!("clotho.iv-ridge-window-drop-prediction.v1");
+    for key in [
+        "model_sha256",
+        "query_sha256",
+        "lift_sha256",
+        "qualification_sha256",
+    ] {
+        result[key] = issued[key].clone();
+    }
+    publish(dest, &serde_json::to_vec(&result)?)
 }

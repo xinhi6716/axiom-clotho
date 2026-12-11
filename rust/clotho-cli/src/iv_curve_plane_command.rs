@@ -24,7 +24,7 @@ pub(super) mod window_ratio;
 pub(super) mod rails;
 
 #[path = "iv_window_drop_command.rs"]
-mod window_drop;
+pub(crate) mod window_drop;
 
 const PLAN: &str = "clotho.iv-curve-plane-plan.v1";
 const ISSUE: &str = "clotho.iv-curve-plane-issue.v1";

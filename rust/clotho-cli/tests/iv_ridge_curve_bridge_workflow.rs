@@ -6,6 +6,9 @@ use std::{
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
+#[path = "bridge_cases/window_drop.rs"]
+mod window_drop;
+
 struct Run(PathBuf);
 impl Run {
     fn new() -> Self {

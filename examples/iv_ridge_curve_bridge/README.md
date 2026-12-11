@@ -52,3 +52,35 @@ score-iv-ridge-curve-plane --artifact MODEL --query QUERY --lift LIFT --plan PLA
 
 Templates contain null digest placeholders by design. The replay script binds
 the actual bytes; editing placeholders by hand does not exercise the same check.
+
+### Decide a window drop before observing the curve
+
+`python3 examples/iv_ridge_curve_bridge/window_drop.py /path/to/clotho` runs
+the native fit, lift, issue and `predict-iv-ridge-window-drop` commands.
+It needs no held currents. The verified CF model, owner and query, certified
+gain/zero hull, radius, scales and signed knot order are the ones used by
+`score-iv-ridge-curve-plane`. No row or coefficient needs to be re-entered.
+
+```text
+predict-iv-ridge-window-drop --artifact MODEL --query LIFT_QUERY --lift LIFT \
+  --qualification CERT --plan PLAN --issue ISSUE --input ACTION --out NEW
+```
+
+Freeze the ordinary [window-drop contract](../../docs/iv_window_drop.md) as
+`PLAN.window_drop_contract`. In addition to qualifying the gain/zero transfer,
+`CERT.hard_residual_box` must bind the raw `model_sha256`, the same ordered
+`scales_a` and `radius` fractions as the plan, and
+`independently_qualified_hard_joint_box: true`. The enclosing certificate
+binds the grid, units, route, owner roster, support and validity clock. This
+additional declaration is about feasibility of the **whole product of residual
+intervals**, not marginal coverage. A missing/false declaration produces HOLD
+even when the plan/action say true. A different model, ordered scales or radius
+is an incompatible certificate (error). Neither independent calibration nor
+the authenticity of timing/attainability declarations is established by SHA-256.
+
+The synthetic fixture has a tiny positive difference `d` between adjacent
+centers and residuals in ±½ A. The maximum possible drop is exactly `1+d` A.
+Rounding this upper bound to binary64 gives 1 A and falsely rules out a drop
+strictly greater than 1 A. The exact command returns `abstain`; some feasible
+curves cross and others do not. This illustrates a representation error, not a
+claim about resolvable physical current or switching in a real device.
