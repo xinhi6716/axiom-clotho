@@ -407,6 +407,7 @@ pub mod iv_reference_gain_contrast;
 pub mod iv_paired_forecast_loss;
 pub mod iv_shared_offset_loss;
 pub mod iv_shared_plane_loss;
+pub mod iv_shared_plane_square;
 pub mod iv_affine_gain_target;
 pub mod iv_calibrated_summary_region;
 pub mod iv_shared_affine_curve;

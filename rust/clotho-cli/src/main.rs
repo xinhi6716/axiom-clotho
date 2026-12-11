@@ -762,6 +762,9 @@ fn run() -> Result<()> {
     if cmd == "freeze-iv-summary-region" || cmd == "score-iv-summary-region" {
         return iv_affine_curve_score_command::run_mode(&opts, cmd == "score-iv-summary-region", true);
     }
+    if cmd == "score-iv-shared-plane-square-loss" {
+        return iv_shared_offset_loss_command::run_square(&opts);
+    }
     if cmd == "score-iv-shared-plane-interval-loss" {
         return iv_shared_offset_loss_command::run_plane(&opts);
     }
@@ -1337,6 +1340,7 @@ fn run() -> Result<()> {
         println!("freeze-iv-summary-region --input PLAN.json --out FROZEN.json");
         println!("score-iv-summary-region --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("score-iv-shared-offset-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
+        println!("score-iv-shared-plane-square-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("score-iv-shared-plane-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("freeze-iv-paired-forecast-loss --input PLAN.json --out FROZEN.json");
         println!("score-iv-paired-forecast-loss --prediction FROZEN.json --seal SEAL.json [--input HELD.json --receipt RECEIPT.json] --out NEW.json");
