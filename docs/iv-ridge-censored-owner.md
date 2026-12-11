@@ -1,0 +1,7 @@
+# Issuing a full signed Ridge curve with censored calibration
+
+`predict-iv-ridge-censored-owner-band --artifact MODEL --plan PLAN --calibration CAL --cal-seal PLANSEAL --cal-issued CALOUT --cal-query CQ --input Q --out NEW`
+
+`MODEL` is the fitted row-free complete-grid Ridge artifact. The plan, capped calibration supports, independently recorded plan seal and exact output of `calibrate-iv-censored-owner-band` form one calibration contract. `CQ` and `Q` use the existing paired Ridge feature formats: `clotho.iv-paired-ridge-cal-query.v1` and `clotho.iv-paired-ridge-query.v1`. Every planned calibration owner's every mode, including a mode with no exact label, must have a label-free native query that reproduces its frozen center bit for bit, at the registered issue and sweep times. The two rosters (calibration and new forecast owners) must partition the owners protected from model fitting. A held query must contain no outcomes.
+
+The issued curve uses the finite upper order statistic for its simultaneous band. This conservatively encloses the inaccessible full-label oracle *under the same sequence of modes, frozen scales, qualified hard bounds, and exchangeability across whole owners*. The lower rank bound is reported only as a calibration diagnostic; using it to draw a narrower prediction band is not valid. An unbounded upper rank, physically undefined calibration target, incomplete future design, late feature or mismatched scope does not yield a band. This makes no claim about a different acquisition policy or an unseen material lot.

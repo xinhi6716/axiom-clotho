@@ -105,6 +105,84 @@ fn replay_modes(
     }
     Ok(())
 }
+#[path = "iv_ridge_censored_owner_command.rs"]
+pub(super) mod censored;
+fn checked_rosters<'a>(
+    mb: &[u8],
+    model: &Value,
+    spec: &Value,
+    training_owners: &[String],
+    calibration_owners: &'a [String],
+    q: &'a Future,
+) -> Result<(BTreeSet<&'a str>, BTreeSet<&'a str>)> {
+    let cids = calibration_owners
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let fids = q.owners.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let tr = training_owners
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let held: Vec<String> = serde_json::from_value(model["held_owners"].clone())?;
+    let prot = held.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    if fids.is_empty()
+        || fids.len() != q.owners.len()
+        || q.owners.iter().any(|x| !canonical_shape_id(x))
+        || !fids.is_disjoint(&cids)
+        || !fids.is_disjoint(&tr)
+        || !tr.is_disjoint(&prot)
+        || held.len() != prot.len()
+        || cids.union(&fids).copied().collect::<BTreeSet<_>>() != prot
+    {
+        return Err("calibration and prospective physical owner rosters must partition the protected fit roster".into());
+    }
+    // Validate even if every supplied mode is empty. Never use the dummy prediction.
+    let ft = spec["features"]
+        .as_array()
+        .ok_or("missing model feature order")?
+        .len();
+    let empty = serde_json::to_vec(
+        &json!({"schema":"clotho.iv-complete-grid-ridge-query.v1","spec":spec,
+      "rows":[{"owner":q.owners[0],"registered_tick":0,"features_ready_tick":0,"issue_tick":1,"sweep_start_tick":2,"features":vec![Value::Null;ft]}]}),
+    )?;
+    replay_for_mode(&mb, &empty)?;
+    Ok((cids, fids))
+}
+fn owner_status(
+    q: &Future,
+    plan_registered_tick: i64,
+    cal_ready_tick: i64,
+    cal_ok: bool,
+    cols: &[Option<&Cell>],
+) -> &'static str {
+    if !cal_ok || !q.same_paired_design_qualified {
+        "hold_calibration_or_paired_policy"
+    } else if q.registered_tick < plan_registered_tick
+        || q.registered_tick >= q.issue_tick
+        || cal_ready_tick >= q.issue_tick
+        || !matches!(q.mode_schedule_ready_tick,Some(t) if q.registered_tick<=t && t<q.issue_tick)
+    {
+        "hold_design_or_issue_chronology"
+    } else if cols.iter().any(|v| v.is_none()) {
+        "hold_missing_registered_mode_query"
+    } else if cols.iter().flatten().any(|x| {
+        x.registered < q.registered_tick
+            || x.registered >= q.issue_tick
+            || x.issue != q.issue_tick
+            || x.sweep <= q.issue_tick
+            || x.center.is_none()
+    }) {
+        "hold_nonprospective_or_incomplete_inputs"
+    } else if cols
+        .windows(2)
+        .any(|w| matches!((w[0],w[1]),(Some(a),Some(b)) if a.sweep>=b.sweep))
+    {
+        "hold_serial_mode_schedule"
+    } else {
+        "eligible"
+    }
+}
 pub(super) fn release(o: &HashMap<String, String>) -> Result<Value> {
     let mb = file(o, "--artifact")?;
     let pb = file(o, "--plan")?;
@@ -134,40 +212,14 @@ pub(super) fn release(o: &HashMap<String, String>) -> Result<Value> {
     {
         return Err("calibration/model scope, result, or frozen policy differs".into());
     }
-    let cids = p
-        .calibration_owners
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let fids = q.owners.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    let tr = p
-        .training_owners
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let held: Vec<String> = serde_json::from_value(model["held_owners"].clone())?;
-    let prot = held.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    if fids.is_empty()
-        || fids.len() != q.owners.len()
-        || q.owners.iter().any(|x| !canonical_shape_id(x))
-        || !fids.is_disjoint(&cids)
-        || !fids.is_disjoint(&tr)
-        || !tr.is_disjoint(&prot)
-        || held.len() != prot.len()
-        || cids.union(&fids).copied().collect::<BTreeSet<_>>() != prot
-    {
-        return Err("calibration and prospective physical owner rosters must partition the protected fit roster".into());
-    }
-    // Validate even if every supplied mode is empty. Never use the dummy prediction.
-    let ft = spec["features"]
-        .as_array()
-        .ok_or("missing model feature order")?
-        .len();
-    let empty = serde_json::to_vec(
-        &json!({"schema":"clotho.iv-complete-grid-ridge-query.v1","spec":spec,
-      "rows":[{"owner":q.owners[0],"registered_tick":0,"features_ready_tick":0,"issue_tick":1,"sweep_start_tick":2,"features":vec![Value::Null;ft]}]}),
+    let (cids, fids) = checked_rosters(
+        &mb,
+        &model,
+        spec,
+        &p.training_owners,
+        &p.calibration_owners,
+        &q,
     )?;
-    replay_for_mode(&mb, &empty)?;
     let mut calibrated = Grid::new();
     replay_modes(&mb, spec, &cal.queries, &p.modes, &cids, &mut calibrated)?;
     if r["status"] == "calibrated" {
@@ -204,32 +256,13 @@ pub(super) fn release(o: &HashMap<String, String>) -> Result<Value> {
             .iter()
             .map(|mode| future.get(&(owner.to_owned(), mode.clone())))
             .collect::<Vec<_>>();
-        let status = if r["status"] != "calibrated" || !q.same_paired_design_qualified {
-            "hold_calibration_or_paired_policy"
-        } else if q.registered_tick < p.registered_tick
-            || q.registered_tick >= q.issue_tick
-            || c.ready_tick >= q.issue_tick
-            || !matches!(q.mode_schedule_ready_tick,Some(t) if q.registered_tick<=t && t<q.issue_tick)
-        {
-            "hold_design_or_issue_chronology"
-        } else if cols.iter().any(|v| v.is_none()) {
-            "hold_missing_registered_mode_query"
-        } else if cols.iter().flatten().any(|x| {
-            x.registered < q.registered_tick
-                || x.registered >= q.issue_tick
-                || x.issue != q.issue_tick
-                || x.sweep <= q.issue_tick
-                || x.center.is_none()
-        }) {
-            "hold_nonprospective_or_incomplete_inputs"
-        } else if cols
-            .windows(2)
-            .any(|w| matches!((w[0],w[1]),(Some(a),Some(b)) if a.sweep>=b.sweep))
-        {
-            "hold_serial_mode_schedule"
-        } else {
-            "eligible"
-        };
+        let status = owner_status(
+            &q,
+            p.registered_tick,
+            c.ready_tick,
+            r["status"] == "calibrated",
+            &cols,
+        );
         let mut cells = Vec::new();
         let mut all = [status == "eligible"; 3];
         for (mode, opt) in p.modes.iter().zip(cols) {
