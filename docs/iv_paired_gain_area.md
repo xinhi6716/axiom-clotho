@@ -1,0 +1,25 @@
+# Frozen paired-history signed I–V contrast
+
+**Question.** On a repeat of an independently measured terminal-voltage grid, must history H2 enclose more *signed polygonal I–V area* than H1? Input two prospective, digest-bound complete-curve issues for the same device, fixture, protocol and unit. Output a sharp interval for H2 minus H1, a separate-calibration control, and two attaining witnesses. No current, target label or held grid is an input. This is a conditional prediction, not evidence that a future sweep achieved the specified voltages. If the actual held terminal path changes, this prediction does not transfer.
+
+From the repository root, with the native CLI on PATH:
+
+```sh
+D=examples/iv_paired_gain_area
+clotho issue-iv-curve-plane --input "$D/h1.json" --out /tmp/h1-issue.json
+clotho issue-iv-curve-plane --input "$D/h2.json" --out /tmp/h2-issue.json
+clotho predict-iv-paired-gain-area \
+  --h1-plan "$D/h1.json" --h1-issue /tmp/h1-issue.json \
+  --h2-plan "$D/h2.json" --h2-issue /tmp/h2-issue.json \
+  --input "$D/reference.json" --out /tmp/area-pair.json
+```
+
+Each source independently follows the [curve-plane issue workflow](iv_curve_plane.md). Both plans contain the **same** pre-frozen policy under `paired_area_contract.policy`, with complementary `arm_index` values 0, 1. In order the policy names two distinct histories and SHA-256 digests of both full plan payloads *excluding only* `paired_area_contract`. A payload digest is SHA-256 of UTF-8 compact `serde_json::Value` serialization with recursively key-sorted objects, array order preserved. The policy also binds the exact raw reference bytes. Raw plan digests and single-arm issue bytes are separately replay-verified. A replacement arm cannot be selected after either issue without reauthoring the frozen inputs. Files and caller clocks are not authenticated or hardware attestations.
+
+A distinct register links the independently measured, previously qualified common terminal grid, epoch and clock. Its measurement must predate or equal policy registration, which must be no later than either arm's design freeze. Both arm issues must exist as of pair decision, **before** either sweep begins; the two owner sweeps must not overlap. The reference and both transfer calibrations must span the end of both sweeps. One common positive gain and zero (the *same*, not independently drawn, coordinates of the same convex hull), the joint residual box across both histories and repeatability of this terminal grid must be independently justified. These fields are caller qualifications, not inferred from nominal instrument commands, endpoint agreement or numerical fit. Unequal supports are not silently intersected. Missing pair contract, false qualifications, expired epochs or invalid clocks emit HOLD rather than numeric estimates. Mismatched identities/digests/grids, malformed schemas and unjoined branches are rejected.
+
+**Exact calculation.** Give knot i the sum of the signed half-lengths in volts of its two incident chronological edges within its measured branch (only one for an endpoint). Turning branches must explicitly meet at the same measured bias; the final bias must return to the first. Distinct currents on two sides of a vertical join contribute zero along that join. Each branch has at least two strictly monotone knots; acquisition can start away from an extremum or have same-direction segments separated by labels. No reordering, gap filling, or grid interpolation. This is the polygonal trapezoidal observable of the registered knots, not an assertion about the entire continuum between them.
+
+For each arm, `I_ai = b_ai + u_ai*g + v_ai*z + e_ai` with `|e_ai| <= r_a*s_ai`. For signed weights `w_i`, the estimand is `sum_i w_i*(I_2i - I_1i)`. Sum the two center-plane differences **before** taking the min/max over common hull vertices. Add/subtract `sum_i |w_i|*(r1*s1i + r2*s2i)`. The relaxed control first bounds each arm's integrated center with an independent vertex, then subtracts. All computations are arbitrary-precision rational; together with each bound the CLI emits a single gain/zero pair and **both** complete current vectors. The common hull and residual boxes are closed and convex; every intermediate scalar value is also attainable. A zero inside or touching the interval is not a strict sign. Arrays `[negative, binary_continued_fraction_quotients_as_strings]` encode exact rational outputs.
+
+**Public synthetic example.** The common gain contributes `4*g` to each arm's area and cancels; preparation H2 adds `2 µA·V`. With residual radius 1/16 µA per arm and knot, the common interval is **[1.5, 2.5] µA·V** versus **[−6.5, 10.5] µA·V** with an independent gain/zero per arm. The outward grid is uneven: weights `[3/8,1,5/8,-1/2,-1,-1/2]` V. This proves the fixture's positive sign, not a device-history effect, physical hysteresis classification, read energy, stochastic coverage or held-silicon accuracy. Unlike a realized-prefix replay, both histories here are completely unobserved at decision time.

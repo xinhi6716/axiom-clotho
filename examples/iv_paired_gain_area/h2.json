@@ -1,0 +1,219 @@
+{
+  "schema": "clotho.iv-curve-plane-plan.v1",
+  "protocol_id": "synthetic-pair-wave",
+  "fixture_id": "synthetic-pair-path",
+  "owner": "synthetic-paired-owner",
+  "signal_unit": "uA",
+  "joint_path_qualified": true,
+  "independent_support_qualified": true,
+  "design_frozen_tick": 3,
+  "inputs_ready_tick": 5,
+  "issue_tick": 7,
+  "sweep_start_tick": 15,
+  "sweep_end_tick": 19,
+  "valid_through_tick": 23,
+  "grid": [
+    {
+      "branch": "out",
+      "bias_uv": -1000000
+    },
+    {
+      "branch": "out",
+      "bias_uv": -250000
+    },
+    {
+      "branch": "out",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "back",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "back",
+      "bias_uv": 0
+    },
+    {
+      "branch": "back",
+      "bias_uv": -1000000
+    }
+  ],
+  "support": [
+    [
+      [
+        1,
+        1
+      ],
+      [
+        -1,
+        1
+      ]
+    ],
+    [
+      [
+        3,
+        1
+      ],
+      [
+        -1,
+        1
+      ]
+    ],
+    [
+      [
+        3,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  ],
+  "radius": [
+    1,
+    16
+  ],
+  "rows": [
+    {
+      "base": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        0,
+        1
+      ],
+      "gain_loading": [
+        -1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        0,
+        1
+      ],
+      "gain_loading": [
+        -1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        0,
+        1
+      ],
+      "gain_loading": [
+        -1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    }
+  ],
+  "paired_area_contract": {
+    "arm_index": 1,
+    "policy": {
+      "pair_id": "synthetic-pair-event",
+      "clock_id": "synthetic-clock",
+      "transfer_epoch_id": "synthetic-epoch",
+      "history_ids": [
+        "low-prep",
+        "high-prep"
+      ],
+      "arm_payload_sha256": [
+        "91c2253b68446794cb1387255c9661d95f014c079bffb02e3c6fd8f1d7272484",
+        "a0e4246c3b99a74f0725b5d780cb56fc545b720efbd14e4276c91682cd4794f2"
+      ],
+      "reference_sha256": "9adc2b87084a9fe5569148c469bef966f5e9b080898a68eaed483b792e78e9f6",
+      "registered_tick": 2,
+      "pair_issue_tick": 8,
+      "common_gain_zero_qualified": true,
+      "joint_residual_box_qualified": true,
+      "repeat_voltage_grid_qualified": true
+    }
+  }
+}

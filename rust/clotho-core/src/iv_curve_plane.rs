@@ -10,6 +10,9 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+#[path = "iv_paired_gain_area.rs"]
+pub mod paired_gain_area;
+
 #[path = "iv_curve_window_drop.rs"]
 pub mod window_drop;
 

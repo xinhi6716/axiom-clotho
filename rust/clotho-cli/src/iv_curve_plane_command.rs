@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
+#[path = "iv_paired_gain_area_command.rs"]
+pub(super) mod paired_area;
+
 #[path = "iv_window_drop_command.rs"]
 mod window_drop;
 
@@ -52,6 +55,7 @@ struct Plan {
     support: Vec<[Fraction; 2]>,
     radius: Fraction,
     window_drop_contract: Option<window_drop::Contract>,
+    paired_area_contract: Option<paired_area::Contract>,
     rows: Vec<InputRow>,
 }
 #[derive(Deserialize)]
