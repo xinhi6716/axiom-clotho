@@ -1,0 +1,18 @@
+{
+  "schema": "clotho.iv-clock-threshold.v1",
+  "path_id": "synthetic-path",
+  "clock_id": "synthetic-clock",
+  "past_reference_id": "relative-reference",
+  "signal_unit": "A",
+  "declared_tick": 1,
+  "issue_tick": 2,
+  "probe_tick": 3,
+  "target_tick": 4,
+  "joint_attained_cells_and_meter_ambiguity_qualified": true,
+  "ambiguity": [1, 4],
+  "cuts": [[0, 1], [1, 2], [2, 1]],
+  "cells": [
+    {"id": "first", "vertices": [{"lag": [-1, 1], "response": [23, 1]}]},
+    {"id": "second", "vertices": [{"lag": [1, 1], "response": [24, 1]}]}
+  ]
+}
