@@ -315,6 +315,7 @@ pub mod iv_center_standard;
 pub mod iv_signed_bow_inverse;
 pub mod iv_mirror_standards;
 pub mod iv_cubic_mirror_design;
+pub mod iv_fourth_odd_standard;
 pub mod iv_cubic_reference_band;
 pub mod iv_sparse_decaying_pole;
 pub mod iv_banded_two_mode_reference;

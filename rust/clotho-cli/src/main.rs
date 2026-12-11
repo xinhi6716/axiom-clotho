@@ -134,6 +134,7 @@ mod iv_center_standard_command;
 mod iv_signed_bow_inverse_command;
 mod iv_mirror_standards_command;
 mod iv_cubic_mirror_design_command;
+mod iv_fourth_odd_standard_command;
 mod iv_cubic_reference_band_command;
 mod iv_fifth_c2_errors_command;
 mod iv_sparse_decaying_pole_command;
@@ -971,6 +972,7 @@ fn run() -> Result<()> {
         "issue-iv-signed-bow-inverse" => return iv_signed_bow_inverse_command::run(&opts),
         "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
         "predict-iv-cubic-reference-band" => return iv_cubic_reference_band_command::run(&opts),
+        "plan-iv-fourth-odd-standard" => return iv_fourth_odd_standard_command::run(&opts),
         "plan-iv-cubic-mirror-design" => return iv_cubic_mirror_design_command::run(&opts),
         "issue-iv-mirror-standards" | "score-iv-mirror-standards" => return iv_mirror_standards_command::run(&cmd, &opts),
         "forecast-iv-drift-center" => return iv_drift_center_command::run(&opts),
@@ -1462,6 +1464,7 @@ fn run() -> Result<()> {
         println!("issue-iv-signed-bow-inverse --input QUERY.json --out NEW.json");
         println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
         println!("predict-iv-cubic-reference-band --input QUERY.json --out NEW.json");
+        println!("plan-iv-fourth-odd-standard --input DESIGN.json --out NEW.json (equal-budget prospective odd cubic detection)");
         println!("plan-iv-cubic-mirror-design --input QUERY.json --out NEW.json");
         println!("issue-iv-mirror-standards --input QUERY.json --out ISSUE.json; score-iv-mirror-standards --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
         println!("forecast-iv-drift-center --input QUERY.json --out NEW.json");
