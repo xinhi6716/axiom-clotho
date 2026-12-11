@@ -1,0 +1,212 @@
+{
+  "schema": "clotho.iv-branch-basis-ridge-fit.v1",
+  "basis": {
+    "blocks": [
+      {
+        "end": 3,
+        "degree": 1,
+        "shrink_ppm": 1000000
+      },
+      {
+        "end": 6,
+        "degree": 1,
+        "shrink_ppm": 1000000
+      }
+    ]
+  },
+  "training": {
+    "schema": "clotho.iv-complete-grid-ridge-fit.v1",
+    "spec": {
+      "protocol_id": "synth-signed-v1",
+      "fixture_id": "synthetic",
+      "features": [
+        "process_index"
+      ],
+      "signal_unit": "A",
+      "grid": [
+        {
+          "branch": "positive-up",
+          "bias_uv": 100000
+        },
+        {
+          "branch": "positive-up",
+          "bias_uv": 200000
+        },
+        {
+          "branch": "positive-up",
+          "bias_uv": 400000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -100000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -200000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -400000
+        }
+      ]
+    },
+    "alpha": 3,
+    "held_owners": [
+      "held-new",
+      "held-not-submitted",
+      "held-missing"
+    ],
+    "rows": [
+      {
+        "visible": {
+          "owner": "synth-train-red",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            -1
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {
+                "branch": "positive-up",
+                "bias_uv": 100000,
+                "current_a": 9.8e-05
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 200000,
+                "current_a": 9.3e-05
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 400000,
+                "current_a": 9.7e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -100000,
+                "current_a": -6e-06
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -200000,
+                "current_a": -1.6e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -400000,
+                "current_a": -3.6e-05
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "visible": {
+          "owner": "synth-train-blue",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            0
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {
+                "branch": "positive-up",
+                "bias_uv": 100000,
+                "current_a": 0.0001
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 200000,
+                "current_a": 9.5e-05
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 400000,
+                "current_a": 9.9e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -100000,
+                "current_a": -8e-06
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -200000,
+                "current_a": -1.8e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -400000,
+                "current_a": -3.8e-05
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "visible": {
+          "owner": "synth-train-green",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            1
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {
+                "branch": "positive-up",
+                "bias_uv": 100000,
+                "current_a": 0.000102
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 200000,
+                "current_a": 9.7e-05
+              },
+              {
+                "branch": "positive-up",
+                "bias_uv": 400000,
+                "current_a": 0.000101
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -100000,
+                "current_a": -1e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -200000,
+                "current_a": -2e-05
+              },
+              {
+                "branch": "negative-down",
+                "bias_uv": -400000,
+                "current_a": -4e-05
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

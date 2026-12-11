@@ -1,0 +1,76 @@
+{
+  "schema": "clotho.iv-branch-basis-ridge-query.v1",
+  "basis": {
+    "blocks": [
+      {
+        "end": 3,
+        "degree": 1,
+        "shrink_ppm": 1000000
+      },
+      {
+        "end": 6,
+        "degree": 1,
+        "shrink_ppm": 1000000
+      }
+    ]
+  },
+  "query": {
+    "schema": "clotho.iv-complete-grid-ridge-query.v1",
+    "spec": {
+      "protocol_id": "synth-signed-v1",
+      "fixture_id": "synthetic",
+      "features": [
+        "process_index"
+      ],
+      "signal_unit": "A",
+      "grid": [
+        {
+          "branch": "positive-up",
+          "bias_uv": 100000
+        },
+        {
+          "branch": "positive-up",
+          "bias_uv": 200000
+        },
+        {
+          "branch": "positive-up",
+          "bias_uv": 400000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -100000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -200000
+        },
+        {
+          "branch": "negative-down",
+          "bias_uv": -400000
+        }
+      ]
+    },
+    "rows": [
+      {
+        "owner": "held-new",
+        "registered_tick": 1,
+        "features_ready_tick": 2,
+        "issue_tick": 3,
+        "sweep_start_tick": 4,
+        "features": [
+          2
+        ]
+      },
+      {
+        "owner": "held-missing",
+        "registered_tick": 1,
+        "features_ready_tick": 2,
+        "issue_tick": 3,
+        "sweep_start_tick": 4,
+        "features": [
+          null
+        ]
+      }
+    ]
+  }
+}

@@ -17,6 +17,9 @@ use std::{
     path::Path,
 };
 
+#[path = "iv_branch_basis_ridge_command.rs"]
+mod basis;
+
 const MODEL_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -308,6 +311,22 @@ fn fit(mut f: Fit) -> Result<Artifact> {
     })
 }
 fn predict(m: Artifact, q: Query) -> Result<Value> {
+    predict_rows(m, q, |id, result| match result {
+        Ok(curve) => (
+            json!({"owner":id,"status":"predicted","reason":null,"curve_a":curve}),
+            true,
+        ),
+        Err(reason) => (
+            json!({"owner":id,"status":"hold","reason":reason,"curve_a":null}),
+            false,
+        ),
+    })
+}
+fn predict_rows(
+    m: Artifact,
+    q: Query,
+    render: impl Fn(&str, std::result::Result<Vec<f64>, &'static str>) -> (Value, bool),
+) -> Result<Value> {
     if m.schema != "clotho.iv-complete-grid-ridge-model.v1"
         || q.schema != "clotho.iv-complete-grid-ridge-query.v1"
         || q.spec != m.spec
@@ -366,13 +385,10 @@ fn predict(m: Artifact, q: Query) -> Result<Value> {
             .ok_or("not_submitted")
             .and_then(|v| v.as_of(m.spec.features.len()))
             .and_then(|x| model.predict(&x).map_err(|_| "prediction_numeric_range"));
-        let row = match result {
-            Ok(curve) => {
-                issued += 1;
-                json!({"owner":id,"status":"predicted","reason":null,"curve_a":curve})
-            }
-            Err(reason) => json!({"owner":id,"status":"hold","reason":reason,"curve_a":null}),
-        };
+        let (row, both_issued) = render(id, result);
+        if both_issued {
+            issued += 1;
+        }
         rows.push(row);
     }
     Ok(
@@ -382,6 +398,12 @@ fn predict(m: Artifact, q: Query) -> Result<Value> {
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
     if cmd == "lift-iv-complete-grid-gain-line" { return gain_line::run(opts); }
+    if matches!(
+        cmd,
+        "fit-iv-branch-basis-ridge" | "predict-iv-branch-basis-ridge"
+    ) {
+        return basis::run(cmd, opts);
+    }
     let is_fit = cmd == "fit-iv-complete-grid-ridge";
     if opts
         .keys()
