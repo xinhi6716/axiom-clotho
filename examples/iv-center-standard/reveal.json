@@ -1,0 +1,9 @@
+{
+  "schema":"clotho.iv-center-standard-reveal.v1",
+  "case_id":"synthetic-signed-reference",
+  "path":{"monitor_id":"monitor-a","plane_id":"reference-plane","range_id":"fixed-range","setup_id":"setup-a"},
+  "signal_unit":"A", "reference_id":"independent-center",
+  "issue_sha256":"REPLACE_WITH_SHA256_OF_ISSUE_BYTES",
+  "event_tick":6, "received_tick":7, "score_tick":8,
+  "qualified_independent_attainment":true, "achieved":[0,1], "reported":[1,4]
+}

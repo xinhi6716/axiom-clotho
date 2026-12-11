@@ -1,0 +1,13 @@
+{
+  "schema": "clotho.iv-center-standard-query.v1",
+  "case_id": "synthetic-signed-reference",
+  "path": {"monitor_id":"monitor-a","plane_id":"reference-plane","range_id":"fixed-range","setup_id":"setup-a"},
+  "signal_unit":"A",
+  "design_tick":0, "valid_ticks":[1,8], "issue_tick":4, "center_tick":6,
+  "reference_ids":["negative-standard","positive-standard","independent-center"],
+  "levels":[[-1,1],[1,1],[0,1]], "gain_band":[[1,2],[2,1]],
+  "errors":[[[0,1],[0,1]],[[0,1],[0,1]],[[0,1],[0,1]]],
+  "independent_standards":true, "attained_matched_anchors":true,
+  "anchor_event_ticks":[1,2], "anchor_received_ticks":[2,3],
+  "anchor_reports":[[-1,1],[1,1]]
+}
