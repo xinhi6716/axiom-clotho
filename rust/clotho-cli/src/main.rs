@@ -1000,6 +1000,7 @@ fn run() -> Result<()> {
         "predict-iv-spacetime-reference-pair" => return iv_spacetime_reference_pair_command::run(&opts),
         "predict-iv-spacetime-clock-box" => return iv_spacetime_clock_box_command::run(&opts),
         "plan-iv-clock-threshold" => return iv_clock_threshold_command::run(&opts),
+        "predict-iv-past-timing-reference" => return iv_phase_mode_reference_command::past_timing::run(&opts),
         "predict-iv-phase-mode-reference" => return iv_phase_mode_reference_command::run(&opts),
         "predict-iv-clockbox-reference-pair" => return iv_clockbox_reference_pair_command::run(&opts),
         "predict-iv-repeat-drift-transfer" => return iv_repeat_drift_transfer_command::run(&opts),
@@ -1515,6 +1516,7 @@ fn run() -> Result<()> {
         println!("predict-iv-spacetime-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-clock-box --input QUERY.json --out NEW.json");
         println!("plan-iv-clock-threshold --input QUERY.json --out NEW.json");
+        println!("predict-iv-past-timing-reference --plan PLAN.json --input READOUT.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-phase-mode-reference --input QUERY.json --out NEW.json");
         println!("predict-iv-clockbox-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-repeat-drift-transfer --calibration RAW.json --identified ISSUED.json --input TRANSFER.json --out NEW.json");

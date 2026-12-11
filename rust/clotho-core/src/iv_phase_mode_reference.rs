@@ -7,6 +7,8 @@ use crate::{
     iv_spacetime_reference_band::{n, oriented, Family, Terms},
     iv_square_joint_exact_triplet::cf,
 };
+#[path = "iv_past_reference_timing.rs"]
+pub mod past_timing;
 pub type Vector = [Fraction; 5];
 pub struct Cell {
     v: Vec<[Rat; 5]>,

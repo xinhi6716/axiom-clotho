@@ -1,0 +1,180 @@
+{
+  "schema": "clotho.iv-past-timing-plan.v1",
+  "forecast": {
+    "schema": "clotho.iv-phase-mode-reference.v1",
+    "path_id": "fixture-A",
+    "clock_id": "clock-A",
+    "signal_unit": "A",
+    "reference_ids": [
+      "left",
+      "right",
+      "minus",
+      "plus"
+    ],
+    "plan_tick": 0,
+    "issue_tick": 10,
+    "valid_ticks": [
+      1,
+      20
+    ],
+    "same_path_qualified": true,
+    "cartesian_read_error_qualified": true,
+    "spatial_fourth_derivative_qualified": true,
+    "additive_affine_drift_through_target_qualified": true,
+    "independent_slope_bound_qualified": true,
+    "slope_per_tick": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "radius": [
+      3,
+      4
+    ],
+    "errors": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "fourth_derivative_abs": [
+      0,
+      1
+    ],
+    "reads": [
+      {
+        "reference_id": "left",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "signal_unit": "A",
+        "event_tick": 1
+      },
+      {
+        "reference_id": "right",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "signal_unit": "A",
+        "event_tick": 5
+      },
+      {
+        "reference_id": "minus",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "signal_unit": "A",
+        "event_tick": 6
+      },
+      {
+        "reference_id": "plus",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "signal_unit": "A",
+        "event_tick": 7
+      }
+    ],
+    "common_clock_phase_qualified": true,
+    "clock_offsets_independent_of_response_nuisances_qualified": true,
+    "clock_contract_ready_tick": 0,
+    "target": {
+      "x": [
+        0,
+        1
+      ],
+      "tick": 11,
+      "threshold": [
+        47,
+        2
+      ]
+    },
+    "exhaustive_joint_clock_modes_qualified": true,
+    "modes": [
+      {
+        "id": "aligned",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "qualified_by_tick": 0,
+        "exact_convex_cell_qualified": true,
+        "offsets": [
+          [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        ]
+      },
+      {
+        "id": "target-later",
+        "path_id": "fixture-A",
+        "clock_id": "clock-A",
+        "qualified_by_tick": 0,
+        "exact_convex_cell_qualified": true,
+        "offsets": [
+          [
+            [
+              1,
+              2
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              1,
+              2
+            ],
+            [
+              3,
+              2
+            ]
+          ]
+        ]
+      }
+    ],
+    "response_contract_ready_tick": 0
+  },
+  "from_reference_id": null,
+  "to_reference_id": "left",
+  "timestamp_error_ticks": [
+    0,
+    1
+  ],
+  "single_capture_without_selection_qualified": true,
+  "hard_timing_error_independent_qualified": true
+}

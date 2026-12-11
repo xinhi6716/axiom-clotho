@@ -1,0 +1,69 @@
+{
+  "schema": "clotho.iv-past-timing-readout.v1",
+  "plan_sha256": "c7c3a603ed262195c751f9604926485f6cad11f43b1efe9b6a40a6e70e224270",
+  "path_id": "fixture-A",
+  "clock_id": "clock-A",
+  "from_reference_id": null,
+  "to_reference_id": "left",
+  "reported_delta_ticks": [
+    3,
+    2
+  ],
+  "captures": 1,
+  "unconditional_capture_qualified": true,
+  "independent_timing_readout_qualified": true,
+  "reads": [
+    {
+      "reference_id": "left",
+      "received_tick": 2,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        3,
+        1
+      ],
+      "independent_attainment": true
+    },
+    {
+      "reference_id": "right",
+      "received_tick": 6,
+      "achieved": [
+        1,
+        1
+      ],
+      "report": [
+        11,
+        1
+      ],
+      "independent_attainment": true
+    },
+    {
+      "reference_id": "minus",
+      "received_tick": 7,
+      "achieved": [
+        -3,
+        4
+      ],
+      "report": [
+        13,
+        1
+      ],
+      "independent_attainment": true
+    },
+    {
+      "reference_id": "plus",
+      "received_tick": 8,
+      "achieved": [
+        3,
+        4
+      ],
+      "report": [
+        15,
+        1
+      ],
+      "independent_attainment": true
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+#[path = "iv_past_reference_timing_command.rs"]
+pub(super) mod past_timing;
 use super::{
     create_file, iv_shared_lead_tree_score::read_frozen, iv_square_transfer_command::valid_id,
     required, Result,
@@ -5,7 +7,10 @@ use super::{
 use clotho_core::{
     iv_center_standard::same_fraction,
     iv_common_decay_contrast::{Band, Fraction},
-    iv_phase_mode_reference::{predict, Cell, Vector, Witness},
+    iv_phase_mode_reference::{
+        past_timing::{clip, Probe},
+        predict, Cell, Vector, Witness,
+    },
     iv_spacetime_reference_band::Family,
 };
 use serde::{Deserialize, Serialize};
@@ -37,7 +42,7 @@ struct Target {
     tick: i64,
     threshold: Fraction,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Mode {
     id: String,
@@ -48,9 +53,9 @@ struct Mode {
     exact_convex_cell_qualified: bool,
     offsets: Vec<Vector>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Query {
+struct Query<R = Read> {
     schema: String,
     path_id: String,
     clock_id: Option<String>,
@@ -83,7 +88,7 @@ struct Query {
     errors: [Fraction; 4],
     fourth_derivative_abs: Fraction,
     target: Target,
-    reads: [Read; 4],
+    reads: [R; 4],
 }
 fn witness(w: &Witness) -> Value {
     json!({"response_cf":w.response_cf,"slope_per_tick_cf":w.slope_per_tick_cf,
@@ -93,6 +98,9 @@ fn witness(w: &Witness) -> Value {
 }
 fn process(raw: &[u8]) -> Result<Value> {
     let q: Query = serde_json::from_slice(raw)?;
+    process_with(q, format!("{:x}", Sha256::digest(raw)), None)
+}
+fn process_with(q: Query, digest: String, probe: Option<&Probe>) -> Result<Value> {
     if q.schema != "clotho.iv-phase-mode-reference.v1"
         || !matches!(q.signal_unit.as_str(), "V" | "A")
         || !valid_id(&q.path_id)
@@ -119,7 +127,7 @@ fn process(raw: &[u8]) -> Result<Value> {
         );
     }
     let mut out = json!({"schema":"clotho.iv-phase-mode-reference-predicted.v1",
-        "query_sha256":format!("{:x}",Sha256::digest(raw)),"path_id":q.path_id,"clock_id":q.clock_id,
+        "query_sha256":digest,"path_id":q.path_id,"clock_id":q.clock_id,
         "signal_unit":q.signal_unit,"reference_ids":q.reference_ids,"issue_tick":q.issue_tick,
         "target":q.target,"status":null,"result":null});
     let hold = if !q.same_path_qualified
@@ -207,6 +215,34 @@ fn process(raw: &[u8]) -> Result<Value> {
         std::array::from_fn(|i| ticks[i]),
         q.slope_per_tick,
     )?;
+    let ids: Vec<_> = q.modes.iter().map(|m| m.id.as_str()).collect();
+    let (cells, ids) = if let Some(probe) = probe {
+        // Check chronology on the entire original family above. A lucky
+        // observation must never rehabilitate an inadmissible prior contract.
+        let slices = clip(&cells, probe)?;
+        let mut retained = Vec::new();
+        let mut names = Vec::new();
+        let mut records = Vec::new();
+        for (id, s) in ids.into_iter().zip(slices) {
+            records.push(json!({"id":id,"prior_delta_ticks_cf":s.prior_ticks_cf,
+                "retained_delta_ticks_cf":s.retained_ticks_cf,"generators":s.generators.iter().map(|g|json!({
+                    "parent_indices":g.parent_indices,"second_weight_cf":g.second_weight_cf
+                })).collect::<Vec<_>>()}));
+            if let Some(c) = s.cell {
+                retained.push(c);
+                names.push(id);
+            }
+        }
+        out["conditioning"] =
+            json!({"observation_slab_ticks_cf":probe.limits_cf(),"modes":records});
+        if retained.is_empty() {
+            out["status"] = json!("hold_past_timing_inconsistent_with_all_modes");
+            return Ok(out);
+        }
+        (retained, names)
+    } else {
+        (cells, ids)
+    };
     let p = predict(&fam, &cells, q.target.x, ticks[4], q.target.threshold)?;
     out["status"] = json!(if p.union_cf.is_some() {
         "predicted"
@@ -216,7 +252,7 @@ fn process(raw: &[u8]) -> Result<Value> {
     out["result"] = json!({
         "baseline_cf":p.baseline_cf,"weights_cf":p.weights_cf,"support_union_cf":p.union_cf,
         "threshold_attainable":p.threshold_attainable,"decision":p.decision,
-        "modes":p.modes.iter().zip(&q.modes).map(|(m,s)|json!({"id":s.id,
+        "modes":p.modes.iter().zip(ids).map(|(m,s)|json!({"id":s,
           "sensitivity_ticks_cf":m.sensitivity_cf,"support_cf":m.support_cf,
           "endpoint_witnesses":m.endpoints.as_ref().map(|w|[witness(&w[0]),witness(&w[1])]),
           "threshold_witness":m.threshold_witness.as_ref().map(witness)})).collect::<Vec<_>>()

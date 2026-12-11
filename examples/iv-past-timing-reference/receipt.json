@@ -1,0 +1,8 @@
+{
+  "schema": "clotho.iv-past-timing-receipt.v1",
+  "plan_sha256": "c7c3a603ed262195c751f9604926485f6cad11f43b1efe9b6a40a6e70e224270",
+  "readout_sha256": "ffaf44df1794470bf5de96ba80f45e1e8043e8fb19e0eb8e9264702f11341f45",
+  "plan_recorded_tick": 0,
+  "readout_recorded_tick": 9,
+  "independent_register_qualified": true
+}
