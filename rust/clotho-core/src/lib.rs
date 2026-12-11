@@ -321,6 +321,7 @@ pub mod iv_clockbox_standard_order;
 pub mod iv_paired_current_horizon;
 pub mod iv_fourth_odd_standard;
 pub mod iv_cubic_reference_band;
+pub mod iv_spacetime_clock_box;
 pub mod iv_spacetime_reference_band;
 pub mod iv_spacetime_reference_pair;
 pub mod iv_sparse_decaying_pole;
