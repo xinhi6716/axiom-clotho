@@ -413,3 +413,221 @@ fn unqualified_upstream_query_cannot_be_promoted_by_an_external_certificate() {
     r.run(true, "s", true);
     assert!(r.read("s")["joint_compatible"].is_null());
 }
+
+impl Run {
+    fn terminal(&self, output: &str, extra: &[&str]) -> std::process::Output {
+        let mut a = vec![
+            "predict-iv-ridge-terminal-work",
+            "--artifact",
+            "m",
+            "--query",
+            "q",
+            "--lift",
+            "l",
+            "--qualification",
+            "c",
+            "--plan",
+            "p",
+            "--issue",
+            "i",
+            "--out",
+            output,
+        ];
+        a.extend_from_slice(extra);
+        self.call(&a)
+    }
+    fn work_schedule(&self) -> (Value, Value) {
+        // The extreme (synthetic) scale makes the independently integrated
+        // answer exactly the first current. No conversion to floats for testing.
+        let s = json!({"clock_id":"bench-clock","ticks":[5,6,7,9],"tick_ns":[3_000_000_000_000_000i64,1]});
+        let mut p = self.read("p");
+        let mut c = self.read("c");
+        p["sweep_end_tick"] = json!(9);
+        p["terminal_work"] = s.clone();
+        c["valid_through_tick"] = json!(10);
+        c["hard_residual_box"] = json!({"model_sha256":p["model_sha256"],"scales_a":p["scales_a"],
+            "radius":p["radius"],"independently_qualified_hard_joint_box":true});
+
+        c["terminal_work"] = json!({"schedule":s,"independently_qualified_linear_voltage_and_current":true,
+             "independently_qualified_achieved_schedule":true,"independently_qualified_joint_residual_box":true});
+        self.put("p", &p);
+        self.put("c", &c);
+        self.bind();
+        (self.read("p"), c)
+    }
+}
+#[test]
+fn signed_ridge_work_uses_one_issued_exact_family_no_labels_or_duration_override() {
+    let r = Run::new();
+    let (p, c) = r.work_schedule();
+    fs::remove_file(r.0.join("train")).unwrap();
+    fs::remove_file(r.0.join("h")).unwrap();
+    r.run(false, "i", true);
+    let out = r.terminal("w", &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let i = r.read("i");
+    let w = r.read("w");
+    assert_eq!(w["status"], "issued");
+    for f in [
+        "model_sha256",
+        "query_sha256",
+        "lift_sha256",
+        "plan_sha256",
+        "qualification_sha256",
+    ] {
+        assert_eq!(w[f], i[f]);
+    }
+    assert_eq!(w["issue_sha256"], r.hash("i"));
+    let x = &i["projection_cf"][0][0];
+    assert!(x[1][1].as_str().unwrap().len() > 128);
+    // I=[x,-x,x,-x]; V=[-1,1,1,-1] microvolts. Multiplying and integrating
+    // the lines per interval gives -x, 0, +2x. These are not segment powers.
+    assert_eq!(w["result"]["work_j_cf"], json!([x, x]));
+    for a in w["result"]["witnesses"].as_array().unwrap() {
+        assert_eq!(a["work_j_cf"], *x);
+        for j in 0..4 {
+            assert_eq!(a["currents_cf"][j], i["projection_cf"][j][0]);
+        }
+    }
+    // No command-side schedule, input observations or manual plane permitted.
+    for flag in ["--input", "--dt", "--clock", "--coefficients"] {
+        assert!(!r.terminal("bad", &[flag, "never-open"]).status.success());
+        assert!(!r.0.join("bad").exists());
+    }
+    assert!(!r.terminal("w", &[]).status.success()); // no overwrite
+    let mut p2 = p;
+    let mut c2 = c;
+    p2["terminal_work"]["ticks"] = json!([5, 7, 8, 9]);
+    c2["terminal_work"]["schedule"] = p2["terminal_work"].clone();
+    r.put("p", &p2);
+    r.put("c", &c2);
+    r.bind();
+    // Even a jointly edited, otherwise valid plan/certificate cannot reuse I.
+    assert!(!r.terminal("bad", &[]).status.success());
+    assert!(!r.0.join("bad").exists());
+    fs::rename(r.0.join("i"), r.0.join("prior")).unwrap();
+    r.run(false, "i", true);
+    assert!(r.terminal("w2", &[]).status.success());
+    let mut neg = x.clone();
+    neg[0] = true.into();
+    assert_eq!(r.read("w2")["result"]["work_j_cf"], json!([neg, neg]));
+}
+#[test]
+fn ridge_work_refuses_misaligned_or_missing_clock_residual_and_path_evidence() {
+    let r = Run::new();
+    let (p, c) = r.work_schedule();
+    for flag in [
+        "independently_qualified_linear_voltage_and_current",
+        "independently_qualified_achieved_schedule",
+        "independently_qualified_joint_residual_box",
+    ] {
+        let mut v = c.clone();
+        v["terminal_work"][flag] = json!(false);
+        r.put("c", &v);
+        r.bind();
+        r.run(false, "i", true);
+        assert!(r.terminal("w", &[]).status.success());
+        let w = r.read("w");
+        assert_eq!(w["status"], "hold_unqualified_work_schedule_or_residuals");
+        assert!(w["result"].is_null());
+        fs::remove_file(r.0.join("i")).unwrap();
+        fs::remove_file(r.0.join("w")).unwrap();
+    }
+    for (field, value, both) in [
+        ("clock_id", json!("different-clock"), false),
+        ("tick_ns", json!([1, 1]), false),
+        ("ticks", json!([5, 7, 8, 9]), false),
+        ("ticks", json!([5, 6, 6, 9]), true),
+        ("ticks", json!([5, 7, 9]), true),
+        ("ticks", json!([6, 7, 8, 9]), true),
+        ("ticks", json!([5, 6, 7, 8]), true),
+        ("tick_ns", json!([1, 0]), true),
+    ] {
+        let mut cc = c.clone();
+        let mut pp = p.clone();
+        cc["terminal_work"]["schedule"][field] = value.clone();
+        if both {
+            pp["terminal_work"][field] = value;
+        }
+        r.put("p", &pp);
+        r.put("c", &cc);
+        r.bind();
+        r.run(false, "i", true);
+        assert!(!r.terminal("bad", &[]).status.success(), "accepted {field}");
+        assert!(!r.0.join("bad").exists());
+        fs::remove_file(r.0.join("i")).unwrap();
+    }
+    for (drop_plan, drop_cert, unqualified) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut cc = c.clone();
+        let mut pp = p.clone();
+        if drop_plan {
+            pp.as_object_mut().unwrap().remove("terminal_work");
+        }
+        if drop_cert {
+            cc.as_object_mut().unwrap().remove("terminal_work");
+        }
+        if unqualified {
+            cc["independently_qualified_support"] = json!(false);
+        }
+        r.put("p", &pp);
+        r.put("c", &cc);
+        r.bind();
+        r.run(false, "i", true);
+        assert!(r.terminal("w", &[]).status.success());
+        let w = r.read("w");
+        assert_eq!(
+            w["status"],
+            if unqualified {
+                "hold_unqualified_transfer"
+            } else {
+                "hold_missing_work_schedule_or_qualification"
+            }
+        );
+        assert!(w["result"].is_null());
+        fs::remove_file(r.0.join("w")).unwrap();
+        fs::remove_file(r.0.join("i")).unwrap();
+    }
+}
+
+#[test]
+fn ridge_work_cannot_rebind_an_independent_hard_residual_certificate() {
+    let r = Run::new();
+    let (mut p, mut c) = r.work_schedule();
+    r.run(false, "i", true);
+    assert!(r.terminal("w", &[]).status.success());
+    assert_eq!(r.read("w")["status"], "issued");
+    // Make the original box nonzero and independently bind that exact box while preserving inputs.
+    p["radius"] = json!([1, 10]);
+    c["hard_residual_box"]["radius"] = p["radius"].clone();
+    r.put("p", &p);
+    r.put("c", &c);
+    r.bind();
+    r.run(false, "valid-nonzero", true);
+    // A caller cannot use the same exact certificate to authorize a narrower residual band,
+    // even by asking for an entirely new issue and recomputing plan digests.
+    p["radius"] = json!([0, 1]);
+    r.put("p", &p);
+    r.bind();
+    r.run(false, "rebinding-forbidden", false);
+    assert!(!r.0.join("rebinding-forbidden").exists());
+    // Dropping the separate ordered box allows general point/interval issue, but not hard work.
+    c.as_object_mut().unwrap().remove("hard_residual_box");
+    r.put("c", &c);
+    r.bind();
+    fs::remove_file(r.0.join("i")).unwrap();
+    r.run(false, "i", true);
+    assert!(r.terminal("missing-hard-box", &[]).status.success());
+    assert_eq!(
+        r.read("missing-hard-box")["status"],
+        "hold_unqualified_work_schedule_or_residuals"
+    );
+    assert!(r.read("missing-hard-box")["result"].is_null());
+}

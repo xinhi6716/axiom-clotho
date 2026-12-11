@@ -28,6 +28,7 @@ struct Plan {
     issue_tick: i64,
     sweep_start_tick: i64,
     sweep_end_tick: i64,
+    terminal_work: Option<terminal_work::Schedule>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +59,7 @@ struct Qualification {
     independently_qualified_support: bool,
     qualified_at_tick: i64,
     valid_through_tick: i64,
+    terminal_work: Option<terminal_work::Qualification>,
     support: Vec<[Fraction; 2]>,
 }
 #[derive(Deserialize)]
@@ -73,6 +75,11 @@ struct Held {
     observed_tick: i64,
     same_path_qualified: bool,
     observed: Option<Vec<Fraction>>,
+}
+#[path = "iv_ridge_terminal_work_command.rs"]
+mod terminal_work;
+pub(super) fn work_run(opts: &HashMap<String, String>) -> Result<()> {
+    terminal_work::run(opts)
 }
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";
@@ -212,7 +219,7 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
         "issued"
     };
     let mut out = common(status);
-    if p.window_drop_contract.is_some() {
+    if p.window_drop_contract.is_some() || p.terminal_work.is_some() {
         out["hard_residual_box_qualified"] = json!(hard_box);
     }
     if status != "issued" {

@@ -46,15 +46,8 @@ pub fn predict(
     tick_ns: Fraction,
     microamps: bool,
 ) -> Result<Work, &'static str> {
-    if !(1..=16).contains(&support.len())
-        || !(2..=128).contains(&rows.len())
-        || rows.windows(2).any(|p| p[0].tick >= p[1].tick)
-    {
+    if !(1..=16).contains(&support.len()) || !(2..=128).contains(&rows.len()) {
         return Err("require 1..16 vertices and 2..128 strictly chronological knots");
-    }
-    let s = q(tick_ns)?;
-    if s <= n(0) {
-        return Err("tick duration must be positive");
     }
     let points = support
         .iter()
@@ -78,16 +71,36 @@ pub fn predict(
     if r.iter().any(|k| k[3] < n(0)) {
         return Err("hard residual radii must be nonnegative");
     }
+    let grid: Vec<_> = rows.iter().map(|k| (k.bias_uv, k.tick)).collect();
+    integrate(&poly, &r, &grid, tick_ns, microamps)
+}
+
+/// Shared exact support-function calculation. Points are a validated, nonempty
+/// convex hull; the fourth row component is the attained Cartesian error radius.
+pub(crate) fn integrate(
+    poly: &[Point],
+    r: &[[Rat; 4]],
+    grid: &[(i64, i64)],
+    tick_ns: Fraction,
+    microamps: bool,
+) -> Result<Work, &'static str> {
+    if grid.len() != r.len() || grid.len() < 2 || grid.windows(2).any(|w| w[0].1 >= w[1].1) {
+        return Err("complete matching grid with strictly increasing acquisition ticks required");
+    }
+    let s = q(tick_ns)?;
+    if s <= n(0) {
+        return Err("tick duration must be positive");
+    }
     let six = n(6);
     let seconds = s.div(&n(1_000_000_000));
     let unit = seconds
         .div(&n(1_000_000))
         .div(&n(if microamps { 1_000_000 } else { 1 }));
-    let mut coeff = vec![n(0); rows.len()];
-    for (i, p) in rows.windows(2).enumerate() {
-        let len = n(p[1].tick).sub(&n(p[0].tick));
-        let a = n(p[0].bias_uv);
-        let b = n(p[1].bias_uv);
+    let mut coeff = vec![n(0); grid.len()];
+    for (i, p) in grid.windows(2).enumerate() {
+        let len = n(p[1].1).sub(&n(p[0].1));
+        let a = n(p[0].0);
+        let b = n(p[1].0);
         let h = unit.mul(&len).div(&six);
         coeff[i] = coeff[i].add(&h.mul(&n(2).mul(&a).add(&b)));
         coeff[i + 1] = coeff[i + 1].add(&h.mul(&a.add(&n(2).mul(&b))));
@@ -172,6 +185,30 @@ mod tests {
             zero_loading: [0, 1],
             residual_radius: [0, 1],
         }
+    }
+    #[test]
+    fn lifted_family_uses_scaled_cartesian_radius_and_one_shared_gain() {
+        use crate::iv_curve_plane::{Family, Knot as Fk};
+        let f = |scale| Fk {
+            base: [0, 1],
+            gain_loading: [1, 1],
+            zero_loading: [0, 1],
+            scale: [scale, 1],
+        };
+        let x = Family::new(&[[[1, 1], [0, 1]], [[2, 1], [0, 1]]], &[f(1), f(3)], [2, 1]).unwrap();
+        let t = [(-1_000_000, 0), (1_000_000, 1)];
+        let w = x.terminal_work(&t, [1_000_000_000, 1], false).unwrap();
+        let e = |v, d| cf(&n(v).div(&n(d)));
+        assert_eq!(w.work_j_cf, [e(-4, 3), e(4, 3)]);
+        assert_eq!(w.independent_knots_work_j_cf, [e(-3, 2), e(3, 2)]);
+        assert_eq!(w.witnesses[0].currents_cf, vec![e(3, 1), e(-5, 1)]);
+        assert_eq!(
+            x.terminal_work(&t, [1_000_000_000, 1], true)
+                .unwrap()
+                .work_j_cf,
+            [e(-1, 750_000), e(1, 750_000)]
+        );
+        assert!(x.terminal_work(&t[..1], [1, 1], false).is_err());
     }
     #[test]
     fn linearly_ramped_voltage_times_linearly_ramped_current_is_quadratic() {

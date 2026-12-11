@@ -162,6 +162,29 @@ impl Family {
             radius,
         })
     }
+    /// Signed terminal work on a qualified piecewise-linear V/I schedule, using
+    /// the exact lifted center planes and one common support point for all knots.
+    /// Coordinates are (microvolts, acquisition tick) in registered order.
+    pub fn terminal_work(
+        &self,
+        grid: &[(i64, i64)],
+        tick_ns: Fraction,
+        microamps: bool,
+    ) -> Result<crate::iv_terminal_work::Work, ErrStr> {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|(p, scale)| {
+                [
+                    p[0].clone(),
+                    p[1].clone(),
+                    p[2].clone(),
+                    self.radius.mul(scale),
+                ]
+            })
+            .collect();
+        crate::iv_terminal_work::integrate(&self.poly, &rows, grid, tick_ns, microamps)
+    }
     pub fn support(&self) -> Vec<[Exact; 2]> {
         self.poly.iter().map(enc).collect()
     }

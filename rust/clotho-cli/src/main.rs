@@ -778,6 +778,9 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-drift-reference-order" {
         return iv_drift_reference_order_command::run(&opts);
     }
+    if cmd == "predict-iv-ridge-terminal-work" {
+        return iv_complete_grid_ridge_command::run(&cmd, &opts);
+    }
     if cmd == "predict-iv-work-charge-envelope" {
         return iv_terminal_work_command::work_charge::run(&opts);
     }
@@ -1410,6 +1413,7 @@ fn run() -> Result<()> {
         println!("score-iv-shared-offset-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("plan-iv-accel-reference-order --input QUERY.json --out NEW.json");
         println!("plan-iv-drift-reference-order --input QUERY.json --out NEW.json");
+        println!("predict-iv-ridge-terminal-work --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");
         println!("predict-iv-work-charge-envelope --input QUERY.json --out NEW.json");
         println!("predict-iv-terminal-work --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-curve-center --input QUERY.json --out NEW.json");
