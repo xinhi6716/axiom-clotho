@@ -1,0 +1,245 @@
+{
+  "schema": "clotho.iv-minimax-regret-blend-query.v1",
+  "route": "synthetic-path",
+  "owner": "synthetic-held",
+  "signal_unit": "uA",
+  "frozen_tick": 0,
+  "inputs_ready_tick": 2,
+  "independent_truth_ready_tick": 2,
+  "issue_tick": 3,
+  "future_sweep_tick": 4,
+  "independent_truth_support_qualified": true,
+  "same_route_and_inputs_qualified": true,
+  "gain": [
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "zero": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "grid": [
+    {
+      "branch": "forward",
+      "bias_uv": -1000000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": -250000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 250000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "return",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "return",
+      "bias_uv": 250000
+    },
+    {
+      "branch": "return",
+      "bias_uv": -250000
+    },
+    {
+      "branch": "return",
+      "bias_uv": -1000000
+    }
+  ],
+  "rows": [
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    },
+    {
+      "baseline": [
+        0,
+        1
+      ],
+      "candidate": [
+        2,
+        1
+      ],
+      "anchor": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ]
+    }
+  ]
+}
