@@ -1,5 +1,5 @@
 use super::*;
-use clotho_core::iv_complete_grid_gain_line::lift;
+use clotho_core::iv_complete_grid_gain_line::{lift, lift_plane};
 use sha2::{Digest, Sha256};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -9,12 +9,36 @@ struct LiftQuery {
     row: Visible,
     reference_feature: String,
     gain_band: Option<[f64; 2]>,
+    #[serde(default, deserialize_with = "present")]
+    zero_band: Option<[f64; 2]>,
+    #[serde(default, deserialize_with = "present")]
+    independently_qualified_common_gain_zero: Option<bool>,
     gain_certificate_tick: Option<i64>,
     independently_qualified_shared_gain: bool,
 }
-fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str) -> Result<Value> {
+fn present<'de, D, T>(d: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str, plane: bool) -> Result<Value> {
+    let query_schema = if plane {
+        "clotho.iv-complete-grid-affine-plane-query.v1"
+    } else {
+        "clotho.iv-complete-grid-gain-line-query.v1"
+    };
+    let issued_schema = if plane {
+        "clotho.iv-complete-grid-affine-plane-issued.v1"
+    } else {
+        "clotho.iv-complete-grid-gain-line-issued.v1"
+    };
+
     if m.schema != "clotho.iv-complete-grid-ridge-model.v1"
-        || q.schema != "clotho.iv-complete-grid-gain-line-query.v1"
+        || q.schema != query_schema
+        || (!plane
+            && (q.zero_band.is_some() || q.independently_qualified_common_gain_zero.is_some()))
         || q.spec != m.spec
         || !(2..=MAX_OWNERS).contains(&m.training_owner_count)
         || !m.alpha.is_finite()
@@ -34,9 +58,12 @@ fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str) -> Result<Value> {
         .iter()
         .position(|v| v == &q.reference_feature)
         .ok_or("unknown reference feature")?;
-    let mut report = json!({"schema":"clotho.iv-complete-grid-gain-line-issued.v1",
+    let mut report = json!({"schema":issued_schema,
         "model_sha256":model_sha,"spec":m.spec,"owner":q.row.owner,"issue_tick":q.row.issue_tick,
         "reference_feature":q.reference_feature,"status":null,"reason":null,"gain_band":null,"knots":null});
+    if plane {
+        report["zero_band"] = Value::Null;
+    }
     let hold = |mut report: Value, reason: &str| {
         report["status"] = json!("hold");
         report["reason"] = json!(reason);
@@ -49,6 +76,13 @@ fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str) -> Result<Value> {
     let (Some(g),Some(t))=(q.gain_band,q.gain_certificate_tick) else {return hold(report,"missing_gain_certificate");};
     if !q.independently_qualified_shared_gain || t >= q.row.issue_tick {
         return hold(report, "unqualified_or_late_gain_certificate");
+    }
+    if plane && (q.zero_band.is_none() || q.independently_qualified_common_gain_zero != Some(true))
+    {
+        return hold(
+            report,
+            "unqualified_or_missing_common_gain_zero_certificate",
+        );
     }
     let scalers = m
         .feature_scalers
@@ -75,7 +109,25 @@ fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str) -> Result<Value> {
             },
         });
     }
-    let result = lift(&Summary { scalers, heads }, &vals, k, g)?;
+    let summary = Summary { scalers, heads };
+    if plane {
+        let zero = q.zero_band.expect("qualified zero band");
+        let result = lift_plane(&summary, &vals, k, g, zero)?;
+        if result
+            .iter()
+            .any(|v| v.support_binary64.iter().any(Option::is_none))
+        {
+            return hold(report, "support_outside_binary64");
+        }
+        report["status"] = json!("issued");
+        report["gain_band"] = json!(g);
+        report["zero_band"] = json!(zero);
+        report["knots"]=json!(q.spec.grid.iter().zip(result).map(|(k,x)| json!({"branch":k.branch,"bias_uv":k.bias_uv,
+            "affine_origin_cf":x.affine_origin,"gain_loading_cf":x.gain_loading,"zero_loading_cf":x.zero_loading,
+            "corners_in_gain_zero_order_cf":x.corners,"support_binary64_outward":x.support_binary64})).collect::<Vec<_>>());
+        return Ok(report);
+    }
+    let result = lift(&summary, &vals, k, g)?;
     if result
         .iter()
         .any(|v| v.support_binary64.iter().any(Option::is_none))
@@ -89,7 +141,7 @@ fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str) -> Result<Value> {
         "support_binary64_outward":x.support_binary64})).collect::<Vec<_>>());
     Ok(report)
 }
-pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
+pub(super) fn run(opts: &HashMap<String, String>, plane: bool) -> Result<()> {
     if opts
         .keys()
         .any(|k| !matches!(k.as_str(), "--artifact" | "--input" | "--out"))
@@ -105,6 +157,7 @@ pub(super) fn run(opts: &HashMap<String, String>) -> Result<()> {
         serde_json::from_slice(&b)?,
         read_json(Path::new(required(opts, "--input")?))?,
         &format!("{:x}", Sha256::digest(&b)),
+        plane,
     )?;
     publish(
         Path::new(required(opts, "--out")?),

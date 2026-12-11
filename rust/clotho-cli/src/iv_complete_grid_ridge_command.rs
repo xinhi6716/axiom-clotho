@@ -402,7 +402,7 @@ fn predict_rows(
     )
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
-    if cmd == "lift-iv-complete-grid-gain-line" { return gain_line::run(opts); }
+    if cmd == "lift-iv-complete-grid-gain-line" || cmd == "lift-iv-complete-grid-affine-plane" { return gain_line::run(opts, cmd == "lift-iv-complete-grid-affine-plane"); }
     if matches!(
         cmd,
         "fit-iv-branch-basis-ridge" | "predict-iv-branch-basis-ridge"

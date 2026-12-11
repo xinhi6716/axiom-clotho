@@ -19,20 +19,47 @@ pub fn lift(
     reference: usize,
     gain: [f64; 2],
 ) -> Result<Vec<Lift>, &'static str> {
-    if !gain.iter().all(|x| x.is_finite())
-        || gain[0] <= 0.
-        || gain[0] > gain[1]
-        || reference >= s.scalers.len()
+    let invalid = "invalid positive gain band, reference coordinate or feature vector";
+    let g = checked_gain(gain).map_err(|_| invalid)?;
+    let heads = affine_heads(s, x, reference).map_err(|e| {
+        if e == "invalid reference coordinate or feature vector" {
+            invalid
+        } else {
+            e
+        }
+    })?;
+    Ok(heads
+        .into_iter()
+        .map(|[base, slope, _]| {
+            let l = base.add(&slope.mul(&g[0]));
+            let r = base.add(&slope.mul(&g[1]));
+            let [a, b] = if l <= r { [&l, &r] } else { [&r, &l] };
+            Lift {
+                zero_base: cf(&base),
+                shared_slope: cf(&slope),
+                endpoints: [cf(&l), cf(&r)],
+                support_binary64: [a.bracket()[0], b.bracket()[1]],
+            }
+        })
+        .collect())
+}
+fn checked_gain(gain: [f64; 2]) -> Result<[Rat; 2], &'static str> {
+    if !gain.iter().all(|x| x.is_finite()) || gain[0] <= 0. || gain[0] > gain[1] {
+        return Err("invalid positive gain band");
+    }
+    Ok(gain.map(Rat::from_f64))
+}
+fn affine_heads(s: &Summary, x: &[f64], reference: usize) -> Result<Vec<[Rat; 3]>, &'static str> {
+    if reference >= s.scalers.len()
         || x.len() != s.scalers.len()
         || x.iter().any(|x| !x.is_finite())
     {
-        return Err("invalid positive gain band, reference coordinate or feature vector");
+        return Err("invalid reference coordinate or feature vector");
     }
     Model::restore(s.clone()).map_err(|_| "invalid restored complete-grid model")?;
     let f = Rat::from_f64;
-    let g = gain.map(f);
     let mut intercepts = Vec::with_capacity(x.len());
-    let mut transformed_reference_slope = None;
+    let mut reference_denominator = None;
     for (j, (v, sc)) in x.iter().zip(&s.scalers).enumerate() {
         let base = if j == reference { 0. } else { *v };
         let m = f(sc.magnitude);
@@ -45,10 +72,10 @@ pub fn lift(
                 .div(&d),
         );
         if j == reference {
-            transformed_reference_slope = Some(f(*v).div(&m).div(&d));
+            reference_denominator = Some(m.mul(&d));
         }
     }
-    let q = transformed_reference_slope.unwrap();
+    let d = reference_denominator.expect("validated reference index");
     Ok(s.heads
         .iter()
         .map(|h| {
@@ -59,15 +86,49 @@ pub fn lift(
                 .fold(f(h.intercept), |acc, (co, x)| acc.add(&f(*co).mul(x)));
             let scale = f(h.target_scaler.magnitude).mul(&f(h.target_scaler.deviation));
             let base = f(h.target_scaler.origin).add(&scale.mul(&c));
-            let slope = scale.mul(&f(h.coefficients[reference])).mul(&q);
-            let l = base.add(&slope.mul(&g[0]));
-            let r = base.add(&slope.mul(&g[1]));
-            let [a, b] = if l <= r { [&l, &r] } else { [&r, &l] };
-            Lift {
-                zero_base: cf(&base),
-                shared_slope: cf(&slope),
-                endpoints: [cf(&l), cf(&r)],
-                support_binary64: [a.bracket()[0], b.bracket()[1]],
+            let zero_slope = scale.mul(&f(h.coefficients[reference])).div(&d);
+            let gain_slope = zero_slope.mul(&f(x[reference]));
+            [base, gain_slope, zero_slope]
+        })
+        .collect())
+}
+
+#[derive(Debug)]
+pub struct PlaneLift {
+    pub affine_origin: Exact,
+    pub gain_loading: Exact,
+    pub zero_loading: Exact,
+    pub corners: [Exact; 4],
+    pub support_binary64: [Option<f64>; 2],
+}
+/// Replace one corrected feature by g*x+z. Every knot uses *the same* (g,z).
+/// Exact corners witness coordinate bounds but arbitrary combinations of those
+/// bounds need not be jointly attainable.
+pub fn lift_plane(
+    s: &Summary,
+    x: &[f64],
+    reference: usize,
+    gain: [f64; 2],
+    zero: [f64; 2],
+) -> Result<Vec<PlaneLift>, &'static str> {
+    let g = checked_gain(gain)?;
+    if zero.iter().any(|x| !x.is_finite()) || zero[0] > zero[1] {
+        return Err("invalid shared zero band");
+    }
+    let z = zero.map(Rat::from_f64);
+    Ok(affine_heads(s, x, reference)?
+        .into_iter()
+        .map(|[base, m, b]| {
+            let eval = |i: usize, j: usize| base.add(&m.mul(&g[i])).add(&b.mul(&z[j]));
+            let corners = [eval(0, 0), eval(0, 1), eval(1, 0), eval(1, 1)];
+            let lo = corners.iter().min().expect("four corners");
+            let hi = corners.iter().max().expect("four corners");
+            PlaneLift {
+                affine_origin: cf(&base),
+                gain_loading: cf(&m),
+                zero_loading: cf(&b),
+                corners: std::array::from_fn(|i| cf(&corners[i])),
+                support_binary64: [lo.bracket()[0], hi.bracket()[1]],
             }
         })
         .collect())

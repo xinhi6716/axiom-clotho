@@ -240,3 +240,113 @@ fn shuffle_owners_and_repeats_is_deterministic_and_restart_uses_identical_bytes(
     assert!(r.run(false, "q2"));
     assert_eq!(r.bytes("q1"), r.bytes("q2"));
 }
+
+#[test]
+fn affine_lift_matches_corner_replays_without_training_rows_or_held_currents() {
+    let (train, plain) = inputs();
+    let r = Run::new();
+    r.put("train", &train);
+    assert!(r.run(true, "model"));
+    fs::remove_file(r.0.join("train")).unwrap();
+    let x = plain["rows"][0]["features"][0].as_f64().unwrap();
+    let tick = plain["rows"][0]["issue_tick"].as_i64().unwrap();
+    let mut q = json!({"schema":"clotho.iv-complete-grid-affine-plane-query.v1",
+        "spec":train["spec"],"row":plain["rows"][0],"reference_feature":train["spec"]["features"][0],
+        "gain_band":[0.5,2.0],"zero_band":[-0.25,0.75],"gain_certificate_tick":tick-1,
+        "independently_qualified_shared_gain":true,"independently_qualified_common_gain_zero":true});
+    let run = |q: &Value, out: &str| {
+        r.put("liftq", q);
+        Command::new(env!("CARGO_BIN_EXE_clotho"))
+            .current_dir(&r.0)
+            .args([
+                "lift-iv-complete-grid-affine-plane",
+                "--artifact",
+                "model",
+                "--input",
+                "liftq",
+                "--out",
+                out,
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(run(&q, "affine"));
+    let a = r.json("affine");
+    assert_eq!(a["status"], "issued");
+    assert_eq!(a["knots"].as_array().unwrap().len(), 8);
+    fn decode(cf: &Value) -> f64 {
+        let mut x = 0.;
+        for v in cf[1].as_array().unwrap().iter().rev() {
+            x = v
+                .as_str()
+                .unwrap()
+                .bytes()
+                .fold(0., |v, bit| v * 2. + f64::from(bit - b'0'))
+                + if x == 0. { 0. } else { 1. / x };
+        }
+        if cf[0].as_bool().unwrap() {
+            -x
+        } else {
+            x
+        }
+    }
+    for (n, (g, z)) in [(0.5, -0.25), (0.5, 0.75), (2., -0.25), (2., 0.75)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut p = plain.clone();
+        p["rows"][0]["features"][0] = json!(g * x + z);
+        r.put("query", &p);
+        let path = format!("p-{n}");
+        assert!(r.run(false, &path));
+        for (k, y) in a["knots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(r.json(&path)["rows"][0]["curve_a"].as_array().unwrap())
+        {
+            let corner = decode(&k["corners_in_gain_zero_order_cf"][n]);
+            let witness = decode(&k["affine_origin_cf"])
+                + g * decode(&k["gain_loading_cf"])
+                + z * decode(&k["zero_loading_cf"]);
+            assert!((corner - witness).abs() < 1e-17);
+            assert!((corner - y.as_f64().unwrap()).abs() < 1e-17);
+            let b = k["support_binary64_outward"].as_array().unwrap();
+            assert!(
+                (b[0].as_f64().unwrap() - 1e-17 <= corner
+                    && corner <= b[1].as_f64().unwrap() + 1e-17)
+            );
+        }
+    }
+    assert!(!run(&q, "affine"));
+    q["row"]["features"][0] = json!(0.);
+    assert!(run(&q, "zero-raw"));
+    let z = r.json("zero-raw");
+    assert!(z["knots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|k| decode(&k["gain_loading_cf"]) == 0.));
+    assert!(z["knots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| decode(&k["zero_loading_cf"]) != 0.));
+    q["independently_qualified_common_gain_zero"] = json!(false);
+    assert!(run(&q, "hold"));
+    assert_eq!(
+        r.json("hold")["reason"],
+        "unqualified_or_missing_common_gain_zero_certificate"
+    );
+    q["independently_qualified_common_gain_zero"] = json!(true);
+    q["gain_certificate_tick"] = json!(tick);
+    assert!(run(&q, "late"));
+    assert_eq!(
+        r.json("late")["reason"],
+        "unqualified_or_late_gain_certificate"
+    );
+    q["row"]["current_a"] = json!(0.);
+    assert!(!run(&q, "bad"));
+}
