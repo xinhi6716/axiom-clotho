@@ -1,0 +1,33 @@
+{
+  "schema": "clotho.iv-work-charge-modes-query.v1",
+  "owner": "synthetic-resistor",
+  "route": "synthetic-terminal",
+  "clock": "synthetic-clock",
+  "signal_unit": "A",
+  "frozen_tick": 0,
+  "support_ready_tick": 1,
+  "issue_tick": 3,
+  "target_not_before_tick": 4,
+  "same_path_hard_residual_box_qualified": true,
+  "exhaustive_elapsed_modes_qualified": true,
+  "linear_segments_and_dwell_invariant_curve_family_qualified": true,
+  "grid": [
+    {"branch":"out","bias_uv":-1000000},
+    {"branch":"out","bias_uv": 1000000},
+    {"branch":"back","bias_uv": 1000000},
+    {"branch":"back","bias_uv":-1000000}
+  ],
+  "rows": [
+    {"origin":[0,1],"gain_loading":[-1,1],"zero_loading":[0,1],"residual_radius":[0,1]},
+    {"origin":[0,1],"gain_loading":[ 1,1],"zero_loading":[0,1],"residual_radius":[0,1]},
+    {"origin":[0,1],"gain_loading":[ 1,1],"zero_loading":[0,1],"residual_radius":[0,1]},
+    {"origin":[0,1],"gain_loading":[-1,1],"zero_loading":[0,1],"residual_radius":[0,1]}
+  ],
+  "support": [[[1,1],[0,1]], [[4,1],[0,1]]],
+  "tick_ns": [1000000000,1],
+  "schedules": [
+    {"id":"long-plateau","route":"synthetic-terminal","clock":"synthetic-clock","ready_tick":2,"achieved_timing_support_qualified":true,"elapsed_ticks":[0,1,3,4]},
+    {"id":"short-plateau","route":"synthetic-terminal","clock":"synthetic-clock","ready_tick":2,"achieved_timing_support_qualified":true,"elapsed_ticks":[0,2,3,4]}
+  ],
+  "design_target_j_c": [[5,1],[3,1]]
+}

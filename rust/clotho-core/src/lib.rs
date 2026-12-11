@@ -422,6 +422,7 @@ pub mod iv_minimax_regret_blend;
 pub mod iv_minimax_curve_center;
 pub mod iv_terminal_work;
 pub mod iv_work_charge;
+pub mod iv_work_charge_modes;
 pub mod iv_accel_reference_order;
 pub mod iv_drift_reference_order;
 pub mod iv_affine_gain_target;

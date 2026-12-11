@@ -3,6 +3,7 @@
 mod iv_minimax_regret_blend_command;
 mod iv_minimax_curve_center_command;
 mod iv_terminal_work_command;
+mod iv_work_charge_modes_command;
 mod iv_accel_reference_order_command;
 mod iv_drift_reference_order_command;
 mod device_csv;
@@ -788,6 +789,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-work-charge-envelope" {
         return iv_terminal_work_command::work_charge::run(&opts);
     }
+    if cmd == "predict-iv-work-charge-modes" {
+        return iv_work_charge_modes_command::run(&opts);
+    }
     if cmd == "predict-iv-terminal-work" {
         return iv_terminal_work_command::run(&opts);
     }
@@ -1427,6 +1431,7 @@ fn run() -> Result<()> {
         println!("plan-iv-drift-reference-order --input QUERY.json --out NEW.json");
         println!("predict-iv-ridge-terminal-work --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");
         println!("predict-iv-work-charge-envelope --input QUERY.json --out NEW.json");
+        println!("predict-iv-work-charge-modes --input QUERY.json --out NEW.json");
         println!("predict-iv-terminal-work --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-curve-center --input QUERY.json --out NEW.json");
         println!("predict-iv-drop-guarded-regret-blend --input QUERY.json --out NEW.json");
