@@ -1,0 +1,50 @@
+{
+  "schema": "clotho.iv-mirror-standards-reveal.v1",
+  "case_id": "synthetic-center-blind-cubic",
+  "issue_sha256": "REPLACE_WITH_SHA256_OF_ISSUE_BYTES",
+  "score_tick": 8,
+  "reads": [
+    {
+      "path": {
+        "monitor_id": "monitor-a",
+        "plane_id": "reference-plane",
+        "range_id": "fixed-range",
+        "setup_id": "setup-a"
+      },
+      "signal_unit": "A",
+      "reference_id": "minus-mirror",
+      "event_tick": 5,
+      "received_tick": 6,
+      "qualified_independent_attainment": true,
+      "achieved": [
+        -1,
+        2
+      ],
+      "reported": [
+        -19,
+        32
+      ]
+    },
+    {
+      "path": {
+        "monitor_id": "monitor-a",
+        "plane_id": "reference-plane",
+        "range_id": "fixed-range",
+        "setup_id": "setup-a"
+      },
+      "signal_unit": "A",
+      "reference_id": "plus-mirror",
+      "event_tick": 7,
+      "received_tick": 8,
+      "qualified_independent_attainment": true,
+      "achieved": [
+        1,
+        2
+      ],
+      "reported": [
+        19,
+        32
+      ]
+    }
+  ]
+}

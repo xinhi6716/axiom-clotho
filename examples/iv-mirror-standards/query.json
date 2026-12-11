@@ -1,0 +1,118 @@
+{
+  "schema": "clotho.iv-mirror-standards-query.v1",
+  "case_id": "synthetic-center-blind-cubic",
+  "path": {
+    "monitor_id": "monitor-a",
+    "plane_id": "reference-plane",
+    "range_id": "fixed-range",
+    "setup_id": "setup-a"
+  },
+  "signal_unit": "A",
+  "design_tick": 0,
+  "valid_ticks": [
+    1,
+    8
+  ],
+  "issue_tick": 4,
+  "reference_ids": [
+    "negative-standard",
+    "positive-standard",
+    "minus-mirror",
+    "plus-mirror"
+  ],
+  "levels": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      -1,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "gain_band": [
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "errors": [
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ]
+  ],
+  "independent_standards": true,
+  "attained_matched_anchors": true,
+  "anchor_event_ticks": [
+    1,
+    2
+  ],
+  "anchor_received_ticks": [
+    2,
+    3
+  ],
+  "anchor_reports": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "interior_ticks": [
+    5,
+    7
+  ],
+  "same_path_stable": true
+}
