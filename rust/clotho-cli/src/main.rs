@@ -815,7 +815,7 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
-    if matches!(cmd.as_str(), "fit-iv-complete-grid-ridge" | "predict-iv-complete-grid-ridge") {
+    if matches!(cmd.as_str(), "fit-iv-complete-grid-ridge" | "predict-iv-complete-grid-ridge" | "lift-iv-complete-grid-gain-line") {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
     if cmd == "inspect-evaluation" {
@@ -1283,6 +1283,7 @@ fn run() -> Result<()> {
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-complete-grid-ridge --input TRAIN.json --out MODEL.json");
+        println!("lift-iv-complete-grid-gain-line --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-complete-grid-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");

@@ -1,4 +1,6 @@
 //! Fixed-grid, whole-owner Ridge fit/predict. Held observations are never a query input.
+#[path = "iv_complete_grid_gain_line_command.rs"]
+mod gain_line;
 use super::{repeat_endpoint_command::read_json, required, ridge_inference::publish, Result};
 use clotho_core::{
     iv_complete_grid_ridge::{
@@ -379,6 +381,7 @@ fn predict(m: Artifact, q: Query) -> Result<Value> {
     )
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
+    if cmd == "lift-iv-complete-grid-gain-line" { return gain_line::run(opts); }
     let is_fit = cmd == "fit-iv-complete-grid-ridge";
     if opts
         .keys()
