@@ -1,0 +1,16 @@
+{
+  "schema": "clotho.iv-accel-reference-order-query.v1",
+  "route": "synthetic-signed-standard",
+  "clock": "tick",
+  "design_tick": -1,
+  "qualification_ready_tick": -2,
+  "valid_through_tick": 3,
+  "matched_path_and_acceleration_qualified": true,
+  "independent_symmetric_errors_qualified": true,
+  "finite_joint_timing_support_qualified": true,
+  "levels": [[-1,1],[1,1],[0,1]],
+  "reachable_ticks": [[0,1,2,3]],
+  "anchor_error_radii": [[1,1],[1,1],[1,1]],
+  "target_error_radius": [1,1],
+  "acceleration_bound": [3,1]
+}

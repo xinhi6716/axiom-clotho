@@ -91,6 +91,67 @@ fn pieces(ts: &[Rat; 4], w: &[Rat; 3]) -> (Vec<Segment>, Rat) {
     }
     (out, area)
 }
+/// Relative coordinates and determinant used by the forecast's endpoint witness.
+struct Transfer {
+    u: Rat,
+    v: Rat,
+    h: Rat,
+    j: Rat,
+    a: Rat,
+    b: Rat,
+    den: Rat,
+    w: [Rat; 3],
+}
+fn transfer(x: &[Rat; 4], ts: &[Rat; 4]) -> Option<Transfer> {
+    let u = x[1].sub(&x[0]);
+    let v = ts[1].sub(&ts[0]);
+    let h = x[2].sub(&x[0]);
+    let j = ts[2].sub(&ts[0]);
+    let den = det(&u, &v, &h, &j);
+    if den == n(0) {
+        return None;
+    }
+    let a = x[3].sub(&x[0]);
+    let b = ts[3].sub(&ts[0]);
+    let w1 = det(&a, &b, &h, &j).div(&den);
+    let w2 = det(&u, &v, &a, &b).div(&den);
+    Some(Transfer {
+        u,
+        v,
+        h,
+        j,
+        a,
+        b,
+        den,
+        w: [n(1).sub(&w1).sub(&w2), w1, w2],
+    })
+}
+
+/// Weights against free intercept, linear gain and affine clock drift. The
+/// pre-acquisition planner and post-anchor forecast use the same exact basis.
+pub(crate) fn transfer_weights(x: &[Rat; 4], ts: &[Rat; 4]) -> Option<[Rat; 3]> {
+    transfer(x, ts).map(|z| z.w)
+}
+
+/// Integral of |P| (sharp), signed integral of P (constant curvature only),
+/// and the interval signs for the positive Peano endpoint. No time-grid approximation.
+pub(crate) fn design_kernel(ts: &[Rat; 4], w: &[Rat; 3]) -> (Rat, Rat, Vec<(Rat, Rat, i64)>) {
+    let (segments, l1) = pieces(ts, w);
+    // Integrating each hinge from t0 gives (t_i-t0)^2 / 2.
+    let sq = |i: usize| {
+        let d = ts[i].sub(&ts[0]);
+        d.mul(&d)
+    };
+    let signed = (0..3)
+        .fold(sq(3), |acc, i| acc.sub(&w[i].mul(&sq(i))))
+        .div(&n(2));
+    (
+        l1,
+        signed,
+        segments.into_iter().map(|s| (s.l, s.r, s.sign)).collect(),
+    )
+}
+
 /// Double primitive of the specified piecewise acceleration, starting with
 /// value and velocity zero at the earliest anchor.
 fn displacement(segs: &[Segment], amplitude: &Rat, t: &Rat) -> Rat {
@@ -134,22 +195,22 @@ pub fn forecast(
             "require ordered anchor events, later target and nonnegative acceleration bound",
         );
     }
-    let u = x[1].sub(&x[0]);
-    let v = ts[1].sub(&ts[0]);
-    let h = x[2].sub(&x[0]);
-    let j = ts[2].sub(&ts[0]);
-    let den = det(&u, &v, &h, &j);
-    if den == n(0) {
-        return Ok(None);
-    }
+    let Transfer {
+        u,
+        v,
+        h,
+        j,
+        a,
+        b,
+        den,
+        w,
+    } = match transfer(&x, &ts) {
+        Some(z) => z,
+        None => return Ok(None),
+    };
     if *lo >= n(0) || *hi <= n(0) || x[3] <= *lo || x[3] >= *hi {
         return Err("require a signed achieved span and strictly interior target amplitude");
     }
-    let a = x[3].sub(&x[0]);
-    let b = ts[3].sub(&ts[0]);
-    let w1 = det(&a, &b, &h, &j).div(&den);
-    let w2 = det(&u, &v, &a, &b).div(&den);
-    let w = [n(1).sub(&w1).sub(&w2), w1, w2];
     let (segments, l1) = pieces(&ts, &w);
     let radius = k.mul(&l1);
     let endpoint = |high: bool| {
