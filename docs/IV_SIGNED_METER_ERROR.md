@@ -21,3 +21,17 @@ Let C be the convex hull of admitted **whole** forecast trajectories for the ach
 **Synthetic threshold.** For the constant forecast family 1…3 A and indicated readings [1,2,2,5/2] A, a ±1/2 A instrument bound leaves a **1/4 A** gap. At ±3/4 A it just touches: the constant 7/4 A is a common witness. A larger bound remains compatible, not proof of accuracy. This example tests certificate logic; it says nothing about any particular instrument or physical device.
 
 From `rust/`: `cargo test -p clotho-cli --test iv_ridge_curve_bridge_workflow held_conditioned_curve::meter` and `cargo test -p clotho-core --lib curve_distance::meter`.
+
+## Correlated calibration or drift profiles
+
+A common offset does not change a sweep's shape. For a signed meter calibration that couples all knots, preserve the *same* profile mixture for the entire true curve. Replace only the preregistered `support` in E (then rebind the pre-sweep receipt):
+
+```json
+{"kind":"profile_hull","profiles":[{"id":"low-offset","delta_a":[[-3,4],[-3,4],[-3,4],[-3,4]]},{"id":"high-offset","delta_a":[[3,4],[3,4],[3,4],[3,4]]}]}
+```
+
+The 1–16 named signed correction profiles describe **their entire closed convex hull**, not independently chosen per-knot limits or isolated discrete states. An intermediate mixture must be physically admissible for this contract. Each admissible correction profile must be usable jointly with the forecast family; if the forecast and meter reuse the same unknown nuisance in a constrained way, this contract is not justified.
+
+The scorer returns the sharp minimum and maximum of distance from a possible true curve to the forecast family. `intersects` asks whether **some** corrected trajectory is admissible; `all_compatible` asks whether **every** allowed corrected trajectory is admissible (not whether every possible forecast is accurate). For the minimum, a linear program varies one simplex vector for forecast atoms and a second for correction profiles. Both are returned along with the nearest pair or a separating normal. For the maximum, distance to the convex forecast family is convex, so a worst point is attained at an input correction vertex. The report includes every named vertex's forecast witness or separator; ties choose the earliest supplied index. Scores are in amperes with no noise-distribution or coverage interpretation.
+
+On the example above, the coordinatewise ±3/4 A box intersects while a **single common ±3/4 A offset** cannot fix the shape: the minimum discrepancy remains **3/4 A**. In contrast, two opposing alternating ±1 A profiles around constant 2 A each miss a constant-curve forecast by 1 A. Their equal mixture exactly matches: the best distance is 0 despite neither named endpoint intersecting. Constant ±1 A offsets about 2 A stay wholly inside the 1…3 A forecast segment, certifying both some and all. Signed cancellation, existential compatibility and universal compatibility are distinct.

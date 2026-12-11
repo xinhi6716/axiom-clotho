@@ -2,6 +2,7 @@
 //! the same pre-sweep receipt as the canonical fitted forecast.
 use super::*;
 use clotho_core::iv_curve_plane::conditioned_mode::curve_distance::meter::SetScore;
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,8 +21,17 @@ pub(super) struct Contract {
     support: Support,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeterProfile {
+    id: String,
+    delta_a: Vec<Fraction>,
+}
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Support {
+    ProfileHull {
+        profiles: Vec<MeterProfile>,
+    },
     CoordinateBox {
         lower_a: Vec<Fraction>,
         upper_a: Vec<Fraction>,
@@ -52,6 +62,45 @@ impl Contract {
     }
     pub(super) fn score(&self, f: &Family, atoms: &[Atom], obs: &[Fraction]) -> Result<Value> {
         match &self.support {
+            Support::ProfileHull { profiles } => {
+                use clotho_core::iv_curve_plane::conditioned_mode::curve_distance::meter::profiles::MAX_PROFILES;
+                if !(1..=MAX_PROFILES).contains(&profiles.len()) {
+                    return Err("require 1..16 named meter correction profiles".into());
+                }
+                let mut names = BTreeSet::new();
+                for p in profiles {
+                    if p.id.trim() != p.id
+                        || p.id.is_empty()
+                        || p.id.len() > 96
+                        || p.id.chars().any(char::is_control)
+                        || !names.insert(&p.id)
+                    {
+                        return Err("invalid or duplicate meter profile ID".into());
+                    }
+                }
+                let rows = profiles
+                    .iter()
+                    .map(|p| p.delta_a.clone())
+                    .collect::<Vec<_>>();
+                let z = f.score_conditioned_meter_profiles(atoms, obs, &rows)?;
+                let mut v = result(&z.nearest);
+                v["support_kind"] = json!("profile_hull");
+                v["profile_weights_cf"] = json!(z.profile_weights_cf);
+                v["profile_ids"] = json!(profiles.iter().map(|p| &p.id).collect::<Vec<_>>());
+                v["worst_profile_id"] = json!(profiles[z.worst_index].id);
+                v["worst_distance_a_cf"] = json!(z.worst_distance_a_cf);
+                v["all_compatible"] = json!(z.all_compatible);
+                v["vertex_scores"] = json!(profiles
+                    .iter()
+                    .zip(&z.vertices)
+                    .map(|(p, x)| {
+                        let mut rec = result(x);
+                        rec["profile_id"] = json!(p.id);
+                        rec
+                    })
+                    .collect::<Vec<_>>());
+                Ok(v)
+            }
             Support::CoordinateBox { lower_a, upper_a } => {
                 let z = f.score_conditioned_meter_box(atoms, obs, lower_a, upper_a)?;
                 let mut v = result(&z);

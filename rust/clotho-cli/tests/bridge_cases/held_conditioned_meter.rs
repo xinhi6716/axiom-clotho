@@ -157,3 +157,6 @@ fn meter_is_not_selectable_after_observation_or_detachable_from_its_publication(
         "hold_incomplete_signed_current_trajectory"
     );
 }
+
+#[path = "held_conditioned_meter_profiles.rs"]
+mod profiles;

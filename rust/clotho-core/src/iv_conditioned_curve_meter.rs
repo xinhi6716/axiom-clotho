@@ -40,8 +40,15 @@ fn sparse(w: &[Rat]) -> Vec<(usize, Exact)> {
         .collect()
 }
 // x is the convex mixture with atom 0 eliminated; t=R-distance, with x=t=0 feasible.
-// Contraints in pairs: forecast_j - upper_j <= distance, lower_j - forecast_j <= distance.
+// Constraints in pairs: forecast_j - upper_j <= distance, lower_j - forecast_j <= distance.
 fn box_score(curves: &[Vec<Rat>], lower: &[Rat], upper: &[Rat]) -> Result<SetScore, &'static str> {
+    Ok(box_score_distance(curves, lower, upper)?.0)
+}
+fn box_score_distance(
+    curves: &[Vec<Rat>],
+    lower: &[Rat],
+    upper: &[Rat],
+) -> Result<(SetScore, Rat), &'static str> {
     let k = lower.len();
     let n = curves.len(); // n-1 free atom weights plus t
     let one = Rat::from_i64(1);
@@ -112,14 +119,17 @@ fn box_score(curves: &[Vec<Rat>], lower: &[Rat], upper: &[Rat]) -> Result<SetSco
     } else {
         None
     };
-    Ok(SetScore {
-        distance_a_cf: cf(&d),
-        intersects: d == zero(),
-        nearest_forecast_a_cf: encoded(&p),
-        nearest_true_a_cf: encoded(&y),
-        forecast_weights_cf: sparse(&w),
-        separating_normal_cf: normal,
-    })
+    Ok((
+        SetScore {
+            distance_a_cf: cf(&d),
+            intersects: d == zero(),
+            nearest_forecast_a_cf: encoded(&p),
+            nearest_true_a_cf: encoded(&y),
+            forecast_weights_cf: sparse(&w),
+            separating_normal_cf: normal,
+        },
+        d,
+    ))
 }
 impl Family {
     /// Closed signed offsets are true minus indicated; a zero-width knot is an exact constraint.
@@ -189,3 +199,6 @@ mod tests {
         }
     }
 }
+
+#[path = "iv_conditioned_meter_profiles.rs"]
+pub mod profiles;
