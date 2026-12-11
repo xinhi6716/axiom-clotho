@@ -62,29 +62,95 @@ pub struct Score {
     pub separate_compatible: bool,
 }
 
+fn validate_dimensions(vertices: usize, knots: usize) -> Result<(), ErrStr> {
+    if !(1..=MAX_VERTICES).contains(&vertices) || !(1..=MAX_KNOTS).contains(&knots) {
+        Err("invalid curve or calibration support size")
+    } else {
+        Ok(())
+    }
+}
+fn signed_cf(x: &Exact) -> Result<Rat, ErrStr> {
+    let r = crate::iv_joint_forecast_calibration::decode_cf(&x.1)?;
+    if x.0 && r == zero() {
+        return Err("noncanonical negative zero loading");
+    }
+    Ok(if x.0 { neg(&r) } else { r })
+}
 impl Family {
     pub fn new(support: &[[Fraction; 2]], rows: &[Knot], radius: Fraction) -> Result<Self, ErrStr> {
-        if !(1..=MAX_VERTICES).contains(&support.len()) || !(1..=MAX_KNOTS).contains(&rows.len()) {
-            return Err("invalid curve or calibration support size");
+        validate_dimensions(support.len(), rows.len())?;
+        let rs = rows
+            .iter()
+            .map(|k| {
+                Ok((
+                    [q(k.base)?, q(k.gain_loading)?, q(k.zero_loading)?],
+                    q(k.scale)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, ErrStr>>()?;
+        Self::from_rows(support, rs, radius, None)
+    }
+    /// An immutable Ridge lift supplies signed canonical continued fractions for
+    /// the fitted origin and both loadings. Never squeeze these into a machine
+    /// integer pair or use the binary64 display enclosure. The independent
+    /// joint prior may narrow the lifted rectangle, but can never enlarge it.
+    pub fn from_lift_cf(
+        support: &[[Fraction; 2]],
+        rows: &[([Exact; 3], Fraction)],
+        radius: Fraction,
+        gain: [f64; 2],
+        zero_band: [f64; 2],
+    ) -> Result<Self, ErrStr> {
+        validate_dimensions(support.len(), rows.len())?;
+        if [gain, zero_band]
+            .iter()
+            .any(|b| !b.iter().all(|x| x.is_finite()) || b[0] > b[1])
+            || gain[0] <= 0.
+        {
+            return Err("invalid lifted gain or feature-zero rectangle");
         }
+        let rs = rows
+            .iter()
+            .map(|(v, s)| {
+                Ok((
+                    [signed_cf(&v[0])?, signed_cf(&v[1])?, signed_cf(&v[2])?],
+                    q(*s)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, ErrStr>>()?;
+        Self::from_rows(
+            support,
+            rs,
+            radius,
+            Some([gain.map(Rat::from_f64), zero_band.map(Rat::from_f64)]),
+        )
+    }
+    fn from_rows(
+        support: &[[Fraction; 2]],
+        rs: Vec<(Plane, Rat)>,
+        radius: Fraction,
+        bounds: Option<[[Rat; 2]; 2]>,
+    ) -> Result<Self, ErrStr> {
         let radius = q(radius)?;
         if radius < zero() {
             return Err("radius must be nonnegative");
         }
+        if rs.iter().any(|(_, s)| s <= &zero()) {
+            return Err("all registered knot scales must be positive");
+        }
         let mut points = BTreeSet::new();
         for &[g, z] in support {
             let p = [q(g)?, q(z)?];
+            if let Some(b) = &bounds {
+                if (0..2).any(|j| p[j] < b[j][0] || p[j] > b[j][1]) {
+                    return Err(
+                        "external joint support leaves lifted feature-calibration rectangle",
+                    );
+                }
+            }
             if p[0] <= zero() || !points.insert(p) {
                 return Err("gain must be positive and calibration support points distinct");
             }
-        }
-        let mut rs = Vec::with_capacity(rows.len());
-        for k in rows {
-            let s = q(k.scale)?;
-            if s <= zero() {
-                return Err("all registered knot scales must be positive");
-            }
-            rs.push(([q(k.base)?, q(k.gain_loading)?, q(k.zero_loading)?], s));
         }
         Ok(Self {
             poly: hull(points.into_iter().collect()),
@@ -298,5 +364,38 @@ mod tests {
         let z = Family::new(&square(), &x, f(0)).unwrap();
         assert!(z.score(&[]).is_err());
         assert!(z.score(&[[1, 0]]).is_err());
+    }
+    #[test]
+    fn signed_cf_bridge_rejects_noncanonical_or_oversized_coefficients_and_exactly_confines_hull() {
+        let zero = e(0, 1);
+        let one = e(1, 1);
+        let poly = [[f(1), f(0)]];
+        for bad in [
+            (true, vec!["0".into()]),
+            (false, vec![]),
+            (false, vec!["00".into()]),
+            (false, vec!["1".into(), "1".into()]),
+            (false, vec!["2".into()]),
+            (false, vec!["1".repeat(8193)]),
+        ] {
+            assert!(Family::from_lift_cf(
+                &poly,
+                &[([zero.clone(), bad, one.clone()], f(1))],
+                f(0),
+                [1., 1.],
+                [0., 0.]
+            )
+            .is_err());
+        }
+        let rows = [([zero.clone(), e(-1, 3), one.clone()], f(1))];
+        let q = Family::from_lift_cf(&poly, &rows, f(0), [1., 1.], [0., 0.]).unwrap();
+        assert_eq!(q.projections()[0], [e(-1, 3), e(-1, 3)]);
+        assert!(q.score(&[[-1, 3]]).unwrap().joint_compatible);
+        for bad in [
+            [f(1), [1, 1i64 << 60]],
+            [[1 + (1i64 << 60), 1i64 << 60], f(0)],
+        ] {
+            assert!(Family::from_lift_cf(&[bad], &rows, f(0), [1., 1.], [0., 0.]).is_err());
+        }
     }
 }

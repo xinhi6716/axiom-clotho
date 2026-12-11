@@ -1,0 +1,51 @@
+{
+  "schema": "clotho.iv-complete-grid-affine-plane-query.v1",
+  "spec": {
+    "protocol_id": "synthetic-si-unit-protocol",
+    "fixture_id": "synthetic-no-hardware",
+    "features": [
+      "raw_reference"
+    ],
+    "grid": [
+      {
+        "branch": "forward",
+        "bias_uv": -1
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 1
+      },
+      {
+        "branch": "return",
+        "bias_uv": 1
+      },
+      {
+        "branch": "return",
+        "bias_uv": -1
+      }
+    ],
+    "signal_unit": "A"
+  },
+  "row": {
+    "owner": "held-X",
+    "registered_tick": 1,
+    "features_ready_tick": 2,
+    "issue_tick": 4,
+    "sweep_start_tick": 5,
+    "features": [
+      1
+    ]
+  },
+  "reference_feature": "raw_reference",
+  "gain_band": [
+    1,
+    2
+  ],
+  "zero_band": [
+    -1,
+    1
+  ],
+  "gain_certificate_tick": 3,
+  "independently_qualified_shared_gain": true,
+  "independently_qualified_common_gain_zero": true
+}

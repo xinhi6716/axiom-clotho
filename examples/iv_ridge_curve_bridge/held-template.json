@@ -1,0 +1,46 @@
+{
+  "schema": "clotho.iv-ridge-curve-held.v1",
+  "issue_sha256": null,
+  "protocol_id": "synthetic-si-unit-protocol",
+  "fixture_id": "synthetic-no-hardware",
+  "owner": "held-X",
+  "grid": [
+    {
+      "branch": "forward",
+      "bias_uv": -1
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 1
+    },
+    {
+      "branch": "return",
+      "bias_uv": 1
+    },
+    {
+      "branch": "return",
+      "bias_uv": -1
+    }
+  ],
+  "signal_unit": "A",
+  "observed_tick": 7,
+  "same_path_qualified": true,
+  "observed": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ]
+}

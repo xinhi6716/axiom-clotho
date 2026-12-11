@@ -412,6 +412,9 @@ fn predict_rows(
     )
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
+    if matches!(cmd, "issue-iv-ridge-curve-plane" | "score-iv-ridge-curve-plane") {
+        return gain_line::bridge_run(opts, cmd.starts_with("score-"));
+    }
     if cmd == "lift-iv-complete-grid-gain-line" || cmd == "lift-iv-complete-grid-affine-plane" { return gain_line::run(opts, cmd == "lift-iv-complete-grid-affine-plane"); }
     if matches!(
         cmd,

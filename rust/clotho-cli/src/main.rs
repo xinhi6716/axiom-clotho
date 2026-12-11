@@ -863,6 +863,9 @@ fn run() -> Result<()> {
         return iv_finite_mode_curve_command::run(&cmd, &opts);
     }
     if matches!(cmd.as_str(), "fit-iv-gap-basis-ridge" | "predict-iv-gap-basis-ridge") { return iv_complete_grid_ridge_command::run(&cmd, &opts); }
+    if matches!(cmd.as_str(), "issue-iv-ridge-curve-plane" | "score-iv-ridge-curve-plane") {
+        return iv_complete_grid_ridge_command::run(&cmd, &opts);
+    }
     if matches!(cmd.as_str(), "fit-iv-complete-grid-ridge" | "predict-iv-complete-grid-ridge" | "lift-iv-complete-grid-gain-line" | "lift-iv-complete-grid-affine-plane" | "fit-iv-branch-basis-ridge" | "predict-iv-branch-basis-ridge" | "fit-iv-oof-basis-ridge" | "predict-iv-oof-basis-ridge") {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
@@ -1352,6 +1355,8 @@ fn run() -> Result<()> {
         println!("predict-iv-oof-basis-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-branch-basis-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-branch-basis-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("issue-iv-ridge-curve-plane --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --out ISSUE");
+        println!("score-iv-ridge-curve-plane --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --input HELD --out SCORE");
         println!("lift-iv-complete-grid-affine-plane --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("lift-iv-complete-grid-gain-line --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit/issue/score-iv-finite-mode-curve (whole-owner common-mode curve support; see docs)");

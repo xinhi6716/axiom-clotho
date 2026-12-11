@@ -1,0 +1,64 @@
+{
+  "schema": "clotho.iv-ridge-curve-plan.v1",
+  "spec": {
+    "protocol_id": "synthetic-si-unit-protocol",
+    "fixture_id": "synthetic-no-hardware",
+    "features": [
+      "raw_reference"
+    ],
+    "grid": [
+      {
+        "branch": "forward",
+        "bias_uv": -1
+      },
+      {
+        "branch": "forward",
+        "bias_uv": 1
+      },
+      {
+        "branch": "return",
+        "bias_uv": 1
+      },
+      {
+        "branch": "return",
+        "bias_uv": -1
+      }
+    ],
+    "signal_unit": "A"
+  },
+  "owner": "held-X",
+  "reference_feature": "raw_reference",
+  "feature_units": [
+    "V"
+  ],
+  "scales_a": [
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "radius": [
+    0,
+    1
+  ],
+  "design_frozen_tick": 0,
+  "issue_tick": 4,
+  "sweep_start_tick": 5,
+  "sweep_end_tick": 7,
+  "model_sha256": null,
+  "query_sha256": null,
+  "lift_sha256": null,
+  "qualification_sha256": null
+}

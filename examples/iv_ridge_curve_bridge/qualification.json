@@ -1,0 +1,54 @@
+{
+  "schema": "clotho.iv-ridge-curve-qualification.v1",
+  "qualification_id": "synthetic-only",
+  "protocol_id": "synthetic-si-unit-protocol",
+  "fixture_id": "synthetic-no-hardware",
+  "features": [
+    "raw_reference"
+  ],
+  "feature_units": [
+    "V"
+  ],
+  "reference_feature": "raw_reference",
+  "gain_unit": "1",
+  "zero_unit": "V",
+  "signal_unit": "A",
+  "coordinate_map": "gain_times_raw_reference_plus_zero",
+  "calibration_owners": [
+    "cal-Z"
+  ],
+  "independently_qualified_joint_path": true,
+  "independently_qualified_support": true,
+  "qualified_at_tick": 3,
+  "valid_through_tick": 8,
+  "support": [
+    [
+      [
+        1,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ]
+  ],
+  "grid": [
+    {
+      "branch": "forward",
+      "bias_uv": -1
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 1
+    },
+    {
+      "branch": "return",
+      "bias_uv": 1
+    },
+    {
+      "branch": "return",
+      "bias_uv": -1
+    }
+  ]
+}
