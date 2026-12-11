@@ -145,6 +145,7 @@ mod iv_paired_current_horizon_command;
 mod iv_fourth_odd_standard_command;
 mod iv_cubic_reference_band_command;
 mod iv_spacetime_clock_box_command;
+mod iv_phase_mode_reference_command;
 mod iv_clockbox_reference_pair_command;
 mod iv_repeat_drift_transfer_command;
 mod iv_spacetime_reference_band_command;
@@ -995,6 +996,7 @@ fn run() -> Result<()> {
         "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
         "predict-iv-spacetime-reference-pair" => return iv_spacetime_reference_pair_command::run(&opts),
         "predict-iv-spacetime-clock-box" => return iv_spacetime_clock_box_command::run(&opts),
+        "predict-iv-phase-mode-reference" => return iv_phase_mode_reference_command::run(&opts),
         "predict-iv-clockbox-reference-pair" => return iv_clockbox_reference_pair_command::run(&opts),
         "predict-iv-repeat-drift-transfer" => return iv_repeat_drift_transfer_command::run(&opts),
         "predict-iv-spacetime-reference-band" => return iv_spacetime_reference_band_command::run(&opts),
@@ -1505,6 +1507,7 @@ fn run() -> Result<()> {
         println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-clock-box --input QUERY.json --out NEW.json");
+        println!("predict-iv-phase-mode-reference --input QUERY.json --out NEW.json");
         println!("predict-iv-clockbox-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-repeat-drift-transfer --calibration RAW.json --identified ISSUED.json --input TRANSFER.json --out NEW.json");
         println!("predict-iv-spacetime-reference-band --input QUERY.json --out NEW.json");
