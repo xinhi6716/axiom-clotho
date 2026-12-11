@@ -850,6 +850,9 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
+    if cmd == "predict-iv-curve-rail-support" {
+        return iv_curve_plane_command::rails::run(&opts);
+    }
     if cmd == "predict-iv-window-read-ratio" {
         return iv_curve_plane_command::window_ratio::run(&opts);
     }
@@ -1344,6 +1347,7 @@ fn run() -> Result<()> {
         println!("predict-iv-paired-reference-oof-blend --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("predict-iv-curve-rail-support --input QUERY.json --out NEW.json");
         println!("predict-iv-window-read-ratio --input QUERY.json --out NEW.json");
         println!("predict-iv-window-drop --plan PLAN.json --issue ISSUE.json --input ACTION.json --out NEW.json");
         println!("predict-iv-paired-gain-area --h1-plan H1.json --h1-issue I1.json --h2-plan H2.json --h2-issue I2.json --input REFERENCE.json --out NEW.json");

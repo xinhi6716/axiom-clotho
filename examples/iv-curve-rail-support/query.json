@@ -1,0 +1,244 @@
+{
+  "schema": "clotho.iv-curve-rail-support-query.v1",
+  "curve": {
+    "schema": "clotho.iv-curve-plane-plan.v1",
+    "protocol_id": "synthetic-local-drop",
+    "fixture_id": "synthetic-path",
+    "owner": "synthetic-future-owner",
+    "signal_unit": "uA",
+    "joint_path_qualified": true,
+    "independent_support_qualified": true,
+    "design_frozen_tick": 1,
+    "inputs_ready_tick": 4,
+    "issue_tick": 5,
+    "sweep_start_tick": 6,
+    "sweep_end_tick": 9,
+    "valid_through_tick": 10,
+    "grid": [
+      {
+        "branch": "out",
+        "bias_uv": -100000
+      },
+      {
+        "branch": "out",
+        "bias_uv": 100000
+      },
+      {
+        "branch": "out",
+        "bias_uv": 200000
+      },
+      {
+        "branch": "out",
+        "bias_uv": 300000
+      },
+      {
+        "branch": "back",
+        "bias_uv": 300000
+      },
+      {
+        "branch": "back",
+        "bias_uv": -100000
+      }
+    ],
+    "support": [
+      [
+        [
+          1,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      [
+        [
+          2,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    ],
+    "radius": [
+      0,
+      1
+    ],
+    "rows": [
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      {
+        "base": [
+          0,
+          1
+        ],
+        "gain_loading": [
+          1,
+          1
+        ],
+        "zero_loading": [
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    ]
+  },
+  "registered_tick": 1,
+  "joint_residual_box_qualified": true,
+  "rails": [
+    [
+      [
+        7,
+        4
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        5,
+        4
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        10,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        10,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        10,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        10,
+        1
+      ]
+    ]
+  ]
+}
