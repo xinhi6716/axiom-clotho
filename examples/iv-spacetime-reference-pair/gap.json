@@ -1,0 +1,145 @@
+{
+  "schema": "clotho.iv-spacetime-reference-pair.v1",
+  "path_id": "fixture-A",
+  "clock_id": "clock-A",
+  "signal_unit": "A",
+  "reference_ids": [
+    "left",
+    "right",
+    "minus",
+    "plus"
+  ],
+  "plan_tick": 0,
+  "issue_tick": 10,
+  "valid_ticks": [
+    1,
+    20
+  ],
+  "same_path_qualified": true,
+  "read_and_target_clock_ticks_exact_qualified": true,
+  "cartesian_read_error_qualified": true,
+  "spatial_fourth_derivative_qualified": true,
+  "additive_affine_drift_through_target_qualified": true,
+  "independent_slope_bound_qualified": false,
+  "slope_per_tick": null,
+  "radius": [
+    3,
+    4
+  ],
+  "errors": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "fourth_derivative_abs": [
+    0,
+    1
+  ],
+  "targets": [
+    {
+      "x": [
+        -3,
+        4
+      ],
+      "tick": 11,
+      "threshold": [
+        0,
+        1
+      ]
+    },
+    {
+      "x": [
+        3,
+        4
+      ],
+      "tick": 12,
+      "threshold": [
+        0,
+        1
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "reference_id": "left",
+      "path_id": "fixture-A",
+      "clock_id": "clock-A",
+      "signal_unit": "A",
+      "event_tick": 1,
+      "received_tick": 2,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        3,
+        1
+      ]
+    },
+    {
+      "reference_id": "right",
+      "path_id": "fixture-A",
+      "clock_id": "clock-A",
+      "signal_unit": "A",
+      "event_tick": 5,
+      "received_tick": 6,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        1
+      ],
+      "report": [
+        11,
+        1
+      ]
+    },
+    {
+      "reference_id": "minus",
+      "path_id": "fixture-A",
+      "clock_id": "clock-A",
+      "signal_unit": "A",
+      "event_tick": 6,
+      "received_tick": 7,
+      "independent_attainment": true,
+      "achieved": [
+        -3,
+        4
+      ],
+      "report": [
+        13,
+        1
+      ]
+    },
+    {
+      "reference_id": "plus",
+      "path_id": "fixture-A",
+      "clock_id": "clock-A",
+      "signal_unit": "A",
+      "event_tick": 7,
+      "received_tick": 8,
+      "independent_attainment": true,
+      "achieved": [
+        3,
+        4
+      ],
+      "report": [
+        15,
+        1
+      ]
+    }
+  ]
+}
