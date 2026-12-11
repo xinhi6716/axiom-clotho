@@ -328,6 +328,7 @@ pub mod iv_phase_mode_reference;
 pub mod iv_clock_threshold;
 pub mod iv_shared_origin_clock_bundle;
 pub mod iv_continuous_clock_probe;
+pub mod iv_censored_owner_rank;
 pub mod iv_clockbox_reference_pair;
 pub mod iv_clock_fiber_curve;
 pub mod iv_spacetime_reference_band;
