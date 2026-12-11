@@ -1,4 +1,7 @@
 //! Select a frozen curve blend before reveal under one shared affine truth envelope.
+#[path = "iv_drop_guarded_regret_blend.rs"]
+pub mod operating_drop;
+
 use crate::{
     iv_affine_gain_target::{band, q, Band, Fraction},
     iv_forest_rational::Rat,
@@ -28,6 +31,17 @@ fn n(x: i64) -> Rat {
 }
 
 pub fn predict(gain: Band, zero: Band, knots: &[Knot]) -> Result<ResultSet, &'static str> {
+    minimize(gain, zero, knots, &[n(0), n(1)]).map(|(_, r)| r)
+}
+
+// The stationary points and arm-equality kink are unchanged by a closed
+// weight constraint. Its own endpoints must be candidates even if interior.
+fn minimize(
+    gain: Band,
+    zero: Band,
+    knots: &[Knot],
+    bounds: &[Rat; 2],
+) -> Result<(Rat, ResultSet), &'static str> {
     let g = band(gain)?;
     let z = band(zero)?;
     if g[0] <= n(0) || !(2..=128).contains(&knots.len()) {
@@ -67,7 +81,7 @@ pub fn predict(gain: Band, zero: Band, knots: &[Knot]) -> Result<ResultSet, &'st
         let baseline_witness = a >= b;
         (a.max(b).sub(&delta2.mul(&w.mul(&c))), baseline_witness)
     };
-    let mut weights = vec![n(0), n(1)];
+    let mut weights = vec![bounds[0].clone(), bounds[1].clone()];
     if delta2 > n(0) {
         let twice = n(2).mul(&delta2);
         weights.push(delta2.add(&l).div(&twice));
@@ -78,7 +92,7 @@ pub fn predict(gain: Band, zero: Band, knots: &[Knot]) -> Result<ResultSet, &'st
     }
     let (e, w, wit) = weights
         .into_iter()
-        .filter(|w| n(0) <= *w && *w <= n(1))
+        .filter(|w| bounds[0] <= *w && *w <= bounds[1])
         .map(|w| {
             let (e, b) = objective(&w);
             (e, w, b)
@@ -86,7 +100,7 @@ pub fn predict(gain: Band, zero: Band, knots: &[Knot]) -> Result<ResultSet, &'st
         .min()
         .expect("endpoints are always present");
     let p = if wit { low } else { high };
-    Ok(ResultSet {
+    let result = ResultSet {
         weight_cf: cf(&w),
         regret_cf: cf(&e),
         fixed_regrets_cf: [cf(&objective(&n(0)).0), cf(&objective(&n(1)).0)],
@@ -94,7 +108,8 @@ pub fn predict(gain: Band, zero: Band, knots: &[Knot]) -> Result<ResultSet, &'st
         regret_witness_cf: p.map(|x| cf(&x)),
         regret_witness_arm: if wit { "baseline" } else { "candidate" },
         curve_cf: curves.iter().map(|[b, s]| cf(&b.add(&w.mul(s)))).collect(),
-    })
+    };
+    Ok((w, result))
 }
 #[cfg(test)]
 mod tests {

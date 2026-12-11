@@ -784,6 +784,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-minimax-curve-center" {
         return iv_minimax_curve_center_command::run(&opts);
     }
+    if cmd == "predict-iv-drop-guarded-regret-blend" {
+        return iv_minimax_regret_blend_command::run_mode(&opts, true);
+    }
     if cmd == "predict-iv-minimax-regret-blend" {
         return iv_minimax_regret_blend_command::run(&opts);
     }
@@ -1385,6 +1388,7 @@ fn run() -> Result<()> {
         println!("plan-iv-drift-reference-order --input QUERY.json --out NEW.json");
         println!("predict-iv-terminal-work --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-curve-center --input QUERY.json --out NEW.json");
+        println!("predict-iv-drop-guarded-regret-blend --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-regret-blend --input QUERY.json --out NEW.json");
         println!("score-iv-shared-plane-square-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("score-iv-shared-plane-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");

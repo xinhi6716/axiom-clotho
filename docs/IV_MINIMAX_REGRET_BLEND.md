@@ -39,3 +39,5 @@ Unknown route/qualification or a late support certificate holds rather
 than choosing a weight. The input digest is not independent
 physical attestation. This rule gives no expected loss or coverage outside
 its prospective support.
+
+For a preregistered operating point, the [signed-drop guard](iv_drop_guarded_regret_blend.md) restricts the continuous blend to weights that preserve a separately qualified decision, or abstains when no minimizer is admissible.
