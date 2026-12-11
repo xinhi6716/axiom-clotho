@@ -145,6 +145,7 @@ mod iv_censored_owner_calibration_command;
 mod iv_ridge_owner_mode_command;
 mod iv_owner_mode_score_command;
 mod iv_ridge_paired_mode_command;
+mod iv_ridge_censored_score_command;
 mod iv_clockbox_standard_order_command;
 mod iv_paired_current_horizon_command;
 mod iv_paired_mode_score_command;
@@ -1023,6 +1024,7 @@ fn run() -> Result<()> {
         "calibrate-iv-owner-mode-band" => return iv_owner_mode_calibration_command::run(&opts),
         "predict-iv-ridge-owner-mode-band" => return iv_ridge_owner_mode_command::run(&opts),
         "score-iv-owner-mode-band" => return iv_owner_mode_score_command::run(&opts),
+        "score-iv-ridge-censored-owner-band" => return iv_ridge_censored_score_command::run(&opts),
         "predict-iv-ridge-censored-owner-band" => return iv_ridge_paired_mode_command::censored::run(&opts),
         "predict-iv-ridge-paired-mode-band" => return iv_ridge_paired_mode_command::run(&opts),
         "plan-iv-clockbox-reference-order" => return iv_clockbox_standard_order_command::run(&opts),
@@ -1547,6 +1549,7 @@ fn run() -> Result<()> {
         println!("calibrate-iv-owner-mode-band --input CAL.json --out NEW.json");
         println!("score-iv-owner-mode-band --plan PLAN --issue ISSUE --seal SEAL --held HELD --out NEW.json");
         println!("predict-iv-ridge-owner-mode-band --artifact MODEL --calibration CAL --cal-issued CALOUT --cal-query CALQUERY --input QUERY --modes MODES --out NEW.json");
+        println!("score-iv-ridge-censored-owner-band --artifact MODEL --plan PLAN --calibration CAL --cal-seal PLANSEAL --cal-issued CALOUT --cal-query CQ --input Q --issue ISSUE --seal FUTURESEAL --held ACQUISITIONS --out NEW");
         println!("predict-iv-ridge-censored-owner-band --artifact MODEL --plan PLAN --calibration CAL --cal-seal PLANSEAL --cal-issued CALOUT --cal-query CQ --input Q --out NEW");
         println!("predict-iv-ridge-paired-mode-band --artifact MODEL --plan PLAN --calibration CAL --cal-issued CALOUT --cal-query CQ --input Q --out NEW");
         println!("plan-iv-clockbox-reference-order --input QUERY.json --out NEW.json");
