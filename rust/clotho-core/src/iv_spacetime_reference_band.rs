@@ -83,6 +83,24 @@ impl Family {
         })
     }
 
+    /// Import the exact signed endpoints of a replayed repeat-standard projection.
+    /// CF coefficients are never narrowed to an i64 fraction or binary64.
+    pub fn with_identified_slope(mut self, limits: &[Exact; 2]) -> Result<Self, &'static str> {
+        let decode = |v: &Exact| -> Result<Rat, &'static str> {
+            let m = crate::iv_joint_forecast_calibration::decode_cf(&v.1)?;
+            if v.0 && m == n(0) {
+                return Err("negative zero slope is not canonical");
+            }
+            Ok(if v.0 { minus(&m) } else { m })
+        };
+        let pair = [decode(&limits[0])?, decode(&limits[1])?];
+        if pair[0] > pair[1] || self.slope.is_some() {
+            return Err("reversed or overridden slope projection");
+        }
+        self.slope = Some(pair);
+        Ok(self)
+    }
+
     pub(crate) fn terms(&self, x: Fraction, tick: i64) -> Result<Terms, &'static str> {
         let x = f(x)?;
         if absolute(&x) > n(1) {

@@ -17,12 +17,12 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Read {
-    reference_id: String,
-    path_id: String,
-    clock_id: Option<String>,
-    signal_unit: String,
-    event_tick: i64,
+pub(super) struct Read {
+    pub(super) reference_id: String,
+    pub(super) path_id: String,
+    pub(super) clock_id: Option<String>,
+    pub(super) signal_unit: String,
+    pub(super) event_tick: i64,
     received_tick: Option<i64>,
     independent_attainment: bool,
     achieved: Option<Fraction>,
@@ -39,20 +39,20 @@ pub(super) struct Target {
 #[serde(deny_unknown_fields)]
 pub(super) struct Query {
     schema: String,
-    path_id: String,
-    clock_id: Option<String>,
-    signal_unit: String,
+    pub(super) path_id: String,
+    pub(super) clock_id: Option<String>,
+    pub(super) signal_unit: String,
     reference_ids: [String; 4],
-    plan_tick: i64,
-    issue_tick: i64,
-    valid_ticks: [i64; 2],
+    pub(super) plan_tick: i64,
+    pub(super) issue_tick: i64,
+    pub(super) valid_ticks: [i64; 2],
     same_path_qualified: bool,
     cartesian_read_error_qualified: bool,
     spatial_fourth_derivative_qualified: bool,
     #[serde(default)]
     additive_affine_drift_through_target_qualified: bool,
     #[serde(default)]
-    independent_slope_bound_qualified: bool,
+    pub(super) independent_slope_bound_qualified: bool,
     #[serde(default)]
     read_and_target_clock_ticks_exact_qualified: bool,
     pub(super) slope_per_tick: Option<Band>,
@@ -60,7 +60,7 @@ pub(super) struct Query {
     errors: [Fraction; 4],
     fourth_derivative_abs: Fraction,
     pub(super) targets: Vec<Target>,
-    reads: [Read; 4],
+    pub(super) reads: [Read; 4],
 }
 pub(super) fn prepare(
     o: &HashMap<String, String>,
@@ -70,7 +70,13 @@ pub(super) fn prepare(
         return Err("unexpected spacetime reference option".into());
     }
     let raw = read_frozen(Path::new(required(o, "--input")?))?;
-    let q: Query = serde_json::from_slice(&raw)?;
+    prepare_query(serde_json::from_slice(&raw)?, &raw, schema)
+}
+pub(super) fn prepare_query(
+    q: Query,
+    raw: &[u8],
+    schema: &str,
+) -> Result<(Query, Value, Option<Family>)> {
     if q.schema != schema
         || !matches!(q.signal_unit.as_str(), "A" | "V")
         || !valid_id(&q.path_id)
@@ -142,7 +148,7 @@ pub(super) fn prepare(
             }
         }
     }
-    let o = json!({"query_sha256":format!("{:x}",Sha256::digest(&raw)),"path_id":q.path_id,"clock_id":q.clock_id,"signal_unit":q.signal_unit,
+    let o = json!({"query_sha256":format!("{:x}",Sha256::digest(raw)),"path_id":q.path_id,"clock_id":q.clock_id,"signal_unit":q.signal_unit,
    "reference_ids":q.reference_ids,"issue_tick":q.issue_tick,"targets":q.targets,"status":why.unwrap_or("predicted"),"result":null});
     let f = if why.is_none() {
         Some(Family::new(
@@ -164,6 +170,10 @@ pub(super) fn publish(o: &HashMap<String, String>, v: &Value) -> Result<()> {
 pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     let (q, mut v, f) = prepare(o, "clotho.iv-spacetime-reference-band.v1")?;
     v["schema"] = json!("clotho.iv-spacetime-reference-band-predicted.v1");
+    evaluate(&q, &mut v, f)?;
+    publish(o, &v)
+}
+pub(super) fn evaluate(q: &Query, v: &mut Value, f: Option<Family>) -> Result<()> {
     if let Some(f) = f {
         let rows = q
             .targets
@@ -181,5 +191,5 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
        "quartic_coefficient_cf":w.quartic_coefficient_cf})))
     })).collect::<Vec<_>>());
     }
-    publish(o, &v)
+    Ok(())
 }

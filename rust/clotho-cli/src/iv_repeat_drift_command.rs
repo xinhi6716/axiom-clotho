@@ -195,11 +195,15 @@ fn process(q: Query, raw: &[u8]) -> Result<Value> {
     out["result"] = result;
     Ok(out)
 }
+// Replay the actual identification, not caller-supplied endpoints.
+pub(super) fn replay(raw: &[u8]) -> Result<Value> {
+    process(serde_json::from_slice(raw)?, raw)
+}
 pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     if o.keys().any(|k| !matches!(k.as_str(), "--input" | "--out")) {
         return Err("unexpected repeat-drift option".into());
     }
     let raw = read_frozen(Path::new(required(o, "--input")?))?;
-    let out = process(serde_json::from_slice(&raw)?, &raw)?;
+    let out = replay(&raw)?;
     publish(Path::new(required(o, "--out")?), &serde_json::to_vec(&out)?)
 }
