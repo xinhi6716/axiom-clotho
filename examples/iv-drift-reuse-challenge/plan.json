@@ -1,0 +1,59 @@
+{
+  "schema": "clotho.iv-drift-reuse-challenge.v1",
+  "history_sha256": "1038ec706b25f658297980ce8fb5a6a83af6252ea18b89d3da6a0f56ddd6bd68",
+  "path_id": "fixture-a",
+  "clock_id": "clock-1",
+  "history_epoch_id": "epoch-history",
+  "replicate_epoch_id": "epoch-replicate",
+  "stimulus_unit": "V",
+  "response_unit": "uA",
+  "reference_id": "minus-one",
+  "reference_level": [
+    -1,
+    1
+  ],
+  "issue_tick": 20,
+  "valid_ticks": [
+    0,
+    75
+  ],
+  "basis_ready_tick": 19,
+  "registered_replicate_tick": 18,
+  "expected_reads": [
+    {
+      "read_id": "r-0",
+      "event_tick": 30,
+      "error": [
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "read_id": "r-1",
+      "event_tick": 32,
+      "error": [
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    }
+  ],
+  "horizon_ticks": 3,
+  "mismatch_budget": [
+    4,
+    1
+  ],
+  "distinct_preparations_and_cartesian_errors_qualified": true,
+  "common_physical_clock_and_standard_qualified": true
+}

@@ -1,0 +1,9 @@
+{
+  "schema": "clotho.iv-drift-reuse-publication.v1",
+  "plan_sha256": "f1ec21073ec643aa4de275708d12e00e9231db648667bb4755443d6835dc44e3",
+  "issue_sha256": "96ecea6ce5c7f42ce77b9c6d56d1500706bd648044b940a36336c530599c0433",
+  "path_id": "fixture-a",
+  "clock_id": "clock-1",
+  "recorded_tick": 21,
+  "independent_immutable_publication_qualified": true
+}

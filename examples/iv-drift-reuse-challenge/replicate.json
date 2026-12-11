@@ -1,0 +1,91 @@
+{
+  "schema": "clotho.iv-repeat-drift-query.v1",
+  "path_id": "fixture-a",
+  "clock_id": "clock-1",
+  "epoch_id": "epoch-replicate",
+  "stimulus_unit": "V",
+  "response_unit": "uA",
+  "anchor_tick": 30,
+  "registered_tick": 18,
+  "qualification_ready_tick": 19,
+  "issue_tick": 35,
+  "valid_ticks": [
+    0,
+    75
+  ],
+  "additive_affine_drift_qualified": true,
+  "static_level_response_qualified": true,
+  "cartesian_read_errors_qualified": true,
+  "attained_ticks_exact_qualified": true,
+  "levels": [
+    {
+      "reference_id": "minus-one",
+      "level": [
+        -1,
+        1
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "read_id": "r-0",
+      "reference_id": "minus-one",
+      "path_id": "fixture-a",
+      "clock_id": "clock-1",
+      "epoch_id": "epoch-replicate",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "event_tick": 30,
+      "received_tick": 30,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        -60,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "read_id": "r-1",
+      "reference_id": "minus-one",
+      "path_id": "fixture-a",
+      "clock_id": "clock-1",
+      "epoch_id": "epoch-replicate",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "event_tick": 32,
+      "received_tick": 32,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        -52,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    }
+  ]
+}

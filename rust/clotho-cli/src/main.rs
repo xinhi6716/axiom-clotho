@@ -135,6 +135,7 @@ mod iv_center_standard_command;
 mod iv_signed_bow_inverse_command;
 mod iv_mirror_standards_command;
 mod iv_cubic_mirror_design_command;
+mod iv_drift_reuse_challenge_command;
 mod iv_repeat_drift_command;
 mod iv_spacetime_standard_order_command;
 mod iv_owner_mode_calibration_command;
@@ -1008,6 +1009,7 @@ fn run() -> Result<()> {
         "score-iv-owner-mode-band" => return iv_owner_mode_score_command::run(&opts),
         "plan-iv-clockbox-reference-order" => return iv_clockbox_standard_order_command::run(&opts),
         "predict-iv-paired-current-horizon" => return iv_paired_current_horizon_command::run(&opts),
+        "issue-iv-drift-reuse-challenge" | "score-iv-drift-reuse-challenge" => return iv_drift_reuse_challenge_command::run(&cmd, &opts),
         "identify-iv-repeat-drift" => return iv_repeat_drift_command::run(&opts),
         "plan-iv-cubic-mirror-design" => return iv_cubic_mirror_design_command::run(&opts),
         "issue-iv-mirror-standards" | "score-iv-mirror-standards" => return iv_mirror_standards_command::run(&cmd, &opts),
@@ -1520,6 +1522,7 @@ fn run() -> Result<()> {
         println!("predict-iv-ridge-owner-mode-band --artifact MODEL --calibration CAL --cal-issued CALOUT --cal-query CALQUERY --input QUERY --modes MODES --out NEW.json");
         println!("plan-iv-clockbox-reference-order --input QUERY.json --out NEW.json");
         println!("predict-iv-paired-current-horizon --input QUERY.json --out NEW.json");
+        println!("issue-iv-drift-reuse-challenge --plan PLAN --history HISTORY --out ISSUE; score-iv-drift-reuse-challenge --plan PLAN --history HISTORY --issue ISSUE --receipt RECEIPT --replicate REPLICATE --out NEW");
         println!("identify-iv-repeat-drift --input Q.json --out NEW.json");
         println!("plan-iv-cubic-mirror-design --input QUERY.json --out NEW.json");
         println!("issue-iv-mirror-standards --input QUERY.json --out ISSUE.json; score-iv-mirror-standards --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
