@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod iv_minimax_regret_blend_command;
 mod iv_minimax_curve_center_command;
+mod iv_terminal_work_command;
 mod iv_drift_reference_order_command;
 mod device_csv;
 mod iv_two_point_rate_linked_command;
@@ -773,6 +774,9 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-drift-reference-order" {
         return iv_drift_reference_order_command::run(&opts);
     }
+    if cmd == "predict-iv-terminal-work" {
+        return iv_terminal_work_command::run(&opts);
+    }
     if cmd == "predict-iv-minimax-curve-center" {
         return iv_minimax_curve_center_command::run(&opts);
     }
@@ -1374,6 +1378,7 @@ fn run() -> Result<()> {
         println!("score-iv-summary-region --prediction FROZEN.json --seal SEAL.json --input HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("score-iv-shared-offset-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("plan-iv-drift-reference-order --input QUERY.json --out NEW.json");
+        println!("predict-iv-terminal-work --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-curve-center --input QUERY.json --out NEW.json");
         println!("predict-iv-minimax-regret-blend --input QUERY.json --out NEW.json");
         println!("score-iv-shared-plane-square-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
