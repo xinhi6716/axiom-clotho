@@ -142,6 +142,7 @@ mod iv_owner_mode_calibration_command;
 mod iv_paired_mode_calibration_command;
 mod iv_ridge_owner_mode_command;
 mod iv_owner_mode_score_command;
+mod iv_ridge_paired_mode_command;
 mod iv_clockbox_standard_order_command;
 mod iv_paired_current_horizon_command;
 mod iv_fourth_odd_standard_command;
@@ -1012,6 +1013,7 @@ fn run() -> Result<()> {
         "calibrate-iv-owner-mode-band" => return iv_owner_mode_calibration_command::run(&opts),
         "predict-iv-ridge-owner-mode-band" => return iv_ridge_owner_mode_command::run(&opts),
         "score-iv-owner-mode-band" => return iv_owner_mode_score_command::run(&opts),
+        "predict-iv-ridge-paired-mode-band" => return iv_ridge_paired_mode_command::run(&opts),
         "plan-iv-clockbox-reference-order" => return iv_clockbox_standard_order_command::run(&opts),
         "predict-iv-paired-current-horizon" => return iv_paired_current_horizon_command::run(&opts),
         "issue-iv-drift-reuse-challenge" | "score-iv-drift-reuse-challenge" => return iv_drift_reuse_challenge_command::run(&cmd, &opts),
@@ -1528,6 +1530,7 @@ fn run() -> Result<()> {
         println!("calibrate-iv-owner-mode-band --input CAL.json --out NEW.json");
         println!("score-iv-owner-mode-band --plan PLAN --issue ISSUE --seal SEAL --held HELD --out NEW.json");
         println!("predict-iv-ridge-owner-mode-band --artifact MODEL --calibration CAL --cal-issued CALOUT --cal-query CALQUERY --input QUERY --modes MODES --out NEW.json");
+        println!("predict-iv-ridge-paired-mode-band --artifact MODEL --plan PLAN --calibration CAL --cal-issued CALOUT --cal-query CQ --input Q --out NEW");
         println!("plan-iv-clockbox-reference-order --input QUERY.json --out NEW.json");
         println!("predict-iv-paired-current-horizon --input QUERY.json --out NEW.json");
         println!("issue-iv-drift-reuse-challenge --plan PLAN --history HISTORY --out ISSUE; score-iv-drift-reuse-challenge --plan PLAN --history HISTORY --issue ISSUE --receipt RECEIPT --replicate REPLICATE --out NEW");
