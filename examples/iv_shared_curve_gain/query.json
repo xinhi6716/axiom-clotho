@@ -1,0 +1,20 @@
+{
+  "schema": "clotho.iv-shared-curve-gain-query.v1",
+  "protocol_id": "synthetic-signed-iv",
+  "fixture_id": "fixture-demo",
+  "predictor_id": "frozen-demo-v1",
+  "grid": [
+    {"branch": "up", "bias_uv": -100000},
+    {"branch": "up", "bias_uv": 100000},
+    {"branch": "down", "bias_uv": 100000},
+    {"branch": "down", "bias_uv": -100000}
+  ],
+  "forecast": {
+    "owner": "held-A",
+    "inputs_ready_tick": 20,
+    "issue_tick": 21,
+    "sweep_tick": 22,
+    "base_a": [[0, 1], [0, 1], [0, 1], [0, 1]],
+    "reference_a": [[-1, 250000], [1, 250000], [1, 250000], [-1, 250000]]
+  }
+}

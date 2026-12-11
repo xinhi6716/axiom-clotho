@@ -24,7 +24,7 @@ const MODEL_BYTES: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Knot {
+pub(super) struct Knot {
     branch: String,
     bias_uv: i64,
 }
@@ -72,45 +72,50 @@ impl Spec {
                 return Err("feature order must use unique preregistered non-target names".into());
             }
         }
-        if !self.grid.iter().any(|k| k.bias_uv < 0) || !self.grid.iter().any(|k| k.bias_uv > 0) {
-            return Err("complete signed grid requires negative and positive voltage".into());
-        }
-        let mut seen = BTreeSet::new();
-        let (mut up, mut down) = (false, false);
-        let mut first = 0;
-        while first < self.grid.len() {
-            let label = &self.grid[first].branch;
-            if !canonical_shape_id(label) || !seen.insert(label) {
-                return Err("branch runs must be unique and contiguous".into());
-            }
-            let mut end = first + 1;
-            while end < self.grid.len() && self.grid[end].branch == *label {
-                end += 1;
-            }
-            if end - first < 2 {
-                return Err("each branch requires at least two distinct registered knots".into());
-            }
-            let run = &self.grid[first..end];
-            let order = run[1].bias_uv.cmp(&run[0].bias_uv);
-            if order == Ordering::Equal
-                || run
-                    .windows(2)
-                    .any(|p| p[1].bias_uv.cmp(&p[0].bias_uv) != order)
-            {
-                return Err(
-                    "branch knots must be strictly monotone in their registered order".into(),
-                );
-            }
-            up |= order == Ordering::Greater;
-            down |= order == Ordering::Less;
-            first = end;
-        }
-        if !up || !down {
-            return Err("complete grid requires increasing and decreasing branches".into());
-        }
-        Ok(())
+        check_signed_grid(&self.grid)
     }
 }
+/// Check order, polarities and contiguous monotone branch runs without converting integer bias.
+pub(super) fn check_signed_grid(grid: &[Knot]) -> Result<()> {
+    if !grid.iter().any(|k| k.bias_uv < 0) || !grid.iter().any(|k| k.bias_uv > 0) {
+        return Err("complete signed grid requires negative and positive voltage".into());
+    }
+    let mut seen = BTreeSet::new();
+    let (mut up, mut down) = (false, false);
+    let mut first = 0;
+    while first < grid.len() {
+        let label = &grid[first].branch;
+        if !canonical_shape_id(label) || !seen.insert(label) {
+            return Err("branch runs must be unique and contiguous".into());
+        }
+        let mut end = first + 1;
+        while end < grid.len() && grid[end].branch == *label {
+            end += 1;
+        }
+        if end - first < 2 {
+            return Err("each branch requires at least two distinct registered knots".into());
+        }
+        let run = &grid[first..end];
+        let order = run[1].bias_uv.cmp(&run[0].bias_uv);
+        if order == Ordering::Equal
+            || run
+                .windows(2)
+                .any(|p| p[1].bias_uv.cmp(&p[0].bias_uv) != order)
+        {
+            return Err(
+                "branch knots must be strictly monotone in their registered order".into(),
+            );
+        }
+        up |= order == Ordering::Greater;
+        down |= order == Ordering::Less;
+        first = end;
+    }
+    if !up || !down {
+        return Err("complete grid requires increasing and decreasing branches".into());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Visible {

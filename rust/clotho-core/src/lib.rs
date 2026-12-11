@@ -65,6 +65,7 @@ pub mod iv_shape_basis;
 pub mod iv_complete_grid_ridge;
 pub mod iv_branch_residual_basis;
 pub mod iv_complete_grid_gain_line;
+pub mod iv_shared_curve_gain;
 pub mod iv_finite_mode_curve;
 
 pub mod iv_shape_map;

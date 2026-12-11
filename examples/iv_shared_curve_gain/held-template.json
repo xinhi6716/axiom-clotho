@@ -1,0 +1,13 @@
+{
+  "schema": "clotho.iv-shared-curve-gain-held.v1",
+  "issue_sha256": "REPLACE_WITH_PRELOGGED_ISSUE_DIGEST",
+  "owner": "held-A",
+  "grid": [
+    {"branch": "up", "bias_uv": -100000},
+    {"branch": "up", "bias_uv": 100000},
+    {"branch": "down", "bias_uv": 100000},
+    {"branch": "down", "bias_uv": -100000}
+  ],
+  "observed_tick": 23,
+  "observed_a": [[-3, 1000000], [1, 250000], [3, 1000000], [-1, 250000]]
+}

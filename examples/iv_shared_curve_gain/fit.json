@@ -1,0 +1,59 @@
+{
+  "schema": "clotho.iv-shared-curve-gain-fit.v1",
+  "spec": {
+    "protocol_id": "synthetic-signed-iv",
+    "fixture_id": "fixture-demo",
+    "predictor_id": "frozen-demo-v1",
+    "design_frozen_tick": 0,
+    "gain_band": [[3, 4], [1, 1]],
+    "coverage": [1, 2],
+    "grid": [
+      {"branch": "up", "bias_uv": -100000},
+      {"branch": "up", "bias_uv": 100000},
+      {"branch": "down", "bias_uv": 100000},
+      {"branch": "down", "bias_uv": -100000}
+    ],
+    "training_owners": ["design-A"],
+    "calibration_owners": ["cal-A", "cal-B", "cal-C"],
+    "held_owners": ["held-A"]
+  },
+  "artifact_ready_tick": 13,
+  "rows": [
+    {
+      "forecast": {
+        "owner": "cal-A",
+        "inputs_ready_tick": 1,
+        "issue_tick": 2,
+        "sweep_tick": 3,
+        "base_a": [[0, 1], [0, 1], [0, 1], [0, 1]],
+        "reference_a": [[-1, 250000], [1, 250000], [1, 250000], [-1, 250000]]
+      },
+      "observed_tick": 4,
+      "observed_a": [[-3, 1000000], [3, 1000000], [3, 1000000], [-3, 1000000]]
+    },
+    {
+      "forecast": {
+        "owner": "cal-B",
+        "inputs_ready_tick": 5,
+        "issue_tick": 6,
+        "sweep_tick": 7,
+        "base_a": [[0, 1], [0, 1], [0, 1], [0, 1]],
+        "reference_a": [[-1, 250000], [1, 250000], [1, 250000], [-1, 250000]]
+      },
+      "observed_tick": 8,
+      "observed_a": [[-7, 2000000], [7, 2000000], [7, 2000000], [-7, 2000000]]
+    },
+    {
+      "forecast": {
+        "owner": "cal-C",
+        "inputs_ready_tick": 9,
+        "issue_tick": 10,
+        "sweep_tick": 11,
+        "base_a": [[0, 1], [0, 1], [0, 1], [0, 1]],
+        "reference_a": [[-1, 250000], [1, 250000], [1, 250000], [-1, 250000]]
+      },
+      "observed_tick": 12,
+      "observed_a": [[-1, 250000], [1, 250000], [1, 250000], [-1, 250000]]
+    }
+  ]
+}
