@@ -158,3 +158,6 @@ fn arbitrary_width_fit_is_not_reduced_to_small_fraction_during_later_scoring() {
     assert!(!v["result"]["curve_compatible"].as_bool().unwrap());
     assert!(v["result"]["distance_a_cf"][1][1].as_str().unwrap().len() > 128);
 }
+
+#[path = "held_conditioned_meter.rs"]
+mod meter;

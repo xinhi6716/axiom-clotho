@@ -1,12 +1,15 @@
 //! Score a later acquired whole trajectory against precisely one achieved mode.
 //! No observed held responses participate in producing or selecting a forecast.
 use super::*;
+#[path = "iv_held_current_meter_command.rs"]
+mod meter;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
     schema: String,
     forecast_sha256: String,
+    error_contract_sha256: Option<String>,
     clock_id: Option<String>,
     available_tick: Option<i64>,
     #[serde(default)]
@@ -45,6 +48,7 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
                 | "--evidence"
                 | "--forecast"
                 | "--receipt"
+                | "--error-contract"
                 | "--held"
                 | "--out"
         )
@@ -60,13 +64,35 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     let receipt_raw = frozen(o, "--receipt")?;
     let receipt_hash = hash(&receipt_raw);
     let r: Receipt = serde_json::from_slice(&receipt_raw)?;
-    if r.schema != "clotho.iv-conditioned-curve-publication.v1" || r.forecast_sha256 != digest {
-        return Err("wrong publication schema or forecast digest".into());
+    if r.forecast_sha256 != digest {
+        return Err("publication forecast digest mismatch".into());
     }
+    let meter = if o.contains_key("--error-contract") {
+        let source = frozen(o, "--error-contract")?;
+        let d = hash(&source);
+        if r.schema != "clotho.iv-conditioned-curve-error-publication.v1"
+            || r.error_contract_sha256.as_ref() != Some(&d)
+        {
+            return Err("wrong error-contract publication schema or digest".into());
+        }
+        Some((d, serde_json::from_slice::<meter::Contract>(&source)?))
+    } else {
+        if r.schema != "clotho.iv-conditioned-curve-publication.v1"
+            || r.error_contract_sha256.is_some()
+        {
+            return Err("point scoring cannot consume an error-contract publication".into());
+        }
+        None
+    };
     let mut out = json!({"schema":"clotho.iv-ridge-conditioned-curve-score.v1","status":forecast["status"],
         "owner":p.owner,"spec":p.spec,"forecast_sha256":digest,"publication_sha256":receipt_hash,
         "issue_sha256":forecast["issue_sha256"],"evidence_sha256":forecast["evidence_sha256"],
         "held_sha256":null,"mode_id":null,"metric":"linf_signed_current_A","result":null});
+    if let Some((d, _)) = &meter {
+        out["schema"] = json!("clotho.iv-ridge-conditioned-curve-error-score.v1");
+        out["error_contract_sha256"] = json!(d);
+        out["metric"] = json!("linf_between_forecast_and_possible_true_current_sets_A");
+    }
     if forecast["status"] == "issued" {
         let f = family.ok_or("issued conditioned family missing")?;
         let m = p
@@ -79,6 +105,13 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
             || !matches!(r.available_tick,Some(t) if p.issue_tick<=t && t<p.sweep_start_tick)
         {
             out["status"] = json!("hold_unverified_pre_sweep_publication");
+        } else if let Some(reason) = meter
+            .as_ref()
+            .map(|(_, x)| x.hold(&p, &r.clock_id))
+            .transpose()?
+            .flatten()
+        {
+            out["status"] = json!(reason);
         } else {
             let hraw = frozen(o, "--held")?;
             let h: HeldCurve = serde_json::from_slice(&hraw)?;
@@ -118,26 +151,31 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
                     .filter(|v| v.len() == p.spec.grid.len())
                     .and_then(|v| v.into_iter().collect::<Option<Vec<_>>>())
                 {
-                    let grid = p
-                        .spec
-                        .grid
-                        .iter()
-                        .zip(&s.ticks)
-                        .map(|(k, t)| (k.bias_uv, *t))
-                        .collect::<Vec<_>>();
-                    let z = f.score_conditioned_curve(
-                        &grid,
-                        m.time_support.tick_ns,
-                        atoms.get(i).ok_or("missing prior mode atoms")?,
-                        &obs,
-                    )?;
                     out["status"] = json!("scored");
                     out["mode_id"] = json!(s.id);
-                    out["result"] = json!({"distance_a_cf":z.distance_a_cf,"marginal_distance_a_cf":z.marginal_distance_a_cf,
+                    let mode_atoms = atoms.get(i).ok_or("missing prior mode atoms")?;
+                    if let Some((_, x)) = &meter {
+                        out["result"] = x.score(&f, mode_atoms, &obs)?;
+                    } else {
+                        let grid = p
+                            .spec
+                            .grid
+                            .iter()
+                            .zip(&s.ticks)
+                            .map(|(k, t)| (k.bias_uv, *t))
+                            .collect::<Vec<_>>();
+                        let z = f.score_conditioned_curve(
+                            &grid,
+                            m.time_support.tick_ns,
+                            mode_atoms,
+                            &obs,
+                        )?;
+                        out["result"] = json!({"distance_a_cf":z.distance_a_cf,"marginal_distance_a_cf":z.marginal_distance_a_cf,
                         "nearest_currents_a_cf":z.nearest_currents_a_cf,"held_minus_nearest_a_cf":z.held_minus_nearest_a_cf,
                         "atom_weights_cf":z.atom_weights_cf,"separating_normal_cf":z.separating_normal_cf,
                         "observed_work_charge_cf":z.observed_work_charge_cf,"work_charge_compatible":z.work_charge_compatible,
                         "curve_compatible":z.curve_compatible});
+                    }
                 } else {
                     out["status"] = json!("hold_incomplete_signed_current_trajectory");
                 }
