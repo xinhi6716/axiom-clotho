@@ -1,0 +1,190 @@
+{
+  "schema": "clotho.iv-signed-bow-inverse-query.v1",
+  "case_id": "synthetic-offcenter-inverse",
+  "issue_tick": 5,
+  "qualification": {
+    "id": "synthetic-common-even-transfer",
+    "path": {
+      "monitor_id": "monitor-1",
+      "plane_id": "terminals",
+      "route_id": "fixture-a",
+      "range_id": "bipolar-1",
+      "setup_id": "fixed-setup",
+      "polarity_id": "as-wired",
+      "aperture_id": "frozen-aperture",
+      "clock_id": "acq-clock",
+      "signal_unit": "V"
+    },
+    "frozen_tick": 0,
+    "valid_ticks": [
+      1,
+      9
+    ],
+    "family": "fixed_even_quadratic_on_signed_domain",
+    "same_fixed_path_verified": true,
+    "joint_hard_error_box": true,
+    "scale": [
+      1,
+      1
+    ],
+    "minimum_gain": [
+      1,
+      2
+    ],
+    "bow_band": [
+      [
+        -1,
+        4
+      ],
+      [
+        1,
+        4
+      ]
+    ]
+  },
+  "standards": [
+    {
+      "id": "minus",
+      "path": {
+        "monitor_id": "monitor-1",
+        "plane_id": "terminals",
+        "route_id": "fixture-a",
+        "range_id": "bipolar-1",
+        "setup_id": "fixed-setup",
+        "polarity_id": "as-wired",
+        "aperture_id": "frozen-aperture",
+        "clock_id": "acq-clock",
+        "signal_unit": "V"
+      },
+      "event_tick": 1,
+      "received_tick": 2,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "reported": [
+        -1,
+        1
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "zero",
+      "path": {
+        "monitor_id": "monitor-1",
+        "plane_id": "terminals",
+        "route_id": "fixture-a",
+        "range_id": "bipolar-1",
+        "setup_id": "fixed-setup",
+        "polarity_id": "as-wired",
+        "aperture_id": "frozen-aperture",
+        "clock_id": "acq-clock",
+        "signal_unit": "V"
+      },
+      "event_tick": 2,
+      "received_tick": 3,
+      "independent_attainment": true,
+      "achieved": [
+        0,
+        1
+      ],
+      "reported": [
+        1,
+        4
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "plus",
+      "path": {
+        "monitor_id": "monitor-1",
+        "plane_id": "terminals",
+        "route_id": "fixture-a",
+        "range_id": "bipolar-1",
+        "setup_id": "fixed-setup",
+        "polarity_id": "as-wired",
+        "aperture_id": "frozen-aperture",
+        "clock_id": "acq-clock",
+        "signal_unit": "V"
+      },
+      "event_tick": 3,
+      "received_tick": 4,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        1
+      ],
+      "reported": [
+        1,
+        1
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    }
+  ],
+  "forecast": {
+    "dut_id": "synthetic-never-observed",
+    "forecast_id": "raw-forecast-v1",
+    "path": {
+      "monitor_id": "monitor-1",
+      "plane_id": "terminals",
+      "route_id": "fixture-a",
+      "range_id": "bipolar-1",
+      "setup_id": "fixed-setup",
+      "polarity_id": "as-wired",
+      "aperture_id": "frozen-aperture",
+      "clock_id": "acq-clock",
+      "signal_unit": "V"
+    },
+    "available_tick": 4,
+    "target_tick": 7,
+    "target_free": true,
+    "raw_report_band": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "error": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ]
+  }
+}
