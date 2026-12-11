@@ -1,0 +1,82 @@
+{
+  "schema": "clotho.iv-finite-mode-curve-fit.v1",
+  "spec": {
+    "protocol_id": "synthetic-mode-roster",
+    "mode_ids": [
+      "low-first",
+      "high-first"
+    ],
+    "knots": [
+      {
+        "branch": "synthetic",
+        "bias_uv": -100000
+      },
+      {
+        "branch": "synthetic",
+        "bias_uv": 100000
+      }
+    ],
+    "repeat_ids": [
+      "r1",
+      "r2"
+    ],
+    "training_owners": [
+      "prior-owner"
+    ],
+    "calibration_owners": [
+      "cal-owner"
+    ],
+    "held_owners": [
+      "held-owner"
+    ],
+    "design_tick": 0
+  },
+  "coverage": [
+    1,
+    2
+  ],
+  "calibration_ready_tick": 7,
+  "rows": [
+    {
+      "forecast": {
+        "owner": "cal-owner",
+        "inputs_ready_tick": 1,
+        "issue_tick": 2,
+        "target_tick": 3,
+        "mode_curves_a": [
+          [
+            [
+              0,
+              10
+            ],
+            [
+              0,
+              10
+            ]
+          ],
+          [
+            [
+              10,
+              0
+            ],
+            [
+              10,
+              0
+            ]
+          ]
+        ]
+      },
+      "observed_tick": 4,
+      "observed_a": [
+        [
+          0,
+          10
+        ],
+        [
+          0,
+          10
+        ]
+      ]
+    }
+  ]
+}

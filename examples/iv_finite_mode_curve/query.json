@@ -1,0 +1,32 @@
+{
+  "schema": "clotho.iv-finite-mode-curve-query.v1",
+  "protocol_id": "synthetic-mode-roster",
+  "forecast": {
+    "owner": "held-owner",
+    "inputs_ready_tick": 8,
+    "issue_tick": 9,
+    "target_tick": 10,
+    "mode_curves_a": [
+      [
+        [
+          0,
+          10
+        ],
+        [
+          0,
+          10
+        ]
+      ],
+      [
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          0
+        ]
+      ]
+    ]
+  }
+}

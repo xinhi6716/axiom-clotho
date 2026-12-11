@@ -4,6 +4,7 @@ mod device_csv;
 mod iv_two_point_rate_linked_command;
 mod iv_two_point_rate_linked_residual_command;
 mod iv_complete_grid_ridge_command;
+mod iv_finite_mode_curve_command;
 mod evaluation_projection;
 mod iv_held_lot_transfer_command;
 mod iv_held_lot_power_command;
@@ -815,6 +816,9 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
+    if matches!(cmd.as_str(), "fit-iv-finite-mode-curve" | "issue-iv-finite-mode-curve" | "score-iv-finite-mode-curve") {
+        return iv_finite_mode_curve_command::run(&cmd, &opts);
+    }
     if matches!(cmd.as_str(), "fit-iv-complete-grid-ridge" | "predict-iv-complete-grid-ridge" | "lift-iv-complete-grid-gain-line") {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
@@ -1284,6 +1288,7 @@ fn run() -> Result<()> {
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-complete-grid-ridge --input TRAIN.json --out MODEL.json");
         println!("lift-iv-complete-grid-gain-line --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("fit/issue/score-iv-finite-mode-curve (whole-owner common-mode curve support; see docs)");
         println!("predict-iv-complete-grid-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-monotone-branch --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");

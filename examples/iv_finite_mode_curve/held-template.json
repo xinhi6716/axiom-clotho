@@ -1,0 +1,30 @@
+{
+  "schema": "clotho.iv-finite-mode-curve-held.v1",
+  "issue_sha256": "insert_sha256_of_new_issue",
+  "owner": "held-owner",
+  "repeat_ids": [
+    "r1",
+    "r2"
+  ],
+  "knots": [
+    {
+      "branch": "synthetic",
+      "bias_uv": -100000
+    },
+    {
+      "branch": "synthetic",
+      "bias_uv": 100000
+    }
+  ],
+  "observed_tick": 11,
+  "observed_a": [
+    [
+      0,
+      10
+    ],
+    [
+      10,
+      0
+    ]
+  ]
+}
