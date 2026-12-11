@@ -1,0 +1,211 @@
+{
+  "schema": "clotho.iv-clockbox-reference-pair.v1",
+  "path_id": "synthetic-fixture",
+  "clock_id": "synthetic-clock",
+  "signal_unit": "A",
+  "reference_ids": [
+    "left",
+    "right",
+    "minus",
+    "plus"
+  ],
+  "basis_ready_tick": 0,
+  "plan_tick": 0,
+  "issue_tick": 10,
+  "valid_ticks": [
+    1,
+    30
+  ],
+  "same_path_qualified": true,
+  "joint_cartesian_clock_noise_slope_qualified": true,
+  "common_clock_origin_qualified": true,
+  "spatial_fourth_derivative_qualified": true,
+  "additive_affine_drift_through_target_qualified": true,
+  "independent_slope_bound_qualified": true,
+  "slope_per_tick": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "radius": [
+    1,
+    2
+  ],
+  "errors": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "fourth_derivative_abs": [
+    0,
+    1
+  ],
+  "reads": [
+    {
+      "reference_id": "left",
+      "path_id": "synthetic-fixture",
+      "clock_id": "synthetic-clock",
+      "signal_unit": "A",
+      "attained_ticks": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "received_tick": 2,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        0,
+        1
+      ]
+    },
+    {
+      "reference_id": "right",
+      "path_id": "synthetic-fixture",
+      "clock_id": "synthetic-clock",
+      "signal_unit": "A",
+      "attained_ticks": [
+        [
+          3,
+          1
+        ],
+        [
+          3,
+          1
+        ]
+      ],
+      "received_tick": 4,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        1
+      ],
+      "report": [
+        0,
+        1
+      ]
+    },
+    {
+      "reference_id": "minus",
+      "path_id": "synthetic-fixture",
+      "clock_id": "synthetic-clock",
+      "signal_unit": "A",
+      "attained_ticks": [
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          1
+        ]
+      ],
+      "received_tick": 6,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        2
+      ],
+      "report": [
+        0,
+        1
+      ]
+    },
+    {
+      "reference_id": "plus",
+      "path_id": "synthetic-fixture",
+      "clock_id": "synthetic-clock",
+      "signal_unit": "A",
+      "attained_ticks": [
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          1
+        ]
+      ],
+      "received_tick": 8,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        2
+      ],
+      "report": [
+        0,
+        1
+      ]
+    }
+  ],
+  "targets": [
+    {
+      "x": [
+        -1,
+        2
+      ],
+      "attained_ticks": [
+        [
+          10,
+          1
+        ],
+        [
+          12,
+          1
+        ]
+      ]
+    },
+    {
+      "x": [
+        1,
+        2
+      ],
+      "attained_ticks": [
+        [
+          14,
+          1
+        ],
+        [
+          16,
+          1
+        ]
+      ]
+    }
+  ],
+  "probe_response": [
+    [
+      1,
+      2
+    ],
+    [
+      -1,
+      2
+    ]
+  ]
+}

@@ -142,6 +142,7 @@ mod iv_paired_current_horizon_command;
 mod iv_fourth_odd_standard_command;
 mod iv_cubic_reference_band_command;
 mod iv_spacetime_clock_box_command;
+mod iv_clockbox_reference_pair_command;
 mod iv_spacetime_reference_band_command;
 mod iv_spacetime_reference_pair_command;
 mod iv_fifth_c2_errors_command;
@@ -990,6 +991,7 @@ fn run() -> Result<()> {
         "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
         "predict-iv-spacetime-reference-pair" => return iv_spacetime_reference_pair_command::run(&opts),
         "predict-iv-spacetime-clock-box" => return iv_spacetime_clock_box_command::run(&opts),
+        "predict-iv-clockbox-reference-pair" => return iv_clockbox_reference_pair_command::run(&opts),
         "predict-iv-spacetime-reference-band" => return iv_spacetime_reference_band_command::run(&opts),
         "predict-iv-cubic-reference-band" => return iv_cubic_reference_band_command::run(&opts),
         "plan-iv-fourth-odd-standard" => return iv_fourth_odd_standard_command::run(&opts),
@@ -1494,6 +1496,7 @@ fn run() -> Result<()> {
         println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-clock-box --input QUERY.json --out NEW.json");
+        println!("predict-iv-clockbox-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-reference-band --input QUERY.json --out NEW.json");
         println!("predict-iv-cubic-reference-band --input QUERY.json --out NEW.json");
         println!("plan-iv-fourth-odd-standard --input DESIGN.json --out NEW.json (equal-budget prospective odd cubic detection)");
