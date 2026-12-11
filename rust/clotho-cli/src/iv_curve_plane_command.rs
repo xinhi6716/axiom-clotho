@@ -22,6 +22,8 @@ pub(super) mod paired_area;
 pub(super) mod window_ratio;
 #[path="iv_curve_rail_support_command.rs"]
 pub(super) mod rails;
+#[path = "iv_rail_window_ratio_command.rs"]
+pub(super) mod rail_window_ratio;
 
 #[path = "iv_window_drop_command.rs"]
 pub(crate) mod window_drop;

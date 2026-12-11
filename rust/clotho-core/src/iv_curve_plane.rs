@@ -19,6 +19,8 @@ pub mod window_drop;
 pub mod window_ratio;
 #[path="iv_curve_rail_support.rs"]
 pub mod rails;
+#[path = "iv_rail_window_ratio.rs"]
+pub mod rail_window_ratio;
 
 pub const MAX_KNOTS: usize = 32;
 pub const MAX_VERTICES: usize = 32;

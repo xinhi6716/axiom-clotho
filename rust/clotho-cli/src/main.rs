@@ -863,6 +863,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-ridge-window-drop" {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
+    if cmd == "predict-iv-rail-window-ratio" {
+        return iv_curve_plane_command::rail_window_ratio::run(&opts);
+    }
     if cmd == "predict-iv-curve-rail-support" {
         return iv_curve_plane_command::rails::run(&opts);
     }
@@ -1364,6 +1367,7 @@ fn run() -> Result<()> {
         println!("predict-iv-paired-reference-oof-blend --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("predict-iv-rail-window-ratio --input QUERY.json --out NEW.json");
         println!("predict-iv-curve-rail-support --input QUERY.json --out NEW.json");
         println!("predict-iv-ridge-window-drop --artifact MODEL --query LIFT_QUERY --lift LIFT --qualification CERT --plan PLAN --issue ISSUE --input ACTION --out NEW");
         println!("predict-iv-window-read-ratio --input QUERY.json --out NEW.json");
