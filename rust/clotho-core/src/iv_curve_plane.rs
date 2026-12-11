@@ -15,6 +15,8 @@ pub mod paired_gain_area;
 
 #[path = "iv_curve_window_drop.rs"]
 pub mod window_drop;
+#[path="iv_window_read_ratio.rs"]
+pub mod window_ratio;
 
 pub const MAX_KNOTS: usize = 32;
 pub const MAX_VERTICES: usize = 32;

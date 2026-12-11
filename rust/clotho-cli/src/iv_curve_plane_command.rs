@@ -18,6 +18,8 @@ use std::{collections::HashMap, path::Path};
 
 #[path = "iv_paired_gain_area_command.rs"]
 pub(super) mod paired_area;
+#[path="iv_window_read_ratio_command.rs"]
+pub(super) mod window_ratio;
 
 #[path = "iv_window_drop_command.rs"]
 mod window_drop;
