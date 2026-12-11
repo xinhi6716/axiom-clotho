@@ -37,6 +37,9 @@ where
 pub(super) fn bridge_work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
     bridge::work_run(opts, joint_charge)
 }
+pub(super) fn bridge_conditioned_modes_run(opts: &HashMap<String, String>) -> Result<()> {
+    bridge::conditioned_modes_run(opts)
+}
 pub(super) fn bridge_timing_modes_run(opts: &HashMap<String, String>) -> Result<()> {
     bridge::timing_modes_run(opts)
 }

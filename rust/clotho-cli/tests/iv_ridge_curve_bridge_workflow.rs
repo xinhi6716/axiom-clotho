@@ -6,6 +6,8 @@ use std::{
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
+#[path = "bridge_cases/conditioned_modes.rs"]
+mod conditioned_modes;
 #[path = "bridge_cases/timing_modes.rs"]
 mod timing_modes;
 #[path = "bridge_cases/rail_ratio.rs"]

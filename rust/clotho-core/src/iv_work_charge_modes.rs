@@ -134,7 +134,7 @@ pub fn predict(
 }
 // Compute membership only within this canonical projection. Never combine
 // witnesses from different elapsed schedules.
-fn component(vertices: Vec<Vertex>, x: &P, row_count: usize) -> Result<Mode, Error> {
+pub(crate) fn component(vertices: Vec<Vertex>, x: &P, row_count: usize) -> Result<Mode, Error> {
     let hull = vertices
         .iter()
         .map(|v| Ok([rat(&v.work_charge_cf[0])?, rat(&v.work_charge_cf[1])?]))

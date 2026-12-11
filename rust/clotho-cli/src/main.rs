@@ -791,7 +791,7 @@ fn run() -> Result<()> {
     if cmd == "plan-iv-drift-reference-order" {
         return iv_drift_reference_order_command::run(&opts);
     }
-    if cmd == "predict-iv-ridge-work-charge-modes" {
+    if matches!(cmd.as_str(), "predict-iv-ridge-work-charge-modes" | "predict-iv-ridge-conditioned-work-charge") {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
     if matches!(cmd.as_str(), "predict-iv-ridge-terminal-work" | "predict-iv-ridge-work-charge") {
@@ -1449,6 +1449,7 @@ fn run() -> Result<()> {
         println!("score-iv-shared-offset-interval-loss --plan PLAN.json --seal SEAL.json --held HELD.json --receipt RECEIPT.json --out NEW.json");
         println!("plan-iv-accel-reference-order --input QUERY.json --out NEW.json");
         println!("plan-iv-drift-reference-order --input QUERY.json --out NEW.json");
+        println!("predict-iv-ridge-conditioned-work-charge --artifact MODEL --query QUERY --lift LIFT --plan PLAN --qualification CERT --evidence MODES --issue ISSUE --out NEW.json");
         println!("predict-iv-ridge-work-charge-modes --artifact MODEL --query QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");
         println!("predict-iv-ridge-work-charge --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");
         println!("predict-iv-ridge-terminal-work --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");

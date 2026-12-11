@@ -5,25 +5,25 @@ use std::collections::BTreeSet;
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Schedule {
-    id: String,
-    ticks: Vec<i64>,
+pub(super) struct Schedule {
+    pub(super) id: String,
+    pub(super) ticks: Vec<i64>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct TimeSupport {
-    clock_id: Option<String>,
-    tick_ns: Fraction,
-    schedules: Vec<Schedule>,
+pub(super) struct TimeSupport {
+    pub(super) clock_id: Option<String>,
+    pub(super) tick_ns: Fraction,
+    pub(super) schedules: Vec<Schedule>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlanModes {
-    registered_tick: i64,
-    time_support: TimeSupport,
-    target_j_c: [Fraction; 2],
+    pub(super) registered_tick: i64,
+    pub(super) time_support: TimeSupport,
+    pub(super) target_j_c: [Fraction; 2],
 }
 
 #[derive(Deserialize)]
@@ -44,7 +44,7 @@ pub(super) struct ModeCertificate {
     independently_qualified_full_curve_family_for_each_schedule: bool,
 }
 
-fn valid_shape(p: &Plan, m: &PlanModes) -> Result<()> {
+pub(super) fn valid_shape(p: &Plan, m: &PlanModes) -> Result<()> {
     let s = &m.time_support;
     let mut ids = BTreeSet::new();
     let mut scheds = BTreeSet::new();

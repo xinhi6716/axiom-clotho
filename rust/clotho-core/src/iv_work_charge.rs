@@ -63,22 +63,15 @@ pub fn envelope(
     project(&poly, &rates, &grid, tick_ns, microamps)
 }
 
-/// Project a validated gain-zero hull plus one error segment per knot.
-/// Keep the entire fit as arbitrary-size rationals: Ridge center planes
-/// need not fit in the standalone small-fraction input format.
-pub(crate) fn project(
-    poly: &[Point],
-    rates: &[[Rat; 4]],
+// Integral coefficients on the actual clock: signed work and charge are both
+// linear in the nodal current when voltage and current are separately linear.
+pub(crate) fn integration_weights(
     grid: &[(i64, i64)],
     tick_ns: Fraction,
     microamps: bool,
-) -> Result<Vec<Vertex>, &'static str> {
-    if poly.is_empty()
-        || !(2..=64).contains(&grid.len())
-        || grid.len() != rates.len()
-        || grid.windows(2).any(|w| w[0].1 >= w[1].1)
-    {
-        return Err("require a shared support and complete strictly chronological grid");
+) -> Result<Vec<[Rat; 2]>, &'static str> {
+    if !(2..=64).contains(&grid.len()) || grid.windows(2).any(|w| w[0].1 >= w[1].1) {
+        return Err("require complete strictly chronological grid");
     }
     let sec = q(tick_ns)?.div(&n(1_000_000_000));
     if sec <= n(0) {
@@ -98,6 +91,27 @@ pub(crate) fn project(
         weights[i][1] = weights[i][1].add(&q);
         weights[i + 1][1] = weights[i + 1][1].add(&q);
     }
+    Ok(weights)
+}
+
+/// Project a validated gain-zero hull plus one error segment per knot.
+/// Keep the entire fit as arbitrary-size rationals: Ridge center planes
+/// need not fit in the standalone small-fraction input format.
+pub(crate) fn project(
+    poly: &[Point],
+    rates: &[[Rat; 4]],
+    grid: &[(i64, i64)],
+    tick_ns: Fraction,
+    microamps: bool,
+) -> Result<Vec<Vertex>, &'static str> {
+    if poly.is_empty()
+        || !(2..=64).contains(&grid.len())
+        || grid.len() != rates.len()
+        || grid.windows(2).any(|w| w[0].1 >= w[1].1)
+    {
+        return Err("require a shared support and complete strictly chronological grid");
+    }
+    let weights = integration_weights(grid, tick_ns, microamps)?;
     if rates.iter().any(|r| r[3] < n(0)) {
         return Err("negative joint residual bound");
     }

@@ -56,6 +56,9 @@ pub struct Family {
     rows: Vec<(Plane, Rat)>,
     radius: Rat,
 }
+#[path = "iv_mode_conditioned_curve.rs"]
+pub mod conditioned_mode;
+
 pub struct Score {
     pub required_radius_cf: Exact,
     pub separate_required_radius_cf: Exact,

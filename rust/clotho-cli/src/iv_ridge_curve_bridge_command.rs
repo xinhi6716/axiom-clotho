@@ -45,6 +45,7 @@ struct HardResidualBox {
 struct Qualification {
     rail_window_ratio: Option<rail_ratio::Registration>,
     hard_residual_box: Option<HardResidualBox>,
+    conditioned_modes: Option<conditioned_modes::Certificate>,
     schema: String,
     qualification_id: String,
     protocol_id: String,
@@ -95,6 +96,11 @@ mod rail_ratio;
 pub(super) fn rail_ratio_run(o: &HashMap<String,String>) -> Result<()> {
     rail_ratio::run(o)
 }
+#[path = "iv_ridge_conditioned_modes_command.rs"]
+mod conditioned_modes;
+pub(super) fn conditioned_modes_run(opts: &HashMap<String,String>) -> Result<()> {
+    conditioned_modes::run(opts)
+}
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";
 fn hash(raw: &[u8]) -> String {
@@ -138,6 +144,9 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
     let m: Artifact = serde_json::from_slice(&model)?;
     let q: LiftQuery = serde_json::from_slice(&query)?;
     let c: Qualification = serde_json::from_slice(&cert)?;
+    if c.conditioned_modes.is_some() && (c.timing_modes.is_some() || c.terminal_work.is_some() || p.terminal_work.is_some()) {
+        return Err("conditional and unconditional/single-clock contracts cannot coexist".into());
+    }
     p.spec.check()?;
     if p.spec != m.spec
         || p.spec != q.spec
