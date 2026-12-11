@@ -1,0 +1,72 @@
+{
+  "schema": "clotho.iv-paired-mode-plan.v1",
+  "protocol_id": "signed",
+  "fixture_id": "fixture",
+  "policy_id": "gentle-then-fast",
+  "model_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "grid": [
+    {
+      "branch": "up",
+      "bias_uv": -1
+    },
+    {
+      "branch": "up",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": -1
+    }
+  ],
+  "modes": [
+    "gentle",
+    "fast"
+  ],
+  "scales_a": [
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "repeat_ids": [
+    "pass1",
+    "pass2"
+  ],
+  "alpha": [
+    1,
+    10
+  ],
+  "registered_tick": 2,
+  "fit_frozen_tick": 1,
+  "training_owners": [
+    "fit1",
+    "fit2"
+  ],
+  "calibration_owners": [
+    "cal1",
+    "cal2",
+    "cal3",
+    "cal4",
+    "cal5",
+    "cal6",
+    "cal7",
+    "cal8",
+    "cal9"
+  ]
+}

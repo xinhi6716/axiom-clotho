@@ -1,0 +1,40 @@
+{
+  "schema": "clotho.iv-paired-mode-calibration.v1",
+  "plan_sha256": "6504fa8994889862370d590e231d73ec41b629cf93ada67871b11a740878bce2",
+  "independently_recorded_plan_tick": 3,
+  "independent_plan_record_qualified": true,
+  "matched_actual_owners_modes_and_grid_qualified": true,
+  "unchanged_paired_sequence_exchangeability_qualified": true,
+  "ready_tick": 25,
+  "prediction_seals": [
+    {"owner":"cal1","predictions_sha256":"f0796d283ba4935f4798fe985f1056fd981d93416a2618d462e09e87039e3931","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal2","predictions_sha256":"765243c6f989ff55a5354f498238634a2a4e984c44d457f3032c8c26028f41b5","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal3","predictions_sha256":"ce4cefd9d3dc521f7ff960ed45f8b84fd456479d9379e749c0a426f32418a4b9","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal4","predictions_sha256":"072dfde1b96e8a2462a9fcea0cd7c60ddaaf1f2d8070a223187d127210a20bf2","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal5","predictions_sha256":"9f0fc49d37b1b91aa41d06dbf5a8b8032e9f8c19b8ec1a5dc543c4e6dc237fa6","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal6","predictions_sha256":"f53ea04cbb1d0c08d692ef5f448b6c1a3475f0f75ec05adac1b73b506f308fe9","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal7","predictions_sha256":"9a55c09d6906f85b6f5e751b5e0caff8db0ef5127cdc9028c077d144f5253655","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal8","predictions_sha256":"3a1c87bf9620ed2fe49dcadefdb6b859362181fb5381ba35dfeeefcadeb978e6","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true},
+    {"owner":"cal9","predictions_sha256":"1185de0031cec1d9040e131c865fa90b95c81429714f260947751c234bb5f8b4","recorded_tick":8,"independent_pre_acquisition_publication_qualified":true}
+  ],
+  "rows": [
+    {"owner":"cal1","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-1,0,0]}]},
+    {"owner":"cal1","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,18,0]}]},
+    {"owner":"cal2","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-2,0,0]}]},
+    {"owner":"cal2","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,16,0]}]},
+    {"owner":"cal3","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-3,0,0]}]},
+    {"owner":"cal3","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,14,0]}]},
+    {"owner":"cal4","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-4,0,0]}]},
+    {"owner":"cal4","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,12,0]}]},
+    {"owner":"cal5","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-5,0,0]}]},
+    {"owner":"cal5","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,10,0]}]},
+    {"owner":"cal6","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-6,0,0]}]},
+    {"owner":"cal6","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,8,0]}]},
+    {"owner":"cal7","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-7,0,0]}]},
+    {"owner":"cal7","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,6,0]}]},
+    {"owner":"cal8","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-8,0,0]}]},
+    {"owner":"cal8","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,4,0]}]},
+    {"owner":"cal9","mode":"gentle","mode_ready_tick":4,"issued_tick":5,"sweep_start_tick":10,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":10,"curve_a":[0,0,0,0]},{"id":"pass2","tick":11,"curve_a":[0,-9,0,0]}]},
+    {"owner":"cal9","mode":"fast","mode_ready_tick":4,"issued_tick":6,"sweep_start_tick":20,"revealed_tick":23,"predicted_a":[0.0,0.0,0.0,0.0],"repeats":[{"id":"pass1","tick":20,"curve_a":[0,0,0,0]},{"id":"pass2","tick":21,"curve_a":[0,0,2,0]}]}
+  ]
+}

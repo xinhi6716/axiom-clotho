@@ -67,14 +67,37 @@ fn nonneg(x: &Exact) -> Result<Rat, &'static str> {
     Ok(r)
 }
 pub fn rank(scores: &[Exact], alpha: Fraction) -> Result<(usize, Option<Exact>), &'static str> {
+    rank_share(scores, alpha, 1)
+}
+/// Rank at alpha/parts using the exact integer fraction, even when the product
+/// of its denominator and the number of registered arms does not fit in i64.
+pub fn rank_share(
+    scores: &[Exact],
+    alpha: Fraction,
+    parts: usize,
+) -> Result<(usize, Option<Exact>), &'static str> {
     let [a, b] = alpha;
-    if a <= 0 || a >= b || scores.len() > 4096 {
-        return Err("require fraction 0<alpha<1 and <=4096 owners");
+    if a <= 0 || a >= b || scores.len() > 4096 || !(1..=64).contains(&parts) {
+        return Err("require fraction 0<alpha<1, 1..64 parts and <=4096 owners");
     }
     let mut v = scores.iter().map(nonneg).collect::<Result<Vec<_>, _>>()?;
-    let k = ((scores.len() as i128 + 1) * (b - a) as i128 + (b - 1) as i128) / (b as i128);
+    let sample = v.len() + 1;
+    // ceil(sample * (1 - alpha/parts)) = sample - floor(sample * alpha/parts).
+    let k = sample - ((sample as i128 * a as i128) / (b as i128 * parts as i128)) as usize;
     v.sort_unstable();
-    Ok((k as usize, v.get(k as usize - 1).map(cf)))
+    Ok((k, v.get(k - 1).map(cf)))
+}
+/// One score for one physical owner's full, paired response, never a rank
+/// over pseudoreplicated mode/repeat cells.
+pub fn paired_max(by_mode: &[Exact]) -> Result<Exact, &'static str> {
+    if !(2..=64).contains(&by_mode.len()) {
+        return Err("require 2..64 complete mode scores per owner");
+    }
+    let mut peak = n(0);
+    for x in by_mode {
+        peak = peak.max(nonneg(x)?);
+    }
+    Ok(cf(&peak))
 }
 pub fn bands(
     pred: &[f64],
@@ -119,5 +142,19 @@ mod tests {
         );
         assert!(covered(&s, &s).unwrap());
         assert!(score(&[0.5, -1.], &[vec![0.5]], &[[1, 2], [4, 1]]).is_err());
+    }
+    #[test]
+    fn paired_tail_and_bonferroni_rank_use_physical_owners() {
+        let low = score(&[0.0], &[vec![0.0]], &[[1, 1]]).unwrap();
+        let high = score(&[0.0], &[vec![-4.5]], &[[1, 1]]).unwrap();
+        assert_eq!(paired_max(&[low.clone(), high.clone()]).unwrap(), high);
+        assert!(paired_max(&[low.clone()]).is_err());
+        let mut v = vec![low.clone(); 19];
+        v[1] = high.clone();
+        assert_eq!(rank(&v, [1, 10]), Ok((18, Some(low.clone()))));
+        assert_eq!(rank_share(&v, [1, 10], 2), Ok((19, Some(high.clone()))));
+        v[2] = high.clone(); // Two distinct owners, each extreme in a different mode.
+        assert_eq!(rank(&v, [1, 10]), Ok((18, Some(high))));
+        assert_eq!(rank_share(&v, [1, i64::MAX], 64), Ok((20, None)));
     }
 }
