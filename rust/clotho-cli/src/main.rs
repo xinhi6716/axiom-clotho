@@ -137,6 +137,7 @@ mod iv_mirror_standards_command;
 mod iv_cubic_mirror_design_command;
 mod iv_repeat_drift_command;
 mod iv_spacetime_standard_order_command;
+mod iv_owner_mode_calibration_command;
 mod iv_clockbox_standard_order_command;
 mod iv_paired_current_horizon_command;
 mod iv_fourth_odd_standard_command;
@@ -998,6 +999,7 @@ fn run() -> Result<()> {
         "predict-iv-cubic-reference-band" => return iv_cubic_reference_band_command::run(&opts),
         "plan-iv-fourth-odd-standard" => return iv_fourth_odd_standard_command::run(&opts),
         "plan-iv-spacetime-standard-order" => return iv_spacetime_standard_order_command::run(&opts),
+        "calibrate-iv-owner-mode-band" => return iv_owner_mode_calibration_command::run(&opts),
         "plan-iv-clockbox-reference-order" => return iv_clockbox_standard_order_command::run(&opts),
         "predict-iv-paired-current-horizon" => return iv_paired_current_horizon_command::run(&opts),
         "identify-iv-repeat-drift" => return iv_repeat_drift_command::run(&opts),
@@ -1505,6 +1507,7 @@ fn run() -> Result<()> {
         println!("predict-iv-cubic-reference-band --input QUERY.json --out NEW.json");
         println!("plan-iv-fourth-odd-standard --input DESIGN.json --out NEW.json (equal-budget prospective odd cubic detection)");
         println!("plan-iv-spacetime-standard-order --input QUERY.json --out NEW.json");
+        println!("calibrate-iv-owner-mode-band --input CAL.json --out NEW.json");
         println!("plan-iv-clockbox-reference-order --input QUERY.json --out NEW.json");
         println!("predict-iv-paired-current-horizon --input QUERY.json --out NEW.json");
         println!("identify-iv-repeat-drift --input Q.json --out NEW.json");
