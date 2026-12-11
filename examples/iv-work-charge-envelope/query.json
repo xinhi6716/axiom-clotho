@@ -1,0 +1,226 @@
+{
+  "schema": "clotho.iv-work-charge-envelope-query.v1",
+  "owner": "synthetic-held",
+  "route": "synthetic-path",
+  "clock": "synthetic-clock",
+  "signal_unit": "A",
+  "frozen_tick": 0,
+  "support_ready_tick": 1,
+  "issue_tick": 2,
+  "same_path_and_residual_box_qualified": true,
+  "linear_segments_and_achieved_schedule_qualified": true,
+  "grid": [
+    {
+      "branch": "forward",
+      "bias_uv": -1000000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": -250000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 250000
+    },
+    {
+      "branch": "forward",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "return",
+      "bias_uv": 1000000
+    },
+    {
+      "branch": "return",
+      "bias_uv": 250000
+    },
+    {
+      "branch": "return",
+      "bias_uv": -250000
+    },
+    {
+      "branch": "return",
+      "bias_uv": -1000000
+    }
+  ],
+  "support": [
+    [
+      [
+        1,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    [
+      [
+        2,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ]
+  ],
+  "tick_ns": [
+    200000000,
+    1
+  ],
+  "rows": [
+    {
+      "tick": 3,
+      "origin": [
+        -1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        1,
+        4
+      ]
+    },
+    {
+      "tick": 16,
+      "origin": [
+        -1,
+        4
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 21,
+      "origin": [
+        1,
+        4
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 26,
+      "origin": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 31,
+      "origin": [
+        1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 36,
+      "origin": [
+        1,
+        4
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 41,
+      "origin": [
+        -1,
+        4
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    },
+    {
+      "tick": 46,
+      "origin": [
+        -1,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "residual_radius": [
+        0,
+        1
+      ]
+    }
+  ]
+}

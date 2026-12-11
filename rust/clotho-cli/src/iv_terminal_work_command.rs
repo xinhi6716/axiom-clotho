@@ -1,3 +1,5 @@
+#[path="iv_work_charge_command.rs"]
+pub(super) mod work_charge;
 use super::{
     iv_complete_grid_ridge_command::{check_signed_grid, Knot},
     iv_shared_lead_tree_score::read_frozen,
