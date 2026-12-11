@@ -1,0 +1,195 @@
+{
+  "schema": "clotho.iv-monitor-transfer-query.v1",
+  "case_id": "fixture-cal-01",
+  "monitor_id": "M1",
+  "plane_id": "fixture-P",
+  "signal_unit": "A",
+  "prior_id": "independent-01",
+  "prior_frozen_tick": 0,
+  "valid_from_tick": 1,
+  "valid_through_tick": 25,
+  "issue_tick": 10,
+  "independent_reference_standards": true,
+  "same_fixed_affine_transfer": true,
+  "gain_prior": [
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "zero_prior": [
+    [
+      -2,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "qualified_raw_domain": [
+    [
+      -6,
+      1
+    ],
+    [
+      6,
+      1
+    ]
+  ],
+  "standards": [
+    {
+      "id": "ref-A",
+      "event_tick": 2,
+      "received_tick": 3,
+      "amplitude": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "reported": [
+        1,
+        1
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "ref-B",
+      "event_tick": 4,
+      "received_tick": 4,
+      "amplitude": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "reported": [
+        1,
+        1
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    }
+  ],
+  "knots": [
+    {
+      "id": "up-01",
+      "available_tick": 8,
+      "target_tick": 20,
+      "raw_forecast": [
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "up-zero",
+      "available_tick": 8,
+      "target_tick": 20,
+      "raw_forecast": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "return-two",
+      "available_tick": 8,
+      "target_tick": 20,
+      "raw_forecast": [
+        [
+          2,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    }
+  ],
+  "functional_weights": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ]
+}

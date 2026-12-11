@@ -119,6 +119,7 @@ mod iv_equal_step_two_pole_command;
 mod iv_reference_mode_observability_command;
 mod iv_multi_reference_fifth_command;
 mod iv_reference_pair_plan_command;
+mod iv_monitor_transfer_command;
 mod iv_fifth_c2_errors_command;
 mod iv_sparse_decaying_pole_command;
 mod iv_banded_two_mode_reference_command;
@@ -902,6 +903,7 @@ fn run() -> Result<()> {
         "predict-iv-curvature-history-target" => return iv_paired_affine_history_command::curved::run(&opts),
         "predict-iv-common-decay-contrast" => return iv_common_decay_contrast_command::run(&opts),
         "predict-iv-shared-zero-decay" => return iv_shared_zero_decay_command::run(&opts),
+        "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
         "fit-iv-owner-robust-blend" | "fit-iv-owner-banded-blend" | "predict-iv-owner-robust-blend" => return iv_owner_robust_blend_command::run(&cmd, &opts),
         "predict-iv-paired-history-target" => return iv_paired_affine_history_command::transfer::run(&opts),
         "bound-iv-history-fixture-contrast" => return iv_history_fixture_contrast_command::run(&opts),
@@ -1355,6 +1357,7 @@ fn run() -> Result<()> {
         println!("predict-iv-curvature-history-target --input QUERY.json --out NEW.json");
         println!("predict-iv-common-decay-contrast --input QUERY.json --out NEW.json");
         println!("predict-iv-shared-zero-decay --input QUERY.json --out NEW.json");
+        println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
         println!("fit-iv-owner-robust-blend --input TRAIN.json --out FIT.json");
         println!("fit-iv-owner-banded-blend --input TRAIN_BANDS.json --out FIT.json");
         println!("predict-iv-owner-robust-blend --artifact FIT.json --input QUERY.json --out NEW.json");
