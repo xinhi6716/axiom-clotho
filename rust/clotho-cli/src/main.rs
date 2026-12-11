@@ -5,6 +5,7 @@ mod iv_two_point_rate_linked_command;
 mod iv_two_point_rate_linked_residual_command;
 mod iv_complete_grid_ridge_command;
 mod iv_shared_curve_gain_command;
+mod iv_curve_plane_command;
 mod iv_finite_mode_curve_command;
 mod evaluation_projection;
 mod iv_held_lot_transfer_command;
@@ -822,6 +823,9 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
+    if matches!(cmd.as_str(), "issue-iv-curve-plane" | "score-iv-curve-plane") {
+        return iv_curve_plane_command::run(&cmd, &opts);
+    }
     if matches!(cmd.as_str(), "fit-iv-shared-curve-gain" | "issue-iv-shared-curve-gain" | "score-iv-shared-curve-gain") {
         return iv_shared_curve_gain_command::run(&cmd, &opts);
     }
@@ -1299,6 +1303,8 @@ fn run() -> Result<()> {
         println!("predict-iv-paired-reference-oof-blend --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("fit-iv-paired-reference-ridge --input TRAIN.json --out MODEL.json");
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
+        println!("issue-iv-curve-plane --input PLAN.json --out ISSUE.json");
+        println!("score-iv-curve-plane --plan PLAN.json --issue ISSUE.json --input HELD.json --out SCORE.json");
         println!("fit-iv-shared-curve-gain --input FIT.json --out ARTIFACT.json");
         println!("issue-iv-shared-curve-gain --artifact ARTIFACT.json --input QUERY.json --out ISSUE.json");
         println!("score-iv-shared-curve-gain --artifact ARTIFACT.json --issue ISSUE.json --input HELD.json --out SCORE.json");

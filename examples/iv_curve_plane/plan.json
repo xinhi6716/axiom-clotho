@@ -1,0 +1,153 @@
+{
+  "schema": "clotho.iv-curve-plane-plan.v1",
+  "protocol_id": "synthetic-triangle-control",
+  "fixture_id": "fixed-probe",
+  "owner": "future-device",
+  "signal_unit": "uA",
+  "joint_path_qualified": true,
+  "independent_support_qualified": true,
+  "design_frozen_tick": 1,
+  "inputs_ready_tick": 4,
+  "issue_tick": 5,
+  "sweep_start_tick": 6,
+  "sweep_end_tick": 9,
+  "valid_through_tick": 10,
+  "grid": [
+    {
+      "branch": "out",
+      "bias_uv": -100000
+    },
+    {
+      "branch": "out",
+      "bias_uv": 100000
+    },
+    {
+      "branch": "back",
+      "bias_uv": 100000
+    },
+    {
+      "branch": "back",
+      "bias_uv": -100000
+    }
+  ],
+  "support": [
+    [
+      [
+        1,
+        1
+      ],
+      [
+        -1,
+        1
+      ]
+    ],
+    [
+      [
+        3,
+        1
+      ],
+      [
+        -1,
+        1
+      ]
+    ],
+    [
+      [
+        3,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  ],
+  "radius": [
+    0,
+    1
+  ],
+  "rows": [
+    {
+      "base": [
+        -2,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        0,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        -2,
+        1
+      ],
+      "gain_loading": [
+        1,
+        1
+      ],
+      "zero_loading": [
+        1,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "base": [
+        0,
+        1
+      ],
+      "gain_loading": [
+        0,
+        1
+      ],
+      "zero_loading": [
+        0,
+        1
+      ],
+      "scale": [
+        1,
+        1
+      ]
+    }
+  ]
+}

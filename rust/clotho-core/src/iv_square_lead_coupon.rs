@@ -70,7 +70,7 @@ fn determinant(o:&Point,p:&Point,q:&Point)->Rat {
 }
 // Remove coincident and redundant collinear points after degenerate cuts.
 // Polygon vertices are CCW, starting at the lexicographic minimum.
-fn hull(mut pts: Vec<Point>)->Vec<Point>{
+pub(crate) fn hull(mut pts: Vec<Point>)->Vec<Point>{
     pts.sort(); pts.dedup();
     if pts.len() < 3 { return pts; }
     fn extend(h:&mut Vec<Point>,x:&Point){

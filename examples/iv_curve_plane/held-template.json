@@ -1,0 +1,44 @@
+{
+  "schema": "clotho.iv-curve-plane-held.v1",
+  "issue_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "owner": "future-device",
+  "fixture_id": "fixed-probe",
+  "grid": [
+    {
+      "branch": "out",
+      "bias_uv": -100000
+    },
+    {
+      "branch": "out",
+      "bias_uv": 100000
+    },
+    {
+      "branch": "back",
+      "bias_uv": 100000
+    },
+    {
+      "branch": "back",
+      "bias_uv": -100000
+    }
+  ],
+  "observed_tick": 9,
+  "same_path_qualified": true,
+  "observed": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ]
+}
