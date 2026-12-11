@@ -152,6 +152,7 @@ mod iv_spacetime_clock_box_command;
 mod iv_phase_mode_reference_command;
 mod iv_shared_origin_clock_bundle_command;
 mod iv_clock_threshold_command;
+mod iv_continuous_clock_probe_command;
 mod iv_clockbox_reference_pair_command;
 mod iv_repeat_drift_transfer_command;
 mod iv_spacetime_reference_band_command;
@@ -1003,6 +1004,7 @@ fn run() -> Result<()> {
         "predict-iv-spacetime-reference-pair" => return iv_spacetime_reference_pair_command::run(&opts),
         "predict-iv-spacetime-clock-box" => return iv_spacetime_clock_box_command::run(&opts),
         "plan-iv-shared-origin-clock-bundle" => return iv_shared_origin_clock_bundle_command::run(&opts),
+        "plan-iv-continuous-clock-probe" => return iv_continuous_clock_probe_command::run(&opts),
         "plan-iv-clock-threshold" => return iv_clock_threshold_command::run(&opts),
         "predict-iv-past-timing-reference" => return iv_phase_mode_reference_command::past_timing::run(&opts),
         "predict-iv-phase-mode-reference" => return iv_phase_mode_reference_command::run(&opts),
@@ -1522,6 +1524,7 @@ fn run() -> Result<()> {
         println!("predict-iv-spacetime-reference-pair --input QUERY.json --out NEW.json");
         println!("predict-iv-spacetime-clock-box --input QUERY.json --out NEW.json");
         println!("plan-iv-shared-origin-clock-bundle --input QUERY.json --out NEW.json");
+        println!("plan-iv-continuous-clock-probe --input QUERY.json --out NEW.json");
         println!("plan-iv-clock-threshold --input QUERY.json --out NEW.json");
         println!("predict-iv-past-timing-reference --plan PLAN.json --input READOUT.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-phase-mode-reference --input QUERY.json --out NEW.json");

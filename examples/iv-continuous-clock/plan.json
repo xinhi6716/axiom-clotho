@@ -1,0 +1,174 @@
+{
+  "schema": "clotho.iv-continuous-clock-probe.v1",
+  "path_id": "matched-line",
+  "clock_id": "bench-clock",
+  "signal_unit": "A",
+  "declared_tick": -5,
+  "issue_tick": 0,
+  "capture_tick": 26,
+  "target_tick": 35,
+  "joint_attained_cells_qualified": true,
+  "equal_cost_blind_clock_read_qualified": true,
+  "grid": [
+    {
+      "branch": "up",
+      "bias_uv": -1
+    },
+    {
+      "branch": "up",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": -1
+    }
+  ],
+  "reference_ids": [
+    "anchor",
+    "informative",
+    "blind"
+  ],
+  "probes": [
+    {
+      "id": "uninformative",
+      "from_reference_id": "anchor",
+      "to_reference_id": "blind",
+      "error_ticks": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": "separating",
+      "from_reference_id": "anchor",
+      "to_reference_id": "informative",
+      "error_ticks": [
+        1,
+        4
+      ]
+    }
+  ],
+  "cells": [
+    {
+      "id": "physical-0",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              9,
+              1
+            ],
+            [
+              20,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "physical-1",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              20,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              0,
+              1
+            ],
+            [
+              10,
+              1
+            ],
+            [
+              -10,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "physical-2",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              13,
+              1
+            ],
+            [
+              20,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}
