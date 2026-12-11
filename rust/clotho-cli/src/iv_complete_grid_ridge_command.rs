@@ -19,6 +19,8 @@ use std::{
 
 #[path = "iv_branch_basis_ridge_command.rs"]
 mod basis;
+#[path = "iv_oof_basis_ridge_command.rs"]
+mod oof_basis;
 
 const MODEL_BYTES: usize = 256 * 1024;
 
@@ -227,7 +229,7 @@ fn roster(owners: &[String]) -> Result<BTreeSet<&str>> {
     }
     Ok(s)
 }
-fn fit(mut f: Fit) -> Result<Artifact> {
+fn training_data(f: &mut Fit) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>)> {
     if f.schema != "clotho.iv-complete-grid-ridge-fit.v1"
         || !(2..=MAX_OWNERS).contains(&f.rows.len())
     {
@@ -277,7 +279,15 @@ fn fit(mut f: Fit) -> Result<Artifact> {
         }
         y.push(owner_curve(&curves, f.spec.grid.len())?);
     }
-    let summary = Model::fit(&x, &y, f.alpha)?.summary();
+    Ok((x, y))
+}
+fn fit(mut f: Fit) -> Result<Artifact> {
+    let (x, y) = training_data(&mut f)?;
+    fit_ready(f, &x, &y)
+}
+fn fit_ready(f: Fit, x: &[Vec<f64>], y: &[Vec<f64>]) -> Result<Artifact> {
+    let held = roster(&f.held_owners)?;
+    let summary = Model::fit(x, y, f.alpha)?.summary();
     let feature_scalers = summary
         .scalers
         .into_iter()
@@ -408,6 +418,9 @@ pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
         "fit-iv-branch-basis-ridge" | "predict-iv-branch-basis-ridge"
     ) {
         return basis::run(cmd, opts);
+    }
+    if matches!(cmd, "fit-iv-oof-basis-ridge" | "predict-iv-oof-basis-ridge") {
+        return oof_basis::run(cmd, opts);
     }
     let is_fit = cmd == "fit-iv-complete-grid-ridge";
     if opts

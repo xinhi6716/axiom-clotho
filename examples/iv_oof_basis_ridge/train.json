@@ -1,0 +1,158 @@
+{
+  "schema": "clotho.iv-oof-basis-ridge-fit.v1",
+  "selection": {
+    "blocks": [
+      {
+        "end": 3,
+        "degree": 0
+      },
+      {
+        "end": 6,
+        "degree": 0
+      }
+    ],
+    "candidate_shrink_ppm": [
+      0,
+      250000,
+      500000,
+      750000,
+      1000000
+    ],
+    "drop": {
+      "left_index": 0,
+      "threshold_a": 2.86102294921875e-06,
+      "protect_direct_hits": true
+    }
+  },
+  "training": {
+    "schema": "clotho.iv-complete-grid-ridge-fit.v1",
+    "spec": {
+      "protocol_id": "synth-signed-v1",
+      "fixture_id": "synthetic",
+      "features": [
+        "process_index"
+      ],
+      "signal_unit": "A",
+      "grid": [
+        {"branch": "positive-up", "bias_uv": 100000},
+        {"branch": "positive-up", "bias_uv": 200000},
+        {"branch": "positive-up", "bias_uv": 400000},
+        {"branch": "negative-down", "bias_uv": -100000},
+        {"branch": "negative-down", "bias_uv": -200000},
+        {"branch": "negative-down", "bias_uv": -400000}
+      ]
+    },
+    "alpha": 3,
+    "held_owners": [
+      "held-new",
+      "held-not-submitted",
+      "held-missing"
+    ],
+    "rows": [
+      {
+        "visible": {
+          "owner": "synth-design-1",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            0
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {"branch": "positive-up", "bias_uv": 100000, "current_a": 1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 200000, "current_a": -1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 400000, "current_a": 0.0},
+              {"branch": "negative-down", "bias_uv": -100000, "current_a": 1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -200000, "current_a": -1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -400000, "current_a": 0.0}
+            ]
+          }
+        ]
+      },
+      {
+        "visible": {
+          "owner": "synth-design-2",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            0
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {"branch": "positive-up", "bias_uv": 100000, "current_a": 1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 200000, "current_a": -1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 400000, "current_a": 0.0},
+              {"branch": "negative-down", "bias_uv": -100000, "current_a": -1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -200000, "current_a": 1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -400000, "current_a": 0.0}
+            ]
+          }
+        ]
+      },
+      {
+        "visible": {
+          "owner": "synth-design-3",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            0
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {"branch": "positive-up", "bias_uv": 100000, "current_a": 1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 200000, "current_a": -1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 400000, "current_a": 0.0},
+              {"branch": "negative-down", "bias_uv": -100000, "current_a": 1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -200000, "current_a": -1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -400000, "current_a": 0.0}
+            ]
+          }
+        ]
+      },
+      {
+        "visible": {
+          "owner": "synth-design-4",
+          "registered_tick": 1,
+          "features_ready_tick": 2,
+          "issue_tick": 3,
+          "sweep_start_tick": 4,
+          "features": [
+            0
+          ]
+        },
+        "repeats": [
+          {
+            "repeat_id": "rep-a",
+            "start_tick": 4,
+            "points": [
+              {"branch": "positive-up", "bias_uv": 100000, "current_a": 1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 200000, "current_a": -1.9073486328125e-06},
+              {"branch": "positive-up", "bias_uv": 400000, "current_a": 0.0},
+              {"branch": "negative-down", "bias_uv": -100000, "current_a": -1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -200000, "current_a": 1.9073486328125e-05},
+              {"branch": "negative-down", "bias_uv": -400000, "current_a": 0.0}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
