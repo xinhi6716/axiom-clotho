@@ -1,7 +1,7 @@
 use super::*;
 use clotho_core::{
     iv_affine_gain_target::Band,
-    iv_curve_plane::rail_window_ratio::{ConditionalRatio, Witness},
+    iv_curve_plane::rail_window_ratio::{ConditionalRatio, Witness, MAX_READ_KNOTS},
 };
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,37 +34,53 @@ pub(crate) fn run(o: &HashMap<String, String>) -> Result<()> {
     } else if !q.joint_residual_box_qualified || q.registered_tick > q.curve.design_frozen_tick {
         v["status"] = json!("hold_unqualified_or_late_rail_window");
     } else {
-        for [l, r] in q.windows {
-            if l > r
-                || r >= q.curve.grid.len()
-                || q.curve.grid[l..=r]
-                    .iter()
-                    .any(|k| k.branch != q.curve.grid[l].branch)
-            {
-                return Err("each window must stay inside one registered branch".into());
-            }
-        }
-        match f.rail_window_ratio(q.windows.map(|[l, r]| (l, r)), &q.rails)? {
-            ConditionalRatio::Empty => v["status"] = json!("hold_no_jointly_rail_feasible_curve"),
-            ConditionalRatio::Nonpositive {
-                denominator_cf,
-                witness,
-            } => {
-                v["status"] = json!("hold_denominator_not_strictly_positive");
-                v["diagnostic"] =
-                    json!({"denominator_cf":denominator_cf,"minimum_witness":as_json(&witness)});
-            }
-            ConditionalRatio::Issued {
-                ratio_cf,
-                denominator_cf,
-                independent_window_ratio_cf,
-                witnesses,
-            } => {
-                v["status"] = json!("issued");
-                v["result"] = json!({"ratio_cf":ratio_cf,"denominator_cf":denominator_cf,
-                    "independent_window_ratio_cf":independent_window_ratio_cf,"witnesses":witnesses.iter().map(as_json).collect::<Vec<_>>()});
-            }
-        }
+        apply_ratio(&mut v, &f, &q.curve.grid, q.windows, &q.rails)?;
     }
     publish(Path::new(required(o, "--out")?), &serde_json::to_vec(&v)?)
+}
+
+/// Both entry points evaluate the very same affine family and rail constraints.
+pub(crate) fn apply_ratio(
+    v: &mut Value,
+    f: &Family,
+    grid: &[Knot],
+    windows: [[usize; 2]; 2],
+    rails: &[Band],
+) -> Result<()> {
+    check_windows(grid, windows)?;
+    match f.rail_window_ratio(windows.map(|[l, r]| (l, r)), rails)? {
+        ConditionalRatio::Empty => v["status"] = json!("hold_no_jointly_rail_feasible_curve"),
+        ConditionalRatio::Nonpositive {
+            denominator_cf,
+            witness,
+        } => {
+            v["status"] = json!("hold_denominator_not_strictly_positive");
+            v["diagnostic"] =
+                json!({"denominator_cf":denominator_cf,"minimum_witness":as_json(&witness)});
+        }
+        ConditionalRatio::Issued {
+            ratio_cf,
+            denominator_cf,
+            independent_window_ratio_cf,
+            witnesses,
+        } => {
+            v["status"] = json!("issued");
+            v["result"] = json!({"ratio_cf":ratio_cf,"denominator_cf":denominator_cf,
+                    "independent_window_ratio_cf":independent_window_ratio_cf,"witnesses":witnesses.iter().map(as_json).collect::<Vec<_>>()});
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_windows(grid: &[Knot], windows: [[usize; 2]; 2]) -> Result<()> {
+    for [l, r] in windows {
+        if l > r || r >= grid.len() || grid[l..=r].iter().any(|k| k.branch != grid[l].branch) {
+            return Err("each inclusive read window must lie on one registered branch".into());
+        }
+    }
+    let [[a, b], [c, d]] = windows;
+    if !(b < c || d < a) || (b - a + 1) + (d - c + 1) > MAX_READ_KNOTS {
+        return Err("require two disjoint read windows with at most 16 knots total".into());
+    }
+    Ok(())
 }

@@ -8,6 +8,8 @@ use std::{
 };
 #[path = "bridge_cases/timing_modes.rs"]
 mod timing_modes;
+#[path = "bridge_cases/rail_ratio.rs"]
+mod rail_ratio;
 #[path = "bridge_cases/work_charge.rs"]
 mod work_charge;
 #[path = "bridge_cases/window_drop.rs"]

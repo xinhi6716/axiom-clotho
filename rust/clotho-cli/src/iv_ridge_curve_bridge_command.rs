@@ -19,6 +19,7 @@ struct Plan {
     qualification_sha256: String,
     spec: Spec,
     owner: String,
+    rail_window_ratio: Option<rail_ratio::Contract>,
     window_drop_contract: Option<window_drop::Contract>,
     reference_feature: String,
     feature_units: Vec<String>,
@@ -42,6 +43,7 @@ struct HardResidualBox {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Qualification {
+    rail_window_ratio: Option<rail_ratio::Registration>,
     hard_residual_box: Option<HardResidualBox>,
     schema: String,
     qualification_id: String,
@@ -87,6 +89,11 @@ pub(super) fn work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Re
 mod timing_modes;
 pub(super) fn timing_modes_run(opts: &HashMap<String, String>) -> Result<()> {
     timing_modes::run(opts)
+}
+#[path = "iv_ridge_rail_window_ratio_command.rs"]
+mod rail_ratio;
+pub(super) fn rail_ratio_run(o: &HashMap<String,String>) -> Result<()> {
+    rail_ratio::run(o)
 }
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";
@@ -226,7 +233,7 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
         "issued"
     };
     let mut out = common(status);
-    if p.window_drop_contract.is_some() || p.terminal_work.is_some() || p.timing_modes.is_some() {
+    if p.window_drop_contract.is_some() || p.terminal_work.is_some() || p.timing_modes.is_some() || p.rail_window_ratio.is_some() {
         out["hard_residual_box_qualified"] = json!(hard_box);
     }
     if status != "issued" {

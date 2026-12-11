@@ -871,7 +871,7 @@ fn run() -> Result<()> {
     if cmd == "score-iv-held-lot-transfer" {
         return iv_held_lot_transfer_command::run(&opts);
     }
-    if cmd == "predict-iv-ridge-window-drop" {
+    if matches!(cmd.as_str(), "predict-iv-ridge-window-drop" | "predict-iv-ridge-rail-window-ratio") {
         return iv_complete_grid_ridge_command::run(&cmd, &opts);
     }
     if cmd == "predict-iv-rail-window-ratio" {
@@ -1384,6 +1384,7 @@ fn run() -> Result<()> {
         println!("predict-iv-paired-reference-ridge --artifact MODEL.json --input QUERY.json --out NEW.json");
         println!("predict-iv-rail-window-ratio --input QUERY.json --out NEW.json");
         println!("predict-iv-curve-rail-support --input QUERY.json --out NEW.json");
+        println!("predict-iv-ridge-rail-window-ratio --artifact MODEL --query LIFT_QUERY --lift LIFT --plan PLAN --qualification CERT --issue ISSUE --out NEW.json");
         println!("predict-iv-ridge-window-drop --artifact MODEL --query LIFT_QUERY --lift LIFT --qualification CERT --plan PLAN --issue ISSUE --input ACTION --out NEW");
         println!("predict-iv-window-read-ratio --input QUERY.json --out NEW.json");
         println!("predict-iv-window-drop --plan PLAN.json --issue ISSUE.json --input ACTION.json --out NEW.json");

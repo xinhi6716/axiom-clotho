@@ -412,6 +412,9 @@ fn predict_rows(
     )
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
+    if cmd == "predict-iv-ridge-rail-window-ratio" {
+        return gain_line::bridge_rail_ratio_run(opts);
+    }
     if cmd == "predict-iv-ridge-window-drop" {
         return gain_line::bridge_window_run(opts);
     }

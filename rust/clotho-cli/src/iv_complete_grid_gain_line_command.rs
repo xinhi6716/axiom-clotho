@@ -4,6 +4,9 @@ pub(super) fn bridge_run(opts: &HashMap<String, String>, score: bool) -> Result<
     bridge::run(opts, score)
 }
 use super::*;
+pub(super) fn bridge_rail_ratio_run(opts: &HashMap<String, String>) -> Result<()> {
+    bridge::rail_ratio_run(opts)
+}
 pub(super) fn bridge_window_run(opts: &HashMap<String, String>) -> Result<()> {
     bridge::window_run(opts)
 }
