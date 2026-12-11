@@ -1,0 +1,106 @@
+{
+  "schema": "clotho.iv-paired-current-horizon.v1",
+  "path_id": "fixture-a",
+  "pair_id": "pair-a-b",
+  "acquisition_clock_id": "same-relative-ns-axis",
+  "repeat_clock_id": "repeat-hour-axis",
+  "signal_unit": "nA",
+  "issue_tick": 1,
+  "target_tick": 4,
+  "valid_repeat_ticks": [
+    -3,
+    4
+  ],
+  "anchors": [
+    {
+      "tick": -2,
+      "drift": [
+        0,
+        1
+      ],
+      "error": [
+        0,
+        1
+      ],
+      "received_tick": -2
+    },
+    {
+      "tick": 0,
+      "drift": [
+        0,
+        1
+      ],
+      "error": [
+        0,
+        1
+      ],
+      "received_tick": 0
+    }
+  ],
+  "channels": [
+    {
+      "center": [
+        10,
+        1
+      ],
+      "slope_per_tick": [
+        2,
+        1
+      ],
+      "jitter_ticks": [
+        [
+          -1,
+          4
+        ],
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "center": [
+        12,
+        1
+      ],
+      "slope_per_tick": [
+        2,
+        1
+      ],
+      "jitter_ticks": [
+        [
+          -1,
+          4
+        ],
+        [
+          1,
+          4
+        ]
+      ]
+    }
+  ],
+  "curvature_abs": [
+    1,
+    4
+  ],
+  "threshold": [
+    0,
+    1
+  ],
+  "common_phase_ticks": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "matched_pair_and_path_qualified": true,
+  "actual_repeat_ticks_qualified": true,
+  "local_affine_response_qualified": true,
+  "cartesian_clock_and_response_nuisances_qualified": true,
+  "differential_drift_curvature_through_target_qualified": true,
+  "basis_ready_tick": 0
+}
