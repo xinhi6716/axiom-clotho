@@ -37,23 +37,16 @@ pub fn envelope(
     {
         return Err("require 1..16 support vertices and 2..64 ordered chronological knots");
     }
-    let sec = q(tick_ns)?.div(&n(1_000_000_000));
-    if sec <= n(0) {
-        return Err("time per tick must be positive");
-    }
-    let amp = n(if microamps { 1_000_000 } else { 1 });
-    let d = sec.div(&amp);
-    let mut weights = vec![[n(0), n(0)]; rows.len()];
-    for (i, p) in rows.windows(2).enumerate() {
-        let dt = n(p[1].tick).sub(&n(p[0].tick)).mul(&d);
-        let a = n(p[0].bias_uv);
-        let b = n(p[1].bias_uv);
-        let vw = dt.div(&n(6_000_000));
-        let q = dt.div(&n(2));
-        weights[i][0] = weights[i][0].add(&vw.mul(&n(2).mul(&a).add(&b)));
-        weights[i + 1][0] = weights[i + 1][0].add(&vw.mul(&a.add(&n(2).mul(&b))));
-        weights[i][1] = weights[i][1].add(&q);
-        weights[i + 1][1] = weights[i + 1][1].add(&q);
+    let poly = support
+        .iter()
+        .map(|p| Ok([q(p[0])?, q(p[1])?]))
+        .collect::<Result<Vec<_>, &str>>()?;
+    let distinct = poly
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    if distinct.len() != poly.len() || poly.iter().any(|p| p[0] <= n(0)) {
+        return Err("gain must be positive and support pairs distinct");
     }
     let rates = rows
         .iter()
@@ -66,25 +59,59 @@ pub fn envelope(
             ])
         })
         .collect::<Result<Vec<_>, &str>>()?;
+    let grid: Vec<_> = rows.iter().map(|r| (r.bias_uv, r.tick)).collect();
+    project(&poly, &rates, &grid, tick_ns, microamps)
+}
+
+/// Project a validated gain-zero hull plus one error segment per knot.
+/// Keep the entire fit as arbitrary-size rationals: Ridge center planes
+/// need not fit in the standalone small-fraction input format.
+pub(crate) fn project(
+    poly: &[Point],
+    rates: &[[Rat; 4]],
+    grid: &[(i64, i64)],
+    tick_ns: Fraction,
+    microamps: bool,
+) -> Result<Vec<Vertex>, &'static str> {
+    if poly.is_empty()
+        || !(2..=64).contains(&grid.len())
+        || grid.len() != rates.len()
+        || grid.windows(2).any(|w| w[0].1 >= w[1].1)
+    {
+        return Err("require a shared support and complete strictly chronological grid");
+    }
+    let sec = q(tick_ns)?.div(&n(1_000_000_000));
+    if sec <= n(0) {
+        return Err("time per tick must be positive");
+    }
+    let amp = n(if microamps { 1_000_000 } else { 1 });
+    let d = sec.div(&amp);
+    let mut weights = vec![[n(0), n(0)]; grid.len()];
+    for (i, p) in grid.windows(2).enumerate() {
+        let dt = n(p[1].1).sub(&n(p[0].1)).mul(&d);
+        let a = n(p[0].0);
+        let b = n(p[1].0);
+        let vw = dt.div(&n(6_000_000));
+        let q = dt.div(&n(2));
+        weights[i][0] = weights[i][0].add(&vw.mul(&n(2).mul(&a).add(&b)));
+        weights[i + 1][0] = weights[i + 1][0].add(&vw.mul(&a.add(&n(2).mul(&b))));
+        weights[i][1] = weights[i][1].add(&q);
+        weights[i + 1][1] = weights[i + 1][1].add(&q);
+    }
     if rates.iter().any(|r| r[3] < n(0)) {
         return Err("negative joint residual bound");
     }
     let center = |p: &Point, r: &[Rat; 4]| r[0].add(&p[0].mul(&r[1])).add(&p[1].mul(&r[2]));
-    let mut seen = std::collections::BTreeSet::new();
     let mut cloud = BTreeMap::new();
-    for fq in support {
-        let p = [q(fq[0])?, q(fq[1])?];
-        if p[0] <= n(0) || !seen.insert(p.clone()) {
-            return Err("gain must be positive and support pairs distinct");
-        }
+    for p in poly {
         let onto = std::array::from_fn(|h| {
             weights
                 .iter()
-                .zip(&rates)
-                .fold(n(0), |f, (w, r)| f.add(&w[h].mul(&center(&p, r))))
+                .zip(rates)
+                .fold(n(0), |f, (w, r)| f.add(&w[h].mul(&center(p, r))))
         });
         cloud.entry(onto).or_insert(State {
-            gain: p,
+            gain: p.clone(),
             residual: Vec::new(),
         });
     }
@@ -98,7 +125,7 @@ pub fn envelope(
             .collect::<BTreeMap<_, _>>()
     };
     cloud = shrink(cloud);
-    for (w, r) in weights.iter().zip(&rates) {
+    for (w, r) in weights.iter().zip(rates) {
         let mut next = BTreeMap::new();
         for (p, s) in cloud {
             for e in [n(0).sub(&r[3]), r[3].clone()] {

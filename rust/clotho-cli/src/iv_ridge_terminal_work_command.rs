@@ -18,7 +18,7 @@ pub(super) struct Qualification {
     independently_qualified_joint_residual_box: bool,
 }
 
-pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
+pub(super) fn run(o: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
     if o.keys().any(|k| {
         !matches!(
             k.as_str(),
@@ -47,6 +47,10 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
         "model_sha256":p.model_sha256,"query_sha256":p.query_sha256,"lift_sha256":p.lift_sha256,
         "qualification_sha256":p.qualification_sha256,"owner":p.owner,"spec":p.spec,
         "signal_unit":p.spec.signal_unit,"work_unit":"J","schedule":p.terminal_work,"result":null});
+    if joint_charge {
+        out["schema"] = json!("clotho.iv-ridge-work-charge.v1");
+        out["charge_unit"] = json!("C");
+    }
     if let Some(family) = f {
         // Read only the same content-addressed qualification. Even if the
         // certificate pathname changes mid-run, different bytes are refused.
@@ -88,11 +92,21 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
                     if p.spec.signal_unit != "A" {
                         return Err("ampere-valued Ridge targets required".into());
                     }
-                    let w = family.terminal_work(&grid, s.tick_ns, false)?;
                     out["status"] = json!("issued");
-                    out["result"] = json!({"work_j_cf":w.work_j_cf,"independent_knots_work_j_cf":w.independent_knots_work_j_cf,
-                        "coefficients_j_per_signal_cf":w.coefficients_j_per_signal_cf,"witnesses":w.witnesses.iter()
-                            .map(|a| json!({"gain_zero_cf":a.gain_zero_cf,"currents_cf":a.currents_cf,"work_j_cf":a.work_j_cf})).collect::<Vec<_>>()});
+                    if joint_charge {
+                        let points = family.work_charge(&grid, s.tick_ns, false)?;
+                        out["result"] = json!({
+                            "axes":["work_j","charge_c"],
+                            "vertices":points.iter().map(|v| json!({
+                                "work_charge_cf":v.work_charge_cf,"gain_zero_cf":v.gain_zero_cf,
+                                "currents_cf":v.currents_cf})).collect::<Vec<_>>()
+                        });
+                    } else {
+                        let w = family.terminal_work(&grid, s.tick_ns, false)?;
+                        out["result"] = json!({"work_j_cf":w.work_j_cf,"independent_knots_work_j_cf":w.independent_knots_work_j_cf,
+                            "coefficients_j_per_signal_cf":w.coefficients_j_per_signal_cf,"witnesses":w.witnesses.iter()
+                                .map(|a| json!({"gain_zero_cf":a.gain_zero_cf,"currents_cf":a.currents_cf,"work_j_cf":a.work_j_cf})).collect::<Vec<_>>()});
+                    }
                 }
             }
             _ => out["status"] = json!("hold_missing_work_schedule_or_qualification"),

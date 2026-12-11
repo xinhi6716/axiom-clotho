@@ -173,7 +173,20 @@ impl Family {
         tick_ns: Fraction,
         microamps: bool,
     ) -> Result<crate::iv_terminal_work::Work, ErrStr> {
-        let rows: Vec<_> = self
+        crate::iv_terminal_work::integrate(&self.poly, &self.hard_rows(), grid, tick_ns, microamps)
+    }
+    /// Set of *jointly attainable* signed terminal work (J) and charge (C)
+    /// through the same forecast curve on the registered chronological route.
+    pub fn work_charge(
+        &self,
+        grid: &[(i64, i64)],
+        tick_ns: Fraction,
+        microamps: bool,
+    ) -> Result<Vec<crate::iv_work_charge::Vertex>, ErrStr> {
+        crate::iv_work_charge::project(&self.poly, &self.hard_rows(), grid, tick_ns, microamps)
+    }
+    fn hard_rows(&self) -> Vec<[Rat; 4]> {
+        self
             .rows
             .iter()
             .map(|(p, scale)| {
@@ -184,8 +197,7 @@ impl Family {
                     self.radius.mul(scale),
                 ]
             })
-            .collect();
-        crate::iv_terminal_work::integrate(&self.poly, &rows, grid, tick_ns, microamps)
+            .collect()
     }
     pub fn support(&self) -> Vec<[Exact; 2]> {
         self.poly.iter().map(enc).collect()

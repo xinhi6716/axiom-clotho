@@ -78,8 +78,8 @@ struct Held {
 }
 #[path = "iv_ridge_terminal_work_command.rs"]
 mod terminal_work;
-pub(super) fn work_run(opts: &HashMap<String, String>) -> Result<()> {
-    terminal_work::run(opts)
+pub(super) fn work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
+    terminal_work::run(opts, joint_charge)
 }
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";

@@ -31,8 +31,8 @@ where
 {
     T::deserialize(d).map(Some)
 }
-pub(super) fn bridge_work_run(opts: &HashMap<String, String>) -> Result<()> {
-    bridge::work_run(opts)
+pub(super) fn bridge_work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
+    bridge::work_run(opts, joint_charge)
 }
 fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str, plane: bool) -> Result<Value> {
     let query_schema = if plane {
