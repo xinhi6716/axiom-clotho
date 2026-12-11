@@ -1,0 +1,14 @@
+{
+  "schema": "clotho.iv-drift-reference-order-query.v1",
+  "route": "synthetic-reference-path",
+  "clock": "synthetic-qualified-clock",
+  "design_tick": -1,
+  "qualification_ready_tick": -2,
+  "valid_through_tick": 3,
+  "matched_path_and_affine_time_qualified": true,
+  "independent_symmetric_errors_qualified": true,
+  "levels": [[-1,1],[1,1],[0,1]],
+  "event_windows": [[[0,1],[0,1]],[[3,4],[5,4]],[[2,1],[2,1]],[[3,1],[3,1]]],
+  "anchor_error_radii": [[1,1],[1,1],[1,1]],
+  "target_error_radius": [1,1]
+}
