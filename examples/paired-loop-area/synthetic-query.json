@@ -1,0 +1,253 @@
+{
+  "schema": "clotho.iv-paired-loop-area-query.v1",
+  "case_id": "synthetic-narrow-area",
+  "owner_id": "unit-A",
+  "history_ids": [
+    "first",
+    "second"
+  ],
+  "qualified": true,
+  "current_unit": "uA",
+  "registration_tick": -1,
+  "issue_tick": 23,
+  "amplitude": [
+    [
+      0,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "drift_per_tick": [
+    [
+      2,
+      1
+    ],
+    [
+      5,
+      2
+    ]
+  ],
+  "future_shift_ticks": [
+    0,
+    0
+  ],
+  "knots": [
+    {
+      "voltage": [
+        0,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 0,
+      "second_tick": 20,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        1,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 2,
+      "second_tick": 22,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        2,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 4,
+      "second_tick": 24,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        1,
+        1
+      ],
+      "template": [
+        3,
+        1
+      ],
+      "first_tick": 6,
+      "second_tick": 26,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        0,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 8,
+      "second_tick": 28,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        -1,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 10,
+      "second_tick": 30,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        -2,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 12,
+      "second_tick": 32,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        -1,
+        1
+      ],
+      "template": [
+        2,
+        1
+      ],
+      "first_tick": 14,
+      "second_tick": 34,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "voltage": [
+        0,
+        1
+      ],
+      "template": [
+        1,
+        1
+      ],
+      "first_tick": 16,
+      "second_tick": 36,
+      "error": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ]
+    }
+  ],
+  "prefix": [
+    {
+      "received_tick": 20,
+      "reported_difference": [
+        50,
+        1
+      ]
+    },
+    {
+      "received_tick": 22,
+      "reported_difference": [
+        50,
+        1
+      ]
+    }
+  ]
+}

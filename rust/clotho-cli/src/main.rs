@@ -78,6 +78,7 @@ mod iv_pinned_adc_menu_command;
 mod iv_pinned_adc_reference_command;
 mod iv_paired_service_support_command;
 mod iv_history_fixture_contrast_command;
+mod iv_paired_loop_area_command;
 mod iv_paired_affine_history_command;
 mod iv_two_point_shared_drift_command;
 mod iv_curvature_aperture_bank_command;
@@ -1264,6 +1265,9 @@ fn run() -> Result<()> {
     if cmd == "predict-iv-regime-union" {
         return iv_regime_union_command::run(&opts);
     }
+    if cmd == "predict-iv-paired-loop-area" {
+        return iv_paired_loop_area_command::run(&opts);
+    }
     if cmd == "predict-iv-common-error-pair" {
         return iv_common_error_pair_command::run(&opts);
     }
@@ -1298,6 +1302,7 @@ fn run() -> Result<()> {
         println!("predict-iv-secants --input REGISTERED_BRANCH.json --out NEW.json");
         println!("predict-iv-secants-target --input REGISTERED_TARGET.json --out NEW.json");
         println!("predict-iv-secants-chord --input REGISTERED_CHORD.json --out NEW.json");
+        println!("predict-iv-paired-loop-area --input REGISTERED_PAIRED_LOOP.json --out NEW.json");
         println!("predict-iv-common-error-pair --input ATTAINED_PAIR.json --out NEW.json");
         println!("plan-iv-regime-minimax-read --input REGISTERED_MENU_AND_REGIMES.json --out NEW.json");
         println!("predict-iv-regime-union --input ATTAINED_PAIR_AND_REGIMES.json --out NEW.json");

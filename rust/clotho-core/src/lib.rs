@@ -34,6 +34,7 @@ pub mod fet;
 pub mod iv_five_point_hankel;
 
 pub mod measurement;
+pub mod iv_paired_loop_area;
 pub mod availability_contract;
 pub mod iv_point_deadline;
 
