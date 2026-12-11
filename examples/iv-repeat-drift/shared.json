@@ -1,0 +1,188 @@
+{
+  "schema": "clotho.iv-repeat-drift-query.v1",
+  "path_id": "monitor-a",
+  "clock_id": "fixture-clock",
+  "epoch_id": "epoch-6",
+  "stimulus_unit": "V",
+  "response_unit": "uA",
+  "anchor_tick": 10,
+  "registered_tick": 4,
+  "qualification_ready_tick": 5,
+  "issue_tick": 17,
+  "valid_ticks": [
+    0,
+    20
+  ],
+  "additive_affine_drift_qualified": true,
+  "static_level_response_qualified": true,
+  "cartesian_read_errors_qualified": true,
+  "levels": [
+    {
+      "reference_id": "low-standard",
+      "level": [
+        -1,
+        1
+      ]
+    },
+    {
+      "reference_id": "high-standard",
+      "level": [
+        1,
+        1
+      ]
+    }
+  ],
+  "reads": [
+    {
+      "path_id": "monitor-a",
+      "clock_id": "fixture-clock",
+      "epoch_id": "epoch-6",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "read_id": "read-0",
+      "reference_id": "low-standard",
+      "event_tick": 11,
+      "received_tick": 12,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        2,
+        1
+      ],
+      "error": [
+        [
+          -10,
+          1
+        ],
+        [
+          10,
+          1
+        ]
+      ]
+    },
+    {
+      "path_id": "monitor-a",
+      "clock_id": "fixture-clock",
+      "epoch_id": "epoch-6",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "read_id": "read-1",
+      "reference_id": "high-standard",
+      "event_tick": 13,
+      "received_tick": 14,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        1
+      ],
+      "report": [
+        20,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "path_id": "monitor-a",
+      "clock_id": "fixture-clock",
+      "epoch_id": "epoch-6",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "read_id": "read-2",
+      "reference_id": "low-standard",
+      "event_tick": 10,
+      "received_tick": 11,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        0,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "path_id": "monitor-a",
+      "clock_id": "fixture-clock",
+      "epoch_id": "epoch-6",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "read_id": "read-3",
+      "reference_id": "low-standard",
+      "event_tick": 14,
+      "received_tick": 15,
+      "independent_attainment": true,
+      "achieved": [
+        -1,
+        1
+      ],
+      "report": [
+        8,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "path_id": "monitor-a",
+      "clock_id": "fixture-clock",
+      "epoch_id": "epoch-6",
+      "stimulus_unit": "V",
+      "response_unit": "uA",
+      "read_id": "read-4",
+      "reference_id": "high-standard",
+      "event_tick": 9,
+      "received_tick": 10,
+      "independent_attainment": true,
+      "achieved": [
+        1,
+        1
+      ],
+      "report": [
+        10,
+        1
+      ],
+      "error": [
+        [
+          -1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ]
+    }
+  ],
+  "attained_ticks_exact_qualified": true
+}
