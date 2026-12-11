@@ -411,6 +411,20 @@ fn predict_rows(
         "submitted_owners":submitted.len(),"issued":issued,"rows":rows}),
     )
 }
+// Mode calibration and target forecasts must replay this exact portable model.
+pub(super) fn replay_for_mode(
+    model: &[u8],
+    query: &[u8],
+) -> Result<(Value, BTreeMap<String, (i64, i64, i64)>, usize)> {
+    if model.len() > MODEL_BYTES {return Err("portable complete-grid artifact too large".into());}
+    super::numeric_json::reject_numeric_underflow(model)?;
+    super::numeric_json::reject_numeric_underflow(query)?;
+    let m: Artifact=serde_json::from_slice(model)?;
+    let q: Query=serde_json::from_slice(query)?;
+    let signed=m.training_owner_count;
+    let rows=q.rows.iter().map(|r|(r.owner.clone(),(r.registered_tick,r.issue_tick,r.sweep_start_tick))).collect();
+    Ok((predict(m,q)?,rows,signed))
+}
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
     if cmd == "predict-iv-ridge-rail-window-ratio" {
         return gain_line::bridge_rail_ratio_run(opts);
