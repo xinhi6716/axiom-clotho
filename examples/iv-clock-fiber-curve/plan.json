@@ -1,0 +1,199 @@
+{
+  "schema": "clotho.iv-continuous-clock-probe.v1",
+  "path_id": "matched-line",
+  "clock_id": "bench-clock",
+  "signal_unit": "A",
+  "declared_tick": -5,
+  "issue_tick": 0,
+  "capture_tick": 26,
+  "target_tick": 35,
+  "joint_attained_cells_qualified": true,
+  "equal_cost_blind_clock_read_qualified": true,
+  "grid": [
+    {
+      "branch": "up",
+      "bias_uv": -1
+    },
+    {
+      "branch": "up",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": 1
+    },
+    {
+      "branch": "down",
+      "bias_uv": -1
+    }
+  ],
+  "reference_ids": [
+    "anchor",
+    "informative",
+    "blind"
+  ],
+  "probes": [
+    {
+      "id": "separating",
+      "from_reference_id": "anchor",
+      "to_reference_id": "informative",
+      "error_ticks": [
+        1,
+        2
+      ]
+    }
+  ],
+  "cells": [
+    {
+      "id": "shape",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              9,
+              1
+            ],
+            [
+              23,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              0,
+              1
+            ],
+            [
+              4,
+              1
+            ],
+            [
+              -4,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              13,
+              1
+            ],
+            [
+              23,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              4,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              0,
+              1
+            ],
+            [
+              -4,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flat",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              11,
+              1
+            ],
+            [
+              23,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              6,
+              1
+            ],
+            [
+              6,
+              1
+            ],
+            [
+              6,
+              1
+            ],
+            [
+              6,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "far",
+      "vertices": [
+        {
+          "reference_ticks": [
+            [
+              1,
+              1
+            ],
+            [
+              19,
+              1
+            ],
+            [
+              23,
+              1
+            ]
+          ],
+          "curve_a": [
+            [
+              30,
+              1
+            ],
+            [
+              30,
+              1
+            ],
+            [
+              30,
+              1
+            ],
+            [
+              30,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -29,6 +29,7 @@ mod iv_shared_offset_loss_command;
 mod iv_paired_forecast_loss_command;
 mod iv_affine_curve_score_command;
 mod iv_shared_affine_curve_command;
+mod iv_clock_fiber_curve_command;
 mod iv_multivoltage_shared_gain_command;
 mod fet_command;
 mod iv_five_point_hankel_command;
@@ -1006,6 +1007,7 @@ fn run() -> Result<()> {
         "plan-iv-shared-origin-clock-bundle" => return iv_shared_origin_clock_bundle_command::run(&opts),
         "plan-iv-continuous-clock-probe" => return iv_continuous_clock_probe_command::run(&opts),
         "plan-iv-clock-threshold" => return iv_clock_threshold_command::run(&opts),
+        "predict-iv-clock-fiber-curve" => return iv_clock_fiber_curve_command::run(&opts),
         "predict-iv-past-timing-reference" => return iv_phase_mode_reference_command::past_timing::run(&opts),
         "predict-iv-phase-mode-reference" => return iv_phase_mode_reference_command::run(&opts),
         "predict-iv-clockbox-reference-pair" => return iv_clockbox_reference_pair_command::run(&opts),
@@ -1526,6 +1528,7 @@ fn run() -> Result<()> {
         println!("plan-iv-shared-origin-clock-bundle --input QUERY.json --out NEW.json");
         println!("plan-iv-continuous-clock-probe --input QUERY.json --out NEW.json");
         println!("plan-iv-clock-threshold --input QUERY.json --out NEW.json");
+        println!("predict-iv-clock-fiber-curve --plan Q --design DESIGN --input READ --receipt RECEIPT --out NEW");
         println!("predict-iv-past-timing-reference --plan PLAN.json --input READOUT.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-phase-mode-reference --input QUERY.json --out NEW.json");
         println!("predict-iv-clockbox-reference-pair --input QUERY.json --out NEW.json");
