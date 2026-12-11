@@ -190,3 +190,6 @@ fn conditional_tiny_lift_and_independent_gates() {
         assert!(!r.0.join(no).exists());
     }
 }
+
+#[path = "held_conditioned_curve.rs"]
+mod held_conditioned_curve;

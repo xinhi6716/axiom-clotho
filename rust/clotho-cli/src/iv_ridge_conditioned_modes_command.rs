@@ -50,6 +50,11 @@ struct Evidence {
     tick_ns: Fraction,
     modes: Vec<ModeEvidence>,
 }
+#[path = "iv_ridge_held_conditioned_curve_command.rs"]
+mod held_curve;
+pub(super) fn score(o: &HashMap<String, String>) -> Result<()> {
+    held_curve::run(o)
+}
 pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     if o.keys().any(|k| {
         !matches!(
@@ -66,6 +71,13 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     }) {
         return Err("only issue-bound fit and preregistered mode evidence accepted".into());
     }
+    let (_, out, _, _) = replay(o)?;
+    publish(Path::new(required(o, "--out")?), &serde_json::to_vec(&out)?)
+}
+// Return the full joint atoms as well as the published 2D boundary. Different
+// full curves may project to the same (work,charge) vertex.
+fn replay(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Family>, Vec<Vec<Atom>>)> {
+    let mut retained = Vec::new();
     let (p, issued, family) = publication(o)?;
     let issue = frozen(o, "--issue")?;
     if serde_json::to_vec(&issued)? != issue {
@@ -78,7 +90,7 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
         "qualification_sha256":p.qualification_sha256,"evidence_sha256":digest,
         "model_sha256":p.model_sha256,"query_sha256":p.query_sha256,"lift_sha256":p.lift_sha256,
         "work_unit":"J","charge_unit":"C","status":issued["status"],"result":null});
-    if let Some(f) = family {
+    if let Some(ref f) = family {
         let c_raw = frozen(o, "--qualification")?;
         if hash(&c_raw) != p.qualification_sha256 {
             return Err("qualification changed after source replay".into());
@@ -167,6 +179,7 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
                         "atom_weights_cf":w.weights_cf.into_iter().map(|(i,x)|(v.atom_indices[i],x)).collect::<Vec<_>>(),
                         "gain_zero_cf":w.gain_zero_cf,"currents_cf":w.currents_cf}));
                     modes.push(json!({"id":z.id,"ticks":z.ticks,"atom_count":atoms.len(),"vertices":vertices,"witness":witness}));
+                    retained.push(atoms);
                 }
                 out["status"] = json!("issued");
                 out["result"] = json!({"clock_id":e.clock_id,"tick_ns":e.tick_ns,"target_j_c":m.target_j_c,
@@ -176,5 +189,5 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
             out["status"] = json!("hold_missing_conditioned_plan_or_evidence_declaration");
         }
     }
-    publish(Path::new(required(o, "--out")?), &serde_json::to_vec(&out)?)
+    Ok((p, out, family, retained))
 }

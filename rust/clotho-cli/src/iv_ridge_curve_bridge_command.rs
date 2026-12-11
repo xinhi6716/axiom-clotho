@@ -101,6 +101,9 @@ mod conditioned_modes;
 pub(super) fn conditioned_modes_run(opts: &HashMap<String,String>) -> Result<()> {
     conditioned_modes::run(opts)
 }
+pub(super) fn score_conditioned_curve_run(opts: &HashMap<String, String>) -> Result<()> {
+    conditioned_modes::score(opts)
+}
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";
 fn hash(raw: &[u8]) -> String {

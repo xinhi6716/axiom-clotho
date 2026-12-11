@@ -40,6 +40,9 @@ pub(super) fn bridge_work_run(opts: &HashMap<String, String>, joint_charge: bool
 pub(super) fn bridge_conditioned_modes_run(opts: &HashMap<String, String>) -> Result<()> {
     bridge::conditioned_modes_run(opts)
 }
+pub(super) fn score_conditioned_curve_run(opts: &HashMap<String, String>) -> Result<()> {
+    bridge::score_conditioned_curve_run(opts)
+}
 pub(super) fn bridge_timing_modes_run(opts: &HashMap<String, String>) -> Result<()> {
     bridge::timing_modes_run(opts)
 }
