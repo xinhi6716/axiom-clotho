@@ -419,6 +419,9 @@ pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
         return gain_line::bridge_run(opts, cmd.starts_with("score-"));
     }
     if cmd == "lift-iv-complete-grid-gain-line" || cmd == "lift-iv-complete-grid-affine-plane" { return gain_line::run(opts, cmd == "lift-iv-complete-grid-affine-plane"); }
+    if cmd == "predict-iv-ridge-work-charge-modes" {
+        return gain_line::bridge_timing_modes_run(opts);
+    }
     if matches!(cmd, "predict-iv-ridge-terminal-work" | "predict-iv-ridge-work-charge") {
         return gain_line::bridge_work_run(opts, cmd == "predict-iv-ridge-work-charge");
     }

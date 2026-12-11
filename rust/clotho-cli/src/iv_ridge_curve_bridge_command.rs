@@ -28,6 +28,7 @@ struct Plan {
     issue_tick: i64,
     sweep_start_tick: i64,
     sweep_end_tick: i64,
+    timing_modes: Option<timing_modes::PlanModes>,
     terminal_work: Option<terminal_work::Schedule>,
 }
 #[derive(Deserialize)]
@@ -59,6 +60,7 @@ struct Qualification {
     independently_qualified_support: bool,
     qualified_at_tick: i64,
     valid_through_tick: i64,
+    timing_modes: Option<timing_modes::ModeCertificate>,
     terminal_work: Option<terminal_work::Qualification>,
     support: Vec<[Fraction; 2]>,
 }
@@ -80,6 +82,11 @@ struct Held {
 mod terminal_work;
 pub(super) fn work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
     terminal_work::run(opts, joint_charge)
+}
+#[path = "iv_ridge_timing_modes_command.rs"]
+mod timing_modes;
+pub(super) fn timing_modes_run(opts: &HashMap<String, String>) -> Result<()> {
+    timing_modes::run(opts)
 }
 const ISSUE: &str = "clotho.iv-ridge-curve-issue.v1";
 const SCORE: &str = "clotho.iv-ridge-curve-score.v1";
@@ -219,7 +226,7 @@ fn publication(o: &HashMap<String, String>) -> Result<(Plan, Value, Option<Famil
         "issued"
     };
     let mut out = common(status);
-    if p.window_drop_contract.is_some() || p.terminal_work.is_some() {
+    if p.window_drop_contract.is_some() || p.terminal_work.is_some() || p.timing_modes.is_some() {
         out["hard_residual_box_qualified"] = json!(hard_box);
     }
     if status != "issued" {

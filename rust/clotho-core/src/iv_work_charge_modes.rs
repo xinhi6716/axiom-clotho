@@ -128,27 +128,52 @@ pub fn predict(
             })
             .collect::<Vec<_>>();
         let vertices = envelope(support, &knots, tick_ns, microamps)?;
-        let hull = vertices
-            .iter()
-            .map(|v| Ok([rat(&v.work_charge_cf[0])?, rat(&v.work_charge_cf[1])?]))
-            .collect::<Result<Vec<_>, Error>>()?;
-        let witness = if let Some(w) = weights(&hull, &x) {
-            let g = weighted(&w, |i| &vertices[i].gain_zero_cf[0])?;
-            let z = weighted(&w, |i| &vertices[i].gain_zero_cf[1])?;
-            let currents_cf = (0..rows.len())
-                .map(|k| weighted(&w, |i| &vertices[i].currents_cf[k]))
-                .collect::<Result<_, _>>()?;
-            Some(InteriorWitness {
-                weights_cf: w.into_iter().map(|(i, t)| (i, cf(&t))).collect(),
-                gain_zero_cf: [g, z],
-                currents_cf,
-            })
-        } else {
-            None
-        };
-        out.push(Mode { vertices, witness });
+        out.push(component(vertices, &x, rows.len())?);
     }
     Ok(out)
+}
+// Compute membership only within this canonical projection. Never combine
+// witnesses from different elapsed schedules.
+fn component(vertices: Vec<Vertex>, x: &P, row_count: usize) -> Result<Mode, Error> {
+    let hull = vertices
+        .iter()
+        .map(|v| Ok([rat(&v.work_charge_cf[0])?, rat(&v.work_charge_cf[1])?]))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let witness = if let Some(w) = weights(&hull, x) {
+        let g = weighted(&w, |i| &vertices[i].gain_zero_cf[0])?;
+        let z = weighted(&w, |i| &vertices[i].gain_zero_cf[1])?;
+        let currents_cf = (0..row_count)
+            .map(|k| weighted(&w, |i| &vertices[i].currents_cf[k]))
+            .collect::<Result<_, _>>()?;
+        Some(InteriorWitness {
+            weights_cf: w.into_iter().map(|(i, t)| (i, cf(&t))).collect(),
+            gain_zero_cf: [g, z],
+            currents_cf,
+        })
+    } else {
+        None
+    };
+    Ok(Mode { vertices, witness })
+}
+impl crate::iv_curve_plane::Family {
+    /// Project an exact reconstructed (potentially non-machine-rational)
+    /// forecast and recover a complete attaining witness for this target on
+    /// this schedule only. Neither current coefficients nor channel gains
+    /// pass through float or a serialized small-fraction forecast.
+    pub fn work_charge_mode_target(
+        &self,
+        grid: &[(i64, i64)],
+        tick_ns: Fraction,
+        microamps: bool,
+        target_j_c: [Fraction; 2],
+    ) -> Result<Mode, Error> {
+        if !(2..=MAX_KNOTS).contains(&grid.len()) {
+            return Err("require 2..16 knots per qualified timing mode");
+        }
+        let x = [q(target_j_c[0])?, q(target_j_c[1])?];
+        let vs = self.work_charge(grid, tick_ns, microamps)?;
+        component(vs, &x, grid.len())
+    }
 }
 /// Reject malformed inputs rather than silently treating them as bad evidence.
 /// Bounds also cap the size of the exact denominator products/hull operation.

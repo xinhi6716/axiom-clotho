@@ -34,6 +34,9 @@ where
 pub(super) fn bridge_work_run(opts: &HashMap<String, String>, joint_charge: bool) -> Result<()> {
     bridge::work_run(opts, joint_charge)
 }
+pub(super) fn bridge_timing_modes_run(opts: &HashMap<String, String>) -> Result<()> {
+    bridge::timing_modes_run(opts)
+}
 fn lift_issue(m: Artifact, q: LiftQuery, model_sha: &str, plane: bool) -> Result<Value> {
     let query_schema = if plane {
         "clotho.iv-complete-grid-affine-plane-query.v1"

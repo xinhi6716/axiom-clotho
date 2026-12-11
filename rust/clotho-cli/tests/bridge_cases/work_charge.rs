@@ -76,7 +76,7 @@ fn large_lift_replays_joint_work_and_zero_charge_without_training_or_labels() {
 }
 
 // Constant across the four heads, but not across shared calibrations: I=g.
-fn flat(r: &Run, radius: i64) {
+pub(super) fn flat(r: &Run, radius: i64) {
     let mut train = r.read("train");
     // Four centered owners, sum x²=4 and alpha=12: slope = 16/(4+12)=1.
     // This balanced real fit also yields exactly unit slope on the dyadic lift.
