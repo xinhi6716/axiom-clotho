@@ -126,6 +126,7 @@ mod iv_multi_reference_fifth_command;
 mod iv_reference_pair_plan_command;
 mod iv_asynchronous_transfer_command;
 mod iv_monitor_transfer_command;
+mod iv_drift_center_command;
 mod iv_center_standard_command;
 mod iv_mirror_standards_command;
 mod iv_fifth_c2_errors_command;
@@ -930,6 +931,7 @@ fn run() -> Result<()> {
         "predict-iv-asynchronous-transfer" => return iv_asynchronous_transfer_command::run(&opts),
         "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
         "issue-iv-mirror-standards" | "score-iv-mirror-standards" => return iv_mirror_standards_command::run(&cmd, &opts),
+        "forecast-iv-drift-center" => return iv_drift_center_command::run(&opts),
         "issue-iv-center-standard" | "score-iv-center-standard" => return iv_center_standard_command::run(&cmd, &opts),
         "fit-iv-owner-robust-blend" | "fit-iv-owner-banded-blend" | "predict-iv-owner-robust-blend" => return iv_owner_robust_blend_command::run(&cmd, &opts),
         "predict-iv-paired-history-target" => return iv_paired_affine_history_command::transfer::run(&opts),
@@ -1404,6 +1406,7 @@ fn run() -> Result<()> {
         println!("predict-iv-asynchronous-transfer --input QUERY.json --out NEW.json");
         println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
         println!("issue-iv-mirror-standards --input QUERY.json --out ISSUE.json; score-iv-mirror-standards --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
+        println!("forecast-iv-drift-center --input QUERY.json --out NEW.json");
         println!("issue-iv-center-standard --input QUERY.json --out ISSUE.json; score-iv-center-standard --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
         println!("fit-iv-owner-robust-blend --input TRAIN.json --out FIT.json");
         println!("fit-iv-owner-banded-blend --input TRAIN_BANDS.json --out FIT.json");

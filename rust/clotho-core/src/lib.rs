@@ -310,6 +310,7 @@ pub mod iv_multi_reference_fifth;
 pub mod iv_reference_pair_plan;
 pub mod iv_asynchronous_transfer;
 pub mod iv_monitor_transfer;
+pub mod iv_drift_center;
 pub mod iv_center_standard;
 pub mod iv_mirror_standards;
 pub mod iv_sparse_decaying_pole;

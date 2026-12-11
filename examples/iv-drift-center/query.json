@@ -1,0 +1,17 @@
+{
+  "schema": "clotho.iv-drift-center-query.v1",
+  "case_id": "synthetic-aba",
+  "path_id": "fixed-clock-range-plane",
+  "signal_unit": "A",
+  "design_tick": -2, "valid_ticks": [-2, 8], "issue_tick": 5,
+  "anchor_ids": ["event-A1","event-B","event-A2"],
+  "anchor_paths": ["fixed-clock-range-plane","fixed-clock-range-plane","fixed-clock-range-plane"],
+  "anchor_levels": [[-1,1],[1,1],[-1,1]],
+  "anchor_event_ticks": [0,2,4], "anchor_received_ticks": [1,3,5],
+  "anchor_reports": [[-1,1],[1,1],[-1,1]],
+  "anchor_errors": [[[-1,32],[1,32]],[[-1,32],[1,32]],[[-1,32],[1,32]]],
+  "target_path": "fixed-clock-range-plane", "target_level": [0,1], "target_tick": 6,
+  "target_error": [[-1,32],[1,32]], "zero_acceleration_bound": [0,1],
+  "same_transfer_qualified": true, "achieved_points_qualified": true,
+  "independent_error_boxes_qualified": true
+}
