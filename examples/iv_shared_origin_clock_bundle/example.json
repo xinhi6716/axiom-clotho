@@ -1,0 +1,19 @@
+{
+  "schema": "clotho.iv-shared-origin-clock-bundle.v1",
+  "path_id": "demo-path", "clock_id": "demo-clock", "signal_unit": "A",
+  "declared_tick": -2, "issue_tick": 9, "capture_tick": 10, "target_tick": 11,
+  "exhaustive_finite_attained_worlds_qualified": true,
+  "independently_bounded_event_timestamp_errors_qualified": true,
+  "equal_cost_bundles_qualified": true,
+  "grid": [
+    {"branch": "up", "bias_uv": -1}, {"branch": "up", "bias_uv": 1},
+    {"branch": "down", "bias_uv": 1}, {"branch": "down", "bias_uv": -1}
+  ],
+  "reference_ids": ["origin", "p1", "p2"], "origin_reference_id": "origin",
+  "event_error_ticks": [[1,1], [0,1], [0,1]],
+  "worlds": [
+    {"id":"A","reference_ticks":[[0,1],[2,1],[6,1]],"curve_a":[[0,1],[0,1],[0,1],[0,1]]},
+    {"id":"B","reference_ticks":[[0,1],[4,1],[5,1]],"curve_a":[[-5,1],[10,1],[3,1],[0,1]]}
+  ],
+  "bundles": [{"id":"simultaneous","terminal_reference_ids":["p1","p2"]}]
+}
