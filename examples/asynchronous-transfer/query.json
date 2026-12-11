@@ -1,0 +1,23 @@
+{
+  "schema": "clotho.iv-asynchronous-transfer-query.v1",
+  "case_id": "synthetic-clock-example",
+  "device_id": "toy-device",
+  "route_id": "fixture-one",
+  "monitor_id": "fixed-readout",
+  "plane_id": "same-plane",
+  "protocol_id": "registered-paired-read",
+  "signal_unit": "A",
+  "qualified": true,
+  "frozen_tick": -8,
+  "valid_from_tick": -3,
+  "valid_through_tick": 5,
+  "issue_tick": 3,
+  "gain_prior": [[1,2],[2,1]],
+  "drift_rate": [[-1,4],[1,4]],
+  "standards": [
+    {"route_id":"fixture-one","id":"negative-standard","event_tick":-2,"received_tick":-1,"amplitude":[[-1,1],[-1,1]],"reported":[-1,1],"error":[[0,1],[0,1]]},
+    {"route_id":"fixture-one","id":"positive-standard","event_tick":0,"received_tick":1,"amplitude":[[1,1],[1,1]],"reported":[1,1],"error":[[0,1],[0,1]]}
+  ],
+  "first":{"route_id":"fixture-one","device_id":"toy-device","history_id":"H1","event_tick":2,"received_tick":2,"reported":[0,1],"error":[[0,1],[0,1]]},
+  "next":{"route_id":"fixture-one","device_id":"toy-device","history_id":"H2","target_tick":4,"available_tick":2,"raw_forecast":[[3,5],[3,5]],"error":[[0,1],[0,1]]}
+}
