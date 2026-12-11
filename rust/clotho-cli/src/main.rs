@@ -133,6 +133,7 @@ mod iv_drift_center_command;
 mod iv_center_standard_command;
 mod iv_signed_bow_inverse_command;
 mod iv_mirror_standards_command;
+mod iv_cubic_mirror_design_command;
 mod iv_fifth_c2_errors_command;
 mod iv_sparse_decaying_pole_command;
 mod iv_banded_two_mode_reference_command;
@@ -968,6 +969,7 @@ fn run() -> Result<()> {
         "predict-iv-asynchronous-transfer" => return iv_asynchronous_transfer_command::run(&opts),
         "issue-iv-signed-bow-inverse" => return iv_signed_bow_inverse_command::run(&opts),
         "qualify-iv-monitor-transfer" => return iv_monitor_transfer_command::run(&opts),
+        "plan-iv-cubic-mirror-design" => return iv_cubic_mirror_design_command::run(&opts),
         "issue-iv-mirror-standards" | "score-iv-mirror-standards" => return iv_mirror_standards_command::run(&cmd, &opts),
         "forecast-iv-drift-center" => return iv_drift_center_command::run(&opts),
         "issue-iv-center-standard" | "score-iv-center-standard" => return iv_center_standard_command::run(&cmd, &opts),
@@ -1457,6 +1459,7 @@ fn run() -> Result<()> {
         println!("predict-iv-asynchronous-transfer --input QUERY.json --out NEW.json");
         println!("issue-iv-signed-bow-inverse --input QUERY.json --out NEW.json");
         println!("qualify-iv-monitor-transfer --input QUERY.json --out NEW.json");
+        println!("plan-iv-cubic-mirror-design --input QUERY.json --out NEW.json");
         println!("issue-iv-mirror-standards --input QUERY.json --out ISSUE.json; score-iv-mirror-standards --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
         println!("forecast-iv-drift-center --input QUERY.json --out NEW.json");
         println!("issue-iv-center-standard --input QUERY.json --out ISSUE.json; score-iv-center-standard --input QUERY.json --issue ISSUE.json --reveal REVEAL.json --out NEW.json");
