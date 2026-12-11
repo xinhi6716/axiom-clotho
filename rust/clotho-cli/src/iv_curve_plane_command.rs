@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
+#[path = "iv_window_drop_command.rs"]
+mod window_drop;
+
 const PLAN: &str = "clotho.iv-curve-plane-plan.v1";
 const ISSUE: &str = "clotho.iv-curve-plane-issue.v1";
 const HELD: &str = "clotho.iv-curve-plane-held.v1";
@@ -48,6 +51,7 @@ struct Plan {
     grid: Vec<Knot>,
     support: Vec<[Fraction; 2]>,
     radius: Fraction,
+    window_drop_contract: Option<window_drop::Contract>,
     rows: Vec<InputRow>,
 }
 #[derive(Deserialize)]
@@ -143,6 +147,9 @@ fn score(f: &Family, p: &Plan, hash: &str, h: Held) -> Result<Value> {
     )
 }
 pub(super) fn run(cmd: &str, o: &HashMap<String, String>) -> Result<()> {
+    if cmd == "predict-iv-window-drop" {
+        return window_drop::run(o);
+    }
     let scoring = cmd == "score-iv-curve-plane";
     if (!scoring && cmd != "issue-iv-curve-plane")
         || o.keys().any(|k| {

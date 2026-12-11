@@ -10,6 +10,9 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+#[path = "iv_curve_window_drop.rs"]
+pub mod window_drop;
+
 pub const MAX_KNOTS: usize = 32;
 pub const MAX_VERTICES: usize = 32;
 type Point = [Rat; 2];

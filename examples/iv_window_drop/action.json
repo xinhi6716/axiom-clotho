@@ -1,0 +1,17 @@
+{
+  "schema": "clotho.iv-window-drop-action.v1",
+  "plan_sha256": "9679c96145abe14cee25bdc57838faf614dc4eb6e189703fd74b92ebf948e497",
+  "owner": "synthetic-future-owner",
+  "fixture_id": "synthetic-path",
+  "window": [
+    1,
+    3
+  ],
+  "threshold": [
+    3,
+    4
+  ],
+  "comparison": "ge",
+  "registered_tick": 1,
+  "joint_residual_box_qualified": true
+}

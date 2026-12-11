@@ -27,8 +27,8 @@ const MODEL_BYTES: usize = 256 * 1024;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Knot {
-    branch: String,
-    bias_uv: i64,
+    pub(super) branch: String,
+    pub(super) bias_uv: i64,
 }
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
