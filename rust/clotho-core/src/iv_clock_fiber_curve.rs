@@ -201,3 +201,6 @@ mod tests {
         assert_eq!(a[1].bounds_a_cf, [exact(2, 1), exact(6, 1)]);
     }
 }
+
+#[path = "iv_clock_fiber_distance.rs"]
+pub mod distance;

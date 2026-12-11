@@ -39,3 +39,27 @@ families: an anticorrelated curve from the `shape` mode and a constant 6 A
 curve from the `flat` mode. The 30 A `far` mode disappears. In the first
 family both opening-branch knots individually span 1.5–2.5 A, but their sum
 is always 4 A. Seeing both at 2.5 A is impossible in that family.
+
+## Check the attained sweep against that forecast
+
+```sh
+clotho score-iv-clock-fiber-curve --plan PLAN --design DESIGN --input READ --receipt RECEIPT --forecast FORECAST --publication SEAL --held HELD --out SCORE
+```
+
+This distinct post-sweep operation replays the exact canonical forecast,
+verifies an independent pre-sweep publication receipt, and only then reads
+held currents. The held measurement must match the same physical owner,
+sweep, signed protocol, path, clock, and actual start. Missing currents are
+not zero. It computes the sharp L∞ distance in amperes to **each nonempty
+component separately**, and returns the minimum over components. A nonzero
+component distance comes with a separating normal; a nearest witness has
+one set of generator weights, corresponding original vertex weights, one
+attained true clock lag and the complete nearest curve. No straight line is
+drawn across different modes. A zero says the data are *compatible*, not that
+the true mode was identified. The held trace here is a stated point; this is
+not a meter-error calibration.
+
+For the illustrative plan and read above, [2.5,2.5,−1.5,−1.5] A lies inside
+the shape mode's four marginal bands but its closest complete curve is
+[2,2,−2,−2] A at lag 10; the sharp distance is 0.5 A. No individual knot
+alone exposes this conflict.

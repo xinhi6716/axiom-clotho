@@ -44,7 +44,7 @@ fn sparse(w: &[Rat]) -> Vec<(usize, Exact)> {
 fn box_score(curves: &[Vec<Rat>], lower: &[Rat], upper: &[Rat]) -> Result<SetScore, &'static str> {
     Ok(box_score_distance(curves, lower, upper)?.0)
 }
-fn box_score_distance(
+pub(crate) fn box_score_distance(
     curves: &[Vec<Rat>],
     lower: &[Rat],
     upper: &[Rat],

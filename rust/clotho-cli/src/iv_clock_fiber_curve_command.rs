@@ -181,3 +181,6 @@ pub(super) fn run(o: &HashMap<String, String>) -> Result<()> {
     }
     publish(Path::new(required(o, "--out")?), &v)
 }
+
+#[path = "iv_clock_fiber_score_command.rs"]
+pub(super) mod scoring;

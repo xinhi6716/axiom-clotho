@@ -1008,6 +1008,7 @@ fn run() -> Result<()> {
         "plan-iv-shared-origin-clock-bundle" => return iv_shared_origin_clock_bundle_command::run(&opts),
         "plan-iv-continuous-clock-probe" => return iv_continuous_clock_probe_command::run(&opts),
         "plan-iv-clock-threshold" => return iv_clock_threshold_command::run(&opts),
+        "score-iv-clock-fiber-curve" => return iv_clock_fiber_curve_command::scoring::run(&opts),
         "predict-iv-clock-fiber-curve" => return iv_clock_fiber_curve_command::run(&opts),
         "predict-iv-past-timing-reference" => return iv_phase_mode_reference_command::past_timing::run(&opts),
         "predict-iv-phase-mode-reference" => return iv_phase_mode_reference_command::run(&opts),
@@ -1531,6 +1532,7 @@ fn run() -> Result<()> {
         println!("plan-iv-shared-origin-clock-bundle --input QUERY.json --out NEW.json");
         println!("plan-iv-continuous-clock-probe --input QUERY.json --out NEW.json");
         println!("plan-iv-clock-threshold --input QUERY.json --out NEW.json");
+        println!("score-iv-clock-fiber-curve --plan Q --design DESIGN --input READ --receipt RECEIPT --forecast FORECAST --publication SEAL --held HELD --out NEW");
         println!("predict-iv-clock-fiber-curve --plan Q --design DESIGN --input READ --receipt RECEIPT --out NEW");
         println!("predict-iv-past-timing-reference --plan PLAN.json --input READOUT.json --receipt RECEIPT.json --out NEW.json");
         println!("predict-iv-phase-mode-reference --input QUERY.json --out NEW.json");

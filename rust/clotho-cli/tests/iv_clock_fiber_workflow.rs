@@ -145,3 +145,77 @@ fn stale_or_selected_clock_cannot_seal_a_forecast() {
     assert!(!d.call(PRED, &[], "leak"));
     assert!(!Path::new(&d.p("leak")).exists());
 }
+
+const SCORE: &str = "score-iv-clock-fiber-curve";
+fn prepared() -> Dir {
+    let d = Dir::setup();
+    assert!(d.call(PRED, &[], "f"));
+    let fd = d.hash("f");
+    d.put("u",json!({"schema":"clotho.iv-clock-fiber-publication.v1","forecast_sha256":fd,"owner_id":"dev1","sweep_id":"future","recorded_tick":30,"independent_pre_sweep_publication_qualified":true}));
+    d.put("h",json!({"schema":"clotho.iv-clock-fiber-held.v1","forecast_sha256":fd,"owner_id":"dev1","sweep_id":"future","path_id":"matched-line","clock_id":"bench-clock","grid":d.get("p")["grid"],
+ "actual_start_tick":35,"released_tick":36,"matched_complete_sweep_qualified":true,"curve_a":[[5,2],[5,2],[-3,2],[-3,2]]}));
+    d
+}
+const SCARGS: [(&str, &str); 3] = [("--forecast", "f"), ("--publication", "u"), ("--held", "h")];
+#[test]
+fn captured_trajectory_inside_each_knot_band_can_still_fail() {
+    let d = prepared();
+    assert!(d.call(SCORE, &SCARGS, "s"));
+    let z = d.get("s");
+    assert_eq!(z["status"], "scored");
+    let x = &z["result"];
+    assert_eq!(x["distance_a_cf"], json!([false, ["0", "10"]]));
+    assert_eq!(x["best_mode_index"], 0);
+    assert_eq!(x["compatible"], false);
+    assert!(x["modes"][2].is_null());
+    assert_eq!(
+        x["modes"][0]["original_vertex_weights_cf"],
+        json!([[0, [false, ["0", "10"]]], [1, [false, ["0", "10"]]]])
+    );
+    let mut h = d.get("h");
+    h["curve_a"] = json!([[2, 1], [2, 1], [-2, 1], [-2, 1]]);
+    d.put("h", h);
+    assert!(d.call(SCORE, &SCARGS, "ok"));
+    assert_eq!(d.get("ok")["result"]["compatible"], true);
+    assert!(d.get("ok")["result"]["modes"][0]["separating_normal_cf"].is_null());
+    let mut h = d.get("h");
+    h["curve_a"] = json!([[6, 1], [6, 1], [6, 1], [6, 1]]);
+    d.put("h", h);
+    assert!(d.call(SCORE, &SCARGS, "second"));
+    assert_eq!(d.get("second")["result"]["best_mode_index"], 1);
+    let before = fs::read(d.p("s")).unwrap();
+    assert!(!d.call(SCORE, &SCARGS, "s"));
+    assert_eq!(fs::read(d.p("s")).unwrap(), before);
+}
+#[test]
+fn no_held_access_if_publication_late_and_no_replacing_the_frozen_owner() {
+    let d = prepared();
+    let u = d.get("u");
+    let mut bad = u.clone();
+    bad["recorded_tick"] = json!(35);
+    d.put("u", bad);
+    let absent = [
+        ("--forecast", "f"),
+        ("--publication", "u"),
+        ("--held", "never-created"),
+    ];
+    assert!(d.call(SCORE, &absent, "late"));
+    assert!(d.get("late")["held_sha256"].is_null());
+    d.put("u", u);
+    let mut h = d.get("h");
+    h["owner_id"] = json!("dev2");
+    d.put("h", h);
+    assert!(d.call(SCORE, &SCARGS, "owner"));
+    assert!(d.get("owner")["result"].is_null());
+    let mut h = d.get("h");
+    h["owner_id"] = json!("dev1");
+    h["curve_a"][2] = Value::Null;
+    d.put("h", h);
+    assert!(d.call(SCORE, &SCARGS, "incomplete"));
+    assert!(d.get("incomplete")["result"].is_null());
+    let mut f = d.get("f");
+    f["result"]["modes"][0]["generators"][0]["curve_a_cf"] = json!([]);
+    d.put("f", f);
+    assert!(!d.call(SCORE, &SCARGS, "forgery"));
+    assert!(!d.p("forgery").exists());
+}
