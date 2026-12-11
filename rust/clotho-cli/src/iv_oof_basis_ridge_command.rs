@@ -154,7 +154,24 @@ fn forecast(m: OofModel, q: Ask) -> Result<Value> {
         cv: m.cv.into_iter().map(Candidate::from).collect(),
     };
     c.check(m.direct.training_owner_count, &e)?;
-    let mut report = predict_rows(m.direct, q.query, |id, result| {
+    issue_curves(
+        m.direct,
+        q.query,
+        m.selection,
+        &c,
+        e.selected,
+        "clotho.iv-oof-basis-ridge-prediction.v1",
+    )
+}
+fn issue_curves(
+    direct: Artifact,
+    query: Query,
+    selection: Selection,
+    c: &Config,
+    selected: u32,
+    schema: &str,
+) -> Result<Value> {
+    let mut report = predict_rows(direct, query, |id, result| {
         let mut v = json!({"owner":id,"status":"hold","reason":null,"direct_curve_a":null,"direct_drop":null,
             "selected_curve_a":null,"selected_drop":null,"full_basis_curve_a":null,"full_basis_drop":null,"full_basis_reason":null});
         let mut issue = |direct: Vec<f64>| -> std::result::Result<(), &'static str> {
@@ -167,7 +184,7 @@ fn forecast(m: OofModel, q: Ask) -> Result<Value> {
                 }
                 Err(why) => v["full_basis_reason"] = json!(why),
             }
-            let p = c.curve(&direct, e.selected)?;
+            let p = c.curve(&direct, selected)?;
             v["selected_drop"] = json!(c.drop_hit(&p)?);
             v["selected_curve_a"] = json!(p);
             v["status"] = json!("predicted");
@@ -181,9 +198,9 @@ fn forecast(m: OofModel, q: Ask) -> Result<Value> {
             }
         }
     })?;
-    report["schema"] = json!("clotho.iv-oof-basis-ridge-prediction.v1");
-    report["selected_shrink_ppm"] = json!(e.selected);
-    report["selection"] = serde_json::to_value(m.selection)?;
+    report["schema"] = json!(schema);
+    report["selected_shrink_ppm"] = json!(selected);
+    report["selection"] = serde_json::to_value(selection)?;
     Ok(report)
 }
 pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
@@ -210,3 +227,6 @@ pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
     };
     publish(Path::new(required(opts, "--out")?), &output)
 }
+
+#[path = "iv_gap_basis_ridge_command.rs"]
+pub(super) mod gap;

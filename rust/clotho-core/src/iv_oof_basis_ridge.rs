@@ -274,3 +274,6 @@ mod tests {
         assert!(c.check(3, &bad).is_err());
     }
 }
+
+#[path = "iv_gap_basis_ridge.rs"]
+pub mod gap;

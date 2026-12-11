@@ -419,6 +419,9 @@ pub(super) fn run(cmd: &str, opts: &HashMap<String, String>) -> Result<()> {
     ) {
         return basis::run(cmd, opts);
     }
+    if matches!(cmd, "fit-iv-gap-basis-ridge" | "predict-iv-gap-basis-ridge") {
+        return oof_basis::gap::run(cmd, opts);
+    }
     if matches!(cmd, "fit-iv-oof-basis-ridge" | "predict-iv-oof-basis-ridge") {
         return oof_basis::run(cmd, opts);
     }
