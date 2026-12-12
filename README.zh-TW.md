@@ -11,11 +11,24 @@ Clotho 在本機為分組的半導體資料（支援的 RRAM 或 FET 量測，�
 
 以 Python 3.10 以上版本建立獨立環境。[v0.3.0b7](https://github.com/xinhi6716/axiom-clotho/releases/tag/v0.3.0b7) 已凍結；`main` 包含後續的 Python 和原生 Rust 開發。
 
-```bash
+先下載釋出版並建立虛擬環境：
+
+```text
 git clone --branch v0.3.0b7 https://github.com/xinhi6716/axiom-clotho.git clotho-source
 cd clotho-source
 python -m venv .venv
-# POSIX; on Windows Command Prompt: .venv\Scripts\activate.bat
+```
+
+**Windows（PowerShell 或命令提示字元）**：直接執行虛擬環境內的程式，不必啟用環境，也不用更動 PowerShell 執行原則。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\clotho.exe tabular demo --out runs/demo
+```
+
+**macOS／Linux**：
+
+```bash
 . .venv/bin/activate
 python -m pip install .
 clotho tabular demo --out runs/demo
