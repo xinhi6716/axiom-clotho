@@ -11,11 +11,24 @@ Clotho fits local models on grouped semiconductor data (supported RRAM or FET me
 
 Use Python 3.10+ in a clean environment. The [v0.3.0b7 release](https://github.com/xinhi6716/axiom-clotho/releases/tag/v0.3.0b7) is frozen; `main` contains later Python and native Rust work.
 
-```bash
+Clone the release and create a virtual environment:
+
+```text
 git clone --branch v0.3.0b7 https://github.com/xinhi6716/axiom-clotho.git clotho-source
 cd clotho-source
 python -m venv .venv
-# POSIX; on Windows Command Prompt: .venv\Scripts\activate.bat
+```
+
+**Windows (PowerShell or Command Prompt):** Run the virtual environment’s executables directly. You do not need to activate the environment or change PowerShell’s execution policy.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\clotho.exe tabular demo --out runs/demo
+```
+
+**macOS or Linux:**
+
+```bash
 . .venv/bin/activate
 python -m pip install .
 clotho tabular demo --out runs/demo
